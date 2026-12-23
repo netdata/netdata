@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package showplan
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func parseTestPlan(t *testing.T, name string, options Options) *Plan {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	options.Database = "shop"
+	plan, err := Parse(string(text), options)
+	require.NoError(t, err)
+	return plan
+}
+
+// The plans come from SQL Server 2022.
+func TestParse(t *testing.T) {
+	const customerOrders = "(@customer int)SELECT o.id, o.created, SUM(i.qty * i.price) AS amount FROM dbo.orders o " +
+		"JOIN dbo.order_items i ON i.order_id = o.id WHERE o.customer_id = @customer AND o.status = 1 " +
+		"GROUP BY o.id, o.created ORDER BY o.created DESC"
+
+	tests := map[string]struct {
+		file       string
+		literals   Literals
+		want       []string // lines of operators
+		index      string
+		parameters []Parameter
+	}{
+		"joins, a scan and a missing index": {
+			file:     "customer_orders.xml",
+			literals: LiteralsOf(customerOrders),
+			want: []string{
+				"SELECT ! Missing index, estimated improvement 53%: dbo.orders (customer_id, status)",
+				"  Sort [20.4%, 14147 rows]",
+				"    Merge Join (Inner Join) [7.5%, 14147 rows] | Join: i.order_id = o.id",
+				"      Stream Aggregate (Aggregate) [3.8%, 100000 rows]",
+				"        Compute Scalar [0.5%, 200000 rows]",
+				"          Index Scan [16.2%, 200000 rows] dbo.order_items ix_items_order",
+				"      Clustered Index Scan [51.6%, 14147 rows] dbo.orders pk_orders | Filter: o.customer_id = @customer AND o.status = 1",
+			},
+			parameters: []Parameter{
+				{
+					Name: "@customer",
+				},
+			},
+		},
+		"the value of the first compile": {
+			file:     "find_customer.xml",
+			literals: AllLiterals(),
+			want: []string{
+				"SELECT ! Type conversion can prevent an index seek: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
+				"  Nested Loops (Inner Join) [11.3%, 1 rows]",
+				"    Index Scan [85.6%, 1 rows] dbo.customers ix_customers_email | Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
+				"    Key Lookup [3.2%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Seek: customers.id = customers.id",
+			},
+			parameters: []Parameter{
+				{
+					Name:  "@email",
+					Value: "N'user99@example.com'",
+				},
+			},
+		},
+		"a parameter value in a condition": {
+			file: "recompile.xml",
+			literals: LiteralsOf(
+				"SELECT MAX(id) FROM dbo.customers WHERE name = @secret AND region < 20 OPTION (RECOMPILE)",
+			),
+			want: []string{
+				"SELECT ! Missing index, estimated improvement 98%: dbo.customers (name, region)",
+				"  Stream Aggregate (Aggregate) [10.2%, 1 rows]",
+				"    Clustered Index Scan [89.8%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Filter: customers.region < 20 AND customers.name = ?",
+			},
+		},
+		"a key lookup for each row": {
+			file:     "lookup.xml",
+			literals: AllLiterals(),
+			want: []string{
+				"SELECT",
+				"  Nested Loops (Inner Join) [0.1%, 5 rows]",
+				"    Clustered Index Seek [16.5%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Seek: c.id = 77 | Filter: c.name like N'Cust%' AND (c.region = 3 OR c.region = 7 OR c.region = 9)",
+				"    Nested Loops (Inner Join) [0.1%, 5 rows]",
+				"      Index Seek [16.5%, 5 rows] dbo.orders ix_orders_customer | Seek: o.customer_id = 77",
+				"      Key Lookup [66.8%, 5 rows in 5 runs] dbo.orders pk_orders | Seek: o.id = o.id | Filter: o.total >= 10.5",
+			},
+		},
+		"a cursor has two trees": {
+			file:     "cursor.xml",
+			literals: AllLiterals(),
+			want: []string{
+				"DECLARE CURSOR",
+				"  Open the cursor ! Missing index, estimated improvement 81%: dbo.customers (region)",
+				"    Clustered Index Insert (Insert) [15.2%, 2000 rows]  CWT_PrimaryKey",
+				"      Sequence Project (Compute Scalar) [4.0%, 2000 rows]",
+				"        Segment [1.0%, 2000 rows]",
+				"          Clustered Index Scan [78.2%, 2000 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Filter: customers.region = 5",
+				"  Fetch from the cursor",
+				"    Clustered Index Seek [1.7%, 1 rows]  CWT_PrimaryKey | Seek: CWT.ROWID = FETCH_RANGE(0)",
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			plan := parseTestPlan(t, tc.file, Options{
+				Literals: tc.literals,
+			})
+			total := plan.TotalCost()
+			got := make([]string, len(plan.Operators))
+			for i, o := range plan.Operators {
+				assert.Equal(t, i+1, o.ID)
+				line := strings.Repeat("  ", o.Depth) + o.Name
+				if o.Estimated {
+					line += fmt.Sprintf(" [%.1f%%, %.0f rows", 100*o.SelfCost/total, o.Rows)
+					if o.Executions > 1 {
+						line += fmt.Sprintf(" in %.0f runs", o.Executions)
+					}
+					line += "]"
+				}
+				if o.Object+o.Index != "" {
+					line += " " + o.Object + " " + o.Index
+				}
+				for _, condition := range o.Conditions {
+					line += " | " + condition
+				}
+				for _, warning := range o.Warnings {
+					line += " ! " + warning
+				}
+				got[i] = line
+			}
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.parameters, plan.Parameters)
+			assert.Equal(t, tc.file == "cursor.xml", plan.Cursor)
+		})
+	}
+}
+
+func TestParse_Details(t *testing.T) {
+	plan := parseTestPlan(t, "customer_orders.xml", Options{
+		Literals: LiteralsOf(""),
+	})
+
+	assert.Equal(t, []string{
+		"Order by: o.created DESC",
+		"Average row size: 36 bytes",
+		"Estimated I/O cost: 0.0112613",
+		"Estimated CPU cost: 0.895418",
+		"Output: o.id, o.created, Expr1002",
+	}, plan.Operators[1].Details)
+}
+
+func TestParse_OtherDatabase(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("testdata", "recompile.xml"))
+	require.NoError(t, err)
+
+	plan, err := Parse(string(text), Options{
+		Database: "reports",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "shop.dbo.customers", plan.Operators[2].Object)
+}
+
+func TestParse_Unusable(t *testing.T) {
+	for name, text := range map[string]string{
+		"empty":        "",
+		"cut off":      `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT">`,
+		"no statement": `<ShowPlanXML><BatchSequence><Batch><Statements/></Batch></BatchSequence></ShowPlanXML>`,
+		"not XML":      "a plan",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(text, Options{})
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestPlan_MostExpensive(t *testing.T) {
+	plan := parseTestPlan(t, "lookup.xml", Options{})
+
+	all, omitted := plan.MostExpensive(len(plan.Operators))
+	assert.Len(t, all, 6)
+	assert.Zero(t, omitted)
+
+	// The key lookup costs most. The operators above it stay, so that it keeps its place in the tree.
+	some, omitted := plan.MostExpensive(1)
+	var ids []int
+	for _, operator := range some {
+		ids = append(ids, operator.ID)
+	}
+	assert.Equal(t, []int{1, 2, 4, 6}, ids)
+	assert.Equal(t, 2, omitted)
+}
+
+func TestPlan_Text(t *testing.T) {
+	plan := parseTestPlan(t, "recompile.xml", Options{})
+
+	assert.Equal(t, "SELECT\n"+
+		"  Stream Aggregate (Aggregate)\n"+
+		"    Clustered Index Scan on dbo.customers (PK__customer__3213E83F0DAC3A3E) | Filter: customers.region < ? AND customers.name = ?",
+		strings.ReplaceAll(plan.Text(10), "shop.dbo.", "dbo."))
+	assert.Equal(t, "SELECT\n... and 2 more operators", plan.Text(1))
+}

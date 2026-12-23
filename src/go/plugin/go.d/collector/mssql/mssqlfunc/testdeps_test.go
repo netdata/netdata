@@ -32,3 +32,10 @@ func newTestRouter(db Queryer) *router {
 		db: db,
 	}, logger.New(), FunctionsConfig{})
 }
+
+func statementID(database string, queryID int64) string {
+	return queryStoreStatement{
+		database: database,
+		queryID:  queryID,
+	}.optionID()
+}

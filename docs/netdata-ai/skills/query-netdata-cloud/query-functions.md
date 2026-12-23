@@ -273,6 +273,22 @@ Skip leading rows with `rowOptions` severity `warning` when ranking queries.
 Their `Query` names affected databases and explains the missing data.
 Treat `null` as unavailable. Wait totals can be partial, and turning off
 wait capture preserves earlier samples.
+`mssql:query-plan` returns one execution plan of a query from Query Store.
+Its `info` response lists the queries for the `statement` parameter. The
+`statementId` of a row of `mssql:query-history`, `mssql:plan-history`, or
+of `mssql:top-queries` when it reads Query Store, is also accepted, listed
+or not. `plan` is `auto`, or the `planId` of the same row. Each data row
+is one operator, in plan order: `Parent` holds the `Order` of the operator
+that uses its rows. Costs and `Est. Rows` are estimates. The measured runs
+of the plan are in `help`, which starts with the query. `?` stands for a
+value that the query text does not show.
+`mssql:plan-history` lists the queries that started to use another plan
+between `after` and `before` (the last 24 hours by default), with averages
+per run before and after. Sort with `__sort` by `Extra Time` or
+`Last Change`. Compare `Avg Rows Before` and `Avg Rows After` before you
+blame the plan. Pass `planId` or `previousPlanId` as `plan` to
+`mssql:query-plan` to see each plan. Leading rows with `rowOptions`
+severity `warning` name databases that could not be read.
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and

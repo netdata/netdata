@@ -4,9 +4,9 @@ package mssqlfunc
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -22,8 +22,6 @@ const (
 	// queryHistoryDefaultRange applies to a request without `after`. It is the default Query Store interval.
 	queryHistoryDefaultRange = time.Hour
 )
-
-var errQueryStoreNotSupported = errors.New("this server has no Query Store: it needs SQL Server 2016 or later")
 
 // queryHistoryColumns adds to the query statistics when each query ran, its totals and its waits.
 var queryHistoryColumns = func() []queryColumn {
@@ -183,7 +181,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
 		reader, cols, err := f.newReader(queryCtx)
 		if err != nil {
-			return f.errorResponse(queryCtx, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
 		}
 		sortParam := funcapi.BuildSortParam(cols)
 		if req.Info {
@@ -201,7 +199,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		}
 		rows, err := reader.read(queryCtx, query, cols, r.cfg.queryHistoryLimit())
 		if err != nil {
-			return f.errorResponse(queryCtx, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
 		}
 		if err := reader.addConversions(queryCtx, rows, cols); err != nil {
 			r.log.Debugf("query-history: implicit conversions are incomplete: %v", err)
@@ -209,20 +207,9 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 
 		cs := queryColumnSet(decorateQueryColumns(cols))
 		columns := cs.BuildColumns()
-		columns["rowOptions"] = funcapi.Column{
-			Index:         cs.Len(),
-			Name:          "rowOptions",
-			Type:          funcapi.FieldTypeNone,
-			Visualization: funcapi.FieldVisualRowOptions,
-			Dummy:         true,
-		}.BuildColumn()
-		columns["rowId"] = funcapi.Column{
-			Index:     cs.Len() + 1,
-			Name:      "Row ID",
-			Type:      funcapi.FieldTypeString,
-			UniqueKey: true,
-			Filter:    funcapi.FieldFilterNone,
-		}.BuildColumn()
+		addRowColumns(columns, cs.Len())
+		columns[statementIDColumn] = linkColumn(cs.Len()+2, "Statement ID")
+		columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
 		return &funcapi.FunctionResponse{
 			Status:            200,
 			Help:              queryHistoryHelp,
@@ -230,6 +217,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			Data:              queryHistoryData(reader.missing, rows, cols),
 			DefaultSortColumn: defaultSortColumn(sortParam),
 			RequiredParams:    []funcapi.ParamConfig{sortParam},
+			RowLinks:          r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn),
 			ChartingConfig:    cs.BuildCharting(),
 		}
 	})
@@ -260,44 +248,14 @@ func parseQueryHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (queryH
 	}, nil
 }
 
-// requestedTimeRange returns the timeframe of a request. Without before it ends now, and without after it is as long
-// as defaultRange.
-func requestedTimeRange(
-	params funcapi.RawParams,
-	now time.Time,
-	defaultRange time.Duration,
-) (after, before time.Time, err error) {
-	requestedAfter, requestedBefore, err := params.TimeRange(now)
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	before = now
-	if requestedBefore != nil {
-		before = time.Unix(*requestedBefore, 0)
-	}
-	after = before.Add(-defaultRange)
-	if requestedAfter != nil {
-		after = time.Unix(*requestedAfter, 0)
-	}
-	if after.After(before) {
-		return time.Time{}, time.Time{}, errors.New("after must not be in the future")
-	}
-	return after, before, nil
-}
-
 // newReader returns a reader and the columns that this server supports.
 func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, []queryColumn, error) {
-	store := f.router.queryStore
-	supported, err := store.supported(ctx)
+	store, err := newQueryStoreReader(ctx, f.router.queryStore)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !supported {
-		return nil, nil, errQueryStoreNotSupported
-	}
-	reader, err := newQueryHistoryReader(ctx, store)
-	if err != nil {
-		return nil, nil, err
+	reader := &queryHistoryReader{
+		queryStoreReader: store,
 	}
 	available, err := reader.columns(ctx)
 	if err != nil {
@@ -312,46 +270,21 @@ func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryC
 	data := make([][]any, 0, len(missing)+len(rows))
 	queryIndex := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })
 	for i, text := range missing.texts() {
-		notice := make([]any, len(cols), len(cols)+2)
+		notice := make([]any, len(cols), len(cols)+4)
 		notice[queryIndex] = text
 		id := fmt.Sprintf("warning:%d", i)
-		data = append(data, append(notice, map[string]any{"severity": "warning"}, id))
+		data = append(data, append(notice, rowSeverity("warning"), id, nil, nil))
 	}
 	for _, row := range rows {
 		// A plan belongs to one query in one database. The last plan therefore
 		// distinguishes rows even when their displayed text is truncated.
 		id := fmt.Sprintf("query:%s:%d", row.database.name, row.planID)
-		data = append(data, append(row.values, map[string]any{"severity": "normal"}, id))
+		statement := queryStoreStatement{
+			database: row.database.name,
+			queryID:  row.queryID,
+		}
+		plan := strconv.FormatInt(row.planID, 10)
+		data = append(data, append(row.values, rowSeverity("normal"), id, statement.optionID(), plan))
 	}
 	return data
-}
-
-func (f *funcQueryHistory) errorResponse(
-	ctx context.Context,
-	timeout mssqlFunctionTimeout,
-	err error,
-) *funcapi.FunctionResponse {
-	if response := timeout.contextError(ctx, err); response != nil {
-		return response
-	}
-	var unreadable *unreadableError
-	switch {
-	case errors.Is(err, errQueryStoreNotSupported):
-		return funcapi.UnavailableResponse(err.Error())
-	case errors.Is(err, errQueryStoreNotEnabled):
-		return funcapi.UnavailableResponse(err.Error() + ". Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;")
-	case errors.As(err, &unreadable):
-		if !unreadable.deniesAccess() {
-			return funcapi.UnavailableResponse(unreadable.Error())
-		}
-		return f.permissionError(unreadable.Error())
-	case isPermissionError(err):
-		return f.permissionError(missingPermission)
-	default:
-		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)
-	}
-}
-
-func (f *funcQueryHistory) permissionError(reason string) *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(403, "query-history requires %s. %s", f.router.serverStatePermission(), reason)
 }
