@@ -6,9 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/freeradius/api"
@@ -31,43 +29,27 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Address: "127.0.0.1",
-			Port:    18121,
-			Secret:  "adminsecret",
-			Timeout: confopt.Duration(time.Second),
-		},
+		Config:  defaultConfig(),
 		store:   store,
 		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Port               int              `yaml:"port" json:"port"`
-	Secret             string           `yaml:"secret" json:"secret"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	client  client
 	store   metrix.CollectorStore
 	metrics collectorMetrics
+
+	client statusClient
 }
 
-type client interface {
+type statusClient interface {
 	Status(context.Context) (*api.Status, error)
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {

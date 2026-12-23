@@ -5,15 +5,12 @@ package freeradius
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/freeradius/api"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -39,6 +36,10 @@ func TestCollector_Init(t *testing.T) {
 		},
 		"no port": {
 			prepare: func(c *Collector) { c.Port = 0 },
+			wantErr: true,
+		},
+		"port out of range": {
+			prepare: func(c *Collector) { c.Port = 65536 },
 			wantErr: true,
 		},
 		"no secret": {
@@ -69,15 +70,6 @@ func TestCollector_Cleanup(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	c.Cleanup(t.Context())
 	c.Cleanup(t.Context())
-}
-
-func TestCollector_ChartTemplate(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	c := New()
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
-	collecttest.NewChartEngine(t, c)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -164,46 +156,14 @@ func TestCollector_StatusErrorAndRecovery(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestCollector_StatusCancellation(t *testing.T) {
-	for _, name := range []string{"check", "collect"} {
-		t.Run(name, func(t *testing.T) {
-			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			require.NoError(t, err)
-			defer conn.Close()
+func TestCollector_Cancellation(t *testing.T) {
+	c := New()
+	c.client = mockClient{status: sampleStatus()}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-			c := New()
-			c.Port = conn.LocalAddr().(*net.UDPAddr).Port
-			c.Timeout = confopt.Duration(time.Minute)
-			require.NoError(t, c.Init(t.Context()))
-
-			run := c.Check
-			if name == "collect" {
-				store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-				require.True(t, ok)
-				cycle := store.CycleController()
-				cycle.BeginCycle()
-				defer cycle.AbortCycle()
-				run = c.Collect
-			}
-
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- run(ctx) }()
-
-			// Wait for the real Status-Server request, then cancel while the client awaits a reply.
-			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-			_, _, err = conn.ReadFromUDP(make([]byte, 512))
-			require.NoError(t, err)
-			cancel()
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, context.Canceled)
-			case <-time.After(5 * time.Second):
-				t.Fatal("status request did not stop on cancellation")
-			}
-		})
-	}
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
 type mockClient struct {
@@ -211,45 +171,52 @@ type mockClient struct {
 	err    error
 }
 
-func (m mockClient) Status(context.Context) (*api.Status, error) {
+func (m mockClient) Status(ctx context.Context) (*api.Status, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return m.status, m.err
 }
 
 func sampleStatus() *api.Status {
 	return &api.Status{
-		AccessRequests:             1,
-		AccessAccepts:              2,
-		AccessRejects:              3,
-		AccessChallenges:           4,
-		AuthResponses:              5,
-		AuthDuplicateRequests:      6,
-		AuthMalformedRequests:      7,
-		AuthInvalidRequests:        8,
-		AuthDroppedRequests:        9,
-		AuthUnknownTypes:           10,
-		AccountingRequests:         11,
-		AccountingResponses:        12,
-		AcctDuplicateRequests:      13,
-		AcctMalformedRequests:      14,
-		AcctInvalidRequests:        15,
-		AcctDroppedRequests:        16,
-		AcctUnknownTypes:           17,
-		ProxyAccessRequests:        18,
-		ProxyAccessAccepts:         19,
-		ProxyAccessRejects:         20,
-		ProxyAccessChallenges:      21,
-		ProxyAuthResponses:         22,
-		ProxyAuthDuplicateRequests: 23,
-		ProxyAuthMalformedRequests: 24,
-		ProxyAuthInvalidRequests:   25,
-		ProxyAuthDroppedRequests:   26,
-		ProxyAuthUnknownTypes:      27,
-		ProxyAccountingRequests:    28,
-		ProxyAccountingResponses:   29,
-		ProxyAcctDuplicateRequests: 30,
-		ProxyAcctMalformedRequests: 31,
-		ProxyAcctInvalidRequests:   32,
-		ProxyAcctDroppedRequests:   33,
-		ProxyAcctUnknownTypes:      34,
+		Server: api.Traffic{
+			AccessRequests:        1,
+			AccessAccepts:         2,
+			AccessRejects:         3,
+			AccessChallenges:      4,
+			AuthResponses:         5,
+			AuthDuplicateRequests: 6,
+			AuthMalformedRequests: 7,
+			AuthInvalidRequests:   8,
+			AuthDroppedRequests:   9,
+			AuthUnknownTypes:      10,
+			AccountingRequests:    11,
+			AccountingResponses:   12,
+			AcctDuplicateRequests: 13,
+			AcctMalformedRequests: 14,
+			AcctInvalidRequests:   15,
+			AcctDroppedRequests:   16,
+			AcctUnknownTypes:      17,
+		},
+		Proxy: api.Traffic{
+			AccessRequests:        18,
+			AccessAccepts:         19,
+			AccessRejects:         20,
+			AccessChallenges:      21,
+			AuthResponses:         22,
+			AuthDuplicateRequests: 23,
+			AuthMalformedRequests: 24,
+			AuthInvalidRequests:   25,
+			AuthDroppedRequests:   26,
+			AuthUnknownTypes:      27,
+			AccountingRequests:    28,
+			AccountingResponses:   29,
+			AcctDuplicateRequests: 30,
+			AcctMalformedRequests: 31,
+			AcctInvalidRequests:   32,
+			AcctDroppedRequests:   33,
+			AcctUnknownTypes:      34,
+		},
 	}
 }

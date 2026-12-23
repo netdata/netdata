@@ -3,150 +3,248 @@
 package api
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"crypto/hmac"
+	"encoding/binary"
+	"net"
+	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"layeh.com/radius"
+	"layeh.com/radius/rfc2865"
+	"layeh.com/radius/rfc2869"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-func TestNew(t *testing.T) {
-	assert.NotNil(t, New(Config{}))
-}
+const testSecret = "test-secret"
 
 func TestClient_Status(t *testing.T) {
-	var c Client
-	c.radiusClient = newOKMockFreeRADIUSClient()
-
-	expected := Status{
-		AccessRequests:             1,
-		AccessAccepts:              2,
-		AccessRejects:              3,
-		AccessChallenges:           4,
-		AuthResponses:              5,
-		AuthDuplicateRequests:      6,
-		AuthMalformedRequests:      7,
-		AuthInvalidRequests:        8,
-		AuthDroppedRequests:        9,
-		AuthUnknownTypes:           10,
-		AccountingRequests:         11,
-		AccountingResponses:        12,
-		AcctDuplicateRequests:      13,
-		AcctMalformedRequests:      14,
-		AcctInvalidRequests:        15,
-		AcctDroppedRequests:        16,
-		AcctUnknownTypes:           17,
-		ProxyAccessRequests:        18,
-		ProxyAccessAccepts:         19,
-		ProxyAccessRejects:         20,
-		ProxyAccessChallenges:      21,
-		ProxyAuthResponses:         22,
-		ProxyAuthDuplicateRequests: 23,
-		ProxyAuthMalformedRequests: 24,
-		ProxyAuthInvalidRequests:   25,
-		ProxyAuthDroppedRequests:   26,
-		ProxyAuthUnknownTypes:      27,
-		ProxyAccountingRequests:    28,
-		ProxyAccountingResponses:   29,
-		ProxyAcctDuplicateRequests: 30,
-		ProxyAcctMalformedRequests: 31,
-		ProxyAcctInvalidRequests:   32,
-		ProxyAcctDroppedRequests:   33,
-		ProxyAcctUnknownTypes:      34,
+	want := &Status{
+		Server: Traffic{
+			AccessRequests:        128,
+			AccessAccepts:         129,
+			AccessRejects:         130,
+			AccessChallenges:      131,
+			AuthResponses:         132,
+			AuthDuplicateRequests: 133,
+			AuthMalformedRequests: 134,
+			AuthInvalidRequests:   135,
+			AuthDroppedRequests:   136,
+			AuthUnknownTypes:      137,
+			AccountingRequests:    148,
+			AccountingResponses:   149,
+			AcctDuplicateRequests: 150,
+			AcctMalformedRequests: 151,
+			AcctInvalidRequests:   152,
+			AcctDroppedRequests:   153,
+			AcctUnknownTypes:      154,
+		},
+		Proxy: Traffic{
+			AccessRequests:        138,
+			AccessAccepts:         139,
+			AccessRejects:         140,
+			AccessChallenges:      141,
+			AuthResponses:         142,
+			AuthDuplicateRequests: 143,
+			AuthMalformedRequests: 144,
+			AuthInvalidRequests:   145,
+			AuthDroppedRequests:   146,
+			AuthUnknownTypes:      147,
+			AccountingRequests:    155,
+			AccountingResponses:   156,
+			AcctDuplicateRequests: 157,
+			AcctMalformedRequests: 158,
+			AcctInvalidRequests:   159,
+			AcctDroppedRequests:   160,
+			AcctUnknownTypes:      161,
+		},
 	}
 
-	s, err := c.Status(t.Context())
+	requests := make(chan *radius.Packet, 1)
+	client := newTestClient(t, func(req *radius.Packet) *radius.Packet {
+		requests <- req
+		resp := req.Response(radius.CodeAccessAccept)
+		addStatistics(t, resp, func(typ byte) uint32 { return uint32(typ) })
+		return resp
+	})
 
+	status, err := client.Status(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, expected, *s)
+	assert.Equal(t, want, status)
+
+	req := <-requests
+	assert.Equal(t, radius.CodeStatusServer, req.Code)
+	assert.Equal(t, FreeRADIUSStatisticsType_Value_All, FreeRADIUSStatisticsType_Get(req))
+	assertMessageAuthenticator(t, req)
 }
 
-func TestClient_Status_ReturnsErrorIfClientExchangeReturnsError(t *testing.T) {
-	var c Client
-	c.radiusClient = newErrorMockFreeRADIUSClient()
+func TestClient_StatusWithoutTraffic(t *testing.T) {
+	client := newTestClient(t, func(req *radius.Packet) *radius.Packet {
+		resp := req.Response(radius.CodeAccessAccept)
+		addStatistics(t, resp, func(byte) uint32 { return 0 })
+		return resp
+	})
 
-	s, err := c.Status(t.Context())
-
-	assert.Nil(t, s)
-	assert.Error(t, err)
+	status, err := client.Status(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, &Status{}, status)
 }
 
-func TestClient_Status_ReturnsErrorIfServerResponseHasBadStatus(t *testing.T) {
-	var c Client
-	c.radiusClient = newBadRespCodeMockFreeRADIUSClient()
+func TestClient_StatusResendsLostRequest(t *testing.T) {
+	var requests atomic.Int32
+	client := newTestClient(t, func(req *radius.Packet) *radius.Packet {
+		if requests.Add(1) == 1 {
+			return nil
+		}
+		resp := req.Response(radius.CodeAccessAccept)
+		addStatistics(t, resp, func(byte) uint32 { return 0 })
+		return resp
+	})
 
-	s, err := c.Status(t.Context())
-
-	assert.Nil(t, s)
-	assert.Error(t, err)
+	_, err := client.Status(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, requests.Load())
 }
 
-type mockFreeRADIUSClient struct {
-	errOnExchange bool
-	badRespCode   bool
-}
-
-func newOKMockFreeRADIUSClient() *mockFreeRADIUSClient {
-	return &mockFreeRADIUSClient{}
-}
-
-func newErrorMockFreeRADIUSClient() *mockFreeRADIUSClient {
-	return &mockFreeRADIUSClient{errOnExchange: true}
-}
-
-func newBadRespCodeMockFreeRADIUSClient() *mockFreeRADIUSClient {
-	return &mockFreeRADIUSClient{badRespCode: true}
-}
-
-func (m mockFreeRADIUSClient) Exchange(_ context.Context, _ *radius.Packet, _ string) (*radius.Packet, error) {
-	if m.errOnExchange {
-		return nil, errors.New("mock Exchange error")
+func TestClient_StatusErrors(t *testing.T) {
+	tests := map[string]struct {
+		respond    func(req *radius.Packet) *radius.Packet
+		wantPublic string
+	}{
+		"no response": {
+			respond:    func(*radius.Packet) *radius.Packet { return nil },
+			wantPublic: "no response to the status request",
+		},
+		"response signed with another secret": {
+			respond: func(req *radius.Packet) *radius.Packet {
+				resp := req.Response(radius.CodeAccessAccept)
+				resp.Secret = []byte("another-secret")
+				return resp
+			},
+			wantPublic: "no response to the status request",
+		},
+		"request rejected": {
+			respond: func(req *radius.Packet) *radius.Packet {
+				return req.Response(radius.CodeAccessReject)
+			},
+			wantPublic: "the server answered the status request with Access-Reject, expected Access-Accept",
+		},
+		"response without statistics": {
+			respond: func(req *radius.Packet) *radius.Packet {
+				return req.Response(radius.CodeAccessAccept)
+			},
+			wantPublic: "the response to the status request has no FreeRADIUS statistics",
+		},
 	}
-	resp := radius.New(radius.CodeAccessAccept, []byte("secret"))
-	if m.badRespCode {
-		resp.Code = radius.CodeAccessReject
-	} else {
-		resp.Code = radius.CodeAccessAccept
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := newTestClient(t, test.respond)
+			client.timeout = 200 * time.Millisecond
+
+			status, err := client.Status(t.Context())
+
+			assert.Nil(t, status)
+			require.Error(t, err)
+			public, ok := dyncfg.PublicMessage(err)
+			require.True(t, ok, "%v has no public message", err)
+			assert.Equal(t, test.wantPublic, public)
+		})
 	}
-	addValues(resp)
-	return resp, nil
 }
 
-func addValues(resp *radius.Packet) {
-	_ = FreeRADIUSTotalAccessRequests_Add(resp, 1)
-	_ = FreeRADIUSTotalAccessAccepts_Add(resp, 2)
-	_ = FreeRADIUSTotalAccessRejects_Add(resp, 3)
-	_ = FreeRADIUSTotalAccessChallenges_Add(resp, 4)
-	_ = FreeRADIUSTotalAuthResponses_Add(resp, 5)
-	_ = FreeRADIUSTotalAuthDuplicateRequests_Add(resp, 6)
-	_ = FreeRADIUSTotalAuthMalformedRequests_Add(resp, 7)
-	_ = FreeRADIUSTotalAuthInvalidRequests_Add(resp, 8)
-	_ = FreeRADIUSTotalAuthDroppedRequests_Add(resp, 9)
-	_ = FreeRADIUSTotalAuthUnknownTypes_Add(resp, 10)
-	_ = FreeRADIUSTotalAccountingRequests_Add(resp, 11)
-	_ = FreeRADIUSTotalAccountingResponses_Add(resp, 12)
-	_ = FreeRADIUSTotalAcctDuplicateRequests_Add(resp, 13)
-	_ = FreeRADIUSTotalAcctMalformedRequests_Add(resp, 14)
-	_ = FreeRADIUSTotalAcctInvalidRequests_Add(resp, 15)
-	_ = FreeRADIUSTotalAcctDroppedRequests_Add(resp, 16)
-	_ = FreeRADIUSTotalAcctUnknownTypes_Add(resp, 17)
-	_ = FreeRADIUSTotalProxyAccessRequests_Add(resp, 18)
-	_ = FreeRADIUSTotalProxyAccessAccepts_Add(resp, 19)
-	_ = FreeRADIUSTotalProxyAccessRejects_Add(resp, 20)
-	_ = FreeRADIUSTotalProxyAccessChallenges_Add(resp, 21)
-	_ = FreeRADIUSTotalProxyAuthResponses_Add(resp, 22)
-	_ = FreeRADIUSTotalProxyAuthDuplicateRequests_Add(resp, 23)
-	_ = FreeRADIUSTotalProxyAuthMalformedRequests_Add(resp, 24)
-	_ = FreeRADIUSTotalProxyAuthInvalidRequests_Add(resp, 25)
-	_ = FreeRADIUSTotalProxyAuthDroppedRequests_Add(resp, 26)
-	_ = FreeRADIUSTotalProxyAuthUnknownTypes_Add(resp, 27)
-	_ = FreeRADIUSTotalProxyAccountingRequests_Add(resp, 28)
-	_ = FreeRADIUSTotalProxyAccountingResponses_Add(resp, 29)
-	_ = FreeRADIUSTotalProxyAcctDuplicateRequests_Add(resp, 30)
-	_ = FreeRADIUSTotalProxyAcctMalformedRequests_Add(resp, 31)
-	_ = FreeRADIUSTotalProxyAcctInvalidRequests_Add(resp, 32)
-	_ = FreeRADIUSTotalProxyAcctDroppedRequests_Add(resp, 33)
-	_ = FreeRADIUSTotalProxyAcctUnknownTypes_Add(resp, 34)
+func TestClient_StatusConnectionRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports a refused UDP request with its own error code")
+	}
+
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	require.NoError(t, conn.Close())
+
+	client := New(Config{Address: "127.0.0.1", Port: port, Secret: testSecret, Timeout: 5 * time.Second})
+	_, err = client.Status(t.Context())
+
+	public, ok := dyncfg.PublicMessage(err)
+	require.True(t, ok, "%v has no public message", err)
+	assert.Equal(t, "the status request failed: connection refused", public)
+}
+
+func TestClient_StatusCancellation(t *testing.T) {
+	received := make(chan struct{}, 1)
+	client := newTestClient(t, func(*radius.Packet) *radius.Packet {
+		received <- struct{}{}
+		return nil
+	})
+	client.timeout = time.Minute
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		<-received
+		cancel()
+	}()
+
+	_, err := client.Status(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// newTestClient returns a client of a local RADIUS server that sends what respond returns, or nothing for nil.
+func newTestClient(t *testing.T, respond func(req *radius.Packet) *radius.Packet) *Client {
+	t.Helper()
+
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	server := &radius.PacketServer{
+		SecretSource: radius.StaticSecretSource([]byte(testSecret)),
+		Handler: radius.HandlerFunc(func(w radius.ResponseWriter, r *radius.Request) {
+			if resp := respond(r.Packet); resp != nil {
+				_ = w.Write(resp)
+			}
+		}),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(conn)
+	}()
+	t.Cleanup(func() {
+		_ = server.Shutdown(context.Background())
+		<-done
+	})
+
+	addr := conn.LocalAddr().(*net.UDPAddr)
+	return New(Config{Address: addr.IP.String(), Port: addr.Port, Secret: testSecret, Timeout: 5 * time.Second})
+}
+
+// addStatistics adds the attributes FreeRADIUS-Total-Access-Requests (128) to FreeRADIUS-Total-Proxy-Acct-Unknown-Types
+// (161) by their number in the FreeRADIUS dictionary.
+func addStatistics(t *testing.T, resp *radius.Packet, value func(typ byte) uint32) {
+	t.Helper()
+
+	const freeRADIUSVendorID = 11344
+	for typ := byte(128); typ <= 161; typ++ {
+		attr := binary.BigEndian.AppendUint32([]byte{typ, 6}, value(typ))
+		vsa, err := radius.NewVendorSpecific(freeRADIUSVendorID, attr)
+		if !assert.NoError(t, err) {
+			return
+		}
+		resp.Add(rfc2865.VendorSpecific_Type, vsa)
+	}
+}
+
+func assertMessageAuthenticator(t *testing.T, packet *radius.Packet) {
+	t.Helper()
+
+	got := bytes.Clone(rfc2869.MessageAuthenticator_Get(packet))
+	require.NoError(t, signPacket(packet))
+	assert.True(t, hmac.Equal(got, rfc2869.MessageAuthenticator_Get(packet)), "invalid Message-Authenticator")
 }

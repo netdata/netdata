@@ -2,18 +2,26 @@
 
 package freeradius
 
-import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+import (
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/freeradius/api"
+)
 
 type collectorMetrics struct {
-	direct trafficMetrics
+	server trafficMetrics
 	proxy  trafficMetrics
 }
 
 func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	return collectorMetrics{
-		direct: newTrafficMetrics(store.Write().SnapshotMeter("")),
+		server: newTrafficMetrics(store.Write().SnapshotMeter("")),
 		proxy:  newTrafficMetrics(store.Write().SnapshotMeter("proxy")),
 	}
+}
+
+func (m *collectorMetrics) observe(s *api.Status) {
+	m.server.observe(s.Server)
+	m.proxy.observe(s.Proxy)
 }
 
 type trafficMetrics struct {
@@ -58,4 +66,25 @@ func newTrafficMetrics(meter metrix.SnapshotMeter) trafficMetrics {
 		acctDroppedRequests:   meter.Counter("acct_dropped_requests_total"),
 		acctUnknownTypes:      meter.Counter("acct_unknown_types_total"),
 	}
+}
+
+func (m *trafficMetrics) observe(t api.Traffic) {
+	m.accessRequests.ObserveTotal(float64(t.AccessRequests))
+	m.accessAccepts.ObserveTotal(float64(t.AccessAccepts))
+	m.accessRejects.ObserveTotal(float64(t.AccessRejects))
+	m.accessChallenges.ObserveTotal(float64(t.AccessChallenges))
+	m.authResponses.ObserveTotal(float64(t.AuthResponses))
+	m.authDuplicateRequests.ObserveTotal(float64(t.AuthDuplicateRequests))
+	m.authMalformedRequests.ObserveTotal(float64(t.AuthMalformedRequests))
+	m.authInvalidRequests.ObserveTotal(float64(t.AuthInvalidRequests))
+	m.authDroppedRequests.ObserveTotal(float64(t.AuthDroppedRequests))
+	m.authUnknownTypes.ObserveTotal(float64(t.AuthUnknownTypes))
+
+	m.accountingRequests.ObserveTotal(float64(t.AccountingRequests))
+	m.accountingResponses.ObserveTotal(float64(t.AccountingResponses))
+	m.acctDuplicateRequests.ObserveTotal(float64(t.AcctDuplicateRequests))
+	m.acctMalformedRequests.ObserveTotal(float64(t.AcctMalformedRequests))
+	m.acctInvalidRequests.ObserveTotal(float64(t.AcctInvalidRequests))
+	m.acctDroppedRequests.ObserveTotal(float64(t.AcctDroppedRequests))
+	m.acctUnknownTypes.ObserveTotal(float64(t.AcctUnknownTypes))
 }

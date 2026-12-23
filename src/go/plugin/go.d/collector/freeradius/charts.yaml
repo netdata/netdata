@@ -1,7 +1,7 @@
 version: v1
 context_namespace: freeradius
 
-# Keep the existing chart IDs and default order for all jobs.
+# Keep the existing chart IDs and default order.
 groups:
   - family: authentication
     metrics:
