@@ -121,7 +121,14 @@ func (h *LogsHandler) handleRaw(ctx context.Context, req funcapi.RawMethodReques
 	}
 
 	state := &sourceState{root: root, paths: paths}
-	resp, err := h.run(root, payload, runOptions(ctx, req.Timeout, state))
+	var resp map[string]any
+	err := catchFault(func() (err error) {
+		resp, err = h.run(root, payload, runOptions(ctx, req.Timeout, state))
+		return err
+	})
+	if errors.Is(err, errJournalFault) {
+		return funcapi.UnavailableResponse(h.cfg.Subject + " logs query failed: " + err.Error())
+	}
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}

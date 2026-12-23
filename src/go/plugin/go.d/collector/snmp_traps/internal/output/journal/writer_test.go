@@ -51,10 +51,9 @@ func (p *staticHostProvider) MachineID() sdkjournal.UUID { return p.machineID }
 func (p *staticHostProvider) BootID() sdkjournal.UUID    { return p.bootID }
 func (p *staticHostProvider) MonotonicUsec() uint64      { return p.nextMono.Add(1) }
 
-func prepareTestWriter(t testing.TB, dir string, report output.OutcomeReporter) *Writer {
+func openTestWriter(t testing.TB, dir string, report output.OutcomeReporter) *Writer {
 	t.Helper()
-	writer, err := Prepare(
-		t.Context(),
+	writer := New(
 		dir,
 		eventjournal.Policy{
 			RotationSize: testRotationSize,
@@ -64,7 +63,7 @@ func prepareTestWriter(t testing.TB, dir string, report output.OutcomeReporter) 
 			Report: report,
 		},
 	)
-	require.NoError(t, err)
+	require.NoError(t, writer.Open(t.Context()))
 	return writer
 }
 
@@ -98,9 +97,9 @@ func TestValidateLogRoot(t *testing.T) {
 	assert.NoError(t, ValidateLogRoot())
 }
 
-func TestPrepareCreatesTrapJournal(t *testing.T) {
+func TestOpenCreatesTrapJournal(t *testing.T) {
 	dir := t.TempDir()
-	writer := prepareTestWriter(t, dir, nil)
+	writer := openTestWriter(t, dir, nil)
 	require.NoError(t, writer.Close())
 
 	files, err := filepath.Glob(filepath.Join(dir, "*", "*.journal"))
@@ -109,41 +108,75 @@ func TestPrepareCreatesTrapJournal(t *testing.T) {
 	assert.True(t, strings.HasPrefix(filepath.Base(files[0]), "snmp-traps@"), "journal file = %s", files[0])
 }
 
-func TestPrepareRequiresHost(t *testing.T) {
-	_, err := Prepare(t.Context(), t.TempDir(), eventjournal.Policy{}, nil, Options{})
-	assert.EqualError(t, err, "missing journal host provider")
+func TestOpenRequiresHost(t *testing.T) {
+	writer := New(t.TempDir(), eventjournal.Policy{}, nil, Options{})
+	assert.EqualError(t, writer.Open(t.Context()), "missing journal host provider")
+	require.NoError(t, writer.Close())
 }
 
-func TestWriterPreparedLifecycle(t *testing.T) {
-	writer := prepareTestWriter(t, t.TempDir(), nil)
-	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrNotStarted)
+func TestWriterRejectsEntriesAfterClose(t *testing.T) {
+	writer := openTestWriter(t, t.TempDir(), nil)
 	require.NoError(t, writer.Close())
-	require.ErrorIs(t, writer.Start(), output.ErrClosed)
+	require.ErrorIs(t, writer.Open(t.Context()), output.ErrClosed)
 	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrClosed)
 }
 
 func TestWriterCloseReturnsWorkerFailure(t *testing.T) {
 	var outcomes []output.Outcome
-	writer := prepareTestWriter(t, t.TempDir(), func(o output.Outcome) { outcomes = append(outcomes, o) })
-	require.NoError(t, writer.Start())
+	writer := openTestWriter(t, t.TempDir(), func(o output.Outcome) { outcomes = append(outcomes, o) })
 	require.NoError(t, writer.Write(nil))
 
-	require.ErrorIs(t, writer.Close(), errNilEntry)
 	require.ErrorIs(t, writer.Close(), errNilEntry)
 	assert.Equal(t, []output.Outcome{{
 		Backend:       output.BackendJournal,
 		Stage:         output.StageWorker,
+		FailedEntries: 1,
 		Err:           errNilEntry,
 		Authoritative: true,
 	}}, outcomes)
+}
+
+// A trap job runs for months, so its journal has to go on after a failure without a restart of the job.
+func TestWriterRecordsAgainAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	failed := make(chan output.Outcome, 1)
+	writer := openTestWriter(t, dir, func(o output.Outcome) { failed <- o })
+	binary := testTrapEntry()
+	binary.Varbinds = []model.VarbindValue{
+		{Name: "ifDescr", OID: "1.3.6.1.2.1.2.2.1.2.1", Type: "OctetString", Value: "a\nb"},
+	}
+	require.NoError(t, writer.Write(binary))
+	require.NoError(t, writer.Write(nil))
+	select {
+	case o := <-failed:
+		require.ErrorIs(t, o.Err, errNilEntry)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failure was not reported")
+	}
+	before := writer.BinaryEncodedFields()
+	require.Positive(t, before)
+
+	require.NoError(t, writer.Write(testTrapEntry()))
+	assert.GreaterOrEqual(t, writer.BinaryEncodedFields(), before, "a counter metric must not go back")
+	require.NoError(t, writer.Close())
+
+	files, err := sdkjournal.DirectoryFiles(dir)
+	require.NoError(t, err)
+	var entries uint64
+	for _, file := range files {
+		reader, err := sdkjournal.OpenFile(file)
+		require.NoError(t, err)
+		entries += reader.Header().NEntries()
+		require.NoError(t, reader.Close())
+	}
+	assert.EqualValues(t, 2, entries)
 }
 
 func TestWriterWritesTrapEntries(t *testing.T) {
 	journaltest.RequireJournalctl(t)
 
 	dir := t.TempDir()
-	writer := prepareTestWriter(t, dir, nil)
-	require.NoError(t, writer.Start())
+	writer := openTestWriter(t, dir, nil)
 	entry := testTrapEntry()
 	entry.Varbinds = []model.VarbindValue{
 		{Name: "ifDescr", OID: "1.3.6.1.2.1.2.2.1.2.1", Type: "OctetString", Value: "a\nb"},
@@ -163,11 +196,10 @@ func TestWriterError(t *testing.T) {
 		err  error
 		want error
 	}{
-		"nil":         {err: nil, want: nil},
-		"queue full":  {err: eventjournal.ErrQueueFull, want: output.ErrQueueFull},
-		"closed":      {err: eventjournal.ErrClosed, want: output.ErrClosed},
-		"not started": {err: eventjournal.ErrNotStarted, want: output.ErrNotStarted},
-		"other":       {err: other, want: other},
+		"nil":        {err: nil, want: nil},
+		"queue full": {err: eventjournal.ErrQueueFull, want: output.ErrQueueFull},
+		"closed":     {err: eventjournal.ErrClosed, want: output.ErrClosed},
+		"other":      {err: other, want: other},
 		"joined": {
 			err:  errors.Join(eventjournal.ErrClosed, other),
 			want: errors.Join(output.ErrClosed, other),

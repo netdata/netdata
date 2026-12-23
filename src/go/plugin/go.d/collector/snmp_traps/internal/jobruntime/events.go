@@ -3,6 +3,7 @@
 package jobruntime
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
@@ -13,6 +14,9 @@ import (
 const (
 	listenerReadErrorLogEvery     = time.Hour
 	listenerReadErrorLogKeyPrefix = "snmp_traps:listener_read_failed:"
+	journalWriteErrorLogEvery     = time.Hour
+	journalWriteErrorLogKeyPrefix = "snmp_traps:journal_write_failed:"
+	journalStoppedLogKeyPrefix    = "snmp_traps:journal_stopped:"
 )
 
 func (j *Job) attachTelemetry(bindEvents []receiver.Event) *telemetry.Job {
@@ -25,7 +29,14 @@ func (j *Job) attachTelemetry(bindEvents []receiver.Event) *telemetry.Job {
 
 func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Outcome) {
 	if outcome.Backend == output.BackendJournal && outcome.Err != nil {
-		j.deps.Log.warningf("SNMP trap journal writer stopped for job %q: %v", j.policy.jobName, outcome.Err)
+		j.deps.Log.warnLimited(
+			journalStoppedLogKeyPrefix+j.policy.jobName,
+			journalWriteErrorLogEvery,
+			"SNMP trap journal of job %q stopped and lost %d journal record(s): %v",
+			j.policy.jobName,
+			outcome.FailedEntries,
+			outcome.Err,
+		)
 	}
 	if jobTelemetry == nil || outcome.FailedEntries == 0 {
 		return
@@ -36,9 +47,24 @@ func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Ou
 	case output.BackendOTLP:
 		jobTelemetry.AddError(writeFailureOTLP, outcome.FailedEntries)
 	}
-	if outcome.Authoritative {
-		jobTelemetry.PipelineWriteFailed(outcome.FailedEntries)
+	if outcome.Authoritative && outcome.FailedEntries > outcome.FailedAuxiliary {
+		jobTelemetry.PipelineWriteFailed(outcome.FailedEntries - outcome.FailedAuxiliary)
 	}
+}
+
+// reportWriteFailure logs why the journal refuses traps, which can differ from why it stopped. The journal writes again
+// when the cause is gone.
+func (j *Job) reportWriteFailure(err error) {
+	if j.trapWriteFailureDim() != writeFailureJournal || errors.Is(err, output.ErrQueueFull) || errors.Is(err, output.ErrClosed) {
+		return
+	}
+	j.deps.Log.warnLimited(
+		journalWriteErrorLogKeyPrefix+j.policy.jobName,
+		journalWriteErrorLogEvery,
+		"SNMP trap journal of job %q does not record traps: %v",
+		j.policy.jobName,
+		err,
+	)
 }
 
 func (j *Job) warnPlaintextOTLP() {

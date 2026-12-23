@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -151,26 +150,8 @@ func (f *inUseFiles) removeFile(path string) (bool, error) {
 
 // find adds the files that an earlier writer of the stream set aside and could not delete.
 func (f *inUseFiles) find(dir string) error {
-	machines, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
 	now := time.Now()
-	for _, machine := range machines {
-		if !machine.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(dir, machine.Name()))
-		if err != nil {
-			return err
-		}
-		for _, file := range files {
-			if strings.HasPrefix(file.Name(), setAsidePrefix) && file.Type().IsRegular() {
-				f.setAside[filepath.Join(dir, machine.Name(), file.Name())] = now
-			}
-		}
-	}
-	return nil
+	return forEachMachineFile(dir, setAsidePrefix, func(path string) { f.setAside[path] = now })
 }
 
 func (f *inUseFiles) deleteSetAside() error {
