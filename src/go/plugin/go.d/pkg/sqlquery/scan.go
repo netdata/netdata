@@ -20,6 +20,7 @@ const (
 type ScanColumnSpec struct {
 	Type      ScanValueType
 	Transform func(any) any
+	KeepNull  bool // a NULL becomes nil instead of the zero value of Type
 }
 
 // RowScanner is the minimal interface required for typed row scanning.
@@ -42,7 +43,10 @@ func ScanTypedRows(rows RowScanner, specs []ScanColumnSpec) ([][]any, error) {
 		row := make([]any, len(specs))
 		for i := range holders.ptrs {
 			value, ok := holders.value(i)
-			if ok && specs[i].Transform != nil {
+			switch {
+			case !ok && specs[i].KeepNull:
+				value = nil
+			case ok && specs[i].Transform != nil:
 				value = specs[i].Transform(value)
 			}
 			row[i] = value

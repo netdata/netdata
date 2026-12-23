@@ -81,6 +81,14 @@ WHERE o.name = 'databases'
   AND c.name = 'is_query_store_on';
 `
 
+// queryQueryStoreHasWaits reports whether this instance records the waits of queries in Query Store.
+const queryQueryStoreHasWaits = `
+SELECT COUNT(*)
+FROM sys.all_objects
+WHERE name = 'query_store_wait_stats'
+  AND schema_id = SCHEMA_ID('sys');
+`
+
 // queryPlanCacheColumns discovers which sys.dm_exec_query_stats columns this release has.
 // The DMV exists since SQL Server 2005 but gained columns over time, so top-queries probes
 // it instead of gating on a version number.

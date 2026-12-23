@@ -220,6 +220,13 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
         path = NULL;
 
         DYNCFG_CMDS cmd = dyncfg_cmds2id(action);
+        if(num_words > dyncfg_cmd_max_words(cmd)) {
+            char *msg = "unexpected words after the command";
+            nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: function call '%s': %s", req->function, msg);
+            code = dyncfg_default_response(req->result.wb, HTTP_RESP_BAD_REQUEST, msg);
+            goto cleanup;
+        }
+
         const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
         if(!item) {
             item = dyncfg_get_template_of_new_job(id);

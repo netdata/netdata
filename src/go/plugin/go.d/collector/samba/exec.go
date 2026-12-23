@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package samba
 
 import (
@@ -9,23 +11,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type smbStatusBinary interface {
+// smbstatusCLI returns the output of `smbstatus -P`: the counters that all smbd processes keep together.
+type smbstatusCLI interface {
 	profile() ([]byte, error)
 }
 
-func newSmbStatusBinary(timeout time.Duration, log *logger.Logger) smbStatusBinary {
-	return &smbStatusExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
-type smbStatusExec struct {
+// ndsudoSmbstatus runs smbstatus through ndsudo: smbstatus works only as root.
+type ndsudoSmbstatus struct {
 	*logger.Logger
 
 	timeout time.Duration
 }
 
-func (e *smbStatusExec) profile() ([]byte, error) {
+func (e *ndsudoSmbstatus) profile() ([]byte, error) {
 	return ndexec.RunNDSudo(e.Logger, e.timeout, "smbstatus-profile")
 }
