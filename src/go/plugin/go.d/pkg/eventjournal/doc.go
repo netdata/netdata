@@ -28,6 +28,10 @@
 // described next. IsStorageFailure recognizes both. A writer does not start again by itself: use a SharedWriter, or
 // open a new Writer after a while.
 //
+// A rotation that finds no space deletes the files that exceed the retention limits and tries once more. With
+// UniqueOwnerRealtime, a rotation applies max_size and max_duration only once the new file exists, so it stops the
+// stream until there is space.
+//
 // Damaged files: a killed process or a failed writer can leave an active file with an incomplete append. The next open
 // verifies such a file, which takes about a second for 200 MB. If its content is damaged, the open logs one warning,
 // renames the file and starts a new one, so the stream records again and rows of the damaged file can be missing.
