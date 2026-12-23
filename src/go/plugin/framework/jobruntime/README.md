@@ -126,8 +126,8 @@ do not all collect at the same second.
 
 ## Chart Sample Times
 
-Every chart sample a job writes (V1 and V2 collector charts, the job self charts) ends with the run's start time,
-`END <seconds> <microseconds> 1`, and its `BEGIN` carries no interval. With the pending flag the Agent places the sample
+Every job chart sample ends with `END <seconds> <microseconds> 1`, and its `BEGIN` carries no interval.
+The default timestamp is the run's start time. With the pending flag the Agent places the sample
 at that time and computes the interval since the chart's previous sample from the two times
 (`pluginsd_end` and `rrdset_timed_done` in the Agent, the path of its internal collectors). Samples therefore land at
 their collection time whatever happened in between: failed runs, charts a run did not observe, rejected host scopes,
@@ -140,17 +140,22 @@ scrapes slower than the update interval, chart redefinitions.
 - Known equal times, where the Agent keeps the first sample: two engine charts whose IDs sanitize to one wire chart
   both send the run's time; a runtime component finalized right after a tick can get the tick's time on a coarse wall
   clock (Windows).
-- The timestamp is taken at the actual run start, after the eligible tick and any assigned collection offset. It
-  retains subsecond precision (a time exactly on the update grid makes the Agent turn one missed sample into a gap).
-  Each run renders its `END` line once (`netdataapi.NewSampleTime`); `chartemit` rejects a plan with chart updates
-  and no time.
-- Health: a chart's `$last_collected_t` is the run start of its last sample (on a chart's first sample, and after an
+- V1, ordinary V2 jobs and all job self charts use actual run start after any collection offset, with subsecond
+  precision. Each distinct timestamp is rendered once per run (`netdataapi.NewSampleTime`). `chartemit` rejects a
+  plan with chart updates and no time.
+- For a job publishing completed intervals, `JobV2Config.UseTickTime` selects the scheduled tick (including any
+  offset) for collector charts only. The scheduler owns the grid. `java.plugin` supplies whole seconds via
+  `TickAt` so a late run followed by a quick one cannot put two counts in the same slot. At the Agent's default
+  gap threshold a missed tick then leaves a gap. The job still measures duration and health at actual run time.
+  Keep the default for point-in-time scrapes and cumulative counters.
+- Health: a chart's `$last_collected_t` is its last sample time (on a chart's first sample, and after an
   Agent reset, the `update_every` boundary it aligns to); per-dimension `_last_collected_t` stays the Agent's receipt
   time. Streaming v1 children forward intervals (now derived from collection times), so a v1 parent still re-anchors to
   its own receipt time on a chart's first sample, after redefinitions and after gaps over five update intervals.
 
-Regression coverage: `job_sample_time_test.go` (V2 failed cycle, unobserved chart, rejected scope, slow scrape with a
-dropped tick; V1 failed run, empty sample, `SkipGaps`, dropped vnode frame, rejected write) and
+Regression coverage includes `job_sample_time_test.go` (V2 scheduled and default times, failed cycle, unobserved
+chart, rejected scope, slow scrape with a dropped tick, V1 failed run, empty sample, `SkipGaps`, dropped vnode frame,
+rejected write) and
 `TestJobSelfMetricsSampleTimes`.
 
 ## First-sample storage
