@@ -191,7 +191,7 @@ func readJournalHeader(path string) (online bool, tail chainPosition, err error)
 		tailSeqnumOffset = 160
 		size             = tailSeqnumOffset + 8
 	)
-	f, err := os.Open(path)
+	f, err := openJournalFile(path)
 	if err != nil {
 		return false, chainPosition{}, err
 	}

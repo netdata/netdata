@@ -36,8 +36,7 @@ func abandonedStream(t *testing.T, tc retentionTestCase) (dir, active string) {
 	require.NoError(t, sink.sync())
 	require.Len(t, streamFiles(t, sink.log.ConfiguredDirectory()), 2)
 
-	dir = t.TempDir()
-	require.NoError(t, os.CopyFS(dir, os.DirFS(sink.log.ConfiguredDirectory())))
+	dir = copyOpenStream(t, sink.log.ConfiguredDirectory())
 	rel, err := filepath.Rel(sink.log.ConfiguredDirectory(), sink.log.ActivePath())
 	require.NoError(t, err)
 	require.NoError(t, sink.close())
@@ -46,6 +45,32 @@ func abandonedStream(t *testing.T, tc retentionTestCase) (dir, active string) {
 	require.NoError(t, err)
 	require.True(t, isActive)
 	return dir, active
+}
+
+// copyOpenStream copies a stream that a writer still has open. It leaves out the lock files: Windows does not let
+// anyone read a locked file, and the next writer creates them again.
+func copyOpenStream(t *testing.T, dir string) string {
+	t.Helper()
+	copied := t.TempDir()
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || strings.HasSuffix(entry.Name(), ".lock") {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(copied, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, content, 0o644)
+	}))
+	return copied
 }
 
 func overwriteFile(t *testing.T, path string, offset int64, content []byte) {
@@ -423,8 +448,7 @@ func TestOwnerStreamKeepsOneDamagedFile(t *testing.T) {
 	writeObservedTestRow(t, sink, time.Now(), "row 1")
 	writeObservedTestRow(t, sink, time.Now(), "row 2")
 	require.NoError(t, sink.sync())
-	copied := t.TempDir()
-	require.NoError(t, os.CopyFS(copied, os.DirFS(dir)))
+	copied := copyOpenStream(t, dir)
 	require.NoError(t, sink.close())
 
 	interruptAppend(t, filepath.Join(copied, filepath.Base(filepath.Dir(active)), filepath.Base(active)))
