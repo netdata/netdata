@@ -114,7 +114,10 @@ modules:
 
               This installs the plugin and its private Java runtime. On a fresh installation,
               monitoring stays off until you enable it in `java-activation.conf`.
-              Pass the build option again when reinstalling from source.
+              Pass the build option again when reinstalling from source. Omitting it or using
+              `--disable-plugin-java` skips the build. Neither removes an existing plugin nor
+              withdraws a previous grant. Set `activation: off` before reinstalling if you want
+              monitoring to stop.
 
               Keep TCP port 19997 free on IPv4 loopback. If you have disabled new plugins globally,
               allow `java = yes` in the `[plugins]` section of `netdata.conf`.
