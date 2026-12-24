@@ -7,544 +7,460 @@ package zfspool
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataZpoolList, _                  = os.ReadFile("testdata/zpool-list.txt")
-	dataZpoolListWithVdev, _          = os.ReadFile("testdata/zpool-list-vdev.txt")
-	dataZpoolListWithVdevLogsCache, _ = os.ReadFile("testdata/zpool-list-vdev-logs-cache.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataZpoolList":                  dataZpoolList,
-		"dataZpoolListWithVdev":          dataZpoolListWithVdev,
-		"dataZpoolListWithVdevLogsCache": dataZpoolListWithVdevLogsCache,
-	} {
-		require.NotNil(t, data, name)
-
-	}
-}
-
-func TestCollector_Configuration(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	json, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	yaml, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		binaryPath string
+		wantErr    bool
 	}{
-		"fails if 'binary_path' is not set": {
-			wantFail: true,
-			config: Config{
-				BinaryPath: "",
-			},
-		},
-		"fails if failed to find binary": {
-			wantFail: true,
-			config: Config{
-				BinaryPath: "zpool!!!",
-			},
-		},
+		"absolute path":    {binaryPath: "/bin/sh"},
+		"name in PATH":     {binaryPath: "sh"},
+		"no binary path":   {binaryPath: "", wantErr: true},
+		"name not in PATH": {binaryPath: "zpool!!!", wantErr: true},
+		"missing binary":   {binaryPath: "/bin/zpool!!!", wantErr: true},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			c.BinaryPath = test.binaryPath
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
 		})
 	}
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOk()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOk()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockZpoolCLIExec
-		wantFail    bool
+		zpool   *mockZpool
+		wantErr bool
 	}{
-		"success case": {
-			prepareMock: prepareMockOk,
-			wantFail:    false,
+		"pools": {
+			zpool: newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"}, testPool{"data", "FAULTED", "sdb  UNAVAIL"}),
 		},
-		"error on list call": {
-			prepareMock: prepareMockErrOnList,
-			wantFail:    true,
+		"no pools": {
+			zpool:   newMockZpool(),
+			wantErr: true,
 		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantFail:    true,
+		"pool list fails": {
+			zpool: &mockZpool{
+				poolsErr: errors.New("mock error"),
+			},
+			wantErr: true,
 		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantFail:    true,
+		"pool list is not a table": {
+			zpool: &mockZpool{
+				pools: "unexpected message",
+			},
+			wantErr: true,
+		},
+		"vdev list of a pool fails": {
+			zpool: &mockZpool{
+				pools: "NAME  HEALTH\ntank  ONLINE\n",
+			},
+			wantErr: true,
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			c := newTestCollector(t, test.zpool)
+			err := c.Check(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockZpoolCLIExec
-		wantMetrics map[string]int64
-	}{
-		"success case": {
-			prepareMock: prepareMockOk,
-			wantMetrics: map[string]int64{
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_degraded":  0,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_faulted":   0,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_offline":   0,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_online":    1,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_removed":   0,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_suspended": 0,
-				"vdev_rpool/mirror-0/nvme0n1p3_health_state_unavail":   0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_degraded":  0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_faulted":   0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_offline":   0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_online":    1,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_removed":   0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_suspended": 0,
-				"vdev_rpool/mirror-0/nvme2n1p3_health_state_unavail":   0,
-				"vdev_rpool/mirror-0_health_state_degraded":            0,
-				"vdev_rpool/mirror-0_health_state_faulted":             0,
-				"vdev_rpool/mirror-0_health_state_offline":             0,
-				"vdev_rpool/mirror-0_health_state_online":              1,
-				"vdev_rpool/mirror-0_health_state_removed":             0,
-				"vdev_rpool/mirror-0_health_state_suspended":           0,
-				"vdev_rpool/mirror-0_health_state_unavail":             0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_degraded":   0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_faulted":    0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_offline":    0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_online":     1,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_removed":    0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_suspended":  0,
-				"vdev_zion/mirror-0/nvme0n1p3_health_state_unavail":    0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_degraded":   0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_faulted":    0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_offline":    0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_online":     1,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_removed":    0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_suspended":  0,
-				"vdev_zion/mirror-0/nvme2n1p3_health_state_unavail":    0,
-				"vdev_zion/mirror-0_health_state_degraded":             0,
-				"vdev_zion/mirror-0_health_state_faulted":              0,
-				"vdev_zion/mirror-0_health_state_offline":              0,
-				"vdev_zion/mirror-0_health_state_online":               1,
-				"vdev_zion/mirror-0_health_state_removed":              0,
-				"vdev_zion/mirror-0_health_state_suspended":            0,
-				"vdev_zion/mirror-0_health_state_unavail":              0,
-				"zpool_rpool_alloc":                  9051643576,
-				"zpool_rpool_cap":                    42,
-				"zpool_rpool_frag":                   33,
-				"zpool_rpool_free":                   12240656794,
-				"zpool_rpool_health_state_degraded":  0,
-				"zpool_rpool_health_state_faulted":   0,
-				"zpool_rpool_health_state_offline":   0,
-				"zpool_rpool_health_state_online":    1,
-				"zpool_rpool_health_state_removed":   0,
-				"zpool_rpool_health_state_suspended": 0,
-				"zpool_rpool_health_state_unavail":   0,
-				"zpool_rpool_size":                   21367462298,
-				"zpool_zion_health_state_degraded":   0,
-				"zpool_zion_health_state_faulted":    1,
-				"zpool_zion_health_state_offline":    0,
-				"zpool_zion_health_state_online":     0,
-				"zpool_zion_health_state_removed":    0,
-				"zpool_zion_health_state_suspended":  0,
-				"zpool_zion_health_state_unavail":    0,
-			},
-		},
-		"success case vdev logs and cache": {
-			prepareMock: prepareMockOkVdevLogsCache,
-			wantMetrics: map[string]int64{
-				"vdev_rpool/cache/sdb2_health_state_degraded":                          0,
-				"vdev_rpool/cache/sdb2_health_state_faulted":                           0,
-				"vdev_rpool/cache/sdb2_health_state_offline":                           0,
-				"vdev_rpool/cache/sdb2_health_state_online":                            1,
-				"vdev_rpool/cache/sdb2_health_state_removed":                           0,
-				"vdev_rpool/cache/sdb2_health_state_suspended":                         0,
-				"vdev_rpool/cache/sdb2_health_state_unavail":                           0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_degraded":  0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_faulted":   0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_offline":   0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_online":    0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_removed":   0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_suspended": 0,
-				"vdev_rpool/cache/wwn-0x500151795954c095-part2_health_state_unavail":   1,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_degraded":  0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_faulted":   0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_offline":   0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_online":    0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_removed":   0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_suspended": 0,
-				"vdev_rpool/logs/mirror-1/14807975228228307538_health_state_unavail":   1,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_degraded":                  0,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_faulted":                   0,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_offline":                   0,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_online":                    1,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_removed":                   0,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_suspended":                 0,
-				"vdev_rpool/logs/mirror-1/sdb1_health_state_unavail":                   0,
-				"vdev_rpool/logs/mirror-1_health_state_degraded":                       1,
-				"vdev_rpool/logs/mirror-1_health_state_faulted":                        0,
-				"vdev_rpool/logs/mirror-1_health_state_offline":                        0,
-				"vdev_rpool/logs/mirror-1_health_state_online":                         0,
-				"vdev_rpool/logs/mirror-1_health_state_removed":                        0,
-				"vdev_rpool/logs/mirror-1_health_state_suspended":                      0,
-				"vdev_rpool/logs/mirror-1_health_state_unavail":                        0,
-				"vdev_rpool/mirror-0/sdc2_health_state_degraded":                       0,
-				"vdev_rpool/mirror-0/sdc2_health_state_faulted":                        0,
-				"vdev_rpool/mirror-0/sdc2_health_state_offline":                        0,
-				"vdev_rpool/mirror-0/sdc2_health_state_online":                         1,
-				"vdev_rpool/mirror-0/sdc2_health_state_removed":                        0,
-				"vdev_rpool/mirror-0/sdc2_health_state_suspended":                      0,
-				"vdev_rpool/mirror-0/sdc2_health_state_unavail":                        0,
-				"vdev_rpool/mirror-0/sdd2_health_state_degraded":                       0,
-				"vdev_rpool/mirror-0/sdd2_health_state_faulted":                        0,
-				"vdev_rpool/mirror-0/sdd2_health_state_offline":                        0,
-				"vdev_rpool/mirror-0/sdd2_health_state_online":                         1,
-				"vdev_rpool/mirror-0/sdd2_health_state_removed":                        0,
-				"vdev_rpool/mirror-0/sdd2_health_state_suspended":                      0,
-				"vdev_rpool/mirror-0/sdd2_health_state_unavail":                        0,
-				"vdev_rpool/mirror-0_health_state_degraded":                            0,
-				"vdev_rpool/mirror-0_health_state_faulted":                             0,
-				"vdev_rpool/mirror-0_health_state_offline":                             0,
-				"vdev_rpool/mirror-0_health_state_online":                              1,
-				"vdev_rpool/mirror-0_health_state_removed":                             0,
-				"vdev_rpool/mirror-0_health_state_suspended":                           0,
-				"vdev_rpool/mirror-0_health_state_unavail":                             0,
-				"vdev_zion/cache/sdb2_health_state_degraded":                           0,
-				"vdev_zion/cache/sdb2_health_state_faulted":                            0,
-				"vdev_zion/cache/sdb2_health_state_offline":                            0,
-				"vdev_zion/cache/sdb2_health_state_online":                             1,
-				"vdev_zion/cache/sdb2_health_state_removed":                            0,
-				"vdev_zion/cache/sdb2_health_state_suspended":                          0,
-				"vdev_zion/cache/sdb2_health_state_unavail":                            0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_degraded":   0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_faulted":    0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_offline":    0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_online":     0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_removed":    0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_suspended":  0,
-				"vdev_zion/cache/wwn-0x500151795954c095-part2_health_state_unavail":    1,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_degraded":   0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_faulted":    0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_offline":    0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_online":     0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_removed":    0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_suspended":  0,
-				"vdev_zion/logs/mirror-1/14807975228228307538_health_state_unavail":    1,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_degraded":                   0,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_faulted":                    0,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_offline":                    0,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_online":                     1,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_removed":                    0,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_suspended":                  0,
-				"vdev_zion/logs/mirror-1/sdb1_health_state_unavail":                    0,
-				"vdev_zion/logs/mirror-1_health_state_degraded":                        1,
-				"vdev_zion/logs/mirror-1_health_state_faulted":                         0,
-				"vdev_zion/logs/mirror-1_health_state_offline":                         0,
-				"vdev_zion/logs/mirror-1_health_state_online":                          0,
-				"vdev_zion/logs/mirror-1_health_state_removed":                         0,
-				"vdev_zion/logs/mirror-1_health_state_suspended":                       0,
-				"vdev_zion/logs/mirror-1_health_state_unavail":                         0,
-				"vdev_zion/mirror-0/sdc2_health_state_degraded":                        0,
-				"vdev_zion/mirror-0/sdc2_health_state_faulted":                         0,
-				"vdev_zion/mirror-0/sdc2_health_state_offline":                         0,
-				"vdev_zion/mirror-0/sdc2_health_state_online":                          1,
-				"vdev_zion/mirror-0/sdc2_health_state_removed":                         0,
-				"vdev_zion/mirror-0/sdc2_health_state_suspended":                       0,
-				"vdev_zion/mirror-0/sdc2_health_state_unavail":                         0,
-				"vdev_zion/mirror-0/sdd2_health_state_degraded":                        0,
-				"vdev_zion/mirror-0/sdd2_health_state_faulted":                         0,
-				"vdev_zion/mirror-0/sdd2_health_state_offline":                         0,
-				"vdev_zion/mirror-0/sdd2_health_state_online":                          1,
-				"vdev_zion/mirror-0/sdd2_health_state_removed":                         0,
-				"vdev_zion/mirror-0/sdd2_health_state_suspended":                       0,
-				"vdev_zion/mirror-0/sdd2_health_state_unavail":                         0,
-				"vdev_zion/mirror-0_health_state_degraded":                             0,
-				"vdev_zion/mirror-0_health_state_faulted":                              0,
-				"vdev_zion/mirror-0_health_state_offline":                              0,
-				"vdev_zion/mirror-0_health_state_online":                               1,
-				"vdev_zion/mirror-0_health_state_removed":                              0,
-				"vdev_zion/mirror-0_health_state_suspended":                            0,
-				"vdev_zion/mirror-0_health_state_unavail":                              0,
-				"zpool_rpool_alloc":                  9051643576,
-				"zpool_rpool_cap":                    42,
-				"zpool_rpool_frag":                   33,
-				"zpool_rpool_free":                   12240656794,
-				"zpool_rpool_health_state_degraded":  0,
-				"zpool_rpool_health_state_faulted":   0,
-				"zpool_rpool_health_state_offline":   0,
-				"zpool_rpool_health_state_online":    1,
-				"zpool_rpool_health_state_removed":   0,
-				"zpool_rpool_health_state_suspended": 0,
-				"zpool_rpool_health_state_unavail":   0,
-				"zpool_rpool_size":                   21367462298,
-				"zpool_zion_health_state_degraded":   0,
-				"zpool_zion_health_state_faulted":    1,
-				"zpool_zion_health_state_offline":    0,
-				"zpool_zion_health_state_online":     0,
-				"zpool_zion_health_state_removed":    0,
-				"zpool_zion_health_state_suspended":  0,
-				"zpool_zion_health_state_unavail":    0,
-			},
-		},
-		"error on list call": {
-			prepareMock: prepareMockErrOnList,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
-		},
+	pools, err := os.ReadFile("testdata/zpool-list.txt")
+	require.NoError(t, err)
+	tankVdevs, err := os.ReadFile("testdata/zpool-list-vdev.txt")
+	require.NoError(t, err)
+	zpool := newMockZpool(testPool{"my pool", "ONLINE", "sda  ONLINE"}, testPool{"zion", "FAULTED", "sdb  REMOVED"})
+	zpool.pools = string(pools)
+	zpool.vdevs["tank"] = string(tankVdevs)
+	c := newTestCollector(t, zpool)
+
+	poll := newPoller(t, c)
+	poll()
+
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	assert.Equal(t, map[string]string{
+		"my pool":                       "online",
+		"my pool/sda":                   "online",
+		"tank":                          "degraded",
+		"tank/mirror-0":                 "degraded",
+		"tank/mirror-0/loop101":         "online",
+		"tank/mirror-0/spare-1":         "degraded",
+		"tank/mirror-0/spare-1/loop102": "offline",
+		"tank/mirror-0/spare-1/loop109": "online",
+		"tank/dedup/loop105":            "online",
+		"tank/special/mirror-1":         "online",
+		"tank/special/mirror-1/loop103": "online",
+		"tank/special/mirror-1/loop104": "online",
+		"tank/logs/mirror-3":            "online",
+		"tank/logs/mirror-3/loop106":    "online",
+		"tank/logs/mirror-3/loop107":    "online",
+		"tank/cache/loop108":            "unavail",
+		"tank/spare/loop109":            "", // a spare in use: no known state is active
+		"zion":                          "faulted",
+		"zion/sdb":                      "removed",
+	}, healthByName(t, c))
+
+	readings := make(map[string]float64)
+	c.MetricStore().Read().ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		pool, _ := labels.Get("pool")
+		_, metric, _ := strings.Cut(name, ".")
+		readings[pool+" "+metric] = v
+	})
+	assert.Equal(t, map[string]float64{
+		"my pool pool_used_bytes":    152064,
+		"my pool pool_free_bytes":    117288448,
+		"my pool pool_utilization":   0,
+		"my pool pool_fragmentation": 4,
+		"tank pool_used_bytes":       202752,
+		"tank pool_free_bytes":       352118784,
+		"tank pool_utilization":      0,
+		"tank pool_fragmentation":    0,
+	}, readings)
+}
+
+func TestCollector_FailedPoolList(t *testing.T) {
+	tests := map[string]*mockZpool{
+		"command failure": {poolsErr: errors.New("mock error")},
+		"not a table":     {pools: "unexpected message"},
 	}
-
-	for name, test := range tests {
+	for name, failed := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			healthy := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+			c := newTestCollector(t, healthy)
+			poll := newPoller(t, c)
+			initial := poll()
+			before := c.MetricStore().Read().CollectMeta()
 
-			mx := collr.Collect(context.Background())
+			c.zpool = failed
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			after := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
 
-			assert.Equal(t, test.wantMetrics, mx)
+			c.zpool = healthy
+			assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
+		})
+	}
+}
 
-			if len(test.wantMetrics) > 0 {
-				want := len(zpoolChartsTmpl)*len(collr.seenZpools) + len(vdevChartsTmpl)*len(collr.seenVdevs)
+func TestCollector_FailedVdevList(t *testing.T) {
+	tests := map[string]string{
+		"command failure": "", // the mock has no list for the pool
+		"not a table":     "unexpected message",
+		"pool only":       "NAME  HEALTH\ntank  ONLINE\n",
+	}
+	for name, output := range tests {
+		t.Run(name, func(t *testing.T) {
+			zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"}, testPool{"data", "ONLINE", "sdb  ONLINE"})
+			c := newTestCollector(t, zpool)
+			poll := newPoller(t, c)
+			initial := poll()
+			healthyVdevs := zpool.vdevs["tank"]
 
-				assert.Len(t, *collr.Charts(), want, "want charts")
-
-				collecttest.TestMetricsHasAllChartsDimsSkip(t, collr.Charts(), mx, func(chart *collectorapi.Chart, _ *collectorapi.Dim) bool {
-					return strings.HasPrefix(chart.ID, "zfspool_zion") && !strings.HasSuffix(chart.ID, "health_state")
-				})
+			// The vdevs of the pool get no values, which the Agent shows as gaps, and their charts stay for longer
+			// than the default chart expiry. The other pool is not affected.
+			if output == "" {
+				delete(zpool.vdevs, "tank")
+			} else {
+				zpool.vdevs["tank"] = output
 			}
+			for range 10 {
+				assert.Len(t, poll().Actions, len(chartUpdates(initial))-1)
+				assert.Equal(t, map[string]string{
+					"tank":     "online",
+					"data":     "online",
+					"data/sdb": "online",
+				}, healthByName(t, c))
+			}
+
+			zpool.vdevs["tank"] = healthyVdevs
+			assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
 		})
 	}
 }
 
-func TestCollector_parseZpoolListDevOutput(t *testing.T) {
-	tests := map[string]struct {
-		input string
-		want  []vdevEntry
-	}{
-		"": {
-			input: `
-NAME                                     SIZE          ALLOC           FREE  CKPOINT  EXPANDSZ   FRAG    CAP  DEDUP    HEALTH  ALTROOT
-store                           9981503995904  3046188658688  6935315337216        -         -      9     30   1.00  DEGRADED  -
-  mirror-0                      9981503995904  3046188658688  6935315337216        -         -      9     30      -    ONLINE
-    sdc2                        9998683602944      -      -        -         -      -      -      -    ONLINE
-    sdd2                        9998683602944      -      -        -         -      -      -      -    ONLINE
-logs                                -      -      -        -         -      -      -      -         -
-  mirror-1                      17716740096  393216  17716346880        -         -      0      0      -  DEGRADED
-    sdb1                        17951621120      -      -        -         -      -      -      -    ONLINE
-    14807975228228307538            -      -      -        -         -      -      -      -   UNAVAIL
-cache                               -      -      -        -         -      -      -      -         -
-  sdb2                          99000254464  98755866624  239665152        -         -      0     99      -    ONLINE
-  wwn-0x500151795954c095-part2      -      -      -        -         -      -      -      -   UNAVAIL
-`,
-			want: []vdevEntry{
-				{
-					name:   "mirror-0",
-					health: "online",
-					vdev:   "store/mirror-0",
-					level:  2,
-				},
-				{
-					name:   "sdc2",
-					health: "online",
-					vdev:   "store/mirror-0/sdc2",
-					level:  4,
-				},
-				{
-					name:   "sdd2",
-					health: "online",
-					vdev:   "store/mirror-0/sdd2",
-					level:  4,
-				},
-				{
-					name:   "logs",
-					health: "-",
-					vdev:   "store/logs",
-					level:  0,
-				},
-				{
-					name:   "mirror-1",
-					health: "degraded",
-					vdev:   "store/logs/mirror-1",
-					level:  2,
-				},
-				{
-					name:   "sdb1",
-					health: "online",
-					vdev:   "store/logs/mirror-1/sdb1",
-					level:  4,
-				},
-				{
-					name:   "14807975228228307538",
-					health: "unavail",
-					vdev:   "store/logs/mirror-1/14807975228228307538",
-					level:  4,
-				},
-				{
-					name:   "cache",
-					health: "-",
-					vdev:   "store/cache",
-					level:  0,
-				},
-				{
-					name:   "sdb2",
-					health: "online",
-					vdev:   "store/cache/sdb2",
-					level:  2,
-				},
-				{
-					name:   "wwn-0x500151795954c095-part2",
-					health: "unavail",
-					vdev:   "store/cache/wwn-0x500151795954c095-part2",
-					level:  2,
-				},
-			},
-		},
+func TestCollector_UnavailablePool(t *testing.T) {
+	zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+	c := newTestCollector(t, zpool)
+	poll := newPoller(t, c)
+	const header = "NAME  ALLOC  FREE  CAP  FRAG  HEALTH\n"
+	zpool.pools = header + "tank  30  70  30  5  ONLINE\n"
+	initial := poll()
+	require.NotEmpty(t, chartUpdates(initial))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	// ZFS has only the health of a pool that it cannot open. The other charts of the pool stay without values.
+	zpool.pools = header + "tank  -  -  -  -  FAULTED\n"
+	for range 10 {
+		plan := poll()
+		assert.Len(t, plan.Actions, 2)
+		assert.Len(t, chartUpdates(plan), 2)
+		assert.Equal(t, map[string]string{"tank": "faulted", "tank/sda": "online"}, healthByName(t, c))
 	}
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			v, err := parseZpoolListVdevOutput([]byte(test.input))
-			require.NoError(t, err)
-			assert.Equal(t, test.want, v)
+	zpool.pools = header + "tank  30  70  30  5  ONLINE\n"
+	assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
+}
+
+func TestCollector_PoolLifecycle(t *testing.T) {
+	tank := testPool{"tank", "ONLINE", "sda  ONLINE"}
+	backup := testPool{"tank_backup", "ONLINE", "sdb  ONLINE"}
+	c := newTestCollector(t, newMockZpool(tank, backup))
+	poll := newPoller(t, c)
+	first := poll()
+	charts := createdCharts(first)
+	templates := c.ChartTemplateSet()
+	poll()
+	assert.Same(t, templates, c.ChartTemplateSet())
+
+	c.zpool = newMockZpool(testPool{"tank", "ONLINE", "sdc  ONLINE"}, backup)
+	replaced := poll()
+	assert.ElementsMatch(t, charts["tank/sda"], removedCharts(replaced))
+	maps.Copy(charts, createdCharts(replaced))
+	require.NotEmpty(t, charts["tank/sdc"])
+
+	// Exporting "tank" must leave "tank_backup" alone despite the shared prefix.
+	c.zpool = newMockZpool(backup)
+	assert.ElementsMatch(t, slices.Concat(charts["tank"], charts["tank/sdc"]), removedCharts(poll()))
+
+	c.zpool = newMockZpool()
+	empty := poll()
+	assert.ElementsMatch(t, slices.Concat(charts["tank_backup"], charts["tank_backup/sdb"]), removedCharts(empty))
+	assert.Empty(t, chartUpdates(empty))
+	assert.Empty(t, poll().Actions)
+
+	c.zpool = newMockZpool(tank, backup)
+	assert.ElementsMatch(t, first.Actions, poll().Actions)
+}
+
+func TestCollector_SpecialNames(t *testing.T) {
+	c := newTestCollector(t, newMockZpool(
+		testPool{"tank.one", "ONLINE", "disk.1  ONLINE\n  disk_1  OFFLINE"},
+		testPool{"tank_one", "DEGRADED", "disk.1  FAULTED\n  disk_1  REMOVED"},
+		testPool{"my pool", "ONLINE", "sda  ONLINE"},
+	))
+	charts := createdCharts(newPoller(t, c)())
+
+	assert.Equal(t, map[string]string{
+		"tank.one":        "online",
+		"tank.one/disk.1": "online",
+		"tank.one/disk_1": "offline",
+		"tank_one":        "degraded",
+		"tank_one/disk.1": "faulted",
+		"tank_one/disk_1": "removed",
+		"my pool":         "online",
+		"my pool/sda":     "online",
+	}, healthByName(t, c))
+	assert.Equal(t, map[string][]string{
+		"tank.one":        {"zfspool_tank.one_health_state"},
+		"tank.one/disk.1": {"vdev_tank.one/disk.1_health_state"},
+		"tank.one/disk_1": {"vdev_tank.one/disk_1_health_state"},
+		"tank_one":        {"zfspool_tank_one_health_state"},
+		"tank_one/disk.1": {"vdev_tank_one/disk.1_health_state"},
+		"tank_one/disk_1": {"vdev_tank_one/disk_1_health_state"},
+		"my pool":         {"zfspool_my%20pool_health_state"},
+		"my pool/sda":     {"vdev_my%20pool/sda_health_state"},
+	}, charts)
+}
+
+func TestCollector_Cancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+	zpool.onListVdevs = cancel
+	c := newTestCollector(t, zpool)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	cycle.AbortCycle()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+}
+
+func newTestCollector(t *testing.T, zpool zpoolCLI) *Collector {
+	t.Helper()
+	c := New()
+	c.BinaryPath = "/bin/sh"
+	require.NoError(t, c.Init(t.Context()))
+	c.zpool = zpool
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	return c
+}
+
+// newPoller returns a function that runs one successful collection cycle and returns its committed chart plan. The
+// planner is the same for all polls, so the plans follow the charts across changes of the native template set.
+func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
+	t.Helper()
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	source, err := collectorapi.NewChartTemplateSource(c)
+	require.NoError(t, err)
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	return func() chartengine.Plan {
+		t.Helper()
+		cycle.BeginCycle()
+		require.NoError(t, c.Collect(t.Context()))
+		set, err := source.Capture()
+		require.NoError(t, err)
+		require.NoError(t, cycle.CommitCycleSuccess())
+		reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+		attempt, err := engine.PreparePlanWithOptions(reader, chartengine.PlanOptions{
+			TemplateSet: set,
 		})
+		require.NoError(t, err)
+		plan := attempt.Plan()
+		require.NoError(t, attempt.Commit())
+		return plan
 	}
 }
 
-func prepareMockOk() *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{
-		listData:         dataZpoolList,
-		listWithVdevData: dataZpoolListWithVdev,
+// healthByName returns the active state of each pool and vdev, by pool name and vdev path. The state is empty when no
+// state is active.
+func healthByName(t *testing.T, c *Collector) map[string]string {
+	t.Helper()
+	got := make(map[string]string)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		state, ok := labels.Get(name) // a state label has the name of its state set
+		if !ok {
+			return
+		}
+		owner := labelsOwner(labels.CloneMap())
+		if v == 0 {
+			state = ""
+		}
+		if got[owner] != "" && state != "" {
+			t.Errorf("%s has two active states: %s and %s", owner, got[owner], state)
+		}
+		got[owner] += state
+	})
+	return got
+}
+
+func labelsOwner(labels map[string]string) string {
+	if path := labels["vdev"]; path != "" {
+		return path
 	}
+	return labels["pool"]
 }
 
-func prepareMockOkVdevLogsCache() *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{
-		listData:         dataZpoolList,
-		listWithVdevData: dataZpoolListWithVdevLogsCache,
+// createdCharts returns the IDs of the charts that the plan creates, by pool name and vdev path.
+func createdCharts(plan chartengine.Plan) map[string][]string {
+	charts := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			owner := labelsOwner(a.Labels)
+			charts[owner] = append(charts[owner], a.ChartID)
+		}
 	}
+	return charts
 }
 
-func prepareMockErrOnList() *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{
-		errOnList: true,
+func removedCharts(plan chartengine.Plan) []string {
+	var ids []string
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.RemoveChartAction); ok {
+			ids = append(ids, a.ChartID)
+		}
 	}
+	return ids
 }
 
-func prepareMockEmptyResponse() *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{}
-}
-
-func prepareMockUnexpectedResponse() *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{
-		listData: []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`),
+// chartUpdates returns the actions of the plan that send values.
+func chartUpdates(plan chartengine.Plan) []chartengine.EngineAction {
+	var updates []chartengine.EngineAction
+	for _, action := range plan.Actions {
+		if _, ok := action.(chartengine.UpdateChartAction); ok {
+			updates = append(updates, action)
+		}
 	}
+	return updates
 }
 
-type mockZpoolCLIExec struct {
-	errOnList        bool
-	listData         []byte
-	listWithVdevData []byte
+type testPool struct {
+	name, health string
+	vdevs        string // rows of the vdev table
 }
 
-func (m *mockZpoolCLIExec) list() ([]byte, error) {
-	if m.errOnList {
-		return nil, errors.New("mock.list() error")
+// mockZpool prints the tables of zpool list.
+type mockZpool struct {
+	pools       string
+	poolsErr    error
+	vdevs       map[string]string // by pool
+	onListVdevs func()
+}
+
+func newMockZpool(pools ...testPool) *mockZpool {
+	m := &mockZpool{
+		pools: "no pools available\n",
+		vdevs: make(map[string]string),
 	}
-
-	return m.listData, nil
+	if len(pools) > 0 {
+		m.pools = "NAME  HEALTH\n"
+	}
+	for _, pool := range pools {
+		row := pool.name + "  " + pool.health + "\n"
+		m.pools += row
+		m.vdevs[pool.name] = "NAME  HEALTH\n" + row + "  " + pool.vdevs + "\n"
+	}
+	return m
 }
 
-func (m *mockZpoolCLIExec) listWithVdev(pool string) ([]byte, error) {
-	s := string(m.listWithVdevData)
-	s = strings.Replace(s, "rpool", pool, 1)
+func (m *mockZpool) listPools(context.Context) ([]byte, error) {
+	return []byte(m.pools), m.poolsErr
+}
 
-	return []byte(s), nil
+func (m *mockZpool) listVdevs(ctx context.Context, pool string) ([]byte, error) {
+	if m.onListVdevs != nil {
+		m.onListVdevs()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	vdevs, ok := m.vdevs[pool]
+	if !ok {
+		return nil, fmt.Errorf("cannot open '%s': no such pool", pool)
+	}
+	return []byte(vdevs), nil
 }
