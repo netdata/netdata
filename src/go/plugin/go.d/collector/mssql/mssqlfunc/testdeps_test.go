@@ -27,6 +27,10 @@ func (d *testDeps) WithSession(_ context.Context, read func(Queryer, ServerInfo)
 	return nil
 }
 
+func (d *testDeps) WithFunctionConnection(ctx context.Context, read func(Queryer, ServerInfo)) error {
+	return d.WithSession(ctx, read)
+}
+
 func newTestRouter(db Queryer) *router {
 	return newRouter(&testDeps{
 		db: db,

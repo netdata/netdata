@@ -105,7 +105,11 @@ func TestPatternSQLDisplay(t *testing.T) {
 	}{
 		"strings and numbers": {
 			text: "UPDATE t1 SET a = N'it''s', b = 'x', c = -1.5e3 WHERE id = 0xFF;",
-			want: "UPDATE t1 SET a = ?, b = ?, c = -? WHERE id = ?",
+			want: "UPDATE t1 SET a = ?, b = ?, c = ? WHERE id = ?",
+		},
+		"signs in expressions and lists": {
+			text: "UPDATE t SET v=price -1, w = - /* x */ 1 WHERE id IN (-2,+3)",
+			want: "UPDATE t SET v=price -?, w = ? WHERE id IN (?)",
 		},
 		"lists of any length": {
 			text: "SELECT 1 FROM t WHERE a IN (1, 2,3) AND b IN ('x')",
@@ -218,16 +222,26 @@ func TestPatternSQLTokens(t *testing.T) {
 		left, right string
 		same        bool
 	}{
-		"embedded at sign":          {"SET cost@home=1", "SET cost@away=1", false},
-		"delimited identifiers":     {"SET [cost@home]=1", "SET [cost@away]=1", false},
-		"system functions":          {"SET x=@@ROWCOUNT", "SET x=@@SPID", false},
-		"IN list length":            {"SET x=1 WHERE id IN (1,2)", "SET x=2 WHERE id IN (3)", true},
-		"comments in IN list":       {"WHERE id IN (1, /* x */ 2)", "WHERE id IN (3,4)", true},
-		"parameters in IN list":     {"WHERE id IN (@p1,@p2)", "WHERE id IN (3,4)", true},
-		"expression in IN list":     {"WHERE id IN (@p1,2+1)", "WHERE id IN (3,4)", false},
-		"parameter and value":       {"SET x=@value", "SET x=2", true},
-		"nested comment":            {"SET x=/* outer /* nested */ don't */ 'alpha'", "SET x= 'beta'", true},
-		"values in a function call": {"SET x=round(1,2)", "SET x=round(1,2,3)", false},
+		"negative value":             {"SET x=-5", "SET x=5", true},
+		"positive sign":              {"SET x=+5", "SET x=@p", true},
+		"signed list":                {"WHERE id IN (-1, +2, - /* x */ .03e+4)", "WHERE id IN (5)", true},
+		"signed arithmetic operand":  {"SET x=a - -5", "SET x=a-1", true},
+		"binary sign proximity":      {"SET x=a -1", "SET x=a - 1", true},
+		"binary signs":               {"SET x=a -1", "SET x=a + 1", false},
+		"subtraction after function": {"SET x=abs(a)-2", "SET x=abs(a)+2", false},
+		"literal subtraction":        {"SET x=5-1", "SET x=5+1", false},
+		"negative range":             {"WHERE x BETWEEN -5 AND +6", "WHERE x BETWEEN 3 AND 4", true},
+		"case values":                {"SET x=CASE WHEN a < -2 THEN -3 ELSE +5 END", "SET x=CASE WHEN a < 2 THEN 3 ELSE 5 END", true},
+		"embedded at sign":           {"SET cost@home=1", "SET cost@away=1", false},
+		"delimited identifiers":      {"SET [cost@home]=1", "SET [cost@away]=1", false},
+		"system functions":           {"SET x=@@ROWCOUNT", "SET x=@@SPID", false},
+		"IN list length":             {"SET x=1 WHERE id IN (1,2)", "SET x=2 WHERE id IN (3)", true},
+		"comments in IN list":        {"WHERE id IN (1, /* x */ 2)", "WHERE id IN (3,4)", true},
+		"parameters in IN list":      {"WHERE id IN (@p1,@p2)", "WHERE id IN (3,4)", true},
+		"expression in IN list":      {"WHERE id IN (@p1,2+1)", "WHERE id IN (3,4)", false},
+		"parameter and value":        {"SET x=@value", "SET x=2", true},
+		"nested comment":             {"SET x=/* outer /* nested */ don't */ 'alpha'", "SET x= 'beta'", true},
+		"values in a function call":  {"SET x=round(1,2)", "SET x=round(1,2,3)", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, b := pattern("UPDATE t "+tc.left), pattern("UPDATE t "+tc.right)

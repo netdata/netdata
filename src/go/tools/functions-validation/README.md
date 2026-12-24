@@ -150,8 +150,9 @@ independent blocking trees than the 200-row sample limit. A complete read covers
 Agent. SQL Server reports on a best-effort basis, so a successful read cannot prove that every lock wait was reported.
 
 The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
-timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries connection test
-disables idle reuse and checks that one physical connection serves the version probe and every read in a call.
+timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries and Deadlock Info
+connection tests disable idle reuse. Each checks that one physical connection serves the version probe and
+every read in a call on the appropriate pool.
 Isolation tests verify that every handler succeeds while the metrics connection is busy and that metrics collection
 succeeds while a handler queues on the busy Function pool. Additional cases cover concurrent first use and
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.

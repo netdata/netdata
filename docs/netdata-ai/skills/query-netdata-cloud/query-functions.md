@@ -278,15 +278,17 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
-`mssql:deadlock-info` returns a table of deadlocks from `after` to `before`,
-newest first. Without `after` it considers all retained reports. A session's
+`mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
+first. Without `after` it considers all retained reports. The list fits 1,000
+deadlock and session rows and keeps the newest deadlock whole. A session's
 `Parent` is its deadlock's `Row ID`. An empty `Query` can mean the waiting
-statement fell outside the captured `Batch`. Use `view:patterns` to count
-repeats across the timeframe, including deadlocks omitted from the list.
-When both sources hold the graph, its `system_health` time determines the
-window. Check warnings for missing results and unverified periods, including
-earlier event session runs. `Latest report` gives context only. An empty
-result with warnings cannot rule out deadlocks.
+statement fell outside the captured `Batch`. Use `view:patterns` for the top 500
+patterns by count across the timeframe, including deadlocks omitted from the list.
+When both sources hold the graph, its `system_health` time determines the window.
+`More deadlocks` means the response omitted rows. Narrow the timeframe.
+`Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
+unreadable reports or uncertain periods such as earlier session runs.
+`Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

@@ -410,7 +410,7 @@ func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
 				AzureSQLDatabase: tc.engineEdition == engineEditionAzureSQLDatabase,
 			}
 			assert.Contains(t, router.errorInfoPermissionMessage(), tc.want)
-			assert.Contains(t, router.deadlockPermissionMessage(), tc.want)
+			assert.Contains(t, router.deps.ServerInfo().deadlockPermissionMessage(), tc.want)
 			assert.Contains(t, router.topQueriesPermissionMessage(), tc.want)
 		})
 	}

@@ -4,6 +4,7 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -21,10 +22,17 @@ func (d functionDeps) DB() mssqlfunc.Queryer {
 	return d.collector.functionDB
 }
 
-// Session and metrics connections can move to a new server at different times.
-// Keep the probe and all reads that join on session IDs on one connection.
 func (d functionDeps) WithSession(ctx context.Context, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
-	db := d.collector.sessionDB
+	return withServerConnection(ctx, d.collector.sessionDB, read)
+}
+
+func (d functionDeps) WithFunctionConnection(ctx context.Context, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
+	return withServerConnection(ctx, d.collector.functionDB, read)
+}
+
+// A pool may reconnect to another replica between queries. Probe and
+// read through the same connection whenever the result joins server state.
+func withServerConnection(ctx context.Context, db *sql.DB, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
 	if db == nil {
 		return mssqlfunc.ErrNotInitialized
 	}

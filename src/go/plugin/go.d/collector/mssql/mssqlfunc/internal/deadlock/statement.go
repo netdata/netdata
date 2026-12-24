@@ -195,8 +195,13 @@ func patternSQL(text string) (display, key string) {
 		}
 		id := token
 		switch c := token[0]; {
-		case c == '\'', (c == 'N' || c == 'n') && len(token) > 1 && token[1] == '\'',
-			c >= '0' && c <= '9', (c == '.' || c == '$') && len(token) > 1:
+		case c == '\'', (c == 'N' || c == 'n') && len(token) > 1 && token[1] == '\'':
+			token, id = "?", "?"
+		case c >= '0' && c <= '9', (c == '.' || c == '$') && len(token) > 1:
+			if hasUnarySign(tokens) {
+				space = tokens[len(tokens)-1].space
+				tokens = tokens[:len(tokens)-1]
+			}
 			token, id = "?", "?"
 		case c == '@' && len(token) > 1 && token[1] != '@':
 			id = "?"
@@ -232,6 +237,25 @@ func patternSQL(text string) (display, key string) {
 		i += n
 	}
 	return strings.TrimRight(shown.String(), "; "), strings.TrimRight(identity.String(), "; ")
+}
+
+// Fold a sign into a numeric literal only where an operand can start.
+// Token spacing cannot distinguish "a -1" from "a - 1".
+func hasUnarySign(tokens []patternToken) bool {
+	n := len(tokens)
+	if n == 0 || (tokens[n-1].key != "-" && tokens[n-1].key != "+") {
+		return false
+	}
+	if n == 1 {
+		return true
+	}
+	switch tokens[n-2].key {
+	case "(", ",", "=", ">", "<", "+", "-", "*", "/", "%", "&", "|", "^", "~",
+		"select", "distinct", "all", "top", "by", "return", "between", "and", "or", "not",
+		"case", "when", "then", "else", "where", "having", "on":
+		return true
+	}
+	return false
 }
 
 func (t patternToken) show(b *strings.Builder) {

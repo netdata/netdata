@@ -112,13 +112,18 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 	}
 
 	timeout := r.cfg.deadlockInfoTimeout()
-	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		server := r.deps.ServerInfo()
+	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
+	defer cancel()
+
+	var history *deadlockHistory
+	var failure *funcapi.FunctionResponse
+	err = r.deps.WithFunctionConnection(queryCtx, func(db Queryer, server ServerInfo) {
 		if server.AzureSQLDatabase {
-			return funcapi.UnavailableResponse(deadlockInfoAzureSQLDatabaseUnavailable)
+			failure = funcapi.UnavailableResponse(deadlockInfoAzureSQLDatabaseUnavailable)
+			return
 		}
 		reader := &deadlockReader{
-			db:            r.deps.DB(),
+			db:            db,
 			server:        server,
 			log:           r.log,
 			extraSession:  r.cfg.deadlockInfoSessionName(),
@@ -126,40 +131,51 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			after:         query.after,
 			before:        query.before,
 		}
-		history, err := reader.read(queryCtx)
-		if err != nil {
-			return f.errorResponse(queryCtx, timeout, err)
+		var readErr error
+		history, readErr = reader.read(queryCtx)
+		if readErr != nil {
+			failure = f.errorResponse(queryCtx, timeout, server, readErr)
 		}
-
-		var columns map[string]any
-		var data [][]any
-		if query.view == deadlockViewPatterns {
-			columns, data = buildTable(deadlockPatternColumns, history.patternRows(), func(row *deadlockPatternRow) string {
-				return cmp.Or(row.severity, deadlockDefaultSeverity)
-			})
-		} else {
-			columns, data = buildTable(deadlockColumns, history.deadlockRows(), func(row *deadlockRow) string {
-				return cmp.Or(row.severity, deadlockDefaultSeverity)
-			})
-		}
-		response := &funcapi.FunctionResponse{
-			Status:  200,
-			Help:    deadlockInfoHelp,
-			Columns: columns,
-			// Without a default sort column the dashboard keeps this order and draws the tree.
-			Data:           data,
-			RequiredParams: []funcapi.ParamConfig{deadlockViewParam},
-		}
-		if len(data) == 0 {
-			response.Message = "SQL Server has no record of a deadlock."
-		}
-		return response
 	})
+	if err != nil {
+		return timeout.serverInfoError(queryCtx, err)
+	}
+	if failure != nil {
+		return failure
+	}
+	return deadlockResponse(history, query.view)
+}
+
+func deadlockResponse(history *deadlockHistory, view string) *funcapi.FunctionResponse {
+	var columns map[string]any
+	var data [][]any
+	if view == deadlockViewPatterns {
+		columns, data = buildTable(deadlockPatternColumns, history.patternRows(), func(row *deadlockPatternRow) string {
+			return cmp.Or(row.severity, deadlockDefaultSeverity)
+		})
+	} else {
+		columns, data = buildTable(deadlockColumns, history.deadlockRows(), func(row *deadlockRow) string {
+			return cmp.Or(row.severity, deadlockDefaultSeverity)
+		})
+	}
+	response := &funcapi.FunctionResponse{
+		Status:  200,
+		Help:    deadlockInfoHelp,
+		Columns: columns,
+		// Without a default sort column the dashboard keeps this order and draws the tree.
+		Data:           data,
+		RequiredParams: []funcapi.ParamConfig{deadlockViewParam},
+	}
+	if len(data) == 0 {
+		response.Message = "SQL Server has no record of a deadlock."
+	}
+	return response
 }
 
 func (f *funcDeadlockInfo) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
 	if response := timeout.contextError(ctx, err); response != nil {
@@ -169,7 +185,7 @@ func (f *funcDeadlockInfo) errorResponse(
 	case errors.Is(err, errNoDeadlockSource):
 		return funcapi.UnavailableResponse(err.Error())
 	case isPermissionError(err):
-		return funcapi.ErrorResponse(403, "%s", f.router.deadlockPermissionMessage())
+		return funcapi.ErrorResponse(403, "%s", server.deadlockPermissionMessage())
 	default:
 		f.router.log.Warningf("deadlock-info: query failed: %v", err)
 		return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
@@ -754,7 +770,7 @@ func isPermissionError(err error) bool {
 		strings.Contains(msg, "denied")
 }
 
-func (r *router) deadlockPermissionMessage() string {
-	permission := r.serverStatePermission()
+func (s ServerInfo) deadlockPermissionMessage() string {
+	permission := s.serverStatePermission()
 	return fmt.Sprintf("deadlock-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }

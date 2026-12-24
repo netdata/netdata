@@ -39,6 +39,15 @@ func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
 }
 
 func TestIntegration_RunningQueriesUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "running-queries")
+}
+
+func TestIntegration_DeadlockInfoUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "deadlock-info")
+}
+
+func checkOneConnection(t *testing.T, method string) {
+	t.Helper()
 	c := New()
 	c.DSN = getDSN(t)
 	require.NoError(t, c.Init(t.Context()))
@@ -46,11 +55,15 @@ func TestIntegration_RunningQueriesUsesOneConnection(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 
 	// Any return to the pool between the version probe and the last read forces a new connection.
-	c.sessionDB.SetMaxIdleConns(0)
+	pool := c.functionDB
+	if method == "running-queries" {
+		pool = c.sessionDB
+	}
+	pool.SetMaxIdleConns(0)
 	for calls := int64(1); calls <= 2; calls++ {
-		response := callFunction(t.Context(), c.funcRouter, "running-queries")
+		response := callFunction(t.Context(), c.funcRouter, method)
 		require.Equal(t, 200, response.Status, response.Message)
-		stats := c.sessionDB.Stats()
+		stats := pool.Stats()
 		assert.Zero(t, stats.InUse)
 		assert.Equal(t, calls, stats.MaxIdleClosed)
 	}

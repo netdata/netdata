@@ -121,9 +121,8 @@ modules:
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
               `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes. `error-info`
               returns at most the same number of rows.
-            - `deadlock-info` lists up to about 1000 rows of deadlocks and sessions. It goes back as far as the event files
-              of SQL Server, which depends on their size and on how much the server records. See
-              [Deadlock Info](#deadlock-info).
+            - `deadlock-info` lists about 1,000 deadlock and session rows or up to 500 repeated patterns. SQL Server
+              controls retention. See [Deadlock Info](#deadlock-info) for how to interpret warnings and retrieve older rows.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
             - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
@@ -2434,8 +2433,11 @@ modules:
             application error 1205 to see which queries collided. Each deadlock is a group with one row per session: its
             application, host and login, what it ran, which locks it held and waited for, and whether SQL Server ended it.
 
-            Select `Repeated deadlocks` under `Show` to count deadlocks of the same queries on the same objects. The most
-            frequent ones come first.
+            `Each deadlock` has room for 1,000 deadlock and session rows. Netdata keeps the newest deadlock together
+            even if it alone exceeds that limit. Select `Repeated deadlocks` under `Show` to count the same queries
+            colliding on the same objects across the entire timeframe, including deadlocks omitted from the list.
+            This view shows up to 500 patterns, most frequent first. `More deadlocks` means the response omitted rows.
+            Select a shorter timeframe to see the omitted results.
 
             SQL Server records deadlocks by itself, in the event files of its built-in `system_health` session, and Netdata
             reads them when you open the Function. These files also hold other events, and SQL Server deletes the oldest
@@ -2446,8 +2448,9 @@ modules:
               Netdata can check recording only for the current run of an event session, starting with its oldest retained
               records. Earlier runs can still supply deadlocks, but SQL Server cannot confirm their coverage. If a session
               has a filter or has dropped events, another session must cover that time to rule out a gap.
-            - When the optional session cannot be read, Netdata shows a warning and keeps the available results from
-              `system_health`. A timeout or cancellation ends the request.
+            - If SQL Server cannot open the `system_health` files, Netdata tries its ring buffer. If the buffer is
+              unavailable, a readable dedicated session can still supply results with a warning. A failure reading the
+              dedicated session preserves available results from `system_health`. A timeout or cancellation ends the request.
             - The list comes from the server that answers now. After a failover of an availability group, the earlier
               deadlocks are on the other replica.
             - For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
@@ -2669,8 +2672,25 @@ modules:
 
                   If you named the session differently, set `functions.deadlock_info.session_name`.
 
-                  To verify, open Deadlock Info for a timeframe that starts after you started the session. Check for a
-                  warning naming your session if Netdata could not read it.
+                  Verify the dedicated session on the monitored server using the monitoring login. Replace
+                  `netdata_deadlocks` below with the exact value of `functions.deadlock_info.session_name`.
+
+                  ```sql
+                  SELECT s.name, t.target_name
+                  FROM sys.dm_xe_sessions AS s
+                  JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address
+                  JOIN sys.server_event_sessions AS cfg ON cfg.name = s.name
+                  JOIN sys.server_event_session_events AS e ON e.event_session_id = cfg.event_session_id
+                  WHERE s.name = N'netdata_deadlocks'
+                    AND t.target_name = N'event_file'
+                    AND e.name = N'xml_deadlock_report'
+                    AND e.predicate IS NULL;
+                  ```
+
+                  Expect one row with the session name and `event_file`. If no row appears, check the name, start
+                  the session and verify its file target and unfiltered `xml_deadlock_report` event. Then open
+                  Deadlock Info and check for read warnings. A missing session name can go unnoticed because
+                  `system_health` alone may cover the selected timeframe.
           availability: |
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or no session has readable records, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
           require_cloud: true

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -87,7 +88,7 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 	}
 	var err error
 	if history.databases, err = readDatabaseNames(ctx, r.db); err != nil {
-		if ctx.Err() != nil {
+		if deadlockReadAborted(ctx, err) {
 			return nil, err
 		}
 		r.log.Debugf("deadlock-info: cannot read the names of databases: %v", err)
@@ -101,6 +102,9 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 	var extraErr error
 	if !strings.EqualFold(r.extraSession, healthSessionName) {
 		extraSession, extraErr = readEventSession(ctx, r.db, r.server, r.extraSession, deadlockEventName)
+		if deadlockReadAborted(ctx, extraErr) {
+			return nil, extraErr
+		}
 		if extraSession != nil && extraSession.target.filePath == "" {
 			history.addProblem("The event session %q writes no event file.", r.extraSession)
 			extraSession = nil
@@ -110,19 +114,29 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 	// Give system_health precedence even when its copy falls just outside the
 	// requested timeframe. Match the retained reports before filtering.
 	var health, extra *deadlockSource
+	var healthErr error
 	if healthSession != nil {
-		health, err = r.readHealth(ctx, history, healthSession, extraSession != nil)
-		if err != nil {
-			return nil, err
+		health, healthErr = r.readHealth(ctx, history, healthSession, extraSession != nil)
+		// If neither the files nor the ring are available, a dedicated
+		// session can still serve. Keep permission and query errors fatal.
+		if healthErr != nil && !isUnreadableEventFile(healthErr) {
+			return nil, healthErr
 		}
 	}
 	if extraSession != nil {
 		extra, extraErr = r.readFiles(ctx, history, r.extraSession, extraSession, health != nil)
 	}
+	if deadlockReadAborted(ctx, extraErr) {
+		return nil, extraErr
+	}
+	if health == nil && extra == nil {
+		return nil, cmp.Or(healthErr, errNoDeadlockSource)
+	}
+	if healthErr != nil {
+		history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
+			healthSessionName, sqlErrorNumber(healthErr))
+	}
 	if extraErr != nil {
-		if ctx.Err() != nil || errors.Is(extraErr, context.Canceled) || errors.Is(extraErr, context.DeadlineExceeded) {
-			return nil, extraErr
-		}
 		r.log.Debugf("deadlock-info: cannot read the event session %q: %v", r.extraSession, extraErr)
 		reason := ""
 		if number := sqlErrorNumber(extraErr); number != 0 {
@@ -130,12 +144,16 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 		}
 		history.addProblem("Cannot read the event session %q%s.", r.extraSession, reason)
 	}
-	if health == nil && extra == nil {
-		return nil, errNoDeadlockSource
-	}
 	history.trim()
 	history.gaps = r.gaps(health, extra)
 	return history, ctx.Err()
+}
+
+// Cancellation or a lost connection affects the entire read. Neither
+// can be treated as a problem confined to one optional source.
+func deadlockReadAborted(ctx context.Context, err error) bool {
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone))
 }
 
 func (r *deadlockReader) readHealth(

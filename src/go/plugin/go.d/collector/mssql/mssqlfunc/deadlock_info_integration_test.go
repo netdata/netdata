@@ -174,7 +174,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		second.exec("BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
 		second.start("EXEC dbo.change_first @id = 1; ROLLBACK")
 		lab.waitBlocked(t, second)
-		_, err := first.conn.ExecContext(first.ctx, "UPDATE dbo.second SET v = 7 WHERE id = 1")
+		_, err := first.conn.ExecContext(first.ctx, "UPDATE dbo.second SET v = -7 WHERE id = 1")
 		require.ErrorContains(t, err, "deadlock")
 
 		response := call(t, DeadlockInfoConfig{SessionName: eventSession}, after, "view:patterns")

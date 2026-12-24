@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -79,6 +80,9 @@ func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 		return
 	}
 	s.extra.expectSession(mock, "netdata_deadlocks")
+	if errors.Is(s.extra.err, context.Canceled) || errors.Is(s.extra.err, context.DeadlineExceeded) {
+		return
+	}
 	if s.health.expectFiles(mock, healthSessionName, useRingBuffer) && s.ring != nil {
 		rows := sqlmock.NewRows([]string{"target_data"})
 		if s.ring != "" {
@@ -775,6 +779,36 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	assert.Equal(t, 20, patterns[0].pattern.deadlocks)
 }
 
+// The oldest pattern repeats twice. Its groups do not fit in the
+// chronological list, but it must rank first when counting the full range.
+func TestDeadlockInfo_ResponseLimits(t *testing.T) {
+	const oldest = -30 * time.Minute
+	base := eventText(t, oldest, "procedures")
+	health := runningSession(time.Hour, deadlockEvent{at: oldest, text: base})
+	for i := 1; i <= 501; i++ {
+		at := oldest + time.Duration(i)*time.Second
+		text := strings.Replace(base, deadlockTime(oldest).UTC().Format(eventTimeLayout), deadlockTime(at).UTC().Format(eventTimeLayout), 1)
+		if i == 1 {
+			text = strings.ReplaceAll(text, "7891", "7001")
+		} else {
+			text = strings.ReplaceAll(text, "shop.dbo.orders", fmt.Sprintf("shop.dbo.orders%d", i))
+		}
+		health.deadlocks = append(health.deadlocks, deadlockEvent{at: at, text: text})
+	}
+	server := deadlockServer{health: health}
+	list := tableRows(t, server.request(t, deadlockRequest(""), nil), "Deadlock", "Same Pattern")
+	require.Len(t, list, 1+333*3) // warning and the newest whole groups of three rows
+	assert.Equal(t, "More deadlocks", list[0][0])
+	for _, row := range list[1:] {
+		assert.Equal(t, 1, row[1])
+	}
+	patterns := tableRows(t, server.request(t, deadlockRequest("patterns"), nil), "Queries", "Deadlocks", "First")
+	require.Len(t, patterns, 1+500)
+	assert.Contains(t, patterns[0][0], "More deadlocks. 1 row omitted")
+	assert.Equal(t, 2, patterns[1][1])
+	assert.Equal(t, deadlockTime(oldest).UnixMilli(), patterns[1][2])
+}
+
 func TestDeadlockInfo_Errors(t *testing.T) {
 	denied := mssqlDriver.Error{
 		Number:  297,
@@ -952,6 +986,7 @@ func TestDeadlockInfo_OptionalFailures(t *testing.T) {
 		"file error":      {eventSessionState{exists: true, filesErr: failure}, 200},
 		"lookup canceled": {eventSessionState{err: context.Canceled}, 499},
 		"read timed out":  {eventSessionState{exists: true, filesErr: context.DeadlineExceeded}, 504},
+		"connection lost": {eventSessionState{exists: true, filesErr: sql.ErrConnDone}, 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := deadlockServer{
@@ -1137,4 +1172,51 @@ func TestDeadlockInfo_RingAndFilesShareIdentity(t *testing.T) {
 		assert.Contains(t, rows, []any{"May be incomplete"})
 		assert.Contains(t, rows, []any{"2 sessions, 1 victim"})
 	})
+}
+
+func TestDeadlockInfo_DedicatedSessionSurvivesMissingHealthTargets(t *testing.T) {
+	const at = -5 * time.Minute
+	for _, number := range []int32{25717, 25718} {
+		t.Run(fmt.Sprint(number), func(t *testing.T) {
+			server := deadlockServer{
+				health: eventSessionState{exists: true, stopped: true, filesErr: mssqlDriver.Error{Number: number, Message: "health files unavailable"}},
+				ring:   "",
+				extra:  runningSession(2*time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")}),
+			}
+			list := tableRows(t, server.request(t, deadlockRequest("", -time.Hour), nil), "Deadlock", "Query")
+			require.Len(t, list, 4)
+			assert.Equal(t, "May be incomplete", list[0][0])
+			assert.Contains(t, list[0][1], "system_health")
+			assert.Contains(t, list[0][1], fmt.Sprint(number))
+			assert.Equal(t, "2 sessions, 1 victim", list[1][0])
+			patterns := tableRows(t, server.request(t, deadlockRequest("patterns", -time.Hour), nil), "Queries", "Deadlocks")
+			require.Len(t, patterns, 2)
+			assert.Contains(t, patterns[0][0], "system_health")
+			assert.Equal(t, 1, patterns[1][1])
+		})
+	}
+}
+
+func TestDeadlockInfo_HealthAndDedicatedFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		status  int
+		message string
+	}{
+		"both unavailable":    {errors.New("dedicated unavailable"), 500, "health files unavailable"},
+		"dedicated timeout":   {context.DeadlineExceeded, 504, "timeout"},
+		"dedicated cancelled": {context.Canceled, 499, "canceled"},
+		"connection gone":     {sql.ErrConnDone, 500, sql.ErrConnDone.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := deadlockServer{
+				health: eventSessionState{exists: true, stopped: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "health files unavailable"}},
+				ring:   "",
+				extra:  eventSessionState{exists: true, filesErr: tc.err},
+			}
+			resp := server.request(t, deadlockRequest("", -time.Hour), nil)
+			assert.Equal(t, tc.status, resp.Status)
+			assert.Contains(t, resp.Message, tc.message)
+		})
+	}
 }

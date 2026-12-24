@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"testing"
 	"time"
@@ -221,4 +222,59 @@ func TestMSSQLFunctions_BeforeInit(t *testing.T) {
 	assert.Nil(t, c.functionDB)
 	assert.Nil(t, c.sessionDB)
 	c.Cleanup(context.Background())
+}
+
+func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edition, status int
+		message         string
+	}{
+		"permissions follow the function connection": {3, 403, "GRANT VIEW SERVER STATE"},
+		"edition follows the function connection":    {engineEditionAzureSQLDatabase, 503, "Azure SQL Database"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			c := New()
+			c.functionDB = db
+			c.refreshServerInfo("16.0", 3)
+			metrics := c.currentServerInfo()
+			mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
+			if tc.edition == 3 {
+				mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
+				mock.ExpectQuery("FROM sys.server_event_sessions").WillReturnError(errors.New("permission denied"))
+			}
+			handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+			resp := callFunction(t.Context(), handler, "deadlock-info")
+			assert.Equal(t, tc.status, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.message)
+			assert.Equal(t, metrics, c.currentServerInfo())
+			assert.Zero(t, db.Stats().InUse)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	c := New()
+	c.functionDB = db
+	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+	mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
+	mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
+	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
+		WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil))
+	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("netdata_deadlocks", "xml_deadlock_report").
+		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
+	mock.ExpectQuery("WHERE f.object_name").WillReturnError(driver.ErrBadConn)
+	resp := callFunction(t.Context(), handler, "deadlock-info")
+	assert.Equal(t, 500, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
+	assert.Zero(t, db.Stats().InUse)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
