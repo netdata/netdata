@@ -106,7 +106,7 @@ groups:
         dimensions:
           - selector: bytes_sent
             name: sent
-            options: {divisor: 1000}
+            options: {multiplier: 8, divisor: 1000}
 
   - family: timings
     metrics:

@@ -186,6 +186,109 @@ func TestCollector_Collect(t *testing.T) {
 	assert.Equal(t, want, collectSeries(t, collr))
 }
 
+// Squid logs these lines in the native format. They differ in one thing each from a plain request.
+func TestCollector_Collect_unusualRequests(t *testing.T) {
+	tests := map[string]struct {
+		line string
+		want map[string]float64 // some of the metrics
+	}{
+		"through a parent proxy": {
+			line: "1798130194.240      1 192.0.2.1 TCP_MISS/200 376 GET http://example.com/ - FIRSTUP_PARENT/192.0.2.30 text/html",
+			want: map[string]float64{
+				`hier_code{code="FIRSTUP_PARENT"}`:     1,
+				`server_address{address="192.0.2.30"}`: 1,
+			},
+		},
+		"no answer from another cache in time": {
+			line: "1798130194.240   2001 192.0.2.1 TCP_MISS/200 376 GET http://example.com/ - TIMEOUT_HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{`hier_code{code="TIMEOUT_HIER_DIRECT"}`: 1},
+		},
+		"server timeout": {
+			line: "1798130366.980   4199 192.0.2.1 TCP_MISS_TIMEDOUT/504 3464 GET http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{
+				`cache_error_tag{tag="TIMEDOUT"}`: 1,
+				`req_type{type="error"}`:          1,
+			},
+		},
+		"conditional request": {
+			line: "1798130490.680      0 192.0.2.1 TCP_INM_HIT/304 231 GET http://example.com/ - HIER_NONE/- text/html",
+			want: map[string]float64{`cache_handling_tag{tag="INM"}`: 1},
+		},
+		"started by Squid": {
+			line: "1798130194.240      1 - TCP_MISS/200 376 GET http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{
+				"uniq_clients":               0,
+				`req_method{method="GET"}`:   1,
+				`mime_type{type="text"}`:     1,
+				`hier_code{code="DIRECT"}`:   1,
+				`http_resp_code{code="200"}`: 1,
+			},
+		},
+		"connection closed without a request": {
+			line: "1798130373.992      0 192.0.2.1 NONE_NONE/000 0 - error:transaction-end-before-headers - HIER_NONE/- -",
+			want: map[string]float64{
+				`cache_result_code{code="NONE_NONE"}`: 1,
+				`cache_transport_tag{tag="NONE"}`:     1,
+				`http_resp_code{code="0"}`:            1,
+			},
+		},
+		"not HTTP, Squid 3.5": {
+			line: "1798130374.518      0 192.0.2.1 TAG_NONE/400 3716 NONE error:invalid-request - HIER_NONE/- text/html",
+			want: map[string]float64{
+				`cache_result_code{code="TAG_NONE"}`: 1,
+				`cache_transport_tag{tag="NONE"}`:    1,
+				`req_method{method="NONE"}`:          1,
+			},
+		},
+		"WebDAV": {
+			line: "1798130366.992      0 192.0.2.1 TCP_MISS/200 268 PROPPATCH http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{`req_method{method="PROPPATCH"}`: 1},
+		},
+		"from another cache, HTCP": {
+			line: "1798130366.992      0 192.0.2.1 UDP_HIT/000 0 HTCP_TST http://example.com/ - HIER_NONE/- -",
+			want: map[string]float64{`req_method{method="HTCP_TST"}`: 1},
+		},
+		"unknown method": {
+			line: "1798130194.480      1 192.0.2.1 TCP_MISS/400 201 FOO http://example.com/ - HIER_DIRECT/192.0.2.30 -",
+			want: map[string]float64{`http_resp_code{code="400"}`: 1},
+		},
+		"unknown HTTP code from a server, Squid 4": {
+			line: "1798130194.480      1 192.0.2.1 TCP_MISS/999 201 GET http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{`req_method{method="GET"}`: 1},
+		},
+		"bad MIME type": {
+			line: "1798130194.480      1 192.0.2.1 TCP_MISS/200 201 GET http://example.com/ - HIER_DIRECT/192.0.2.30 jpg",
+			want: map[string]float64{`http_resp_code{code="200"}`: 1},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			startLog(t, collr, string(readFile(t, "testdata/access.log")))
+			appendLog(t, collr, test.line+"\n")
+
+			got := collectSeries(t, collr)
+
+			test.want["requests"] = 1
+			test.want["unmatched"] = 0
+			for name, want := range test.want {
+				assert.Equalf(t, want, got[name], "%s", name)
+			}
+		})
+	}
+}
+
+func TestCollector_Collect_unknownMethodsHaveNoDimension(t *testing.T) {
+	collr := New()
+	startLog(t, collr, string(readFile(t, "testdata/access.log")))
+	appendLog(t, collr, "1798130194.480 1 192.0.2.1 TCP_MISS/400 201 FOO http://example.com/ - HIER_DIRECT/192.0.2.30 -\n")
+
+	for name := range collectSeries(t, collr) {
+		assert.NotContains(t, name, "FOO")
+	}
+}
+
 func TestCollector_Collect_fieldsAppearLater(t *testing.T) {
 	collr := New()
 	collr.LogType = logs.TypeJSON

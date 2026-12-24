@@ -131,17 +131,22 @@ func (s *aggregateSet) newCacheMetrics() *cacheMetrics {
 // Tags: https://wiki.squid-cache.org/SquidFaq/SquidLogs#squid-result-codes
 func (m *cacheMetrics) add(code string) {
 	m.codes.inc(code)
-	for tag := range strings.SplitSeq(code, "_") {
+
+	transport, tags, _ := strings.Cut(code, "_")
+	if transport == "TAG" {
+		transport = "NONE" // Squid 3 logs `TAG_NONE`
+	}
+	m.transports.inc(transport)
+
+	for tag := range strings.SplitSeq(tags, "_") {
 		switch tag {
-		case "TCP", "UDP", "NONE":
-			m.transports.inc(tag)
-		case "CF", "CLIENT", "IMS", "ASYNC", "SWAPFAIL", "REFRESH", "SHARED", "REPLY":
+		case "CF", "CLIENT", "IMS", "INM", "ASYNC", "SWAPFAIL", "REFRESH", "SHARED", "REPLY":
 			m.handling.inc(tag)
 		case "NEGATIVE", "STALE", "OFFLINE", "INVALID", "FAIL", "MODIFIED", "UNMODIFIED", "REDIRECT":
 			m.objects.inc(tag)
 		case "HIT", "MEM", "MISS", "DENIED", "NOFETCH", "TUNNEL":
 			m.sources.inc(tag)
-		case "ABORTED", "TIMEOUT", "IGNORED":
+		case "ABORTED", "TIMEDOUT", "IGNORED":
 			m.errors.inc(tag)
 		}
 	}
