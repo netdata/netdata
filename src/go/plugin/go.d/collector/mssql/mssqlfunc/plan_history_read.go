@@ -279,7 +279,7 @@ func (r *planHistoryReader) addTexts(ctx context.Context, changes []planChange) 
 			before, haveOld := texts[c.old.planID]
 			after, haveNew := texts[c.new.planID]
 			if err != nil && (!haveOld || !haveNew) {
-				break // The read stopped partway through this comparison.
+				continue // A later pair may reuse two plans that were already read.
 			}
 			remaining -= len(before) + len(after)
 			if remaining < 0 {

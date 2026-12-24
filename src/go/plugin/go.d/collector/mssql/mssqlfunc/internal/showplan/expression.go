@@ -3,7 +3,6 @@
 package showplan
 
 import (
-	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -34,32 +33,11 @@ func AllLiterals() Literals {
 // LiteralsOf shows only the values that the query text, as the reader sees it, has as well.
 func LiteralsOf(query string) Literals {
 	known := make(map[string]struct{})
-	var previous, before token
+	var previous token
 	for rest := query; rest != ""; {
-		switch {
-		case strings.HasPrefix(rest, "--"):
-			end := strings.IndexAny(rest, "\r\n")
-			if end < 0 {
-				rest = ""
-			} else {
-				rest = rest[end:]
-			}
-			continue
-		case strings.HasPrefix(rest, "/*"):
-			rest = afterComment(rest[2:])
-			continue
-		}
-
-		var t token
-		if rest[0] == '"' {
-			end := quotedEnd(rest, 0, '"')
-			t, rest = token{tokenName, rest[:end]}, rest[end:]
-		} else {
-			t, rest = nextToken(rest)
-		}
+		t, after := nextQueryToken(rest)
+		rest = after
 		switch t.kind {
-		case tokenSpace:
-			continue
 		case tokenWord:
 			if strings.EqualFold(t.text, nullValue) {
 				known[nullValue] = struct{}{}
@@ -69,22 +47,70 @@ func LiteralsOf(query string) Literals {
 				known[key] = struct{}{}
 			}
 		case tokenNumber:
-			key := numberKey(t.text)
-			if previous.text == "-" {
-				if !unarySign(before) {
-					break // A possible subtraction does not establish a negative literal.
+			known[numberKey(t.text)] = struct{}{}
+		case tokenSign:
+			if t.text == "-" {
+				// Consume the magnitude even when the sign is ambiguous. It cannot authorize a positive value.
+				if number, tail := negativeLiteral(rest); number != "" {
+					if unarySign(previous) {
+						known["-"+numberKey(number)] = struct{}{}
+					}
+					t, rest = token{tokenNumber, number}, tail
 				}
-				key = "-" + key
-			} else if previous.text == "+" && before.text == "-" {
-				break // Do not infer the result of a chain of signs.
 			}
-			known[key] = struct{}{}
 		}
-		before, previous = previous, t
+		previous = t
 	}
-	return Literals{
-		known: known,
+	return Literals{known: known}
+}
+
+// nextQueryToken ignores comments and whitespace, including between a unary sign and its operand.
+func nextQueryToken(s string) (token, string) {
+	for s != "" {
+		switch {
+		case strings.HasPrefix(s, "--"):
+			end := strings.IndexAny(s, "\r\n")
+			if end < 0 {
+				return token{}, ""
+			}
+			s = s[end:]
+		case strings.HasPrefix(s, "/*"):
+			s = afterComment(s[2:])
+		case s[0] == '"':
+			end := quotedEnd(s, 0, '"')
+			return token{tokenName, s[:end]}, s[end:]
+		default:
+			t, after := nextToken(s)
+			if t.kind != tokenSpace {
+				return t, after
+			}
+			s = after
+		}
 	}
+	return token{}, ""
+}
+
+// Parentheses can group a single literal or a larger expression. Only the first has a known signed value.
+func negativeLiteral(s string) (string, string) {
+	t, rest := nextQueryToken(s)
+	open := 0
+	for t.text == "(" || t.text == "+" {
+		if t.text == "(" {
+			open++
+		}
+		t, rest = nextQueryToken(rest)
+	}
+	if t.kind != tokenNumber {
+		return "", s
+	}
+	for range open {
+		end, after := nextQueryToken(rest)
+		if end.text != ")" {
+			return "", s
+		}
+		rest = after
+	}
+	return t.text, rest
 }
 
 // A minus after an operand can be subtraction. Only infer a negative literal in an unambiguous position.
@@ -156,7 +182,8 @@ func literalKey(literal string) string {
 	return numberKey(literal)
 }
 
-// numberKey is the same for the same value: 1.2e+001, 12.00 and $12.
+// Compare exact decimal coefficients and powers of ten. A float conversion can round a different value to a
+// known one, including underflow to zero. Never expand an exponent supplied as sql_variant text.
 func numberKey(number string) string {
 	digits := strings.TrimLeft(number, "$+-")
 	sign := ""
@@ -166,15 +193,28 @@ func numberKey(number string) string {
 	if isHex(digits) {
 		return sign + digits
 	}
-	if strings.ContainsAny(digits, "eE") {
-		if value, err := strconv.ParseFloat(digits, 64); err == nil {
-			digits = strconv.FormatFloat(value, 'f', -1, 64)
+	var exponent int64
+	if i := strings.IndexAny(digits, "eE"); i >= 0 {
+		power, err := strconv.ParseInt(digits[i+1:], 10, 32)
+		if err != nil {
+			return number // Only an identical spelling could match.
 		}
+		digits, exponent = digits[:i], power
 	}
 	if whole, fraction, ok := strings.Cut(digits, "."); ok {
-		digits = strings.TrimSuffix(cmp.Or(whole, "0")+"."+strings.TrimRight(fraction, "0"), ".")
+		digits = whole + fraction
+		exponent -= int64(len(fraction))
 	}
-	return sign + digits
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return sign + "0"
+	}
+	coefficient := strings.TrimRight(digits, "0")
+	exponent += int64(len(digits) - len(coefficient))
+	if exponent == 0 {
+		return sign + coefficient
+	}
+	return sign + coefficient + "e" + strconv.FormatInt(exponent, 10)
 }
 
 func isNumber(text string) bool {
@@ -213,8 +253,7 @@ const xmlReader = "XML Reader with XPath filter"
 
 var (
 	comparisons = []string{"<>", "<=", ">=", "!=", "!<", "!>", "=", "<", ">"} // longer ones first
-	reMoney     = regexp.MustCompile(`^\$[-+]?\d`)
-	reFraction  = regexp.MustCompile(`^\.\d`)
+	reNumber    = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]*|(?:\$[-+]?)?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)`)
 )
 
 // nextToken splits the first token off a non-empty T-SQL expression.
@@ -239,10 +278,13 @@ func nextToken(s string) (token, string) {
 		if end := quotedEnd(s, len("{guid"), '\''); strings.HasPrefix(s[end:], "}") {
 			return split(tokenString, end+1)
 		}
-	case first == '$' && reMoney.MatchString(s):
-		return split(tokenNumber, numberEnd(s, 2))
-	case unicode.IsDigit(first), reFraction.MatchString(s):
-		return split(tokenNumber, numberEnd(s, size))
+	case first == '$' || first == '.' || first >= '0' && first <= '9':
+		if number := reNumber.FindString(s); number != "" {
+			return split(tokenNumber, len(number))
+		}
+		if first == '.' {
+			return split(tokenSign, size)
+		}
 	case first != '$' && isWordRune(first):
 		return split(tokenWord, endOf(s, isWordRune))
 	case unicode.IsSpace(first):
@@ -276,19 +318,6 @@ func quotedEnd(s string, open int, quote byte) int {
 			return i + 1
 		}
 		i++
-	}
-	return len(s)
-}
-
-// numberEnd returns the end of a number whose first digit, sign or both are before start.
-func numberEnd(s string, start int) int {
-	hex := isHex(s)
-	for i, r := range s[start:] {
-		previous := s[start+i-1]
-		exponentSign := !hex && (r == '+' || r == '-') && (previous == 'e' || previous == 'E')
-		if r != '.' && !exponentSign && !isWordRune(r) {
-			return start + i
-		}
 	}
 	return len(s)
 }
@@ -480,12 +509,12 @@ func (r *expressionReader) read(expression string) (text string, ok bool) {
 		operand := isValue || t.kind == tokenName || t.kind == tokenWord
 		called := t.text == "(" && afterOperand && (previous.kind == tokenName || previous.kind == tokenWord)
 		switch {
+		case previous.text == ".":
+			ok = ok && (t.kind == tokenWord || t.kind == tokenName)
+		case t.text == ".":
+			ok = ok && (previous.text == ")" || previous.kind == tokenName || previous.kind == tokenWord)
 		case afterOperand && !called:
 			ok = ok && !operand && t.text != "("
-		case t.text == ".":
-			ok = ok && previous.text == ")"
-		case t.kind == tokenSpace:
-			ok = ok && previous.text != "."
 		}
 		afterOperand = operand
 		r.previous = t

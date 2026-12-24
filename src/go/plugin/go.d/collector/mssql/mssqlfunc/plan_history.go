@@ -24,8 +24,8 @@ const (
 		"Another plan is not always the reason: compare the rows per run, too. " +
 		"WARNING: Query text may contain unmasked literals (potential PII)."
 
-	planHistoryMixedNote = "The query went back and forth between these plans within one Query Store interval. " +
-		"Query Store does not record the order of the runs, so the runs of the plan that came back are not counted there."
+	planHistoryMixedNote = "At least one plan returned within a Query Store interval. " +
+		"Runs of a returning plan in that interval are excluded because Query Store cannot split them across uses."
 
 	// planHistoryDefaultRange applies to a request without `after`.
 	planHistoryDefaultRange = 24 * time.Hour

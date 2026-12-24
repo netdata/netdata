@@ -48,7 +48,7 @@ func TestReadableExpression(t *testing.T) {
 		"numbers are compared by their value": {
 			query:      "SELECT 1 FROM t WHERE a = 1.2e+01 AND b = 4.24242E42 AND c < .5 AND d = -$7.5",
 			expression: "[t].[a]=(1.2e+010) OR [t].[a]=(1.2e+001) OR [t].[a]=(12) OR [t].[b]=(4.2424200000000002e+042) OR [t].[c]<(0.5) OR [t].[c]=(5) OR [t].[d]=($-7.5000)",
-			want:       "t.a = ? OR t.a = 1.2e+001 OR t.a = 12 OR t.b = 4.2424200000000002e+042 OR t.c < 0.5 OR t.c = ? OR t.d = $-7.5000",
+			want:       "t.a = ? OR t.a = 1.2e+001 OR t.a = 12 OR t.b = ? OR t.c < 0.5 OR t.c = ? OR t.d = $-7.5000",
 			wantAll:    "t.a = 1.2e+010 OR t.a = 1.2e+001 OR t.a = 12 OR t.b = 4.2424200000000002e+042 OR t.c < 0.5 OR t.c = 5 OR t.d = $-7.5000",
 		},
 		"a value without quotes is shown only when all of it is in the query text": {
@@ -129,6 +129,19 @@ func TestReadableExpression(t *testing.T) {
 			expression: "[a]=-7 OR [b]=7",
 			want:       "a = ? OR b = 7",
 			wantAll:    "a = -7 OR b = 7",
+		},
+		"parentheses do not drop a unary sign": {
+			query:      "SELECT -(7), - ( /* x */ (8) ), a-(9) FROM t",
+			expression: "[a]=(-7) OR [b]=(7) OR [c]=(-8) OR [d]=(8) OR [e]=(-9)",
+			want:       "a = -7 OR b = ? OR c = -8 OR d = ? OR e = ?",
+			wantAll:    "a = -7 OR b = 7 OR c = -8 OR d = 8 OR e = -9",
+		},
+		"numeric lookalikes cannot match by rounding or underflow": {
+			query:      "SELECT 12, 0, 1, 9007199254740992",
+			expression: "[a]=1_2e0 OR [b]=1e-400000 OR [c]=(1.00000000000000001e0) OR [d]=(9007199254740993e0)",
+			constants:  []string{"1_2e0", "1e-400000", "(1.00000000000000001e0)", "(9007199254740993e0)"},
+			want:       "a = ? OR b = ? OR c = ? OR d = ?",
+			wantAll:    "a = 1_2e0 OR b = 1e-400000 OR c = 1.00000000000000001e0 OR d = 9007199254740993e0",
 		},
 		"unique identifiers": {
 			query:      "SELECT 1 FROM t WHERE a = '6F9619FF-8B86-D011-B42D-00C04FC964FF'",
@@ -241,6 +254,10 @@ func FuzzReadableExpression(f *testing.F) {
 	f.Add("CONVERT(varchar(10),N'secret',0)", "")
 	f.Add("[t].[a]=($4242.5000) AND [t].[b]=($-4242.5000)", "")
 	f.Add("CONVERT(int,4242)+char(65)+CONVERT(varchar(30),[a],112)", "")
+	f.Add("CONVERT(int,[a], 0)", "")
+	f.Add("[].(7)", "7")
+	f.Add("(-7).A", "-7")
+	f.Add("[a]=(-7) OR [b]=(7)", "SELECT -7")
 	f.Add("[a]={guid'6F9619FF-8B86-D011-B42D-00C04FC964FF'} AND [b]=6F9619FF-8B86", "WHERE a = 6")
 	sizes := regexp.MustCompile(`(?i)\b(?:` + strings.Join(dataTypes, "|") + `)\((?:max|\d+(?:,\d+)?)\)`)
 	f.Fuzz(func(t *testing.T, expression, query string) {
@@ -250,6 +267,9 @@ func FuzzReadableExpression(f *testing.F) {
 		for rest := sizes.ReplaceAllString(shown, "type"); rest != ""; {
 			var found token
 			found, rest = nextToken(rest)
+			if found.kind == tokenSpace {
+				continue
+			}
 			ok := true
 			switch found.kind {
 			case tokenString:

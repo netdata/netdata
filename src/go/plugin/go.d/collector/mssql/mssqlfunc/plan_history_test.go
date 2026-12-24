@@ -333,6 +333,7 @@ func TestPlanHistoryReader_AddTexts_PreservesCompletedComparisons(t *testing.T) 
 	changes := []planChange{
 		{database: shop, old: planUse{planID: 9}, new: planUse{planID: 8}},
 		{database: shop, old: planUse{planID: 8}, new: planUse{planID: 1}},
+		{database: shop, old: planUse{planID: 8}, new: planUse{planID: 9}},
 		{database: sales, old: planUse{planID: 2}, new: planUse{planID: 3}},
 	}
 	xml := testPlanXML(t)
@@ -352,7 +353,9 @@ func TestPlanHistoryReader_AddTexts_PreservesCompletedComparisons(t *testing.T) 
 	assert.NotEmpty(t, changes[0].new.text)
 	assert.Empty(t, changes[1].old.text)
 	assert.Empty(t, changes[1].new.text)
+	assert.NotEmpty(t, changes[2].old.text)
 	assert.NotEmpty(t, changes[2].new.text)
+	assert.NotEmpty(t, changes[3].new.text)
 }
 
 func TestPlanHistory_SortByLastChange(t *testing.T) {

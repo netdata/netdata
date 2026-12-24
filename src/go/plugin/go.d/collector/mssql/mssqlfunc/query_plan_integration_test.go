@@ -329,6 +329,28 @@ EXEC sp_executesql N'SELECT COUNT(*) AS typed_values FROM dbo.typed WHERE c1 = @
 		}
 	})
 
+	t.Run("ambiguous numeric values in a recompiled plan", func(t *testing.T) {
+		lab.run(t, `CREATE TABLE dbo.numbers (id INT, other INT, variant SQL_VARIANT);
+DECLARE @val SQL_VARIANT = N'1e-400000', @text SQL_VARIANT = N'1_2e0';
+EXEC sp_executesql N'SELECT COUNT(*) AS numeric_lookalikes FROM dbo.numbers WHERE id = -(7) OR other = @id
+ OR variant = @val OR variant = @text OR other = 0 OR id = 12 OPTION (RECOMPILE)',
+ N'@id INT, @val SQL_VARIANT, @text SQL_VARIANT', 7, @val, @text`)
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "numeric_lookalikes")
+		for _, show := range []bool{false, true} {
+			response := lab.call(t, lab.admin, FunctionsConfig{
+				QueryPlan: QueryPlanConfig{ShowValues: show},
+			}, queryPlanMethodID, map[string]string{paramStatement: row[statementIDColumn].(string)})
+			require.Equal(t, 200, response.Status, response.Message)
+			var conditions strings.Builder
+			for _, operator := range planHistoryRows(t, response) {
+				fmt.Fprintln(&conditions, operator["Conditions"])
+			}
+			for _, value := range []string{"other = 7", "1e-400000", "1_2e0"} {
+				assert.Equal(t, show, strings.Contains(conditions.String(), value), "%s in %s", value, conditions.String())
+			}
+		}
+	})
+
 	t.Run("the condition of IF EXISTS has operators", func(t *testing.T) {
 		lab.run(t, "IF EXISTS (SELECT 1 AS if_exists FROM dbo.customers WHERE id = 7) SELECT 1")
 		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "if_exists")
