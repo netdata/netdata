@@ -207,9 +207,8 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     freez(st->exporting_flags);
 
-    if(st->destroy_lock.locked)
-        spinlock_unlock(&st->destroy_lock);
-
+    // This clears destroy_lock too. Do not unlock it here: the thread that locked it does not count it any more, see
+    // svc_hand_over_destroy_lock().
     memset(st, 0, sizeof(RRDSET));
 }
 
