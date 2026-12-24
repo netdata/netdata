@@ -100,10 +100,13 @@ modules:
               required: true
               group: Base
             - name: exclude_path
-              description: Filename pattern to exclude from log collection.
+              description: Glob pattern matched against the full absolute path of each log file to exclude.
               default_value: "*.gz"
               required: false
               group: Base
+              detailed_description: |
+                Include the directory in the pattern. For example, use `/var/log/nginx/*.gz` to skip compressed logs
+                in that directory. The wildcard in `*.gz` does not match directory separators.
             - name: group_response_codes
               description: Show a separate response code chart for each HTTP status class.
               default_value: yes
@@ -419,14 +422,16 @@ modules:
 
               **Diagnostic steps:**
 
-              1. Run the collector in debug mode to see unparsed lines:
+              1. Run the collector in debug mode and wait for new requests.
                  ```bash
                  cd /usr/libexec/netdata/plugins.d/
                  sudo -u netdata -s
                  ./go.d.plugin -d -m web_log
                  ```
 
-              2. Check the debug output for lines marked as unmatched to understand what format they have.
+              2. Look for an `unmatched line` message. It reports the parser and error without printing the log entry.
+                 The collector limits repeated messages, but counts every unmatched record.
+              3. Compare a recent entry in the local log with the configured format and field mappings.
 
               **Resolution:**
 

@@ -19,7 +19,7 @@
       },
       "exclude_path": {
         "title": "Exclude path",
-        "description": "Filename pattern to exclude from log collection.",
+        "description": "Glob pattern matched against the full absolute path of each log file to exclude.",
         "type": "string",
         "default": "*.gz"
       },
