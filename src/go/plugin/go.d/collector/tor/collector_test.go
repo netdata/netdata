@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -141,6 +142,10 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 			session: session("250 OK\r\n"),
 			wantErr: "no metrics",
 		},
+		"connection closed during final status": {
+			session: []exchange{authenticate, {getInfo, "250-uptime=10\r\n250 O"}},
+			wantErr: "incomplete reply",
+		},
 		"connection closed during reply": {
 			session: []exchange{authenticate, {getInfo, "250-uptime=10\r\n"}},
 			wantErr: "incomplete reply",
@@ -153,6 +158,14 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 			assert.ErrorContains(t, collectFailure(t, c, t.Context()), test.wantErr)
 		})
 	}
+}
+
+func TestCollector_CleanupStalledQuit(t *testing.T) {
+	// The server waits for the client to close. Its deadline expires first if QUIT uses the polling timeout.
+	c := newTestCollector(t, []exchange{authenticate, {getInfo, fullReply}, {"QUIT", ""}})
+	c.Timeout = confopt.Duration(time.Minute)
+	require.NoError(t, c.Check(t.Context()))
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_ConnectionRefused(t *testing.T) {
@@ -251,6 +264,10 @@ func serveSession(ln net.Listener, steps []exchange) error {
 		}
 		if scanner.Text() != step.command {
 			return fmt.Errorf("expected %s, got %s", step.command, scanner.Text())
+		}
+		if step.reply == "" {
+			_, err := io.Copy(io.Discard, conn)
+			return err
 		}
 		if _, err := io.WriteString(conn, step.reply); err != nil {
 			return err

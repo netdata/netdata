@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
 // https://spec.torproject.org/control-spec/index.html
 // https://github.com/torproject/stem/blob/master/stem/control.py
+
+// The socket applies separate deadlines to writing QUIT and reading its reply.
+// Keep shutdown within one second even when polling has a long timeout.
+const quitTimeout = 500 * time.Millisecond
 
 func newControlConn(conf Config) *torControlClient {
 	return &torControlClient{
@@ -25,7 +30,7 @@ func newControlConn(conf Config) *torControlClient {
 
 type torControlClient struct {
 	password string
-	conn     socket.Client
+	conn     *socket.Socket
 }
 
 func (c *torControlClient) connect() error {
@@ -65,6 +70,7 @@ func (c *torControlClient) authenticate() error {
 func (c *torControlClient) disconnect() {
 	// https://spec.torproject.org/control-spec/commands.html#quit
 
+	c.conn.Timeout = quitTimeout
 	_ = c.conn.Command("QUIT\n", func(bs []byte) (bool, error) { return false, nil })
 	_ = c.conn.Disconnect()
 }
@@ -81,7 +87,7 @@ func (c *torControlClient) getInfo() (serverInfo, error) {
 		if !strings.HasPrefix(line, "250 ") {
 			return false, errors.New(line)
 		}
-		complete = true
+		complete = line == "250 OK"
 		return false, nil
 	})
 	if err != nil {
