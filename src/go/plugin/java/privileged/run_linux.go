@@ -34,7 +34,7 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 		return runWorker(input)
 	}
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
-		return errors.New("java-helper requires ndsudo root execution")
+		return errors.New("nd-java-monitor requires ndsudo root execution")
 	}
 	policy, err := consent.Read()
 	if err != nil || !policy.Enabled {
@@ -125,17 +125,26 @@ func allowed(ctx context.Context, req protocol.AttachRequest) error {
 	return nil
 }
 
+const (
+	javaAgentJar       = "opentelemetry-javaagent.jar"
+	javaAgentExtension = "netdata-javaagent-extension.jar"
+	javaAgentConfig    = "opentelemetry-javaagent.properties"
+)
+
 func checkBundle() error {
 	if !filepath.IsAbs(bundle()) {
 		return errors.New("Missing Java bundle path")
 	}
-	for _, name := range []string{"runtime/bin/java", "helper/NetdataAttach.class", "otel.jar", "hikari-extension.jar", "otel.properties", "VERSIONS"} {
+	for _, name := range []string{
+		"runtime/bin/java", "attach/NetdataAttach.class", "VERSIONS",
+		javaAgentJar, javaAgentExtension, javaAgentConfig,
+	} {
 		if err := trusted(filepath.Join(bundle(), name)); err != nil {
 			return err
 		}
 	}
 	versions, err := readBounded(filepath.Join(bundle(), "VERSIONS"), 1024)
-	expected := fmt.Sprintf("Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Hikari extension 1.0\nNetdata Java protocol %d\n", protocol.Version)
+	expected := fmt.Sprintf("Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 1.0\nNetdata Java protocol %d\n", protocol.Version)
 	if err != nil || string(versions) != expected {
 		return errors.New("Incompatible Java monitoring bundle")
 	}

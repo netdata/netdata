@@ -40,8 +40,9 @@ modules:
       multi_instance: false
       additional_permissions:
         description: |
-          Keep the permissions set by the source installer on `ndsudo` and the Java helper. Netdata uses the helper to inspect
-          processes and runs the Attach client as the application user. Root-owned JVMs are excluded.
+          Keep the permissions set by the source installer on `ndsudo` and `nd-java-monitor`.
+          Netdata uses `nd-java-monitor` to discover JVMs and run the Attach client as the application user.
+          Netdata skips root-owned JVMs.
           The application must allow dynamic agent loading.
       default_behavior:
         auto_detection:

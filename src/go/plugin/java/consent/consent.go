@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package consent reads the one host policy shared by java.plugin and java-helper.
+// Package consent reads the one host policy shared by java.plugin and nd-java-monitor.
 // Job configuration and the environment can never grant permission to attach.
 package consent
 

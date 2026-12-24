@@ -20,7 +20,7 @@ if(OS_MACOS OR ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_JAVA)
 
     add_executable(ndsudo ${NDSUDO_FILES} src/collectors/utils/exec-signals.h)
     if(ENABLE_PLUGIN_JAVA)
-        target_compile_definitions(ndsudo PRIVATE NDSUDO_JAVA_HELPER="${PLUGINS_DIR}/java-helper")
+        target_compile_definitions(ndsudo PRIVATE NDSUDO_JAVA_HELPER="${PLUGINS_DIR}/nd-java-monitor")
     endif()
 
     install(TARGETS ndsudo

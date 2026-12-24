@@ -34,18 +34,18 @@ download_fixed("https://github.com/adoptium/temurin21-binaries/releases/download
 download_fixed("${central}/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.tar.gz"
                maven.tar.gz SHA512 bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978)
 download_fixed("${central}/io/opentelemetry/javaagent/opentelemetry-javaagent/2.34.0/opentelemetry-javaagent-2.34.0.jar"
-               otel.jar SHA256 da44154cea128257779c8a782b9651fd7c0c6aa177cd3810f9a867ac8509555d)
+               opentelemetry-javaagent.jar SHA256 da44154cea128257779c8a782b9651fd7c0c6aa177cd3810f9a867ac8509555d)
 download_fixed("https://raw.githubusercontent.com/open-telemetry/opentelemetry-java-instrumentation/c220c0c83d8bdf04be7d41276624dfb83b1c91fd/LICENSE"
-               otel.LICENSE SHA256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4)
+               opentelemetry-javaagent.LICENSE SHA256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4)
 
 # Compile into an empty tree. Maven's incremental compiler can leave deleted
 # classes in the extension and jlink requires a nonexistent destination.
 file(REMOVE_RECURSE "${bundle}/tools" "${bundle}/install" "${bundle}/extension-build")
-file(MAKE_DIRECTORY "${bundle}/tools" "${bundle}/install/helper")
+file(MAKE_DIRECTORY "${bundle}/tools" "${bundle}/install/attach")
 run_tool("${CMAKE_COMMAND}" -E tar xf "${bundle}/downloads/${jdk_name}")
 run_tool("${CMAKE_COMMAND}" -E tar xf "${bundle}/downloads/maven.tar.gz")
 run_tool("${jdk}/bin/javac" --release 17 --add-modules jdk.attach
-         -d "${bundle}/install/helper" "${source}/NetdataAttach.java")
+         -d "${bundle}/install/attach" "${source}/NetdataAttach.java")
 run_tool("${jdk}/bin/jlink" --add-modules jdk.attach --strip-debug --no-header-files
          --no-man-pages --output "${bundle}/install/runtime")
 run_tool("${CMAKE_COMMAND}" -E env "JAVA_HOME=${jdk}" "MAVEN_SKIP_RC=1" "MAVEN_OPTS="
@@ -55,10 +55,10 @@ run_tool("${CMAKE_COMMAND}" -E env "JAVA_HOME=${jdk}" "MAVEN_SKIP_RC=1" "MAVEN_O
          "-Dproject.build.outputTimestamp=2000-01-01T00:00:00Z"
          -f "${source}/extension/pom.xml" package)
 
-configure_file("${bundle}/downloads/otel.jar" "${bundle}/install/otel.jar" COPYONLY)
-configure_file("${bundle}/downloads/otel.LICENSE" "${bundle}/install/otel.LICENSE" COPYONLY)
-configure_file("${bundle}/extension-build/hikari-extension-1.0.jar"
-               "${bundle}/install/hikari-extension.jar" COPYONLY)
+configure_file("${bundle}/downloads/opentelemetry-javaagent.jar" "${bundle}/install/opentelemetry-javaagent.jar" COPYONLY)
+configure_file("${bundle}/downloads/opentelemetry-javaagent.LICENSE" "${bundle}/install/opentelemetry-javaagent.LICENSE" COPYONLY)
+configure_file("${bundle}/extension-build/netdata-javaagent-extension-1.0.jar"
+               "${bundle}/install/netdata-javaagent-extension.jar" COPYONLY)
 file(WRITE "${bundle}/install/VERSIONS"
-     "Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Hikari extension 1.0\nNetdata Java protocol 1\n")
+     "Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 1.0\nNetdata Java protocol 1\n")
 file(WRITE "${bundle}/complete" "complete\n")

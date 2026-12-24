@@ -154,7 +154,7 @@ public final class NetdataAttach {
             if (args.length != 3 || !args[0].matches("[1-9][0-9]*")
                     || !args[1].matches("/[A-Za-z0-9._/-]+")
                     || !args[2].matches("/proc/[0-9]+/fd/[0-9]+")) throw new IllegalArgumentException();
-            String pid = args[0], agent = args[1] + "/otel.jar";
+            String pid = args[0], agent = args[1];
             String options = agentOptions(agent, args[2]);
             Path proc = Path.of("/proc", pid);
             String launch = application(proc);

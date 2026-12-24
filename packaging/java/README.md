@@ -2,9 +2,22 @@
 
 This experimental plugin is available only in native x86-64 Linux source builds
 with glibc. Pass `--enable-plugin-java` to `netdata-installer.sh` or configure CMake
-with `-DENABLE_PLUGIN_JAVA=ON`. Both default to off. The build produces `java.plugin`,
-`java-helper`, a private Java runtime and two matching commands in `ndsudo`.
+with `-DENABLE_PLUGIN_JAVA=ON`. Both default to off.
 Static builds and native packages reject the option.
+
+The source build installs two executables in `plugins.d`. The long-running `java.plugin`
+receives metrics and publishes charts. It invokes `nd-java-monitor` through the fixed
+`ndsudo` commands `java-discover-v1` for process discovery and `java-attach-v1` for
+supervised attachment. Discovery runs on startup and one minute after each scan finishes.
+Metric collection runs every second.
+
+The private bundle lives under `usr/share/netdata/java`.
+
+- `runtime/` and `attach/NetdataAttach.class` run the Attach client as the application user.
+- `opentelemetry-javaagent.jar` is the upstream agent. Its license and configuration template
+  use the same basename with the extensions `.LICENSE` and `.properties`.
+- `netdata-javaagent-extension.jar` configures HTTP aggregation and observes HikariCP pools.
+- `VERSIONS` records the runtime, agent, extension and protocol versions checked before attachment.
 
 The source installer must run as root to set up privileges. Use a root-owned
 installation prefix. The helper and every directory above it must be free of
@@ -52,7 +65,7 @@ to a running application or require root.
 bundle="$PWD/build/java-bundle"
 jdk="$bundle/tools/jdk-21.0.12.1+1"
 deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
-classes="$bundle/install/helper:$bundle/extension-build/classes:$deps"
+classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
 "$jdk/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
     -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
 "$jdk/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest

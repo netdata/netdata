@@ -79,13 +79,13 @@ endif()
     def test_disabled_by_default(self):
         build = self.configure()
         self.assertNotIn('java.plugin', (build / 'cmake_install.cmake').read_text())
-        self.assertNotIn('java-helper', (build / 'cmake_install.cmake').read_text())
+        self.assertNotIn('nd-java-monitor', (build / 'cmake_install.cmake').read_text())
         self.assertFalse((build / 'java-bundle').exists())
 
     def test_native_packages_omit_java(self):
         build = self.configure('-DNETDATA_PACKAGE_KIND=deb')
         self.assertNotIn('plugin-java', (build / 'CPackConfig.cmake').read_text())
-        self.assertNotIn('java-helper', (build / 'cmake_install.cmake').read_text())
+        self.assertNotIn('nd-java-monitor', (build / 'cmake_install.cmake').read_text())
 
     def test_reject_unsupported_builds(self):
         self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DSTATIC_BUILD=ON', reject=True)
@@ -109,7 +109,9 @@ endif()
             self.assertEqual(old.returncode, 3)
 
         bundle = build / 'java-bundle/install'
-        for name in ('runtime/bin/java', 'helper/NetdataAttach.class', 'otel.jar', 'hikari-extension.jar', 'VERSIONS'):
+        bundle_files = ('runtime/bin/java', 'attach/NetdataAttach.class', 'opentelemetry-javaagent.jar',
+                        'opentelemetry-javaagent.LICENSE', 'netdata-javaagent-extension.jar', 'VERSIONS')
+        for name in bundle_files:
             path = bundle / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture')
@@ -119,8 +121,9 @@ endif()
                        check=True, capture_output=True)
         self.assertFalse((stage / 'etc/netdata/java-activation.conf').exists())
         self.assertIn('activation: off', (stage / STOCK).read_text())
-        self.assertTrue((stage / DATA / 'otel.properties').is_file())
-        for path in (PLUGINS / 'java.plugin', PLUGINS / 'java-helper', DATA / 'runtime/bin/java'):
+        for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
+            self.assertTrue((stage / DATA / name).is_file(), name)
+        for path in (PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', DATA / 'runtime/bin/java'):
             self.assertEqual((stage / path).stat().st_mode & 0o7777, 0o755)
         for path in (stage / DATA).rglob('*'):
             self.assertEqual(path.stat().st_mode & 0o022, 0, path)

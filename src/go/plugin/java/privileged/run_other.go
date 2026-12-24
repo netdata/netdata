@@ -8,4 +8,6 @@ import (
 	"io"
 )
 
-func Run(_ []string, _ io.Reader, _ io.Writer) error { return errors.New("java-helper requires Linux") }
+func Run(_ []string, _ io.Reader, _ io.Writer) error {
+	return errors.New("nd-java-monitor requires Linux")
+}

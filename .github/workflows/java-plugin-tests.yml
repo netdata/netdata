@@ -51,7 +51,7 @@ jobs:
         run: python3 packaging/installer/tests/test_java_delivery.py -v
       - name: Test Java monitoring and scheduled chart timestamps
         working-directory: src/go
-        run: go test -race -count=1 ./cmd/javahelper ./cmd/javaplugin ./plugin/java/... ./plugin/framework/jobruntime
+        run: go test -race -count=1 ./cmd/javamonitor ./cmd/javaplugin ./plugin/java/... ./plugin/framework/jobruntime
       - name: Build the source-only plugin and its helpers
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/netdata \
@@ -65,11 +65,14 @@ jobs:
           prefix="$PWD/stage/opt/netdata"
           plugins="$prefix/usr/libexec/netdata/plugins.d"
           bundle="$prefix/usr/share/netdata/java"
-          test -x "$plugins/java-helper"
+          test -x "$plugins/nd-java-monitor"
           test -x "$plugins/java.plugin"
-          test -s "$bundle/otel.jar"
-          test -s "$bundle/hikari-extension.jar"
-          test -s "$bundle/helper/NetdataAttach.class"
+          test -s "$bundle/opentelemetry-javaagent.jar"
+          test -s "$bundle/opentelemetry-javaagent.properties"
+          test -s "$bundle/opentelemetry-javaagent.LICENSE"
+          test -s "$bundle/VERSIONS"
+          test -s "$bundle/netdata-javaagent-extension.jar"
+          test -s "$bundle/attach/NetdataAttach.class"
           "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
           test ! -e "$prefix/etc/netdata/java-activation.conf"
           grep -Fx 'activation: off' "$prefix/usr/lib/netdata/conf.d/java-activation.conf"
@@ -79,7 +82,7 @@ jobs:
           jdk=("$bundle"/tools/jdk-*)
           test "${#jdk[@]}" -eq 1
           deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
-          classes="$bundle/install/helper:$bundle/extension-build/classes:$deps"
+          classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
           "${jdk[0]}/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
             -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest

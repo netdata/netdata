@@ -90,7 +90,7 @@ public final class NetdataAttachTest {
 
     public static void main(String[] args) throws Exception {
         String config = "/proc/1001/fd/6";
-        String options = NetdataAttach.agentOptions("/opt/java/otel.jar", config);
+        String options = NetdataAttach.agentOptions("/opt/java/opentelemetry-javaagent.jar", config);
         require(options.equals("otel.javaagent.configuration-file=" + config));
         NetdataAttach.agentOptions("a".repeat(1023 - options.length()), config);
         try {

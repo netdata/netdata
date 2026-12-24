@@ -94,11 +94,12 @@ func properties(req protocol.AttachRequest, base, certificate string) string {
 	return fmt.Sprintf(`%s
 otel.service.name=%s
 otel.resource.attributes=service.instance.id=%s-%d:%d
-otel.javaagent.extensions=%s/hikari-extension.jar
+otel.javaagent.extensions=%s
 otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:%d/v1/metrics
 otel.exporter.otlp.metrics.headers=x-netdata-java-token=%s
 otel.exporter.otlp.metrics.certificate=%s
-`, base, req.Application, req.BootID, req.PID, req.StartTime, bundle(), protocol.Port, req.Token, certificate)
+`, base, req.Application, req.BootID, req.PID, req.StartTime,
+		filepath.Join(bundle(), javaAgentExtension), protocol.Port, req.Token, certificate)
 }
 
 func runWorker(input io.Reader) error {
@@ -110,12 +111,12 @@ func runWorker(input io.Reader) error {
 		req.UID != uint32(os.Getuid()) || req.GID != uint32(os.Getgid()) || current(req) != nil {
 		return errors.New("worker request refused")
 	}
-	for _, name := range []string{"otel.jar", "hikari-extension.jar"} {
+	for _, name := range []string{javaAgentJar, javaAgentExtension} {
 		if !visible(req.PID, filepath.Join(bundle(), name)) {
 			return errors.New("instrumentation unavailable in target filesystem")
 		}
 	}
-	template, err := os.ReadFile(filepath.Join(bundle(), "otel.properties"))
+	template, err := os.ReadFile(filepath.Join(bundle(), javaAgentConfig))
 	if err != nil {
 		return err
 	}
@@ -129,7 +130,8 @@ func runWorker(input io.Reader) error {
 	}
 	java := filepath.Join(bundle(), "runtime/bin/java")
 	args := []string{java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
-		"-cp", filepath.Join(bundle(), "helper"), "NetdataAttach", strconv.Itoa(req.PID), bundle(), config}
+		"-cp", filepath.Join(bundle(), "attach"), "NetdataAttach",
+		strconv.Itoa(req.PID), filepath.Join(bundle(), javaAgentJar), config}
 	// Only the two one-word grants remain on stdin. The target's JVM reads
 	// credentials from the sealed files, never argv or the environment.
 	return execWorker(java, args)
