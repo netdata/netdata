@@ -336,223 +336,53 @@ for parent, sessions in deadlocks.items():
 PY
 }
 
-assert_error_info_not_enabled() {
-  local input="$1"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+# assert_error_info_content checks the errors of the event session, or with "fallback" the notice about its absence.
+assert_error_info_content() {
+  "$(command -v python3 || command -v python)" - "$1" "${2:-errors}" <<'PY'
+import io
 import json
 import sys
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
+path, mode = sys.argv[1:]
+with io.open(path, encoding="utf-8") as fh:
     doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
-
-if status < 400:
-    raise SystemExit(f"expected error status, got {status}")
-
-err = str(doc.get("errorMessage") or "").lower()
-if "not enabled" not in err:
-    raise SystemExit(f"expected errorMessage to contain 'not enabled', got {err!r}")
-PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status < 400:
-    raise SystemExit("expected error status, got %s" % status)
-
-err = str(doc.get("errorMessage") or "").lower()
-if "not enabled" not in err:
-    raise SystemExit("expected errorMessage to contain 'not enabled', got %r" % err)
-PY
-}
-
-assert_error_info_has_errors() {
-  local input="$1"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
-
-if status != 200:
-    raise SystemExit(f"expected status 200, got {status}")
-
-if doc.get("errorMessage"):
-    raise SystemExit(f"unexpected errorMessage on status 200: {doc.get('errorMessage')!r}")
+if doc.get("status") != 200 or doc.get("errorMessage"):
+    raise SystemExit("unexpected status %s: %s" % (doc.get("status"), doc.get("errorMessage")))
 
 columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("errorNumber", "errorMessage", "query"):
-    if required not in field_to_idx:
-        raise SystemExit(f"missing expected column: {required}")
-
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("error-info returned no rows")
-
-num_idx = field_to_idx["errorNumber"]
-msg_idx = field_to_idx["errorMessage"]
-query_idx = field_to_idx["query"]
-
-# Error categories to verify:
-# 208 - Invalid object name (table not found)
-# 102 - Syntax error
-# 2627 - Duplicate key / unique constraint violation
-# 245 - Data type conversion error
-# 8134 - Division by zero
-error_categories = {
-    "table_not_found": {"patterns": ["invalid object name", "netdata_error_map_e2e"], "found": False},
-    "syntax_error": {"patterns": ["incorrect syntax", "form"], "found": False},
-    "duplicate_key": {"patterns": ["duplicate key", "unique", "primary key", "error_test"], "found": False},
-    "data_type": {"patterns": ["conversion failed", "converting"], "found": False},
-    "divide_by_zero": {"patterns": ["divide by zero"], "found": False},
-}
-
-for row in data:
-    if num_idx >= len(row) or row[num_idx] is None:
-        continue
-    msg = str(row[msg_idx]).lower() if msg_idx < len(row) else ""
-    query = str(row[query_idx]).lower() if query_idx < len(row) else ""
-    combined = msg + " " + query
-    for cat, info in error_categories.items():
-        if info["found"]:
-            continue
-        for pattern in info["patterns"]:
-            if pattern in combined:
-                info["found"] = True
-                break
-
-missing = [cat for cat, info in error_categories.items() if not info["found"]]
-if missing:
-    raise SystemExit(f"error-info missing error categories: {', '.join(missing)}")
-PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("errorNumber", "errorMessage", "query"):
-    if required not in field_to_idx:
+for required in ("Time", "Error", "Severity", "Message", "Application", "Login", "Host", "Database", "Query"):
+    if required not in columns:
         raise SystemExit("missing expected column: %s" % required)
 
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("error-info returned no rows")
 
-num_idx = field_to_idx["errorNumber"]
-msg_idx = field_to_idx["errorMessage"]
-query_idx = field_to_idx["query"]
+def value(row, name):
+    return row[columns[name]["index"]]
 
-# Error categories to verify:
-# 208 - Invalid object name (table not found)
-# 102 - Syntax error
-# 2627 - Duplicate key / unique constraint violation
-# 245 - Data type conversion error
-# 8134 - Division by zero
-error_categories = {
-    "table_not_found": {"patterns": ["invalid object name", "netdata_error_map_e2e"], "found": False},
-    "syntax_error": {"patterns": ["incorrect syntax", "form"], "found": False},
-    "duplicate_key": {"patterns": ["duplicate key", "unique", "primary key", "error_test"], "found": False},
-    "data_type": {"patterns": ["conversion failed", "converting"], "found": False},
-    "divide_by_zero": {"patterns": ["divide by zero"], "found": False},
+
+rows = doc.get("data") or []
+notices = [value(row, "Message") for row in rows if value(row, "Error") is None]
+if mode == "fallback":
+    if not any("The event session netdata_errors was not found." in text for text in notices):
+        raise SystemExit("no notice about the missing event session: %r" % notices)
+    raise SystemExit(0)
+
+if any("does not record" in text or "was not found" in text for text in notices):
+    raise SystemExit("unexpected notices: %r" % notices)
+errors = [row for row in rows if value(row, "Error") is not None]
+if any(value(row, "Severity") < 11 for row in errors):
+    raise SystemExit("error-info lists messages that are no errors")
+expected = {
+    208: "invalid object name",
+    245: "conversion failed",
+    2627: "duplicate key",
+    8134: "divide by zero",
 }
-
-for row in data:
-    if num_idx >= len(row) or row[num_idx] is None:
-        continue
-    msg = str(row[msg_idx]).lower() if msg_idx < len(row) else ""
-    query = str(row[query_idx]).lower() if query_idx < len(row) else ""
-    combined = msg + " " + query
-    for cat, info in error_categories.items():
-        if info["found"]:
-            continue
-        for pattern in info["patterns"]:
-            if pattern in combined:
-                info["found"] = True
-                break
-
-missing = [cat for cat, info in error_categories.items() if not info["found"]]
-if missing:
-    raise SystemExit("error-info missing error categories: %s" % ", ".join(missing))
+for number, text in expected.items():
+    found = [row for row in errors if value(row, "Error") == number]
+    if not any(text in value(row, "Message").lower() for row in found):
+        raise SystemExit("no error %d with the text %r" % (number, text))
+    if not all(value(row, "Application") and value(row, "Login") and value(row, "Query") for row in found):
+        raise SystemExit("error %d has no application, login or query" % number)
 PY
 }
 
@@ -598,10 +428,10 @@ verify_deadlock_info
 run_mssql_function_with_retry running-queries '__job:local' 'false' > /dev/null
 
 error_output="$(run_mssql_function_with_retry error-info '__job:local' 'false')"
-assert_error_info_not_enabled "$error_output"
+assert_error_info_content "$error_output" fallback
 
 mssql_exec_sa "IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = 'netdata_errors') DROP EVENT SESSION [netdata_errors] ON SERVER;"
-mssql_exec_sa "CREATE EVENT SESSION [netdata_errors] ON SERVER ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash)) ADD TARGET package0.ring_buffer;"
+mssql_exec_sa "CREATE EVENT SESSION [netdata_errors] ON SERVER ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname, sqlserver.server_principal_name, sqlserver.database_name) WHERE severity >= 11 OR error_number = 825 OR error_number = 833) ADD TARGET package0.event_file(SET filename=N'netdata_errors', max_file_size=6, max_rollover_files=3);"
 mssql_exec_sa "ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;"
 mssql_exec_sa "ALTER DATABASE netdata SET QUERY_STORE (QUERY_CAPTURE_MODE = ALL, OPERATION_MODE = READ_WRITE);"
 
@@ -646,9 +476,8 @@ mssql_exec_sa "EXEC sys.sp_query_store_flush_db;"
 sleep 2
 
 error_output="$(run_mssql_function_with_retry error-info '__job:local' 'true')"
-assert_error_info_has_errors "$error_output"
+assert_error_info_content "$error_output"
 assert_column_visibility "$error_output" "error-info"
-assert_unique_key_populated "$error_output" "error-info"
 
 run_mssql_top_queries_with_retry
 assert_column_visibility "$WORKDIR/mssql-top-queries.json" "top-queries"

@@ -46,7 +46,7 @@ describes two common table formats. Check the accepted parameters.
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
-| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `<db>:error-info` |
+| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `mysql:error-info` |
 | **Log Explorer** | `true` | Backend filters / facets / histograms before sending; supports infinite scroll, anchor pagination, delta and PLAY modes | `systemd-journal`, `windows-events`, `macos-logs`, `otel-logs` |
 
 Two additional `type` values are used by purpose-built Functions
@@ -309,6 +309,12 @@ Narrow the timeframe to see rows omitted under `More deadlocks`.
 `Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
 unreadable reports or uncertain periods such as earlier session runs.
 `Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
+`mssql:error-info` lists the newest 1,000 errors from `after` to `before`,
+newest first. Without `after` it starts at the oldest event. Rows without
+`Error` are notices: read them before you conclude that something did not
+happen. `Application`, `Login`, `Host` and `Database` stay empty when the event
+session does not record them. A failed login (18456) has its login and reason
+in `Message`. A timeout of the client causes no error.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

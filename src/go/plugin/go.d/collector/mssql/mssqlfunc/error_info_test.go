@@ -4,347 +4,556 @@ package mssqlfunc
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+	"encoding/xml"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-func TestFetchMSSQLErrorRows_AzureSQLDatabaseUsesDatabaseRingBufferQuery(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+// errorServer is what SQL Server answers. Times are relative to the request.
+type errorServer struct {
+	configured, health             eventSessionState
+	configuredEvents, healthEvents []string // in the files, in the order of the answer
+	configuredRing, healthRing     string   // empty when the event session has no ring buffer
+	actions                        []string // nil: all that Netdata asks for
+}
+
+var errorActions = []string{
+	"client_app_name", "server_principal_name", "client_hostname", "database_name", "sql_text", "query_hash",
+}
+
+func errorEvent(at time.Duration, number, severity int, message string, actions ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<event name="error_reported" package="sqlserver" timestamp="%s">`+
+		`<data name="error_number"><value>%d</value></data><data name="severity"><value>%d</value></data>`+
+		`<data name="state"><value>7</value></data><data name="category"><value>2</value><text>SERVER</text></data>`+
+		`<data name="message"><value>`, deadlockTime(at).UTC().Format(eventTimeLayout), number, severity)
+	_ = xml.EscapeText(&b, []byte(message))
+	b.WriteString(`</value></data>`)
+	for i := 0; i < len(actions); i += 2 {
+		fmt.Fprintf(&b, `<action name="%s" package="sqlserver"><value>%s</value></action>`, actions[i], actions[i+1])
+	}
+	b.WriteString(`</event>`)
+	return b.String()
+}
+
+func (s errorServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	if s.expectSource(mock, "netdata_errors", s.configured, s.configuredEvents, s.configuredRing, useRingBuffer) {
+		actions := s.actions
+		if actions == nil {
+			actions = errorActions
+		}
+		rows := sqlmock.NewRows([]string{"name"})
+		for _, action := range actions {
+			rows.AddRow(action)
+		}
+		mock.ExpectQuery("sys.server_event_session_actions").WithArgs("netdata_errors").WillReturnRows(rows)
+		return
+	}
+	if s.configured.err == nil {
+		s.expectSource(mock, healthSessionName, s.health, s.healthEvents, s.healthRing, useRingBuffer)
+	}
+}
+
+// expectSource reports whether the event session has something to read.
+func (s errorServer) expectSource(
+	mock sqlmock.Sqlmock,
+	name string,
+	session eventSessionState,
+	events []string,
+	ring string,
+	useRingBuffer bool,
+) bool {
+	session.expectSession(mock, name, errorEventName)
+	if !session.exists || session.err != nil || session.noEvent {
+		return false
+	}
+	if !useRingBuffer && !session.noFile {
+		query := mock.ExpectQuery("sys.fn_xe_file_target_read_file").WithArgs(
+			errorListLimit+1, "/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg())
+		if session.filesErr == nil {
+			rows := sqlmock.NewRows([]string{"file_name", "event_data"})
+			for _, event := range events {
+				rows.AddRow(deadlockFileName(name, session.files[len(session.files)-1]), event)
+			}
+			query.WillReturnRows(rows)
+			mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel").
+				WillReturnRows(sqlmock.NewRows([]string{"file_name"}).AddRow(deadlockFileName(name, session.files[0])))
+			return true
+		}
+		query.WillReturnError(session.filesErr)
+	}
+	if !useRingBuffer && name != healthSessionName {
+		return false
+	}
+	rows := sqlmock.NewRows([]string{"target_data"})
+	if ring != "" {
+		rows.AddRow(ring)
+	}
+	mock.ExpectQuery("t.target_name = N'ring_buffer'").WithArgs(name).WillReturnRows(rows)
+	return ring != ""
+}
+
+func (s errorServer) request(
+	t *testing.T,
+	useRingBuffer bool,
+	timeframe ...time.Duration,
+) *funcapi.FunctionResponse {
+	t.Helper()
+	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
+	router := newTestRouter(db)
+	router.deps.(*testDeps).info = ServerInfo{
+		MajorVersion: 16,
+	}
+	router.cfg.ErrorInfo.UseRingBuffer = useRingBuffer
+	s.expect(mock, useRingBuffer)
+	req := deadlockRequest("", timeframe...)
+	req.Method = errorInfoMethodID
+	response := router.HandleRaw(t.Context(), req)
+	assert.NoError(t, mock.ExpectationsWereMet())
+	return response
+}
 
-	mock.ExpectQuery("dm_xe_database_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_database_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}))
+func TestErrorInfo_ListsErrors(t *testing.T) {
+	server := errorServer{
+		configured: runningSession(10 * time.Hour),
+		configuredEvents: []string{
+			errorEvent(
+				-10*time.Minute,
+				547,
+				16,
+				"The INSERT statement conflicted",
+				"client_app_name",
+				"shop-web",
+				"server_principal_name",
+				"shop",
+				"client_hostname",
+				"web01",
+				"database_name",
+				"shop",
+				"sql_text",
+				"INSERT dbo.orders &#x1;VALUES (1)",
+				"query_hash",
+				"13087066542645627366",
+			),
+			errorEvent(-20*time.Minute, 833, 10, "SQL Server has encountered 1 occurrence(s) of I/O requests",
+				"client_app_name", "", "query_hash", "0"),
+		},
+	}
 
+	response := server.request(t, false, -time.Hour)
+
+	assert.Equal(
+		t,
+		[][]any{
+			{
+				deadlockTime(-10 * time.Minute).UnixMilli(), 547, 16, "The INSERT statement conflicted",
+				"shop-web", "shop", "web01", "shop", "INSERT dbo.orders  VALUES (1)", 7, "0xB59E99AEAA4AC9E6",
+			},
+			{
+				deadlockTime(
+					-20 * time.Minute,
+				).UnixMilli(),
+				833, 10, "SQL Server has encountered 1 occurrence(s) of I/O requests",
+				nil, nil, nil, nil, nil, 7, nil,
+			},
+		},
+		tableRows(
+			t,
+			response,
+			"Time",
+			"Error",
+			"Severity",
+			"Message",
+			"Application",
+			"Login",
+			"Host",
+			"Database",
+			"Query",
+			"State",
+			"Query Hash",
+		),
+	)
+	assert.Empty(t, response.DefaultSortColumn, "a sort by time would move the notices")
+	for name, group := range response.GroupBy {
+		assert.Equal(t, []string{name}, group.Columns)
+		assert.Contains(t, response.Columns, name)
+	}
+}
+
+func TestErrorInfo_FailedLogins(t *testing.T) {
+	const client = "Login failed for user 'shop'."
+	const reason = client + " Reason: Password did not match that for the login provided. [CLIENT: 192.0.2.1]"
+	login := func(at time.Duration, message string) string {
+		return errorEvent(at, errorNumberLoginFailed, 14, message)
+	}
+	tests := map[string]struct {
+		events []string
+		want   []any
+	}{
+		"both reports of one attempt": {
+			events: []string{login(-time.Minute, client), login(-time.Minute, reason)},
+			want:   []any{reason},
+		},
+		"two attempts at the same time": {
+			events: []string{
+				login(-time.Minute, client), login(-time.Minute, client),
+				login(-time.Minute, reason), login(-time.Minute, reason),
+			},
+			want: []any{reason, reason},
+		},
+		"SQL Server does not write the reasons": {
+			events: []string{login(-time.Minute, client), login(-time.Minute, client)},
+			want:   []any{client, client},
+		},
+		"attempts of different logins": {
+			events: []string{login(-time.Minute, reason), login(-time.Minute, "Login failed for user 'report'.")},
+			want:   []any{reason, "Login failed for user 'report'."},
+		},
+		"attempts at different times": {
+			events: []string{login(-time.Minute, client), login(-3*time.Minute, reason)},
+			want:   []any{client, reason},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := errorServer{
+				configured:       runningSession(10 * time.Hour),
+				configuredEvents: tc.events,
+			}
+			var got []any
+			for _, row := range tableRows(t, server.request(t, false, -time.Hour), "Message") {
+				got = append(got, row[0])
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestErrorInfo_MoreErrorsThanTheListHolds(t *testing.T) {
+	server := errorServer{
+		configured: runningSession(10 * time.Hour),
+	}
+	for i := range errorListLimit + 1 {
+		server.configuredEvents = append(
+			server.configuredEvents,
+			errorEvent(-time.Duration(i)*time.Second, 208, 16, fmt.Sprintf("error %d", i)),
+		)
+	}
+
+	rows := tableRows(t, server.request(t, false, -time.Hour), "Time", "Message")
+
+	require.Len(t, rows, 1+errorListLimit)
+	oldest := rows[errorListLimit]
+	assert.Equal(t, fmt.Sprintf("error %d", errorListLimit-1), oldest[1])
+	assert.Equal(t, oldest[0], rows[0][0])
+	assert.Contains(t, rows[0][1], "More errors. The list shows the newest 1000 errors.")
+}
+
+func TestErrorInfo_Notices(t *testing.T) {
+	const health = " These rows come from system_health, which records only errors of severity 20 and higher and a few others."
+	const day = 24 * time.Hour
+	ring := func(attributes string, events ...string) string {
+		return "<RingBufferTarget " + attributes + ">" + strings.Join(events, "") + "</RingBufferTarget>"
+	}
+	oldError := errorEvent(-30*time.Minute, 208, 16, "old")
+	newError := errorEvent(-10*time.Minute, 208, 16, "new")
+	info := strings.Replace(
+		errorEvent(-9*time.Minute, 5701, 0, "Changed database context"),
+		"error_reported",
+		"other",
+		1,
+	)
+
+	tests := map[string]struct {
+		server        errorServer
+		useRingBuffer bool
+		after         time.Duration
+		want          []any
+	}{
+		"nothing to say": {
+			server: errorServer{
+				configured:       runningSession(day),
+				configuredEvents: []string{newError},
+			},
+			after: -time.Hour,
+			want:  []any{"new"},
+		},
+		"the event session has only the query": {
+			server: errorServer{
+				configured:       runningSession(day),
+				configuredEvents: []string{newError},
+				actions:          []string{"sql_text", "query_hash"},
+			},
+			after: -time.Hour,
+			want: []any{
+				"This event session does not record application, login, host and database. Run the upgrade command on " +
+					"the integration page.",
+				"new",
+			},
+		},
+		"the event session does not record one value": {
+			server: errorServer{
+				configured: runningSession(day),
+				actions:    []string{"client_app_name", "server_principal_name", "client_hostname", "database_name"},
+			},
+			after: -time.Hour,
+			want:  []any{"This event session does not record query. Run the upgrade command on the integration page."},
+		},
+		"there is no event session for errors": {
+			server: errorServer{
+				health:       runningSession(day),
+				healthEvents: []string{newError},
+			},
+			after: -time.Hour,
+			want:  []any{"The event session netdata_errors was not found." + health, "new"},
+		},
+		"the event session records something else": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:  true,
+					noEvent: true,
+					files:   []time.Duration{-day},
+				},
+				health: runningSession(day),
+			},
+			after: -time.Hour,
+			want:  []any{"The event session netdata_errors does not record errors." + health},
+		},
+		"the event session writes no file": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:  true,
+					started: -day,
+					noFile:  true,
+				},
+				health: runningSession(day),
+			},
+			after: -time.Hour,
+			want:  []any{"The event session netdata_errors writes no event file." + health},
+		},
+		"SQL Server cannot open the files": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:  true,
+					started: -day,
+					files:   []time.Duration{-day},
+					filesErr: mssqlDriver.Error{
+						Number: 25718,
+					},
+				},
+				health: runningSession(day),
+			},
+			after: -time.Hour,
+			want: []any{
+				"SQL Server could not read the files of the event session netdata_errors (SQL Server error 25718)." + health,
+			},
+		},
+		"the files of system_health are out of reach too": {
+			server: errorServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -day,
+					files:   []time.Duration{-day},
+					filesErr: mssqlDriver.Error{
+						Number: 25718,
+					},
+				},
+				healthRing: ring(`truncated="0" totalEventsProcessed="900" eventCount="2"`, newError, info),
+			},
+			after: -time.Hour,
+			want: []any{
+				"The event session netdata_errors was not found." + health,
+				"Not recorded. For 50m0s from this time: SQL Server could not read the files of the event session " +
+					"system_health (SQL Server error 25718). The ring buffer of SQL Server has no older records.",
+				"new",
+			},
+		},
+		"the ring buffer lost older events": {
+			server: errorServer{
+				configured: runningSession(day),
+				configuredRing: ring(
+					`truncated="0" totalEventsProcessed="900" eventCount="3"`,
+					oldError,
+					newError,
+					info,
+				),
+			},
+			useRingBuffer: true,
+			after:         -time.Hour,
+			want: []any{
+				"Not recorded. For 30m0s from this time: The ring buffer of SQL Server has no older records.",
+				"new",
+				"old",
+			},
+		},
+		"the ring buffer has everything since the start": {
+			server: errorServer{
+				configured:     runningSession(day),
+				configuredRing: ring(`truncated="0" totalEventsProcessed="2" eventCount="2"`, oldError, newError),
+			},
+			useRingBuffer: true,
+			after:         -20 * time.Minute,
+			want:          []any{"new"},
+		},
+		"the event session has no ring buffer": {
+			server: errorServer{
+				configured: runningSession(day),
+				health:     runningSession(day),
+				healthRing: ring(`truncated="0" totalEventsProcessed="0" eventCount="0"`),
+			},
+			useRingBuffer: true,
+			after:         -time.Hour,
+			want: []any{
+				"The event session netdata_errors does not run, or it has no ring buffer." + health,
+			},
+		},
+		"the event session is younger than the timeframe": {
+			server: errorServer{
+				configured: runningSession(2 * time.Hour),
+			},
+			after: -5 * time.Hour,
+			want:  []any{"Not recorded. For 3h 0m from this time: No older records were available to Netdata."},
+		},
+		"SQL Server lost events": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:  true,
+					started: -day,
+					files:   []time.Duration{-day},
+					dropped: 3,
+				},
+			},
+			after: -time.Hour,
+			want: []any{
+				`May be incomplete. For 1h 0m from this time: SQL Server dropped events or buffers from "netdata_errors". ` +
+					"Errors may be missing.",
+			},
+		},
+		"the filter of the integration page": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:   true,
+					started:  -day,
+					files:    []time.Duration{-day},
+					filtered: true,
+				},
+			},
+			after: -time.Hour,
+		},
+		"an event that is no XML": {
+			server: errorServer{
+				configured:       runningSession(day),
+				configuredEvents: []string{newError, "<event"},
+			},
+			after: -time.Hour,
+			want:  []any{"May be incomplete. Netdata could not read 1 error record.", "new"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := tc.server.request(t, tc.useRingBuffer, tc.after)
+			var got []any
+			for _, row := range tableRows(t, response, "Message") {
+				got = append(got, row[0])
+			}
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, len(got) == 0, response.Message != "")
+		})
+	}
+}
+
+func TestErrorInfo_Failures(t *testing.T) {
+	tests := map[string]struct {
+		server     errorServer
+		wantStatus int
+		want       string
+	}{
+		"no event session": {
+			wantStatus: 503,
+			want: "error-info not enabled: The event session netdata_errors was not found. " +
+				"The event session system_health was not found.",
+		},
+		"timeout": {
+			server: errorServer{
+				configured: eventSessionState{
+					err: context.DeadlineExceeded,
+				},
+			},
+			wantStatus: 504,
+			want:       "functions.error_info.timeout",
+		},
+		"cancellation": {
+			server: errorServer{
+				health: eventSessionState{
+					err: context.Canceled,
+				},
+			},
+			wantStatus: 499,
+			want:       "canceled",
+		},
+		"permission": {
+			server: errorServer{
+				health: eventSessionState{
+					err: mssqlDriver.Error{
+						Number:  300,
+						Message: "VIEW SERVER PERFORMANCE STATE permission was denied",
+					},
+				},
+			},
+			wantStatus: 403,
+			want:       "GRANT VIEW SERVER PERFORMANCE STATE",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := tc.server.request(t, false, -time.Hour)
+			assert.Equal(t, tc.wantStatus, response.Status)
+			assert.Contains(t, response.Message, tc.want)
+		})
+	}
+}
+
+func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery("FROM sys.database_event_sessions AS ses").WithArgs("netdata_errors", errorEventName).
+		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
 		MajorVersion:     12,
 		AzureSQLDatabase: true,
 	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
 
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Empty(t, rows)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
+	response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method: errorInfoMethodID,
+	})
 
-func TestMSSQLQueryHashToHex(t *testing.T) {
-	tests := map[string]struct {
-		raw  string
-		want string
-	}{
-		"decimal uint64 becomes padded hex": {
-			raw:  "5088882792278653941",
-			want: "0x469F57F0015DFBF5",
-		},
-		"value above int64 range still converts": {
-			raw:  "13087066542645627366",
-			want: "0xB59E99AEAA4AC9E6",
-		},
-		"zero converts": {
-			raw:  "0",
-			want: "0x0000000000000000",
-		},
-		"already hex is passed through": {
-			raw:  "0x469F57F0015DFBF5",
-			want: "0x469F57F0015DFBF5",
-		},
-		"empty stays empty": {
-			raw:  "",
-			want: "",
-		},
-		"non numeric is dropped": {
-			raw:  "not-a-hash",
-			want: "",
-		},
+	assert.Equal(t, 503, response.Status, "Azure SQL Database has no system_health")
+	assert.Equal(t, "error-info not enabled: The event session netdata_errors was not found.", response.Message)
+	assert.NoError(t, mock.ExpectationsWereMet())
+
+	for _, query := range []string{queryErrorEventActions, queryRingBuffer, ServerInfo{
+		AzureSQLDatabase: true,
+	}.sessionQueries().eventSession} {
+		query = ServerInfo{
+			AzureSQLDatabase: true,
+		}.eventSessionSQL(query)
+		assert.NotContains(t, query, "sys.server_event_session")
+		assert.NotContains(t, query, "sys.dm_xe_session")
+		assert.NotContains(t, query, "sys.dm_os_sys_info")
 	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, mssqlQueryHashToHex(tc.raw))
-		})
-	}
-}
-
-func TestQueryMSSQLErrorInfoEventFile_ReadsResolvedPathAndRawHash(t *testing.T) {
-	query := strings.ToLower(queryMSSQLErrorInfoEventFile)
-
-	// The path must come from the resolver, never be rebuilt from the session name.
-	assert.Contains(t, query, "sys.fn_xe_file_target_read_file(@filepath, null, null, null)")
-	assert.Contains(t, query, "replace(file_name, '\\', '/')")
-	assert.Contains(t, query, "left(file_basename, len(@fileprefix)) = @fileprefix")
-	assert.Contains(t, query, "right(file_basename, 4) = '.xel'")
-	assert.Contains(t, query, "not like '%[^0123456789]%'")
-	assert.NotContains(t, query, "@sessionname")
-	// query_hash must stay raw: it exceeds bigint range, so SQL-side conversion overflows.
-	assert.NotContains(t, query, "varbinary(8)")
-	assert.Contains(t, query, `'nvarchar(32)') as query_hash`)
-}
-
-func TestQueryMSSQLErrorInfoEventFile_SQLServer2014Compatible(t *testing.T) {
-	query := strings.ToLower(queryMSSQLErrorInfoEventFile)
-
-	assert.NotContains(t, query, "timestamp_utc")
-	assert.NotContains(t, query, "try_convert")
-	assert.Contains(t, query, "cast(event_data as xml) as event_xml")
-	assert.Contains(t, query, "event_xml.value('(/event/@timestamp)[1]', 'datetime2(7)') as event_time")
-	assert.Contains(t, query, "order by event_time desc")
-}
-
-func TestFetchMSSQLErrorRows_BindsExactGeneratedFilePrefix(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").
-		WithArgs("netdata_errors").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Logs\nd_err.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").
-		WithArgs(`C:\Logs\nd_err_0_*.xel`, `nd_err_0_`, "error_reported", 500).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Empty(t, rows)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_FallsBackToSystemHealthEventFile(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\MSSQL\Log\system_health.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, source, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, source)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_RetriesSystemHealthRingBufferAfterEventFileError(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\MSSQL\Log\system_health.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WillReturnError(errors.New("event file unavailable"))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_UsesSystemHealthRingBufferWhenFileLookupFails(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnError(errors.New("system health catalog unavailable"))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_PreservesSystemHealthResolverErrors(t *testing.T) {
-	tests := map[string]struct {
-		err   error
-		check func(*testing.T, error)
-	}{
-		"cancellation": {
-			err:   context.Canceled,
-			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, context.Canceled) },
-		},
-		"timeout": {
-			err:   context.DeadlineExceeded,
-			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, context.DeadlineExceeded) },
-		},
-		"permission": {
-			err: mssqlDriver.Error{
-				Number:  297,
-				Message: "VIEW SERVER STATE permission was denied",
-			},
-			check: func(t *testing.T, err error) { assert.True(t, isPermissionError(err)) },
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
-
-			mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-			mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").WillReturnError(tc.err)
-
-			router := newTestRouter(db)
-
-			status, source, rows, gotErr := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-			assert.Equal(t, mssqlErrorAttrNotSupported, status)
-			assert.Equal(t, mssqlErrorSourceSystemHealth, source)
-			assert.Nil(t, rows)
-			tc.check(t, gotErr)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestFetchMSSQLErrorRows_FallsBackToSystemHealthRingBuffer(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("dm_xe_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectErrorInfo_SystemHealthRingBufferAvailability(t *testing.T) {
-	for name, tc := range map[string]struct {
-		target     int
-		wantStatus int
-	}{
-		"missing target":         {target: 0, wantStatus: 503},
-		"empty available target": {target: 1, wantStatus: 200},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
-			mock.ExpectQuery("dm_xe_session_targets").WithArgs("netdata_errors").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-			mock.ExpectQuery("dm_xe_session_targets").WithArgs("system_health").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tc.target))
-			if tc.target > 0 {
-				mock.ExpectQuery("WITH xevents").WithArgs("system_health", 500).
-					WillReturnRows(sqlmock.NewRows([]string{"event_time", "error_number", "error_state", "message", "sql_text", "query_hash"}))
-			}
-			router := newTestRouter(db)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     16,
-				AzureSQLDatabase: false,
-			}
-			router.cfg.ErrorInfo.UseRingBuffer = true
-			r := router.Handle(context.Background(), errorInfoMethodID, funcapi.ResolvedParams{})
-			assert.Equal(t, tc.wantStatus, r.Status, r.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestErrorInfoSystemHealthFallbackIsIdentified(t *testing.T) {
-	assert.Contains(t, errorInfoHelp(mssqlErrorSourceSystemHealth), "does not capture every")
-	found := false
-	for _, col := range errorInfoColumns {
-		if col.Name == "source" {
-			found = true
-			assert.True(t, col.Visible)
-		}
-	}
-	assert.True(t, found, "source column must be exposed")
-}
-
-func TestCollectErrorInfo_ResolverTimeout(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(context.DeadlineExceeded)
-
-	router := newTestRouter(db)
-	handler := newFuncErrorInfo(router)
-
-	response := handler.collectData(context.Background())
-	assert.Equal(t, 504, response.Status)
-	assert.Contains(t, response.Message, "timed out")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectErrorInfo_ResolverCancellation(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(context.Canceled)
-
-	router := newTestRouter(db)
-	handler := newFuncErrorInfo(router)
-
-	response := handler.collectData(context.Background())
-	assert.Equal(t, 499, response.Status)
-	assert.Contains(t, response.Message, "canceled")
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestIsPermissionError_MissingServerState(t *testing.T) {
@@ -353,30 +562,6 @@ func TestIsPermissionError_MissingServerState(t *testing.T) {
 		Message: "VIEW SERVER STATE permission was denied",
 	}
 	assert.True(t, isPermissionError(err))
-}
-
-func TestCollectErrorInfo_PermissionDenied(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").
-		WillReturnError(mssqlDriver.Error{
-			Number:  297,
-			Message: "VIEW SERVER PERFORMANCE STATE permission was denied",
-		})
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     16,
-		AzureSQLDatabase: false,
-	}
-	handler := newFuncErrorInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 403, resp.Status)
-	assert.Contains(t, resp.Message, "VIEW SERVER PERFORMANCE STATE")
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
@@ -409,7 +594,7 @@ func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
 				MajorVersion:     tc.majorVersion,
 				AzureSQLDatabase: tc.engineEdition == engineEditionAzureSQLDatabase,
 			}
-			assert.Contains(t, router.errorInfoPermissionMessage(), tc.want)
+			assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), tc.want)
 			assert.Contains(t, router.deps.ServerInfo().deadlockPermissionMessage(), tc.want)
 			assert.Contains(t, router.topQueriesPermissionMessage(), tc.want)
 		})
@@ -424,5 +609,5 @@ func TestErrorInfoPermissionMessage_AzureSQLDatabaseRingBuffer(t *testing.T) {
 	}
 	router.cfg.ErrorInfo.UseRingBuffer = true
 
-	assert.Contains(t, router.errorInfoPermissionMessage(), "VIEW DATABASE STATE")
+	assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), "VIEW DATABASE STATE")
 }

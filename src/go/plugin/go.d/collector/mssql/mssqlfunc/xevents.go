@@ -5,65 +5,38 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	mssqlDriver "github.com/microsoft/go-mssqldb"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// mssqlXEventReadTarget identifies an Extended Events session target.
+const (
+	healthSessionName = "system_health"
+
+	// eventTimeLayout is the time of an event in its text. The order of such texts is the order of time.
+	eventTimeLayout = "2006-01-02T15:04:05.000Z"
+)
+
+// eventsUnavailable tells why no event session has the events of a Function.
+type eventsUnavailable string
+
+func (e eventsUnavailable) Error() string { return string(e) }
+
+// mssqlXEventReadTarget identifies the files of an event session.
 type mssqlXEventReadTarget struct {
-	// filePath is the event_file read pattern. Empty when reading the ring buffer.
-	filePath string
-	// filePrefix is the exact generated-file prefix that queryMSSQLXEventFileEvents uses to
-	// exclude other sessions whose configured filename shares this one's wildcard match.
+	filePath string // the pattern to read
+	// filePrefix is what the names of these files start with. The pattern also matches the files of a session whose
+	// file name starts with the same characters.
 	filePrefix string
-}
-
-// fileQueryArgs binds the parameters of queryMSSQLXEventFileEvents for one event type.
-func (t mssqlXEventReadTarget) fileQueryArgs(eventName string) []any {
-	return []any{
-		sql.Named("filePath", t.filePath),
-		sql.Named("filePrefix", t.filePrefix),
-		sql.Named("eventName", eventName),
-	}
-}
-
-// resolveMSSQLXEventReadTarget locates the Extended Events target for a session, reporting
-// false when the session or the requested target does not exist.
-//
-// For the event_file target the on-disk name is read from the catalog rather than derived
-// from the session name: the filename is operator-chosen and the two frequently differ.
-// The ring_buffer target only exists while the session is running, so that path still
-// goes through the runtime DMVs.
-func (r *router) resolveMSSQLXEventReadTarget(
-	ctx context.Context,
-	sessionName string,
-	useRingBuffer bool,
-) (mssqlXEventReadTarget, bool, error) {
-	if !useRingBuffer {
-		query := queryMSSQLXEventSessionEventFilePath
-		if r.deps.ServerInfo().AzureSQLDatabase {
-			query = queryMSSQLXEventDatabaseSessionEventFilePath
-		}
-		var configured sql.NullString
-		err := r.deps.DB().QueryRowContext(ctx, query, sql.Named("sessionName", sessionName)).Scan(&configured)
-		if errors.Is(err, sql.ErrNoRows) {
-			return mssqlXEventReadTarget{}, false, nil
-		}
-		if err != nil {
-			return mssqlXEventReadTarget{}, false, err
-		}
-		target := eventFileReadTarget(configured.String)
-		if target.filePath == "" {
-			return mssqlXEventReadTarget{}, false, nil
-		}
-		return target, true, nil
-	}
-
-	available, err := r.mssqlRingBufferAvailable(ctx, sessionName)
-	return mssqlXEventReadTarget{}, available, err
 }
 
 // eventFileReadTarget turns the configured event_file filename into the read path and
@@ -97,20 +70,9 @@ func eventFileReadTarget(configured string) mssqlXEventReadTarget {
 	}
 }
 
-// The target query joins live sessions, so it also excludes stopped sessions.
-func (r *router) mssqlRingBufferAvailable(ctx context.Context, sessionName string) (bool, error) {
-	query := queryMSSQLXEventSessionHasRingBuffer
-	if r.deps.ServerInfo().AzureSQLDatabase {
-		query = queryMSSQLXEventDatabaseSessionHasRingBuffer
-	}
-	var count int
-	err := r.deps.DB().QueryRowContext(ctx, query, sql.Named("sessionName", sessionName)).Scan(&count)
-	return count > 0, err
-}
-
 // eventSession is an event session that writes an event to files, and the evidence about what it recorded.
 type eventSession struct {
-	serverStart time.Time
+	serverStart time.Time             // zero on Azure SQL Database
 	target      mssqlXEventReadTarget // empty when it writes no file
 
 	hasEvent    bool
@@ -126,21 +88,23 @@ type eventSession struct {
 // memory to the file during this read.
 func readEventSession(ctx context.Context, db Queryer, server ServerInfo, name, event string) (*eventSession, error) {
 	session := &eventSession{}
+	var serverStart sql.NullTime
 	var latencyMs, dropped sql.NullInt64
 	var file, target sql.NullString
 	var started sql.NullTime
 	err := db.QueryRowContext(
 		ctx,
-		server.sessionQueries().eventSession,
+		server.eventSessionSQL(server.sessionQueries().eventSession),
 		sql.Named("sessionName", name),
 		sql.Named("eventName", event),
-	).Scan(&session.serverStart, &latencyMs, &file, &session.hasEvent, &session.filtered, &started, &dropped, &target)
+	).Scan(&serverStart, &latencyMs, &file, &session.hasEvent, &session.filtered, &started, &dropped, &target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	session.serverStart = serverStart.Time
 	session.target = eventFileReadTarget(file.String)
 	session.latency = milliseconds(latencyMs.Int64)
 	session.flushesLate = latencyMs.Int64 == 0
@@ -208,4 +172,194 @@ func (t mssqlXEventReadTarget) wrote(file string) bool {
 	}
 	number, ok = strings.CutSuffix(number, ".xel")
 	return ok && number != "" && strings.Trim(number, "0123456789") == ""
+}
+
+// likePattern matches the files of the event session in SQL, where the name starts with a slash and has no backslash.
+func (t mssqlXEventReadTarget) likePattern() string {
+	escaped := strings.NewReplacer("[", "[[]", "%", "[%]", "_", "[_]").Replace(t.filePrefix)
+	return "%/" + escaped + strings.Repeat("[0-9]", 18) + ".xel"
+}
+
+// eventFileAge finds out how far back the files of an event session go.
+type eventFileAge struct {
+	target mssqlXEventReadTarget
+	oldest time.Time
+}
+
+func newEventFileAge(session *eventSession) *eventFileAge {
+	return &eventFileAge{
+		target: session.target,
+		oldest: eventFileCreated(session.currentFile),
+	}
+}
+
+// add reports whether the file belongs to the event session.
+func (a *eventFileAge) add(file string) bool {
+	if !a.target.wrote(file) {
+		return false
+	}
+	if created := eventFileCreated(file); !created.IsZero() && (a.oldest.IsZero() || created.Before(a.oldest)) {
+		a.oldest = created
+	}
+	return true
+}
+
+const queryOldestEventFile = `
+SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL);
+`
+
+// readOldest reads the oldest file name. SQL Server can delete a file during a scan, so call it after that.
+func (a *eventFileAge) readOldest(ctx context.Context, reader sessionReader) error {
+	return reader.query(ctx, func(rows *sql.Rows) error {
+		var file string
+		if err := rows.Scan(&file); err != nil {
+			return err
+		}
+		a.add(file)
+		return nil
+	}, queryOldestEventFile, sql.Named("filePath", a.target.filePath))
+}
+
+// ringBuffer is what an event session keeps in memory. That is far less than in files.
+type ringBuffer struct {
+	events    []ringEvent
+	truncated bool // SQL Server returned only a part
+	wholeRun  bool // it still has every event since the start of the event session
+}
+
+type ringEvent struct {
+	name string
+	at   time.Time // zero when it cannot be read
+	text string    // without the end tag
+}
+
+const queryRingBuffer = `
+SELECT CONVERT(nvarchar(max), t.target_data)
+FROM sys.dm_xe_sessions AS x
+INNER JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = x.address
+WHERE x.name = @sessionName AND t.target_name = N'ring_buffer';
+`
+
+// readRingBuffer returns nil when the event session does not run or has no ring buffer.
+func readRingBuffer(ctx context.Context, db Queryer, server ServerInfo, name string) (*ringBuffer, error) {
+	var text sql.NullString
+	err := db.QueryRowContext(ctx, server.eventSessionSQL(queryRingBuffer), sql.Named("sessionName", name)).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// SQL Server cuts a long text, which can then be no XML.
+	header, events, _ := strings.Cut(text.String, ">")
+	processed := attributeValue(header, "totalEventsProcessed")
+	ring := &ringBuffer{
+		truncated: attributeValue(header, "truncated") != "0",
+		wholeRun:  processed != "" && processed == attributeValue(header, "eventCount"),
+	}
+	for events != "" {
+		var event string
+		event, events, _ = strings.Cut(events, "</event>")
+		event = strings.TrimSpace(event)
+		if !strings.HasPrefix(event, "<event ") {
+			continue
+		}
+		at, _ := time.Parse(eventTimeLayout, attributeValue(event, "timestamp"))
+		ring.events = append(ring.events, ringEvent{
+			name: attributeValue(event, "name"),
+			at:   at,
+			text: event,
+		})
+	}
+	return ring, nil
+}
+
+// attributeValue returns the first attribute with this name, or an empty text.
+func attributeValue(text, name string) string {
+	_, value, ok := strings.Cut(text, " "+name+`="`)
+	if !ok {
+		return ""
+	}
+	value, _, _ = strings.Cut(value, `"`)
+	return value
+}
+
+func (b *ringBuffer) source(name string, session *eventSession, events recordedEvents) *recordingSource {
+	var oldest time.Time
+	for _, event := range b.events {
+		if !event.at.IsZero() && (oldest.IsZero() || event.at.Before(oldest)) {
+			oldest = event.at
+		}
+	}
+	if b.wholeRun || oldest.IsZero() {
+		oldest = session.started
+	}
+	source := newRecordingSource(name, session, oldest, events)
+	if b.truncated {
+		source.coveredFrom = time.Time{}
+		source.doubt = "SQL Server returned only a part of the ring buffer of its event session."
+	}
+	return source
+}
+
+// eventSessionSQL returns a query of event sessions for this server. Azure SQL Database has them per database, in views
+// with other names. It shows its start only in some service tiers.
+func (s ServerInfo) eventSessionSQL(query string) string {
+	if !s.AzureSQLDatabase {
+		return query
+	}
+	return strings.NewReplacer(
+		"sys.server_event_session", "sys.database_event_session",
+		"sys.dm_xe_session", "sys.dm_xe_database_session",
+		"sys.dm_os_sys_info", "(SELECT CONVERT(datetime, NULL) AS sqlserver_start_time)",
+	).Replace(query)
+}
+
+// eventReadAborted reports a cancellation or a lost connection. It affects the entire read, so neither can be treated
+// as a problem confined to one optional source.
+func eventReadAborted(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// Once rows are streaming, go-mssqldb invalidates the connection
+	// but returns the original error without wrapping ErrBadConn.
+	_, network := errors.AsType[net.Error](err)
+	_, stream := errors.AsType[mssqlDriver.StreamError](err)
+	_, server := errors.AsType[mssqlDriver.ServerError](err)
+	return network || stream || server
+}
+
+// cannotOpenEventFiles reports a missing or inaccessible file.
+func cannotOpenEventFiles(ctx context.Context, err error) bool {
+	number := sqlErrorNumber(err)
+	return (number == 25717 || number == 25718) && !eventReadAborted(ctx, err)
+}
+
+// sqlErrorNumber returns the number of an error from SQL Server, or zero.
+func sqlErrorNumber(err error) int32 {
+	var sqlErr mssqlDriver.Error
+	errors.As(err, &sqlErr)
+	return sqlErr.Number
+}
+
+// recordedTimeRange returns the timeframe of a request that lists events. A zero time means no limit.
+func recordedTimeRange(params funcapi.RawParams, now time.Time) (after, before time.Time, err error) {
+	after, before, err = requestedTimeRange(params, now, 0)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if !params.Has(funcapi.ParamAfter) {
+		after = time.Time{}
+	}
+	// A timeframe that ends now includes what SQL Server records during the request.
+	if now.Sub(before) < time.Second {
+		before = time.Time{}
+	}
+	return after, before, nil
 }

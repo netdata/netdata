@@ -7,39 +7,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
-
-	mssqlDriver "github.com/microsoft/go-mssqldb"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/deadlock"
 )
 
 const (
-	healthSessionName = "system_health"
 	deadlockEventName = "xml_deadlock_report"
 
 	// deadlockListLimit is the highest number of rows for the newest deadlocks: one for each deadlock and for each of
 	// its sessions.
 	deadlockListLimit = 1000
-
-	// eventTimeLayout is the time of an event in its text. The order of such texts is the order of time.
-	eventTimeLayout = "2006-01-02T15:04:05.000Z"
 )
-
-type deadlockUnavailable string
-
-func (e deadlockUnavailable) Error() string { return string(e) }
 
 // deadlockReader reads the deadlocks that SQL Server recorded in a timeframe.
 type deadlockReader struct {
@@ -109,7 +95,7 @@ type deadlockPattern struct {
 
 func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistory, error) {
 	history := newDeadlockHistory(view)
-	var unavailable deadlockUnavailable = "SQL Server has no event session that records deadlocks"
+	var unavailable eventsUnavailable = "SQL Server has no event session that records deadlocks"
 	healthSession, err := readEventSession(ctx, r.db, r.server, healthSessionName, deadlockEventName)
 	if err != nil {
 		return nil, err
@@ -118,11 +104,11 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	var extraErr error
 	if !strings.EqualFold(r.extraSession, healthSessionName) {
 		extraSession, extraErr = readEventSession(ctx, r.db, r.server, r.extraSession, deadlockEventName)
-		if deadlockReadAborted(ctx, extraErr) {
+		if eventReadAborted(ctx, extraErr) {
 			return nil, extraErr
 		}
 		if extraSession != nil && extraSession.target.filePath == "" {
-			unavailable = deadlockUnavailable(fmt.Sprintf("The event session %q writes no event file.", r.extraSession))
+			unavailable = eventsUnavailable(fmt.Sprintf("The event session %q writes no event file.", r.extraSession))
 			history.addProblem("%s", unavailable)
 			extraSession = nil
 		}
@@ -130,16 +116,16 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 
 	// Give system_health precedence even when its copy falls just outside the
 	// requested timeframe. Match the retained reports before filtering.
-	var health, extra *deadlockSource
+	var health, extra *recordingSource
 	var healthErr error
 	if healthSession != nil {
 		health, healthErr = r.readHealth(ctx, history, healthSession, extraSession != nil)
 		if healthErr != nil {
 			switch {
-			case canFallBackToDeadlockSource(ctx, healthErr):
+			case cannotOpenEventFiles(ctx, healthErr):
 				history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
 					healthSessionName, sqlErrorNumber(healthErr))
-			case health == nil || deadlockReadAborted(ctx, healthErr) || isPermissionError(healthErr):
+			case health == nil || eventReadAborted(ctx, healthErr) || isPermissionError(healthErr):
 				return nil, healthErr
 			default:
 				// A late query failure leaves usable reports but cannot establish coverage.
@@ -150,7 +136,7 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	if extraSession != nil {
 		extra, extraErr = r.readFiles(ctx, history, r.extraSession, extraSession, health != nil)
 	}
-	if deadlockReadAborted(ctx, extraErr) {
+	if eventReadAborted(ctx, extraErr) {
 		return nil, extraErr
 	}
 	if health == nil && extra == nil {
@@ -162,7 +148,7 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	if history.repeats != nil {
 		history.trim()
 	}
-	history.gaps = r.gaps(health, extra)
+	history.gaps = recordingGaps(r.after, r.before, recordedDeadlocks, health, extra)
 	return history, ctx.Err()
 }
 
@@ -175,36 +161,17 @@ func (r *deadlockReader) noteReadError(history *deadlockHistory, name string, er
 	history.addProblem("Cannot read the event session %q%s.", name, reason)
 }
 
-// Cancellation or a lost connection affects the entire read. Neither
-// can be treated as a problem confined to one optional source.
-func deadlockReadAborted(ctx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	// Once rows are streaming, go-mssqldb invalidates the connection
-	// but returns the original error without wrapping ErrBadConn.
-	_, network := errors.AsType[net.Error](err)
-	_, stream := errors.AsType[mssqlDriver.StreamError](err)
-	_, server := errors.AsType[mssqlDriver.ServerError](err)
-	return network || stream || server
-}
-
 func (r *deadlockReader) readHealth(
 	ctx context.Context,
 	history *deadlockHistory,
 	session *eventSession,
 	match bool,
-) (*deadlockSource, error) {
-	var files *deadlockSource
+) (*recordingSource, error) {
+	var files *recordingSource
 	var unreadable error
 	if !r.useRingBuffer && session.target.filePath != "" {
 		source, err := r.readFiles(ctx, history, healthSessionName, session, match)
-		if !canFallBackToDeadlockSource(ctx, err) {
+		if !cannotOpenEventFiles(ctx, err) {
 			return source, err
 		}
 		r.log.Debugf("deadlock-info: reading the ring buffer instead of the files of %s: %v", healthSessionName, err)
@@ -212,7 +179,7 @@ func (r *deadlockReader) readHealth(
 	}
 	source, err := r.readRingBuffer(ctx, history, session)
 	if err != nil {
-		if unreadable == nil || deadlockReadAborted(ctx, err) || isPermissionError(err) {
+		if unreadable == nil || eventReadAborted(ctx, err) || isPermissionError(err) {
 			return nil, err
 		}
 		// A failed fallback leaves the original file result and error in effect.
@@ -241,23 +208,6 @@ func (r *deadlockReader) readHealth(
 	}
 	return source, nil
 }
-
-// Only a missing or inaccessible file permits switching sources on the same connection.
-func canFallBackToDeadlockSource(ctx context.Context, err error) bool {
-	number := sqlErrorNumber(err)
-	return (number == 25717 || number == 25718) && !deadlockReadAborted(ctx, err)
-}
-
-// sqlErrorNumber returns the number of an error from SQL Server, or zero.
-func sqlErrorNumber(err error) int32 {
-	var sqlErr mssqlDriver.Error
-	errors.As(err, &sqlErr)
-	return sqlErr.Number
-}
-
-const queryOldestEventFile = `
-SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL);
-`
 
 // SQL Server 2016 has no timestamp_utc. Keep the single object_name predicate
 // so SQL Server can skip rendering other events. With two sources, send
@@ -289,16 +239,11 @@ func (r *deadlockReader) readFiles(
 	name string,
 	session *eventSession,
 	match bool,
-) (*deadlockSource, error) {
+) (*recordingSource, error) {
 	reader := sessionReader{
 		db: r.db,
 	}
-	oldest := eventFileCreated(session.currentFile)
-	addFile := func(file string) {
-		if created := eventFileCreated(file); !created.IsZero() && (oldest.IsZero() || created.Before(oldest)) {
-			oldest = created
-		}
-	}
+	files := newEventFileAge(session)
 	from, to := "", "~" // before and after all times
 	if !r.after.IsZero() {
 		from = r.after.UTC().Format(eventTimeLayout)
@@ -323,9 +268,8 @@ func (r *deadlockReader) readFiles(
 			if err := rows.Scan(&file, &at, &event, &digest); err != nil {
 				return err
 			}
-			if session.target.wrote(file) {
+			if files.add(file) {
 				readReport = true
-				addFile(file)
 				history.add(at, event.String, digest, r.after, r.before)
 			}
 			return nil
@@ -338,16 +282,7 @@ func (r *deadlockReader) readFiles(
 	)
 	if err == nil {
 		// SQL Server can delete a file during the scan. Check retention afterwards.
-		err = reader.query(ctx, func(rows *sql.Rows) error {
-			var file string
-			if err := rows.Scan(&file); err != nil {
-				return err
-			}
-			if session.target.wrote(file) {
-				addFile(file)
-			}
-			return nil
-		}, queryOldestEventFile, sql.Named("filePath", session.target.filePath))
+		err = files.readOldest(ctx, reader)
 	}
 	if err != nil {
 		if !readReport {
@@ -355,78 +290,34 @@ func (r *deadlockReader) readFiles(
 		}
 		// Retain the reports already read, without claiming their file
 		// series is complete, even if only the retention query failed.
-		return &deadlockSource{
-			oldest: oldest,
+		return &recordingSource{
+			oldest: files.oldest,
 			doubt:  fmt.Sprintf("Netdata could only partially read the event files of %q.", name),
 		}, err
 	}
-	return newDeadlockSource(name, session, oldest), nil
+	return newRecordingSource(name, session, files.oldest, recordedDeadlocks), nil
 }
-
-const queryHealthRingBuffer = `
-SELECT CONVERT(nvarchar(max), t.target_data)
-FROM sys.dm_xe_sessions AS x
-INNER JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = x.address
-WHERE x.name = N'system_health' AND t.target_name = N'ring_buffer';
-`
 
 // readRingBuffer reads what SQL Server keeps in memory. That is far less than in files.
 func (r *deadlockReader) readRingBuffer(
 	ctx context.Context,
 	history *deadlockHistory,
 	session *eventSession,
-) (*deadlockSource, error) {
-	var text sql.NullString
-	err := r.db.QueryRowContext(ctx, queryHealthRingBuffer).Scan(&text)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+) (*recordingSource, error) {
+	ring, err := readRingBuffer(ctx, r.db, r.server, healthSessionName)
+	if ring == nil {
 		return nil, err
 	}
-
-	// SQL Server cuts a long text, which can then be no XML.
-	header, events, _ := strings.Cut(text.String, ">")
-	var oldest time.Time
-	for events != "" {
-		var event string
-		event, events, _ = strings.Cut(events, "</event>")
-		report := strings.HasPrefix(strings.TrimSpace(event), "<event name=\""+deadlockEventName+"\"")
-		at, ok := eventTime(event)
-		if !ok {
-			if report {
-				history.unreadable++
-			}
-			continue
-		}
-		if oldest.IsZero() || at.Before(oldest) {
-			oldest = at
-		}
-		if report {
-			history.add(at.Format(eventTimeLayout), event, nil, r.after, r.before)
+	for _, event := range ring.events {
+		switch {
+		case event.name != deadlockEventName:
+		case event.at.IsZero():
+			history.unreadable++
+		default:
+			history.add(event.at.Format(eventTimeLayout), event.text, nil, r.after, r.before)
 		}
 	}
-	if oldest.IsZero() {
-		oldest = session.started
-	}
-
-	source := newDeadlockSource(healthSessionName, session, oldest)
-	if !strings.Contains(header, ` truncated="0"`) {
-		source.coveredFrom = time.Time{}
-		source.doubt = "SQL Server returned only a part of the ring buffer of its event session."
-	}
-	return source, nil
-}
-
-// eventTime returns the time of an event from its text.
-func eventTime(event string) (time.Time, bool) {
-	_, text, ok := strings.Cut(event, ` timestamp="`)
-	if !ok {
-		return time.Time{}, false
-	}
-	text, _, _ = strings.Cut(text, `"`)
-	at, err := time.Parse(eventTimeLayout, text)
-	return at, err == nil
+	return ring.source(healthSessionName, session, recordedDeadlocks), nil
 }
 
 // deadlockGraph extracts the same raw text as the SQL projection.
