@@ -273,6 +273,24 @@ Skip leading rows with `rowOptions` severity `warning` when ranking queries.
 Their `Query` names affected databases and explains the missing data.
 Treat `null` as unavailable. Wait totals can be partial, and turning off
 wait capture preserves earlier samples.
+
+`mssql:query-plan` shows one Query Store plan. Use `function=mssql:query-plan%20info` to list jobs, then repeat
+with `{"selections":{"__job":["<job-id>"]}}` to list queries for `statement`. A `statementId` from
+`mssql:query-history`, `mssql:plan-history` or Query Store results in `mssql:top-queries` works even for an
+unlisted query. Set `plan` to `auto` or the row's `planId` when available. Top Queries has no plan ID.
+Each row is an operator in plan order. `Parent` holds the `Order` of the operator that uses its rows.
+Costs and `Est. Rows` are estimates. `help` starts with the query and names databases without Query Store.
+Run totals in `help` combine plans with the same operators. Compile time and forcing status belong to the displayed ID.
+`?` hides a value that Netdata cannot match to the query text.
+
+`mssql:plan-history` lists changes between `after` and `before` (the last 24 hours by default), with averages
+per run before and after. Sort by `Extra Time` or `Last Change` with `{"selections":{"__sort":["Last Change"]}}`.
+`Last Change` uses the recorded completion that shows a change. Query Store can miss an earlier return within
+one interval. Check `Note` for excluded runs and compare `Avg Rows Before` with `Avg Rows After` to assess
+changes in workload. To inspect either plan in `mssql:query-plan`, keep the same `__job`, pass the row's
+`statementId` as `statement`, and pass `planId` or `previousPlanId` as `plan`.
+Leading rows with `rowOptions` severity `warning` name unreadable databases.
+
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and

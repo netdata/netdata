@@ -16,6 +16,14 @@ functions:
     disabled: yes
     timeout: 20
     limit: 1000
+  query_plan:
+    disabled: yes
+    timeout: 15
+    show_values: yes
+  plan_history:
+    disabled: yes
+    timeout: 40
+    limit: 200
   running_queries:
     disabled: yes
     timeout: 25

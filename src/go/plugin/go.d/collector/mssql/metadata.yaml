@@ -59,6 +59,8 @@ modules:
           |:---------|:---------|
           | Which queries cost the most? | `top-queries`, from Query Store or the plan cache |
           | Which queries may have overlapped the selected timeframe? | `query-history`, ranked by time, CPU, reads or lock waits from Query Store |
+          | How does SQL Server run a query, and which operators cost the most? | `query-plan`, from the plans in Query Store |
+          | Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
           | What runs now, and which session blocks which? | `running-queries` |
           | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
@@ -123,6 +125,10 @@ modules:
               returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
+            - `query-plan` and `plan-history` need Query Store too. The plans are the estimated ones that SQL Server
+              compiled: Query Store has no measured rows or times per operator. Of a very large plan, `query-plan` shows
+              the 1,000 most expensive operators and those above them. `plan-history` returns at most
+              `functions.plan_history.limit` changes (500).
             - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
               blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
             - Session history holds what it found every 10 seconds. A block that ends between two samples is not in it. A
@@ -140,8 +146,9 @@ modules:
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
             transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
             `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
-            Query Store over the selected timeframe and searches the plans of the queries it returns, and `error-info` and `deadlock-info` read Extended Events files,
-            which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
+            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan` and
+            `plan-history` aggregate everything that Query Store keeps, and `error-info` and `deadlock-info` read Extended
+            Events files, which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
             compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
             `functions.<name>.disabled: yes` for Functions you do not need.
 
@@ -162,11 +169,11 @@ modules:
           | Grant | Needed for |
           |:------|:-----------|
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
-          | `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), and the Always On group, replica and database replica charts (availability group catalog views) |
+          | `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | A database user for the login in each user database with Query Store on | `query-history` shows results for readable databases and warns about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
+          | A database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -402,6 +409,48 @@ modules:
               detailed_description: |
                 When more queries ran in the selected timeframe, the Function returns those that rank highest by the
                 selected sort column.
+            - name: functions.query_plan.disabled
+              description: Turns off the `query-plan` Function.
+              default_value: false
+              required: false
+              group: Functions
+              detailed_description: |
+                The rows of Top Queries, Query History and Plan History then have no action that opens a plan.
+            - name: functions.query_plan.timeout
+              description: Query timeout for `query-plan` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.
+              default_value: 30
+              required: false
+              group: Functions
+            - name: functions.query_plan.show_values
+              description: Show the values in a plan that the query text does not show, such as parameter values.
+              default_value: false
+              required: false
+              group: Functions
+              detailed_description: |
+                SQL Server can store the parameter values it first compiled the plan for. They can explain why a
+                query runs slowly for some values and quickly for others. They can also contain personal or business data.
+
+                By default, Query Plan shows a constant only when Netdata can match it to the query text. It hides
+                unmatched values with `?`. If the query exceeds 4,096 bytes, it hides all plan values. If a value
+                could be a name, it hides the whole condition. This setting applies only to Query Plan.
+            - name: functions.plan_history.disabled
+              description: Turns off the `plan-history` Function.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.plan_history.timeout
+              description: Query timeout for `plan-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.
+              default_value: 30
+              required: false
+              group: Functions
+            - name: functions.plan_history.limit
+              description: Maximum number of plan changes `plan-history` returns. Zero uses the built-in 500.
+              default_value: 500
+              required: false
+              group: Functions
+              detailed_description: |
+                When more queries changed their plan in the selected timeframe, the Function returns those that rank
+                highest by the selected sort column.
             - name: functions.running_queries.disabled
               description: Turns off the `running-queries` Function.
               default_value: false
@@ -573,6 +622,10 @@ modules:
                         disabled: yes
                       query_history:
                         disabled: yes
+                      query_plan:
+                        disabled: yes
+                      plan_history:
+                        disabled: yes
                       running_queries:
                         disabled: yes
                       deadlock_info:
@@ -724,7 +777,8 @@ modules:
               ```
           - error: "`query-history requires VIEW SERVER STATE. Cannot read Query Store. Check the monitoring login's database access and permissions`"
             when: |
-              Query History returns HTTP 403. SQL Server 2022 and later require `VIEW SERVER PERFORMANCE STATE`.
+              Query History, Query Plan or Plan History returns HTTP 403, and the message starts with the name of the
+              Function. SQL Server 2022 and later require `VIEW SERVER PERFORMANCE STATE`.
             cause: |
               The login cannot read any of the databases and SQL Server denied access to at least one.
               The message lists the known reasons, which can differ between databases.
@@ -734,7 +788,7 @@ modules:
               [Give access to Query Store history](#give-access-to-query-store-history) to create any missing users.
           - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
             when: |
-              Opening `query-history` in the dashboard; the response is HTTP 503.
+              Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503.
             cause: |
               Query Store is off in every user database. That is the default for databases created before SQL Server 2022.
             fix: |
@@ -742,13 +796,23 @@ modules:
               moment; earlier queries cannot be recovered.
           - error: "`No data from databases on an availability replica that does not allow reads: YourDatabaseName`"
             when: |
-              Opening `query-history` in the dashboard; the response is HTTP 503. The message can also say that the
-              databases are not online, or are in single-user mode.
+              Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503. The
+              message can also say that the databases are not online, or are in single-user mode.
             cause: |
               Query Store is on in the databases that the message names, but none of them can be read now.
             fix: |
               For an availability group, open the Function on the primary, or allow reads on the secondary. Bring the other
               databases online, or set them back to `MULTI_USER`.
+          - error: "`Query Store does not have this query, or not anymore`"
+            when: |
+              Opening `query-plan` from a row or a saved link; the response is HTTP 404. The message can also say that the
+              query does not have this plan.
+            cause: |
+              Query Store deleted the query or the plan, because it was older than the retention period (30 days by
+              default) or because Query Store came near its size limit. The database can also be renamed or dropped.
+            fix: |
+              Select the query again in the Query list, or open it from a fresh row of Top Queries or Query History. To
+              keep plans longer, raise `STALE_QUERY_THRESHOLD_DAYS` or `MAX_STORAGE_SIZE_MB` of Query Store.
           - error: "A query that ran is missing from Query History"
             cause: |
               One of these:
@@ -869,8 +933,10 @@ modules:
               does not help.
     functions:
       description: |
-        Five Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
+        Seven Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
         most expensive queries, [Query History](#query-history) lists queries that may have overlapped the selected timeframe,
+        [Query Plan](#query-plan) shows how SQL Server runs a query, [Plan History](#plan-history) lists the queries that
+        got a new execution plan and what that cost or saved,
         [Running Queries](#running-queries) shows what runs now and which session blocks which,
         [Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
         errors.
@@ -895,6 +961,9 @@ modules:
             empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
             UTF-8 bytes. Query Store skips databases that are offline, held in single-user mode, or on an Always On
             secondary that the login cannot read.
+
+            The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
+            the plan cache do not have it, because Query Plan reads Query Store.
           parameters:
             - id: __job
               name: Instance
@@ -1302,6 +1371,8 @@ modules:
             and no values for the selected wait column.
 
             System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
+
+            The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution.
           parameters:
             - id: __job
               name: Instance
@@ -1698,6 +1769,316 @@ modules:
             If any database is readable, its results follow the warnings. If none are readable, an access denial returns
             HTTP 403 and other database failures return HTTP 503. Disabling the Function or Query Store returns HTTP 503.
             Exceeding `functions.query_history.timeout` returns HTTP 504.
+          require_cloud: true
+        - id: query-plan
+          name: Query Plan
+          description: |
+            Shows how SQL Server runs a query, one row per operator, as a tree: which operators cost the most, which
+            indexes they use, and what SQL Server warns about. Open it with the Query Plan action of a row in
+            [Top Queries](#top-queries), [Query History](#query-history) or [Plan History](#plan-history), or select a
+            query here.
+
+            The plans come from
+            [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store).
+            These are the estimated plans that SQL Server compiled and then used. Netdata does not run or compile the
+            query.
+
+            - The costs and rows of operators are estimates. Query Store measures only whole runs. The help text
+              shows how often the plan ran, and its average duration, CPU time, reads and rows.
+            - Plans with the same operators and indexes are one choice in the Plan list, also when SQL Server compiled
+              them several times. The measured runs cover all these plans. The operators, compile time and forcing
+              status belong to the selected plan ID, or to the latest ID for that choice by default.
+            - SQL Server counts every OPEN and every FETCH statement of a cursor as a run.
+            - `?` hides a value that Netdata cannot match to the query text, such as a compiled parameter value.
+              When the query text exceeds 4,096 bytes, Netdata hides plan values because the text is incomplete.
+              A whole condition reads `?` when Netdata cannot tell a value from a name.
+              Turn on `functions.query_plan.show_values` to see the values.
+            - The help text also says when the plan is forced, and whether SQL Server failed to use it. It names the
+              databases where Query Store is off, because their queries are missing here.
+            - The order of the rows is the order of the plan. Every other order is a flat list.
+
+            To see the graphical plan, take the query ID from the help text and enter it in the Tracked Queries report of
+            Query Store in SQL Server Management Studio.
+          parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
+            - id: statement
+              name: Query
+              description: The query whose plan to show. The list has the 200 queries with the most total time in Query Store, with their text, share of the time of the listed queries, average duration and database. A query opened from a row of another Function is accepted even when it is not listed. Without a choice, the first query of the list is shown.
+              type: select
+              required: true
+              default: ""
+              options: []
+            - id: plan
+              name: Plan
+              description: "`auto` for the plan with the most total time, or the Query Store ID of one of the plans of the query. The list shows the share of each plan in the time of the query, its average duration, its number of runs and when it was used."
+              type: select
+              required: true
+              default: auto
+              options:
+                - {id: auto, name: The plan with the most total time, default: true}
+          returns:
+            description: |
+              One row per operator. The first row is the statement. Start with the highest `Cost %`. The rows per run in
+              the help text are the rows that the whole query returned or changed. Compare them only with the `Est. Rows`
+              of the operator right below the statement: a large difference there means that SQL Server estimated wrong.
+            columns:
+              - name: Order
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Position of the operator in the plan, from the top."
+              - name: Operator
+                type: string
+                unit: ""
+                description: "The operator, with the name that SQL Server Management Studio shows. It is nested under the operator that uses its rows. The first row is the statement. A row can also say that a very large plan is not shown completely, or that Query Store has no operators for this plan."
+              - name: Cost %
+                type: float
+                unit: "%"
+                description: "Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators."
+              - name: Est. Rows
+                type: float
+                unit: ""
+                description: "Rows that SQL Server expected from this operator in all its executions together."
+              - name: Object
+                type: string
+                unit: ""
+                description: "Table, view or function that the operator reads or changes. The database is shown only when it is another one than that of the query."
+              - name: Index
+                type: string
+                unit: ""
+                description: "Index that the operator uses."
+              - name: Conditions
+                type: string
+                unit: ""
+                description: "How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads. Cut at 4096 UTF-8 bytes."
+              - name: Warnings
+                type: string
+                unit: ""
+                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row."
+              - name: Est. Executions
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "How often SQL Server expected to run this operator, such as once for each outer row of a Nested Loops join."
+              - name: Self Cost
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Estimated cost of this operator alone. Costs have no unit. Compare them only within one plan."
+              - name: Est. Total Cost
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Estimated cost of this operator and everything below it. Costs have no unit."
+              - name: Details
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "More properties of the operator, such as sort and group columns, or whether it runs in parallel."
+              - name: Depth
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Number of operators above this one."
+              - name: Parent
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "`Order` of the operator that uses the rows of this one. Empty for the first row."
+          performance: |
+            Reads the queries, plans and runtime statistics of all databases with Query Store on to build the list of queries, and one plan. The time grows with the size of Query Store. When the query to show is already known, the list takes at most 5 seconds or half the remaining time. Limited by `functions.query_plan.timeout`.
+          security: |
+            Query text and plans can hold literal values, such as personal data in conditions or inserted values. Values that are only in the plan are hidden unless `functions.query_plan.show_values` is on. Restrict access to authorized people, or turn the Function off with `functions.query_plan.disabled`.
+          prerequisites:
+            list:
+              - title: Turn on Query Store for plans
+                description: |
+                  Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+                  required: Query Plan reads nothing but Query Store.
+          availability: |
+            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database.
+            Returns HTTP 404 when Query Store does not have the query or the plan anymore, HTTP 403 when access to the
+            database is denied, and HTTP 503 when the database cannot be read for another reason, when Query Store is off
+            in all databases, or when the Function is turned off. Exceeding `functions.query_plan.timeout` returns HTTP 504.
+          require_cloud: true
+        - id: plan-history
+          name: Plan History
+          description: |
+            Lists the queries that started to use another execution plan in the selected timeframe, and what they cost
+            before and after. Use it when a query became slow without a change in the application. The queries that lost
+            the most time come first.
+
+            Query Store does not record plan changes. Netdata finds them from the times when each plan was used. The
+            history therefore goes back as far as Query Store does, 30 days by default, also to the time before Netdata
+            was installed.
+
+            - Before and after are averages over the whole time that each plan was in use, also outside the timeframe. A
+              change in the last few minutes has few runs yet.
+            - Another plan is not always the reason for another duration. Compare `Avg Rows Before` with
+              `Avg Rows After`: a query that handles more rows takes longer with any plan.
+            - A query that changes back and forth has one row for each direction, with the number of `Changes`.
+            - A new compile that leads to the same operators and indexes is not a change.
+            - When SQL Server 2022 or later keeps several plans of one query for different parameter values (parameter
+              sensitive plan optimization), each is a query of its own in Query Store. Switching between them is not a
+              change.
+            - The first rows name any databases that could not be read and explain why.
+
+            To inspect the operators, open **Query Plan** or **Previous Query Plan** from the row.
+            Both actions require [Query Plan](#query-plan) to be enabled.
+          parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
+            - id: __sort
+              name: Filter By
+              description: The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`.
+              type: select
+              required: true
+              default: Extra Time
+              options:
+                - {id: Last Change, name: Most recent plan changes}
+                - {id: Extra Time, name: Queries that lost the most time after a plan change, default: true}
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: 24 hours before the end
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
+          returns:
+            description: |
+              One row per query and pair of plans.
+            columns:
+              - name: Last Change
+                type: timestamp
+                unit: ""
+                description: "When the first recorded run with the new plan finished. If a plan returns within one interval, Netdata uses the completion that shows it returned. Query Store can miss earlier runs with that plan."
+              - name: Query
+                type: string
+                unit: ""
+                description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database that ran the query."
+              - name: Procedure
+                type: string
+                unit: ""
+                description: "Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it."
+              - name: Extra Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans."
+              - name: Avg Duration Before
+                type: duration
+                unit: "milliseconds"
+                description: "Average duration per run with the previous plan."
+              - name: Avg Duration After
+                type: duration
+                unit: "milliseconds"
+                description: "Average duration per run with the new plan."
+              - name: Avg CPU Before
+                type: duration
+                unit: "milliseconds"
+                description: "Average CPU time per run with the previous plan."
+              - name: Avg CPU After
+                type: duration
+                unit: "milliseconds"
+                description: "Average CPU time per run with the new plan."
+              - name: Avg Reads Before
+                type: float
+                unit: ""
+                description: "Average logical reads per run with the previous plan, in 8 KB pages."
+              - name: Avg Reads After
+                type: float
+                unit: ""
+                description: "Average logical reads per run with the new plan, in 8 KB pages."
+              - name: Avg Rows Before
+                type: float
+                unit: ""
+                description: "Average rows returned or affected per run with the previous plan."
+              - name: Avg Rows After
+                type: float
+                unit: ""
+                description: "Average rows returned or affected per run with the new plan. When it differs much from before, the query had another amount of work to do."
+              - name: Runs Before
+                type: integer
+                unit: ""
+                description: "Runs with the previous plan, up to the change. See Note for runs that are not counted."
+              - name: Runs After
+                type: integer
+                unit: ""
+                description: "Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted."
+              - name: Changes
+                type: integer
+                unit: ""
+                description: "How often the query changed from this previous plan to this new plan in the timeframe."
+              - name: Note
+                type: string
+                unit: ""
+                description: "Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, averages and Extra Time leave out the runs of the plan that came back in that interval."
+              - name: Query Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Hash that SQL Server computes for queries that differ only in their constants."
+              - name: Query ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "ID of the query in Query Store."
+              - name: Previous Plan Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Hash of the operators of the previous plan. A cursor has two, one for opening it and one for fetching from it."
+              - name: Plan Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Hash of the operators of the new plan."
+              - name: Previous Plan ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "ID of the previous plan in Query Store."
+              - name: Plan ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "ID of the new plan in Query Store."
+          performance: |
+            One query per database with Query Store on. It reads all retained runtime statistics for queries with multiple plans, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
+          security: |
+            Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
+          prerequisites:
+            list:
+              - title: Turn on Query Store for plan changes
+                description: |
+                  Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+                  required: Plan History reads nothing but Query Store. History starts when Query Store is turned on.
+          availability: |
+            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database.
+            If any database is readable, its results follow the warnings. If none are readable, an access denial returns
+            HTTP 403 and other database failures return HTTP 503. Disabling the Function or Query Store returns HTTP 503.
+            Exceeding `functions.plan_history.timeout` returns HTTP 504.
           require_cloud: true
         - id: running-queries
           name: Running Queries

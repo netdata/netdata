@@ -282,6 +282,60 @@
               }
             }
           },
+          "query_plan": {
+            "title": "Query plan",
+            "description": "Shows the execution plans that Query Store recorded for a query.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `query-plan` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `query-plan` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "show_values": {
+                "title": "Show values",
+                "description": "Show the values in a plan that the query text does not show, such as parameter values.",
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "plan_history": {
+            "title": "Plan history",
+            "description": "Lists the queries that changed their execution plan in the timeframe selected in the dashboard.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `plan-history` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `plan-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "limit": {
+                "title": "Limit",
+                "description": "Maximum number of plan changes `plan-history` returns. Zero uses the built-in 500.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000,
+                "default": 500
+              }
+            }
+          },
           "running_queries": {
             "title": "Running queries",
             "description": "Lists what runs on the server now, and which session blocks which.",
@@ -500,6 +554,22 @@
         },
         "limit": {
           "ui:help": "When more queries ran in the selected timeframe, the Function returns those that rank highest by the selected sort column."
+        }
+      },
+      "query_plan": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "show_values": {
+          "ui:help": "A plan holds the parameter values that it was first compiled for, and constants that SQL Server replaced with parameters. They can be personal or business data. When off, the plan shows a question mark for each of them.\n\nTurn it on to find out whether SQL Server compiled a slow plan for an unusual value."
+        }
+      },
+      "plan_history": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "limit": {
+          "ui:help": "When more queries changed their plan in the selected timeframe, the Function returns those that rank highest by the selected sort column."
         }
       },
       "running_queries": {

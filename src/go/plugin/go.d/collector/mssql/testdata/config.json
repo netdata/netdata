@@ -21,6 +21,16 @@
       "timeout": 20,
       "limit": 1000
     },
+    "query_plan": {
+      "disabled": true,
+      "timeout": 15,
+      "show_values": true
+    },
+    "plan_history": {
+      "disabled": true,
+      "timeout": 40,
+      "limit": 200
+    },
     "running_queries": {
       "disabled": true,
       "timeout": 25
