@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -86,6 +87,34 @@ func TestCollector_Collect(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 	assert.Equal(t, 1, server.loginCount())
+}
+
+func TestCollector_TPSPrecision(t *testing.T) {
+	c, server := newTestCollector(t)
+	server.setReplies(map[string]string{
+		cmdTPS:  strings.NewReplacer("*20.0", "19.99", "19.5", "18.93", "17.25", "0.29").Replace(tpsReply),
+		cmdList: listReply,
+	})
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, 1999.0, got["tps_1min"])
+	assert.Equal(t, 1893.0, got["tps_5min"])
+	assert.Equal(t, 29.0, got["tps_15min"])
+}
+
+func TestCollector_LongListReply(t *testing.T) {
+	c, server := newTestCollector(t)
+	server.setReplies(map[string]string{
+		cmdTPS:  tpsReply,
+		cmdList: "There are 600 of a max of 1000 players online: " + strings.Repeat("player_with_16ch, ", 600),
+	})
+
+	for range 3 {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, 600.0, got["players"])
+	}
 }
 
 func TestCollector_FailedQuery(t *testing.T) {
@@ -244,8 +273,21 @@ func (s *rconServer) serveConnection(conn net.Conn) {
 		if !ok {
 			return
 		}
-		if _, err := rcon.NewPacket(rcon.SERVERDATA_RESPONSE_VALUE, request.ID, reply).WriteTo(conn); err != nil {
+		if err := s.sendReply(conn, request.ID, reply); err != nil {
 			return
+		}
+	}
+}
+
+// sendReply splits a long reply into packets, as Minecraft does.
+func (s *rconServer) sendReply(conn net.Conn, id int32, reply string) error {
+	for {
+		size := min(len(reply), 4096)
+		if _, err := rcon.NewPacket(rcon.SERVERDATA_RESPONSE_VALUE, id, reply[:size]).WriteTo(conn); err != nil {
+			return err
+		}
+		if reply = reply[size:]; reply == "" {
+			return nil
 		}
 	}
 }

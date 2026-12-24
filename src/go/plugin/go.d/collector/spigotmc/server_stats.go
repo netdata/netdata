@@ -32,7 +32,7 @@ var (
 
 	reTPS     = regexp.MustCompile(`(\d+\.\d+), \D*(\d+\.\d+), \D*(\d+\.\d+)`)
 	reMemory  = regexp.MustCompile(`(\d+)/(\d+) mb`)
-	rePlayers = regexp.MustCompile(`(\d+)(?:/(\d+))?.*?\d`)
+	rePlayers = regexp.MustCompile(`(\d+)(?:/(\d+))?[^\d\n]+\d`) // ends in the maximum: "12/50" has no hidden players
 )
 
 type serverStats struct {

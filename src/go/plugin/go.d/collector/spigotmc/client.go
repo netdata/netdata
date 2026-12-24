@@ -14,6 +14,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
+// maxReplyPacket is the number of characters that the server sends in one packet. A longer reply takes more packets.
+const maxReplyPacket = 4096
+
 // rconClient runs commands of a Minecraft server over one RCON connection. It opens the connection for the first
 // command and keeps it, because the server writes a line to its log for every new one.
 type rconClient struct {
@@ -32,7 +35,7 @@ func newRCONClient(cfg Config) *rconClient {
 	}
 }
 
-// execute returns the reply to a command. After a failed command, the next one opens a new connection.
+// execute returns the reply to a command, or the first packet of a long one.
 func (c *rconClient) execute(ctx context.Context, command string) (string, error) {
 	if err := c.connect(ctx); err != nil {
 		return "", err
@@ -45,6 +48,10 @@ func (c *rconClient) execute(ctx context.Context, command string) (string, error
 	if err != nil {
 		c.disconnect()
 		return "", fmt.Errorf("command '%s': %w", command, err)
+	}
+	if len(reply) >= maxReplyPacket {
+		// Only the first packet is read. The next command would get the rest instead of its own reply.
+		c.disconnect()
 	}
 	return reply, nil
 }

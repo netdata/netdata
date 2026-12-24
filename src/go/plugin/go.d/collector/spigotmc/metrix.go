@@ -34,9 +34,9 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 
 func (m *collectorMetrics) write(stats *serverStats) {
 	m.players.Observe(stats.players)
-	m.tps1min.Observe(math.Trunc(stats.tps1min * tpsPrecision))
-	m.tps5min.Observe(math.Trunc(stats.tps5min * tpsPrecision))
-	m.tps15min.Observe(math.Trunc(stats.tps15min * tpsPrecision))
+	m.tps1min.Observe(math.Round(stats.tps1min * tpsPrecision))
+	m.tps5min.Observe(math.Round(stats.tps5min * tpsPrecision))
+	m.tps15min.Observe(math.Round(stats.tps15min * tpsPrecision))
 	m.memUsed.Observe(stats.memoryUsed)
 	m.memAlloc.Observe(stats.memoryAllocated)
 }

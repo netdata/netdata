@@ -51,9 +51,13 @@ func TestParseServerStats_Players(t *testing.T) {
 			listReply: "§6There are §c3§6/§c1§6 out of maximum §c50§6 players online.\n",
 			want:      4,
 		},
-		"EssentialsX, translated": {
+		"EssentialsX, Chinese": {
 			listReply: "§6当前有 §c8§6 个玩家在线,最大在线人数为 §c50§6 个玩家.\n",
 			want:      8,
+		},
+		"EssentialsX, Estonian, the second number is the maximum": {
+			listReply: "§6Võrgus on §c12§6/§c50§6 mängijat.\n",
+			want:      12,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
