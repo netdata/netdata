@@ -48,7 +48,7 @@ modules:
             OpenVPN does not write this file by default. Set it up as Prerequisites shows, or point the job to the status file that OpenVPN already writes.
         limits:
           description: |
-            - The charts change only when OpenVPN rewrites the file: every 60 seconds, unless its `status` option sets another interval.
+            - The traffic and the list of clients change only when OpenVPN rewrites the file: every 60 seconds, unless its `status` option sets another interval.
             - OpenVPN lists only the clients that are connected now. When one disconnects, its traffic leaves the totals, so for that interval the Traffic chart shows zero or too little.
             - A client without a common name, which the file lists as `UNDEF`, adds to the traffic, but it is not counted as an active client and has no charts. This is every client that logs in with a username and no certificate, unless the server has the option `username-as-common-name`.
             - Several clients can connect with the same common name. The charts of that user then show only one of the connections, the last one in the file.
@@ -221,8 +221,14 @@ modules:
             fix: Add an interval of 1 second to the `status` option of OpenVPN, as Prerequisites shows, or raise `update_every` to the interval that OpenVPN uses, 60 seconds by default.
           - error: "Clients are connected, but the number of active clients is 0"
             cause: |
-              The clients have no common name, so the file lists them as `UNDEF`. They log in with a username and no certificate. Or the file belongs to an OpenVPN client or a point-to-point tunnel, which has no list of clients.
-            fix: Add `username-as-common-name` to the configuration of the OpenVPN server and restart it. The file then lists the clients by username.
+              One of these:
+
+              - The clients have no common name, so the file lists them as `UNDEF`. They log in with a username and no certificate.
+              - The file belongs to an OpenVPN client or a point-to-point tunnel, which has no list of clients. The number is then always 0.
+            fix: |
+              If the file lists clients as `UNDEF`, add `username-as-common-name` to the configuration of the OpenVPN server and restart it. The file then lists them by username.
+
+              If the first line of the file is `OpenVPN STATISTICS`, it is not the file of a server. Set `log_path` to the status file of the server to get the number of its clients.
     metrics:
       folding:
         title: Metrics

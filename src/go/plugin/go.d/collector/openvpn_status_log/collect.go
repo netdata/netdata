@@ -4,6 +4,7 @@ package openvpn_status_log
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -25,14 +26,16 @@ func (c *Collector) collect(ctx context.Context) error {
 	return nil
 }
 
-// writeUserMetrics writes the sessions of the selected users. If a user has several, the last one stays.
+// writeUserMetrics writes the last session of each selected user.
 func (c *Collector) writeUserMetrics(sessions []clientSession) {
 	now := time.Now().Unix()
+	written := make(map[string]bool)
 
-	for _, session := range sessions {
-		if !c.userMatcher.MatchString(session.commonName) {
+	for _, session := range slices.Backward(sessions) {
+		if written[session.commonName] || !c.userMatcher.MatchString(session.commonName) {
 			continue
 		}
+		written[session.commonName] = true
 
 		labels := c.metrics.userLabels(session.commonName)
 		c.metrics.writeUserTraffic(session, labels)

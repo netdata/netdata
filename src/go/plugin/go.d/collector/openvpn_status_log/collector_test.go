@@ -351,6 +351,41 @@ func TestCollector_CollectConnectionTime(t *testing.T) {
 	}
 }
 
+func TestCollector_CollectSeveralSessionsOfUser(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lastConnected time.Duration // before now
+		want          map[string]float64
+	}{
+		"all with a valid start time": {
+			lastConnected: time.Minute,
+			want:          map[string]float64{`user_connection_time{username="john"}`: 60},
+		},
+		"last one in the future": {
+			lastConnected: -time.Hour,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				row := func(received, sent int, connected time.Duration) string {
+					since := time.Now().Add(-connected).Local().Format(time.DateTime)
+					return fmt.Sprintf("john,192.0.2.1:50000,%d,%d,%s\n", received, sent, since)
+				}
+				status := v1Start + row(11, 22, 2*time.Hour) + row(30, 40, tc.lastConnected) + v1End
+
+				c := newTestCollector(t, writeStatusFile(t, status), allUsers)
+				got, err := collecttest.CollectScalarSeries(c)
+				require.NoError(t, err)
+
+				want := totals(2, 41, 62)
+				want[`user_bytes_received{username="john"}`] = 30
+				want[`user_bytes_sent{username="john"}`] = 40
+				maps.Copy(want, tc.want)
+				assert.Equal(t, want, got)
+			})
+		})
+	}
+}
+
 func TestCollector_CollectWhileOpenVPNWrites(t *testing.T) {
 	v1List := func(rows ...string) string { return v1Start + strings.Join(rows, "") + v1End }
 	v2List := func(rows ...string) string { return v2Start26 + strings.Join(rows, "") + "END\n" }
@@ -436,6 +471,48 @@ func TestCollector_CollectWhileOpenVPNWrites(t *testing.T) {
 				got, err := collecttest.CollectScalarSeries(c)
 				assert.NoError(t, err)
 				assert.Equal(t, tc.want, got)
+			})
+		})
+	}
+}
+
+func TestCollector_CollectDuringLongRewrite(t *testing.T) {
+	for name, clockAhead := range map[string]time.Duration{
+		"same clock":                        0,
+		"clock of the file system is ahead": time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "status.log")
+				write := func(content string) {
+					modTime := time.Now().Add(clockAhead)
+					assert.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+					assert.NoError(t, os.Chtimes(path, modTime, modTime))
+				}
+
+				row := "john,192.0.2.1:50000,11,22,\n"
+				write(v1Start + row + v1End)
+
+				// The previous END line stays in the file until the rewrite is complete.
+				var writer sync.WaitGroup
+				defer writer.Wait()
+				writer.Go(func() {
+					time.Sleep(time.Millisecond) // do not write at the moment of a read
+					for rows := 2; rows <= 100; rows++ {
+						time.Sleep(10 * time.Millisecond)
+						write(v1Start + strings.Repeat(row, rows) + v1End)
+					}
+				})
+
+				c := newTestCollector(t, path, matcher.SimpleExpr{})
+				got, err := collecttest.CollectScalarSeries(c)
+				assert.EqualError(t, err, "read "+path+": the file keeps changing")
+				assert.Empty(t, got)
+
+				writer.Wait()
+				got, err = collecttest.CollectScalarSeries(c)
+				assert.NoError(t, err)
+				assert.Equal(t, totals(100, 1100, 2200), got)
 			})
 		})
 	}

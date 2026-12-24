@@ -44,13 +44,15 @@ func (s *vpnStatus) addSession(session *clientSession) {
 //
 // OpenVPN rewrites the file in place, line by line, and cuts off the rest of the previous content at the end. A read in
 // the middle gets a mix of both, which can look valid but miss a client. The whole rewrite takes a few milliseconds, so
-// the content is complete if the last write was some time before the read.
+// the content is complete if the last write was some time before the read. The clock of a network file system can be
+// ahead of this host. The content is then complete if the file has not changed since the previous read.
 func readStatusFile(ctx context.Context, path string) (*vpnStatus, error) {
 	const (
 		settleTime = 50 * time.Millisecond
 		maxReads   = 5
 	)
 
+	var prevModTime time.Time
 	for reads := 1; ; reads++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -58,10 +60,16 @@ func readStatusFile(ctx context.Context, path string) (*vpnStatus, error) {
 
 		start := time.Now()
 		status, modTime, err := readStatusFileOnce(path)
-		// The last read counts in any case: the clock of a network file system can be ahead of this host.
-		if start.Sub(modTime) >= settleTime || reads == maxReads {
+		if start.Sub(modTime) >= settleTime || modTime.Equal(prevModTime) {
 			return status, err
 		}
+		if reads == maxReads {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("read %s: the file keeps changing", path)
+		}
+		prevModTime = modTime
 
 		select {
 		case <-ctx.Done():
