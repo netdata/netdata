@@ -6,6 +6,8 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 )
 
 // A failed query or an unreadable row only leaves a gap, so this test calls every query itself and
-// compares the number of values with the number of rows. It needs a server with Always On turned on.
+// compares the number of values with what the views have. It needs a server with Always On turned on.
 // Without an availability group it still finds a query that fails.
 func TestIntegration_AvailabilityGroups(t *testing.T) {
 	db := openAdmin(t)
@@ -46,19 +48,27 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 	}
 	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
 		for name, collect := range collectors {
-			assert.NoError(t, collect(ctx), name)
+			err := collect(ctx)
+			if name == "cluster" && errors.Is(err, sql.ErrNoRows) {
+				continue // the node has no quorum
+			}
+			assert.NoError(t, err, name)
 		}
 		return nil
 	}))
 
+	// SQL Server may not report a state. Such a row has no active state and does not count. A role or
+	// connection that is not reported counts, because the charts have the state "unknown" for it.
 	for metric, countRows := range map[string]string{
-		"ag_sync_health_status":      "SELECT COUNT(*) FROM sys.dm_hadr_availability_group_states",
-		"ag_recovery_status":         "SELECT COUNT(*) FROM sys.dm_hadr_availability_group_states",
+		"ag_sync_health_status": "SELECT COUNT(synchronization_health) FROM sys.dm_hadr_availability_group_states",
+		"ag_recovery_status": "SELECT COUNT(COALESCE(primary_recovery_health, secondary_recovery_health)) " +
+			"FROM sys.dm_hadr_availability_group_states",
 		"ag_replica_role_state":      "SELECT COUNT(*) FROM sys.dm_hadr_availability_replica_states",
 		"ag_replica_connected_state": "SELECT COUNT(*) FROM sys.dm_hadr_availability_replica_states",
-		"ag_db_sync_state":           "SELECT COUNT(*) FROM sys.dm_hadr_database_replica_states",
+		"ag_db_sync_state":           "SELECT COUNT(synchronization_state) FROM sys.dm_hadr_database_replica_states",
 		"ag_db_log_send_queue_size":  "SELECT COUNT(log_send_queue_size) FROM sys.dm_hadr_database_replica_states",
 		"ag_db_failover_status":      "SELECT COUNT(*) FROM sys.dm_hadr_database_replica_cluster_states",
+		"ag_cluster_quorum_state":    "SELECT COUNT(*) FROM sys.dm_hadr_cluster",
 		"ag_cluster_member_state":    "SELECT COUNT(*) FROM sys.dm_hadr_cluster_members",
 	} {
 		var want int
