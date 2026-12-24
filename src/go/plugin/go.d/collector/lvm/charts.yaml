@@ -1,6 +1,17 @@
 version: v1
 context_namespace: lvm
 groups:
+  - family: lv health
+    metrics: [health_state]
+    charts:
+      - context: lv_health_state
+        title: Logical volume health
+        units: state
+        type: stacked
+        priority: 2919
+        dimensions:
+          - selector: health_state
+
   - family: lv space usage
     metrics: [usage_data, usage_metadata]
     charts:

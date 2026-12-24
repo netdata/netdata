@@ -6,6 +6,7 @@ package lvm
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,20 +22,28 @@ func TestArtifacts(t *testing.T) {
 	require.NoError(t, err)
 
 	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, map[string][]string{
+		"health_state": poolStates,
+	})
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
 	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
 		collecttest.ConfigSchemaCheck{
 			Defaults: true,
 		})
 
-	// The alerts show the percentage of the charts as %.
+	// The space alerts show the percentage of their charts as %. The health alerts look up the share of time in some
+	// states, so their unit is not the unit of the state chart. Compare the rest of each alert, its looked-up states
+	// included, with the documented metrics.
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
 	require.NoError(t, err)
+	units := make(map[string]string)
+	for _, metric := range module.Metrics {
+		units[metric.Name] = metric.Unit
+	}
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i, alert := range alerts {
-		if alert.Units == "%" {
-			alerts[i].Units = "percentage"
+		if strings.Contains(alert.Lookup, " percentage ") || (alert.Units == "%" && units[alert.On] == "percentage") {
+			alerts[i].Units = units[alert.On]
 		}
 	}
 	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,

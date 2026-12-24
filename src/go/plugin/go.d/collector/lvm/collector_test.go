@@ -52,12 +52,24 @@ func TestCollector_Check(t *testing.T) {
 		},
 		"active and inactive pools": {
 			lvs: mockLVS{
-				output: lvsOutput(poolRow("vg", "inactive", "", ""), poolRow("vg", "pool", "42.00", "10.00")),
+				output: lvsOutput(inactivePoolRow("vg", "inactive"), poolRow("vg", "pool", "42.00", "10.00")),
+			},
+		},
+		"failed pool": {
+			lvs: mockLVS{
+				output: lvsOutput(failedPoolRow("vg", "pool")),
 			},
 		},
 		"only inactive pools": {
 			lvs: mockLVS{
-				output: lvsOutput(poolRow("vg", "inactive", "", "")),
+				output: lvsOutput(inactivePoolRow("vg", "inactive")),
+			},
+			wantErr: "thin pools have no usage readings",
+		},
+		// lvs prints this in a container without access to device-mapper and to one of the disks.
+		"only an inactive pool with a missing disk": {
+			lvs: mockLVS{
+				output: lvsOutput(strings.Replace(inactivePoolRow("vg", "pool"), "twi---tz--", "twi---tzp-", 1)),
 			},
 			wantErr: "thin pools have no usage readings",
 		},
@@ -102,20 +114,24 @@ func TestCollector_Collect(t *testing.T) {
 		"used space in hundredths of a percent": {
 			output: lvsOutput(poolRow("vg", "pool", "0.29", "100.00"), poolRow("vg", "empty", "0.00", "10.84")),
 			want: map[string]poolReadings{
-				"vg/pool":  {data: new(int64(29)), metadata: new(int64(10000))},
-				"vg/empty": {data: new(int64(0)), metadata: new(int64(1084))},
+				"vg/pool":  {state: "healthy", data: new(int64(29)), metadata: new(int64(10000))},
+				"vg/empty": {state: "healthy", data: new(int64(0)), metadata: new(int64(1084))},
 			},
 		},
 		"missing readings are gaps": {
-			output: lvsOutput(poolRow("vg", "pool", "42.00", ""), poolRow("vg", "inactive", "", "")),
+			output: lvsOutput(poolRow("vg", "pool", "42.00", ""), inactivePoolRow("vg", "inactive")),
 			want: map[string]poolReadings{
-				"vg/pool":     {data: new(int64(4200))},
-				"vg/inactive": {},
+				"vg/pool":     {state: "healthy", data: new(int64(4200))},
+				"vg/inactive": {state: "inactive"},
 			},
 		},
+		"failed pool": {
+			output: lvsOutput(failedPoolRow("vg", "pool")),
+			want:   map[string]poolReadings{"vg/pool": {state: "failed"}},
+		},
 		"only an inactive pool": {
-			output: lvsOutput(poolRow("vg", "inactive", "", "")),
-			want:   map[string]poolReadings{"vg/inactive": {}},
+			output: lvsOutput(inactivePoolRow("vg", "inactive")),
+			want:   map[string]poolReadings{"vg/inactive": {state: "inactive"}},
 		},
 		// Chart IDs made from the labels would be the same for some of these pools.
 		"names that are easy to mix up": {
@@ -129,13 +145,13 @@ func TestCollector_Collect(t *testing.T) {
 				poolRow("ab", "c", "7.00", "70.00"),
 			),
 			want: map[string]poolReadings{
-				"vg/pool.1": {data: new(int64(100)), metadata: new(int64(1000))},
-				"vg/pool_1": {data: new(int64(200)), metadata: new(int64(2000))},
-				"vg/pool+1": {data: new(int64(300)), metadata: new(int64(3000))},
-				"a/b_c":     {data: new(int64(400)), metadata: new(int64(4000))},
-				"a_b/c":     {data: new(int64(500)), metadata: new(int64(5000))},
-				"a/bc":      {data: new(int64(600)), metadata: new(int64(6000))},
-				"ab/c":      {data: new(int64(700)), metadata: new(int64(7000))},
+				"vg/pool.1": {state: "healthy", data: new(int64(100)), metadata: new(int64(1000))},
+				"vg/pool_1": {state: "healthy", data: new(int64(200)), metadata: new(int64(2000))},
+				"vg/pool+1": {state: "healthy", data: new(int64(300)), metadata: new(int64(3000))},
+				"a/b_c":     {state: "healthy", data: new(int64(400)), metadata: new(int64(4000))},
+				"a_b/c":     {state: "healthy", data: new(int64(500)), metadata: new(int64(5000))},
+				"a/bc":      {state: "healthy", data: new(int64(600)), metadata: new(int64(6000))},
+				"ab/c":      {state: "healthy", data: new(int64(700)), metadata: new(int64(7000))},
 			},
 		},
 	}
@@ -166,6 +182,7 @@ func TestCollector_ChartIDs(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{
+		"lvm_lv_health_state_vg-0/pool.1",
 		"lvm_lv_data_space_utilization_vg-0/pool.1",
 		"lvm_lv_metadata_space_utilization_vg-0/pool.1",
 	}, ids)
@@ -174,10 +191,12 @@ func TestCollector_ChartIDs(t *testing.T) {
 func TestCollector_RemovedPool(t *testing.T) {
 	first, second := poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")
 	firstReadings := poolReadings{
+		state:    "healthy",
 		data:     new(int64(100)),
 		metadata: new(int64(1000)),
 	}
 	secondReadings := poolReadings{
+		state:    "healthy",
 		data:     new(int64(200)),
 		metadata: new(int64(2000)),
 	}
@@ -228,6 +247,7 @@ func TestCollector_UnreadablePools(t *testing.T) {
 		poolRow("vg-0", "pool-1", "42.00", "10.00"),
 		poolRow("vg", "data", "1.00", "2.00"),
 		poolRow("vg", "removed", "3.00", "4.00"),
+		failedPoolRow("vg", "failed"),
 	)
 	lvs := &mockLVS{
 		output: report,
@@ -236,23 +256,31 @@ func TestCollector_UnreadablePools(t *testing.T) {
 	c.Logger = logger.NewWithWriter(&log)
 	addDeviceMapperDevice(t, c.sysBlockDir, "dm-3", "vg--0-pool--1_tdata")
 	addDeviceMapperDevice(t, c.sysBlockDir, "dm-4", "vg-data_tdata")
+	addDeviceMapperDevice(t, c.sysBlockDir, "dm-5", "vg-failed_tdata")
 	poll := newPoller(t, c)
 	want := poll()
 
 	// The pools that are still active keep their charts, with gaps, for longer than the default chart expiry.
 	lvs.output = lvsOutput()
 	for range 10 {
-		require.Equal(t, map[string]poolReadings{"vg-0/pool-1": {}, "vg/data": {}}, poll())
+		require.Equal(t, map[string]poolReadings{
+			"vg-0/pool-1": {state: "unreadable"},
+			"vg/data":     {state: "unreadable"},
+			"vg/failed":   {state: "failed"},
+		}, poll())
 	}
 	assert.Equal(t, 1, strings.Count(log.String(), "lvs does not report active thin pools"))
-	assert.Contains(t, log.String(), "readable: vg-0/pool-1, vg/data")
+	assert.Contains(t, log.String(), "readable: vg-0/pool-1, vg/data, vg/failed")
 
 	lvs.output = report
 	assert.Equal(t, want, poll())
 
 	lvs.output = lvsOutput()
 	require.NoError(t, os.RemoveAll(filepath.Join(c.sysBlockDir, "dm-3")))
-	assert.Equal(t, map[string]poolReadings{"vg/data": {}}, poll())
+	assert.Equal(t, map[string]poolReadings{
+		"vg/data":   {state: "unreadable"},
+		"vg/failed": {state: "failed"},
+	}, poll())
 }
 
 func TestCollector_UnknownDevices(t *testing.T) {
@@ -285,7 +313,7 @@ func TestCollector_StableTemplates(t *testing.T) {
 	poll()
 	templates := c.ChartTemplateSet()
 
-	lvs.output = lvsOutput(poolRow("vg", "second", "", ""), poolRow("vg", "first", "3.00", "30.00"))
+	lvs.output = lvsOutput(inactivePoolRow("vg", "second"), poolRow("vg", "first", "3.00", "30.00"))
 	poll()
 	assert.Same(t, templates, c.ChartTemplateSet())
 }
@@ -382,8 +410,25 @@ func poolRow(vg, lv, data, metadata string) string {
 	)
 }
 
+// inactivePoolRow returns the row of a thin pool that is not active.
+func inactivePoolRow(vg, lv string) string {
+	return fmt.Sprintf(
+		`{"vg_name":%q, "lv_name":%q, "lv_attr":"twi---tz--", "data_percent":"", "metadata_percent":""}`,
+		vg, lv,
+	)
+}
+
+// failedPoolRow returns the row of a thin pool in fail mode.
+func failedPoolRow(vg, lv string) string {
+	return fmt.Sprintf(
+		`{"vg_name":%q, "lv_name":%q, "lv_attr":"twi-aotzF-", "data_percent":"", "metadata_percent":""}`,
+		vg, lv,
+	)
+}
+
 // poolReadings holds the values that one poll sends to the charts of a pool. A nil value is a gap.
 type poolReadings struct {
+	state          string
 	data, metadata *int64
 }
 
@@ -429,13 +474,18 @@ func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 			case chartengine.UpdateChartAction:
 				chart := charts[a.ChartID]
 				require.Equal(t, "thin_pool", chart.Labels["volume_type"])
+				name := poolName(chart)
+				pool := pools[name]
+				if chart.Meta.Context == "lvm.lv_health_state" {
+					pool.state = activeState(t, a)
+					pools[name] = pool
+					continue
+				}
 				require.Len(t, a.Values, 1)
 				var value *int64
 				if !a.Values[0].IsEmpty {
 					value = new(a.Values[0].Int64)
 				}
-				name := poolName(chart)
-				pool := pools[name]
 				switch chart.Meta.Context {
 				case "lvm.lv_data_space_utilization":
 					pool.data = value
@@ -452,6 +502,19 @@ func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 		}
 		return pools
 	}
+}
+
+// activeState returns the only state of a health chart that is set.
+func activeState(t *testing.T, action chartengine.UpdateChartAction) string {
+	t.Helper()
+	var active []string
+	for _, value := range action.Values {
+		if value.Int64 == 1 {
+			active = append(active, value.Name)
+		}
+	}
+	require.Len(t, active, 1)
+	return active[0]
 }
 
 func poolName(chart chartengine.CreateChartAction) string {

@@ -6,8 +6,15 @@ package lvm
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-// newPoolGauge creates the instrument of one thin pool. Its fields are in the order that writePoolUsage writes them.
-func newPoolGauge(store metrix.CollectorStore, id poolID) metrix.SnapshotMeasureSetGauge {
+// poolMetrics holds the instruments of one thin pool.
+type poolMetrics struct {
+	lastState poolState
+
+	state metrix.StateSetInstrument
+	usage metrix.SnapshotMeasureSetGauge // data and metadata, in the order that write observes them
+}
+
+func newPoolMetrics(store metrix.CollectorStore, id poolID) *poolMetrics {
 	meter := store.Write().SnapshotMeter(id.metricPrefix()).WithLabels(
 		metrix.Label{
 			Key:   "vg_name",
@@ -22,12 +29,18 @@ func newPoolGauge(store metrix.CollectorStore, id poolID) metrix.SnapshotMeasure
 			Value: "thin_pool",
 		},
 	)
-	return meter.MeasureSetGauge("usage", metrix.WithMeasureSetFields(
-		metrix.MeasureFieldSpec{
-			Name: "data",
-		},
-		metrix.MeasureFieldSpec{
-			Name: "metadata",
-		},
-	))
+	return &poolMetrics{
+		state: meter.StateSet("health_state",
+			metrix.WithStateSetMode(metrix.ModeEnum),
+			metrix.WithStateSetStates(poolStates...),
+		),
+		usage: meter.MeasureSetGauge("usage", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name: "data",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "metadata",
+			},
+		)),
+	}
 }

@@ -50,10 +50,10 @@ type Collector struct {
 	lvs         lvsCLI
 	sysBlockDir string // lists the block devices of the host, also in a container
 
-	store      metrix.CollectorStore
-	poolCharts *charttpl.Spec                            // charts.yaml: the charts of one thin pool
-	poolGauges map[poolID]metrix.SnapshotMeasureSetGauge // one per charted pool
-	templates  *chartengine.TemplateSet
+	store       metrix.CollectorStore
+	poolCharts  *charttpl.Spec          // charts.yaml: the charts of one thin pool
+	poolMetrics map[poolID]*poolMetrics // instruments of the charted pools
+	templates   *chartengine.TemplateSet
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -75,8 +75,8 @@ func (c *Collector) Check(ctx context.Context) error {
 	if len(pools) == 0 {
 		return errors.New("no thin pools found")
 	}
-	for _, usage := range pools {
-		if usage.hasReadings() {
+	for _, status := range pools {
+		if status.hasUsage() || status.state == stateFailed {
 			return nil
 		}
 	}
