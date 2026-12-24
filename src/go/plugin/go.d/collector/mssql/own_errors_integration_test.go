@@ -18,9 +18,9 @@ import (
 )
 
 // The collector asks for its rights before it reads optional tables. Otherwise SQL Server records an error in every
-// cycle, which hides the errors of applications in Error Info. The event session records the errors of the connections
-// that have the application name of Netdata.
-func TestIntegration_CollectionCausesNoErrors(t *testing.T) {
+// cycle, which hides the errors of applications in Error Info. The same is true for each request of a Function. The event
+// session records the errors of the connections that have the application name of Netdata.
+func TestIntegration_NetdataCausesNoErrors(t *testing.T) {
 	admin := openAdmin(t)
 	id := strings.ToLower(rand.Text())
 	login, password, session := "nd_"+id, "Aa1_"+rand.Text(), "nd_it_errors_"+id
@@ -31,6 +31,26 @@ GRANT VIEW ANY DEFINITION TO [%[1]s];`, login, password))
 ADD EVENT sqlserver.error_reported(WHERE severity >= 11 AND sqlserver.client_app_name = N'%[2]s')
 ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS);
 ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName))
+	closed, reserved := "nd_closed_"+id, "nd_reserved_"+id
+	for _, database := range []string{closed, reserved} {
+		mustExec(t, admin, fmt.Sprintf(
+			"CREATE DATABASE [%[1]s]; ALTER DATABASE [%[1]s] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)", database))
+		t.Cleanup(func() {
+			_, err := admin.ExecContext(context.WithoutCancel(t.Context()), fmt.Sprintf(
+				"ALTER DATABASE [%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [%[1]s]", database))
+			assert.NoError(t, err)
+		})
+	}
+	mustExec(t, admin, fmt.Sprintf(
+		"CREATE TABLE [%s].dbo.orders (id int); ALTER DATABASE [%s] SET RESTRICTED_USER", closed, reserved))
+	// Query Store does not record the queries of the first moment after it was turned on.
+	require.Eventually(t, func() bool {
+		mustExec(t, admin, fmt.Sprintf("EXEC [%s].sys.sp_executesql N'SELECT COUNT(*) FROM dbo.orders'", closed))
+		var recorded int
+		require.NoError(t, admin.QueryRowContext(t.Context(), fmt.Sprintf(
+			"SELECT COUNT(*) FROM [%s].sys.query_store_runtime_stats", closed)).Scan(&recorded))
+		return recorded > 0
+	}, 10*time.Second, 100*time.Millisecond)
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
 		_, err := admin.ExecContext(ctx, fmt.Sprintf("DROP EVENT SESSION [%s] ON SERVER", session))
@@ -109,6 +129,19 @@ USE master`, distribution, login))
 		assert.Equal(t, step.publications, publications, step.grant)
 		assert.Equal(t, step.subscriptions, subscriptions, step.grant)
 	}
+
+	callFunctions := func(statuses ...int) {
+		for _, method := range []string{
+			"top-queries", "query-history", "query-plan", "plan-history", "running-queries", "deadlock-info", "error-info",
+		} {
+			response := callFunction(t.Context(), c.funcRouter, method)
+			assert.Contains(t, statuses, response.Status, "%s: %s", method, response.Message)
+		}
+	}
+	// The Functions that need Query Store refuse a login that cannot open any database.
+	callFunctions(200, 403)
+	mustExec(t, admin, fmt.Sprintf("GRANT CONNECT ANY DATABASE TO [%s]", login))
+	callFunctions(200)
 
 	_, err = c.db.ExecContext(t.Context(), "RAISERROR('last error of the test', 16, 1)")
 	require.Error(t, err)
