@@ -115,7 +115,7 @@ func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 		WillReturnRows(activeSessionRows().AddRow(51, true, "").RowError(0, errors.New("connection reset")))
 	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
-	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
+	m.ExpectQuery(queryBackupDatabases).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 	expectReplication(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -127,4 +127,49 @@ func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 	}
 	_, ok := reader.Value("user_connections", nil)
 	assert.True(t, ok)
+}
+
+func TestCollector_WorkerUtilization(t *testing.T) {
+	c, m := mockCollector(t)
+	for _, sample := range []struct {
+		active, limit int
+		want          float64
+	}{
+		{240, 672, 100.0 * 240 / 672},
+		{240, 256, 93.75},
+		{480, 512, 93.75},
+		{257, 256, 100.390625},
+		{0, 256, 0},
+	} {
+		m.ExpectQuery(querySchedulers).
+			WillReturnRows(sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"}).
+				AddRow(100, 200, 1, 2, sample.active, sample.limit))
+		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
+		got, ok := c.MetricStore().Read().Value("worker_thread_utilization", nil)
+		require.True(t, ok)
+		assert.Equal(t, sample.want, got)
+	}
+}
+
+func TestCollector_SchedulersByVersion(t *testing.T) {
+	c, m := mockCollector(t)
+	for _, version := range []string{"10.0.6000", "10.50.6000", "10.00.1600", "16.0"} {
+		c.refreshServerInfo(version, 3)
+		cpu := version == "10.50.6000" || version == "16.0"
+		rows := sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"})
+		if cpu {
+			m.ExpectQuery(querySchedulers).WillReturnRows(rows.AddRow(2, 3, 4, 5, 6, 8))
+		} else {
+			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 5, 6, 8))
+		}
+		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
+		reader := c.MetricStore().Read()
+		_, ok := reader.Value("cpu_user_ms", nil)
+		assert.Equal(t, cpu, ok, version)
+		for name, want := range map[string]float64{"tasks_waiting_cpu": 4, "tasks_waiting_worker_thread": 5, "worker_threads_active": 6, "worker_threads_limit": 8, "worker_thread_utilization": 75} {
+			got, ok := reader.Value(name, nil)
+			require.True(t, ok, name)
+			assert.Equal(t, want, got, name)
+		}
+	}
 }

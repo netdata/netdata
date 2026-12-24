@@ -19,7 +19,14 @@ func (c *Collector) collect(ctx context.Context) error {
 		return err
 	}
 
-	if err := runInOrder(ctx, c.collectInstance, c.collectDatabases, c.collectLocks, c.collectWaits); err != nil {
+	if err := runInOrder(ctx, c.collectInstance, c.collectDatabases); err != nil {
+		return err
+	}
+	io, err := c.readDatabaseIO(ctx)
+	if err != nil {
+		return err
+	}
+	if err := runInOrder(ctx, c.collectLocks, c.collectWaits); err != nil {
 		return err
 	}
 	c.collectLoad(ctx)
@@ -31,10 +38,12 @@ func (c *Collector) collect(ctx context.Context) error {
 		c.collectAvailabilityGroups(ctx)
 	}
 
-	// A canceled cycle is discarded, so its job inventory must not replace the charted one.
+	// Advance baselines and inventory only for the snapshot that will be published.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	c.writeDatabaseIO(io)
+	c.databaseIO = io
 	c.agentJobs = jobs
 	return nil
 }

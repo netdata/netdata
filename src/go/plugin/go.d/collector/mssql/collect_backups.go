@@ -12,155 +12,164 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// Values of backupset.type.
 const (
-	backupFull         = "D"
-	backupDifferential = "I"
-	backupLog          = "L"
-)
-
-const (
-	// Backups that end at the same time can appear out of order, so a collection reads the last rows of
-	// the previous one again.
-	backupHistoryOverlap = 100
-
-	// A history that nobody cleans up can be too large to read within the timeout. Trying it in every
-	// collection would keep the server busy.
+	// Backups that finish together can enter the history out of order.
+	backupHistoryOverlap    = 100
 	backupHistoryRetryDelay = time.Hour
 )
 
-// backupHistory has the latest backups that this server took. The history in msdb can have hundreds of
-// thousands of rows, so a collection reads only the new ones.
+// The checkpoint belongs to the databases seen during a read. A catalog permission change
+// or READPAST can temporarily hide one of them. Keep one entry per SQL Server database ID,
+// including the last known backups when a cleanup job removes them from msdb.
 type backupHistory struct {
-	lastID  int64
-	latest  map[backupKey]backupTime // nil before the first read
+	byID    map[int64]databaseBackups
 	retryAt time.Time
 }
 
-type backupKey struct {
-	databaseID int64
-	kind       string
+type backupIdentity struct {
+	guid    string
+	created time.Time
 }
 
-// backupTime is the end of a backup. The creation of a database is recorded only in local time, so the
-// local time tells which of the two came first. Giving a database a new name counts as its creation.
-type backupTime struct{ local, utc time.Time }
+type databaseBackups struct {
+	identity                backupIdentity
+	through                 int64
+	full, differential, log time.Time
+}
 
-// collectBackups leaves a gap when the history cannot be read. In Azure SQL Managed Instance, Azure
-// takes the backups, and Microsoft does not document that the history has all of them.
+type backupDatabase struct {
+	id               int64
+	name             string
+	hasLogBackups    bool
+	nowLocal, nowUTC time.Time
+	backups          databaseBackups
+}
+
 func (c *Collector) collectBackups(ctx context.Context) {
-	if c.currentServerInfo().engineEdition == engineEditionAzureSQLManagedInstance ||
+	info := c.currentServerInfo()
+	// Managed Instance doesn't expose a complete history. replica_id requires 2012.
+	if info.engineEdition == engineEditionAzureSQLManagedInstance ||
+		(info.majorVersion != 0 && info.majorVersion < majorVersion2012) ||
 		time.Now().Before(c.backups.retryAt) {
 		return
 	}
-
-	err := runInOrder(ctx, c.readBackups, c.collectTimeWithoutBackup)
-	if err == nil || ctx.Err() != nil {
-		return
+	if err := c.readBackups(ctx); err != nil && ctx.Err() == nil {
+		c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
 	}
-	if c.backups.latest == nil && errors.Is(err, context.DeadlineExceeded) {
-		c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
-	}
-	c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
 }
 
-// readBackups adds the new part of the history. It reads all of it again when the last rows are gone.
-// Backups that were deleted from the history still count.
+// Use one history read for all eligible databases, starting at the earliest checkpoint.
+// A previously unseen database needs the whole history even if another one's cursor advanced.
 func (c *Collector) readBackups(ctx context.Context) error {
-	known := c.backups
-	after := max(0, known.lastID-backupHistoryOverlap)
-	added, err := c.queryBackupsAfter(ctx, after)
-	if err == nil && after > 0 && added.lastID < known.lastID {
-		added, err = c.queryBackupsAfter(ctx, 0)
-	}
-	if err != nil {
+	dbs := make(map[backupIdentity]*backupDatabase)
+	var earliest, latest int64
+	err := c.queryRows(ctx, queryBackupDatabases, "backup databases", func(rows *sql.Rows) error {
+		var db backupDatabase
+		var key backupIdentity
+		err := rows.Scan(&db.id, &db.name, &key.guid, &key.created, &db.hasLogBackups, &db.nowLocal, &db.nowUTC)
+		if err != nil {
+			return err
+		}
+		if !isWorkloadDatabase(db.name) {
+			return nil
+		}
+		key.created = key.created.Truncate(time.Second)
+		db.backups = c.backups.byID[db.id]
+		if db.backups.identity != key {
+			db.backups = databaseBackups{
+				identity: key,
+			}
+		}
+		if len(dbs) == 0 || db.backups.through < earliest {
+			earliest = db.backups.through
+		}
+		latest = max(latest, db.backups.through)
+		dbs[key] = &db
+		return nil
+	})
+	if err != nil || len(dbs) == 0 {
 		return err
 	}
-
-	for key, backup := range known.latest {
-		added.add(key, backup)
+	after := max(0, earliest-backupHistoryOverlap)
+	lastID, err := c.queryBackupsAfter(ctx, dbs, after)
+	if err == nil && after > 0 && lastID < latest {
+		after = 0
+		lastID, err = c.queryBackupsAfter(ctx, dbs, after)
 	}
-	c.backups = added
+	if err != nil {
+		// Expensive full reads can also happen after history cleanup or a visibility change.
+		if after == 0 && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
+		}
+		return err
+	}
+	if c.backups.byID == nil {
+		c.backups.byID = make(map[int64]databaseBackups)
+	}
+	for _, db := range dbs {
+		db.backups.through = lastID
+		c.backups.byID[db.id] = db.backups
+		c.writeTimeWithoutBackup(db)
+	}
 	return nil
 }
 
-func (c *Collector) queryBackupsAfter(ctx context.Context, id int64) (backupHistory, error) {
-	history := backupHistory{
-		latest: make(map[backupKey]backupTime),
-	}
+func (c *Collector) queryBackupsAfter(
+	ctx context.Context,
+	dbs map[backupIdentity]*backupDatabase,
+	after int64,
+) (int64, error) {
+	var lastID int64
+	var scanErr error
 	err := c.queryRows(ctx, queryBackups, "backup history", func(rows *sql.Rows) error {
-		// The columns of the backup are null when there is no new one.
-		var databaseID sql.NullInt64
-		var kind sql.NullString
-		var local, utc sql.NullTime
-		if err := rows.Scan(&history.lastID, &databaseID, &kind, &local, &utc); err != nil {
+		// The outer join supplies just the cursor when no backup matched.
+		var guid, kind sql.NullString
+		var created, finished sql.NullTime
+		if err := rows.Scan(&lastID, &guid, &created, &kind, &finished); err != nil {
+			scanErr = err // an unreadable backup must not advance any checkpoint
 			return err
 		}
-		if databaseID.Valid {
-			key := backupKey{
-				databaseID: databaseID.Int64,
-				kind:       strings.TrimSpace(kind.String),
-			}
-			history.add(key, backupTime{
-				local: local.Time,
-				utc:   utc.Time,
-			})
-		}
-		return nil
-	}, sql.Named("after", id))
-	return history, err
-}
-
-func (h *backupHistory) add(key backupKey, backup backupTime) {
-	if backup.utc.After(h.latest[key].utc) {
-		h.latest[key] = backup
-	}
-}
-
-func (c *Collector) collectTimeWithoutBackup(ctx context.Context) error {
-	m := &c.metrics.database.withoutBackup
-	return c.queryRows(ctx, queryBackupDatabases, "backup databases", func(rows *sql.Rows) error {
-		var id int64
-		var database string
-		var hasLogBackups bool
-		var created, nowLocal, nowUTC time.Time
-		if err := rows.Scan(&id, &database, &created, &hasLogBackups, &nowLocal, &nowUTC); err != nil {
-			return err
-		}
-		if !isWorkloadDatabase(database) {
+		db := dbs[backupIdentity{
+			guid:    guid.String,
+			created: created.Time,
+		}]
+		if db == nil {
 			return nil
 		}
-
-		created = created.Truncate(time.Second) // like the end of a backup
-		sinceCreation := nowLocal.Sub(created)
-		// An older backup belongs to an earlier database with the same ID or name.
-		sinceBackup := func(kind string) (time.Duration, bool) {
-			backup, ok := c.backups.latest[backupKey{
-				databaseID: id,
-				kind:       kind,
-			}]
-			return nowUTC.Sub(backup.utc), ok && !backup.local.Before(created)
+		var stamp *time.Time
+		switch strings.TrimSpace(kind.String) {
+		case "D":
+			stamp = &db.backups.full
+		case "I":
+			stamp = &db.backups.differential
+		case "L":
+			stamp = &db.backups.log
+		default:
+			return nil
 		}
-
-		labels := c.metrics.databaseLabels(database)
-		observe := func(metric metrix.SnapshotGauge, since time.Duration) {
-			metric.Observe(max(0, since.Truncate(time.Second).Seconds()), labels)
-		}
-		since, ok := sinceBackup(backupFull)
-		if !ok {
-			since = sinceCreation
-		}
-		observe(m.full, since)
-		if since, ok := sinceBackup(backupDifferential); ok { // many databases never have one
-			observe(m.differential, since)
-		}
-		if hasLogBackups {
-			since, ok := sinceBackup(backupLog)
-			if !ok {
-				since = sinceCreation
-			}
-			observe(m.log, since)
+		if finished.Time.After(*stamp) {
+			*stamp = finished.Time
 		}
 		return nil
-	})
+	}, sql.Named("after", after))
+	return lastID, errors.Join(err, scanErr)
+}
+
+func (c *Collector) writeTimeWithoutBackup(db *backupDatabase) {
+	m := &c.metrics.database.withoutBackup
+	labels := c.metrics.databaseLabels(db.name)
+	observe := func(metric metrix.SnapshotGauge, finished time.Time) {
+		age := db.nowUTC.Sub(finished)
+		if finished.IsZero() {
+			age = db.nowLocal.Sub(db.backups.identity.created)
+		}
+		metric.Observe(max(0, age.Truncate(time.Second).Seconds()), labels)
+	}
+	observe(m.full, db.backups.full)
+	if !db.backups.differential.IsZero() {
+		observe(m.differential, db.backups.differential)
+	}
+	if db.hasLogBackups {
+		observe(m.log, db.backups.log)
+	}
 }

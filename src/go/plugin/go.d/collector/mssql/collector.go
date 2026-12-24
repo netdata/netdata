@@ -80,7 +80,7 @@ type Collector struct {
 
 	// databaseIO and backups come from earlier collections of the server that started at serverStart.
 	serverStart time.Time
-	databaseIO  map[string]databaseIO
+	databaseIO  map[string]*databaseIO
 	backups     backupHistory
 
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.

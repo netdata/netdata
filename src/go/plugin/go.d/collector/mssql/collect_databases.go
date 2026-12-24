@@ -13,7 +13,6 @@ func (c *Collector) collectDatabases(ctx context.Context) error {
 		c.collectDatabaseCounters,
 		c.collectDatabaseSize,
 		c.collectDatabaseStatus,
-		c.collectDatabaseIO,
 		c.collectDatabaseLogGrowths,
 		c.collectDatabaseLogCounters,
 	)

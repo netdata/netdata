@@ -19,14 +19,10 @@ import (
 
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
-	// The latency of I/O needs an earlier read of the counters.
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, "16.0", 3))
-	m.ExpectQuery(queryDatabaseIO).
-		WillReturnRows(databaseIORows().AddRow(5, "AppDB", 90, 10, 180, 13, 6, 9, 32, 10))
-	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
-		return runInOrder(ctx, c.collectSessions, c.collectDatabaseIO)
-	}))
 	expectHadrEnabled(m, 1)
+	expectIOCycle(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10))
+	expectAvailabilityGroup(m)
+	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
@@ -44,6 +40,16 @@ func TestCollector_Collect(t *testing.T) {
 	}
 
 	reader := c.MetricStore().Read()
+	for name, want := range map[string][]float64{
+		"database_io_operations": {1, 2, 0.4, 0.8},
+		"database_io_latency":    {0.5, 0.25, 0.25, 0.25},
+	} {
+		point, ok := reader.MeasureSet(name, metrix.Labels{
+			"database": "AppDB",
+		})
+		require.True(t, ok, name)
+		assert.Equal(t, want, point.Values, name)
+	}
 	for _, area := range []struct {
 		labels metrix.Labels
 		want   map[string]float64
@@ -114,14 +120,6 @@ func TestCollector_Collect(t *testing.T) {
 				"database_data_file_size":                   9000,
 				"database_io_stall_read":                    25,
 				"database_io_stall_write":                   30,
-				"database_io_operations_data_read":          100,
-				"database_io_operations_data_write":         200,
-				"database_io_operations_log_read":           10,
-				"database_io_operations_log_write":          40,
-				"database_io_latency_data_read":             0.5,
-				"database_io_latency_data_write":            0.25,
-				"database_io_latency_log_read":              0.25,
-				"database_io_latency_log_write":             0.25,
 				"database_log_flushes":                      7,
 				"database_log_flushed":                      290,
 				"database_log_growths":                      94,
@@ -183,7 +181,9 @@ func TestCollector_Collect(t *testing.T) {
 func TestCollector_ServerVersionChanges(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
-	deps := functionDeps{collector: c}
+	deps := functionDeps{
+		collector: c,
+	}
 	for _, major := range []int{16, 15, 16} {
 		version := strconv.Itoa(major) + ".0"
 		expectRequiredOn(m, version)
@@ -192,7 +192,9 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		expectReplication(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
-		assert.Equal(t, mssqlfunc.ServerInfo{MajorVersion: major}, deps.ServerInfo())
+		assert.Equal(t, mssqlfunc.ServerInfo{
+			MajorVersion: major,
+		}, deps.ServerInfo())
 		age, ok := c.MetricStore().Read().Value("oldest_transaction_age", nil)
 		require.True(t, ok)
 		assert.Equal(t, 725.0, age)

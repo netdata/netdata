@@ -5,6 +5,7 @@
 package mssql
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
-	for range 3 {
+	for i := range 3 {
 		plan := collecttest.CollectPlan(t, c, engine)
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
@@ -44,7 +45,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 			"batch_requests", "sql_compilations", "sql_recompilations",
 			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
 			// One of each optional read. A failure of these reads leaves a gap and no error.
-			"active_sessions_cpu", "worker_threads_limit", "tempdb_space_free",
+			"active_sessions_cpu", "worker_threads_limit", "worker_thread_utilization", "tempdb_space_free",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
@@ -67,11 +68,15 @@ func TestIntegration_FullCollection(t *testing.T) {
 			})
 			assert.True(t, ok, name)
 		}
-		reads, ok := reader.Value("database_io_operations_data_read", metrix.Labels{
+		reads, ok := reader.MeasureSet("database_io_operations", metrix.Labels{
 			"database": "tempdb",
 		})
 		assert.True(t, ok, "I/O of tempdb")
-		assert.Positive(t, reads)
+		if i == 0 {
+			assert.True(t, math.IsNaN(reads.Values[0]), "first read has no rate")
+		} else {
+			assert.GreaterOrEqual(t, reads.Values[0], 0.0)
+		}
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")

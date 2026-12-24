@@ -131,19 +131,30 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 }
 
 func (c *Collector) collectSchedulers(ctx context.Context) error {
-	var userMS, kernelMS, runnable, queued, workers, maxWorkers int64
-	err := c.queryRow(ctx, querySchedulers, "schedulers",
+	query := querySchedulers
+	if !c.currentServerInfo().hasProcessCPU() {
+		query = querySchedulersWithoutCPU
+	}
+	var userMS, kernelMS sql.NullInt64
+	var runnable, queued, workers, maxWorkers int64
+	err := c.queryRow(ctx, query, "schedulers",
 		&userMS, &kernelMS, &runnable, &queued, &workers, &maxWorkers)
 	if err != nil {
 		return err
 	}
 
 	m := &c.metrics.instance
-	m.cpuUser.ObserveTotal(float64(userMS))
-	m.cpuSystem.ObserveTotal(float64(kernelMS))
+	if userMS.Valid && kernelMS.Valid {
+		m.cpuUser.ObserveTotal(float64(userMS.Int64))
+		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64))
+	}
 	m.tasksWaitingCPU.Observe(float64(runnable))
 	m.tasksWaitingWorker.Observe(float64(queued))
 	m.workersActive.Observe(float64(workers))
 	m.workersLimit.Observe(float64(maxWorkers))
+	// The limit can change online. The alert needs the percentage at each sample.
+	if maxWorkers > 0 {
+		m.workerUtilization.Observe(100 * float64(workers) / float64(maxWorkers))
+	}
 	return nil
 }

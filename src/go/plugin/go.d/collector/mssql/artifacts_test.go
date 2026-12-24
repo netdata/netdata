@@ -30,8 +30,6 @@ func TestArtifacts(t *testing.T) {
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
 		switch {
-		case alerts[i].On == "mssql.worker_threads":
-			alerts[i].Units = "threads" // a share of the limit, calculated from a chart of threads
 		case alerts[i].Units == "%":
 			alerts[i].Units = "percentage"
 		case alerts[i].Units == "deadlocks":

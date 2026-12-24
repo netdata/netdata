@@ -46,8 +46,10 @@ modules:
 
           | Area | Charts appear |
           |:-----|:--------------|
-          | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
-          | Database: transactions, transaction log usage and growth, data and log file sizes, I/O latency, operations and stall time, state | For every database; data file sizes and the I/O charts need `VIEW ANY DEFINITION` |
+          | Instance: connections, active sessions and what they wait for, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+          | Instance: CPU usage | SQL Server 2008 R2 and later |
+          | Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
+          | Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
           | Database: time without a backup | For every online user database whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots. SQL Server 2012 and later, not Azure SQL Managed Instance |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
@@ -82,7 +84,7 @@ modules:
           | Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
           | Active sessions, CPU and worker threads | `sys.dm_exec_requests`, `sys.dm_exec_sessions`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_schedulers`, `sys.dm_os_sys_info` |
           | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases`, `tempdb.sys.dm_db_file_space_usage` |
-          | Backups | `msdb.dbo.backupset`, `msdb.dbo.restorehistory`, `sys.databases`, `sys.database_mirroring` |
+          | Backups | `msdb.dbo.backupset`, `msdb.dbo.restorehistory`, `sys.databases`, `sys.database_recovery_status`, `sys.database_mirroring` |
           | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
           | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
           | Always On | `sys.availability_groups`, `sys.availability_replicas`, and the `sys.dm_hadr_*` views for group, replica, database, cluster, failover readiness, page repair and thread state |
@@ -120,8 +122,9 @@ modules:
             - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
               (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
               own query. A query without a worker thread is not in `mssql.active_sessions`.
-            - `mssql.database_io_latency` is the average time of the reads and writes since the previous collection. It has no
-              value while a database reads or writes nothing. The latency and operations charts also cover `tempdb`.
+            - `mssql.database_io_latency` and `mssql.database_io_operations` cover the interval between successful
+              collections. An idle interval shows zero operations and a gap in latency. Both charts need two readings
+              of the same files, so they have a gap after a restart, a database replacement or a file change.
             - `mssql.tempdb_space` covers the data files of `tempdb`, not its log. `user_objects` are temporary tables and
               table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
               versions, and `other` the extents that small objects share. `free` is free space in the files, which can
@@ -134,10 +137,15 @@ modules:
             - A new name for a database counts as its creation, so the time without a backup starts again from 0 although
               no backup was taken. After a restart of the job, only backups that are still in the history count. Keep the
               history longer than the longest pause between two backups.
+            - SQL Server records the UTC offset at the start of a backup. A backup spanning a clock change can have
+              an age off by the size of that change. The same applies to the time since creation when there is no
+              matching backup, because SQL Server records the creation time without an offset.
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-            - The worker thread alert is raised when more than 90% of the worker threads are in use for a minute. Every
+            - `mssql.worker_thread_utilization` divides active workers by the limit at each collection, even when the
+              limit changes while the server runs. SQL Server can exceed its configured limit.
+              The worker thread alert is raised when utilization stays above 90% for a minute. Every
               query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
               the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
@@ -178,9 +186,10 @@ modules:
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
 
-            The first collection also reads the whole backup history in `msdb`, about 0.15 seconds for 300,000 backups.
-            If that takes longer than `timeout`, the collector tries again after an hour. Later collections read only new
-            backups.
+            The collector reads the backup history in `msdb` when it first sees a database or detects that the
+            latest entries were removed. A full read that exceeds `timeout` pauses backup collection for an hour.
+            Normally the collector reads new backups with a short overlap. If a database was temporarily hidden,
+            collection resumes from its last successful read.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
@@ -3316,6 +3325,12 @@ modules:
               dimensions:
                 - name: active
                 - name: limit
+            - name: mssql.worker_thread_utilization
+              description: SQL Server worker thread utilization
+              unit: percentage
+              chart_type: line
+              dimensions:
+                - name: used
             - name: mssql.tempdb_space
               description: Space in the tempdb data files
               unit: bytes

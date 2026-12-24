@@ -52,10 +52,10 @@ WHERE t.exec_context_id > 0;
 
 // querySchedulers leaves out the hidden schedulers, which run internal work, and the one that is
 // reserved for the dedicated administrator connection.
-const querySchedulers = `
-SELECT
-  i.process_user_time_ms,
-  i.process_kernel_time_ms,
+const querySchedulers = "SELECT i.process_user_time_ms, i.process_kernel_time_ms, " + schedulerColumns
+const querySchedulersWithoutCPU = "SELECT NULL, NULL, " + schedulerColumns
+
+const schedulerColumns = `
   s.runnable_tasks,
   s.queued_tasks,
   s.active_workers,
@@ -206,18 +206,18 @@ const queryDatabaseIO = `
 SELECT
   io.database_id,
   DB_NAME(io.database_id) AS database_name,
-  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_reads END) AS data_reads,
-  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.io_stall_read_ms END) AS data_read_ms,
-  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_writes END) AS data_writes,
-  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.io_stall_write_ms END) AS data_write_ms,
-  SUM(CASE WHEN f.type = 1 THEN io.num_of_reads ELSE 0 END) AS log_reads,
-  SUM(CASE WHEN f.type = 1 THEN io.io_stall_read_ms ELSE 0 END) AS log_read_ms,
-  SUM(CASE WHEN f.type = 1 THEN io.num_of_writes ELSE 0 END) AS log_writes,
-  SUM(CASE WHEN f.type = 1 THEN io.io_stall_write_ms ELSE 0 END) AS log_write_ms
+  io.sample_ms,
+  io.file_id,
+  f.file_guid,
+  io.file_handle,
+  f.type,
+  io.num_of_reads,
+  io.io_stall_read_ms,
+  io.num_of_writes,
+  io.io_stall_write_ms
 FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
 INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
-WHERE io.database_id > 4 OR io.database_id = 2 -- user databases and tempdb
-GROUP BY io.database_id;
+WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
 `
 
 const queryDatabaseLogGrowths = `
@@ -334,64 +334,61 @@ const queryBackupDatabases = `
 SELECT
   d.database_id,
   d.name,
+  r.database_guid,
   d.create_date,
   CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups, -- 3 is SIMPLE
   GETDATE() AS local_time,
   GETUTCDATE() AS utc_time
 FROM sys.databases AS d WITH (READPAST)
+INNER JOIN sys.database_recovery_status AS r WITH (READPAST) ON r.database_id = d.database_id
 LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
 WHERE d.database_id > 4
   AND d.state = 0 -- online
   AND d.is_in_standby = 0
   AND d.source_database_id IS NULL
+  AND r.database_guid IS NOT NULL
   AND d.replica_id IS NULL
   AND m.mirroring_guid IS NULL;
 `
 
-// queryBackups returns the latest backup of each database and type in the part of the history after
-// @after, and always at least one row with the last ID of the history.
+// History is independent of catalog visibility. database_guid identifies the database, and
+// database_creation_date records the creation or last rename to whole seconds. Comparing
+// these for equality avoids ordering wall times in the repeated hour of a clock change.
 //
-// The history has the name of the database as the backup command spelled it, so SQL Server compares the
-// names. DB_ID would wait for a CREATE DATABASE with the same name. Times are local, with the offset
-// from UTC in quarters of an hour (127 when unknown).
-//
-// A restore adds the backup it reads to the history, also one that another server took: such a backup
-// is left out. The name of the server alone does not tell, because it changes when a server is renamed
-// or its container is created again. NOLOCK avoids waiting for a job that deletes old history.
+// A restore can import another server's backup. A server name alone cannot identify it
+// because this server might have been renamed. NOLOCK avoids waiting for history cleanup.
 const queryBackups = `
-SELECT s.last_id, b.database_id, b.type, b.finished_local, b.finished_utc
+SELECT s.last_id, b.database_guid, b.database_creation_date, b.type, b.finished_utc
 FROM (
   SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
   FROM msdb.dbo.backupset WITH (NOLOCK)
 ) AS s
 LEFT JOIN (
-  SELECT d.database_id, l.type, l.finished_local, l.finished_utc
-  FROM (
-    SELECT
-      h.database_name,
-      h.type,
-      MAX(h.backup_finish_date) AS finished_local,
-      MAX(DATEADD(
-        minute,
-        CASE
-          WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
-          ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
-        END,
-        h.backup_finish_date
-      )) AS finished_utc
-    FROM msdb.dbo.backupset AS h WITH (NOLOCK)
-    WHERE h.backup_set_id > @after
-      AND h.type IN ('D', 'I', 'L')
-      AND h.backup_finish_date IS NOT NULL
-      AND (
-        h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
-        OR NOT EXISTS (
-          SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
-        )
+  SELECT
+    h.database_guid,
+    h.database_creation_date,
+    h.type,
+    MAX(DATEADD(
+      minute,
+      CASE
+        WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+        ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
+      END,
+      h.backup_finish_date
+    )) AS finished_utc
+  FROM msdb.dbo.backupset AS h WITH (NOLOCK)
+  WHERE h.backup_set_id > @after
+    AND h.type IN ('D', 'I', 'L')
+    AND h.backup_finish_date IS NOT NULL
+    AND h.database_guid IS NOT NULL
+    AND h.database_creation_date IS NOT NULL
+    AND (
+      h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
+      OR NOT EXISTS (
+        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
       )
-    GROUP BY h.database_name, h.type
-  ) AS l
-  INNER JOIN master.sys.databases AS d WITH (READPAST) ON d.name = l.database_name
+    )
+  GROUP BY h.database_guid, h.database_creation_date, h.type
 ) AS b ON 1 = 1;
 `
 

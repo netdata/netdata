@@ -51,6 +51,7 @@ groups:
       - tasks_waiting_worker_thread
       - worker_threads_active
       - worker_threads_limit
+      - worker_thread_utilization
     charts:
       - context: active_sessions
         title: Active sessions by what they do
@@ -124,6 +125,15 @@ groups:
             name: active
           - selector: worker_threads_limit
             name: limit
+      - context: worker_thread_utilization
+        title: SQL Server worker thread utilization
+        units: percentage
+        priority: 70000
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: worker_thread_utilization
+            name: used
 
   - family: processes
     metrics:

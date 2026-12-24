@@ -51,6 +51,7 @@ type instanceMetrics struct {
 	tasksWaitingWorker metrix.SnapshotGauge
 	workersActive      metrix.SnapshotGauge
 	workersLimit       metrix.SnapshotGauge
+	workerUtilization  metrix.SnapshotGauge
 
 	tempdbUserObjects     metrix.SnapshotGauge
 	tempdbInternalObjects metrix.SnapshotGauge
@@ -88,8 +89,8 @@ type databaseMetrics struct {
 	ioStallRead             metrix.SnapshotCounter
 	ioStallWrite            metrix.SnapshotCounter
 
-	ioOperations struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotCounter }
-	ioLatency    struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotGauge }
+	ioOperations metrix.SnapshotMeasureSetGauge
+	ioLatency    metrix.SnapshotMeasureSetGauge
 
 	withoutBackup struct{ full, differential, log metrix.SnapshotGauge }
 
@@ -212,6 +213,7 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		tasksWaitingWorker: meter.Gauge("tasks_waiting_worker_thread"),
 		workersActive:      meter.Gauge("worker_threads_active"),
 		workersLimit:       meter.Gauge("worker_threads_limit"),
+		workerUtilization:  meter.Gauge("worker_thread_utilization", metrix.WithFloat(true)),
 
 		tempdbUserObjects:     meter.Gauge("tempdb_space_user_objects"),
 		tempdbInternalObjects: meter.Gauge("tempdb_space_internal_objects"),
@@ -261,14 +263,26 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 		logPercentUsed: meter.Gauge("database_log_percent_used"),
 	}
 
-	m.ioOperations.dataRead = meter.Counter("database_io_operations_data_read")
-	m.ioOperations.dataWrite = meter.Counter("database_io_operations_data_write")
-	m.ioOperations.logRead = meter.Counter("database_io_operations_log_read")
-	m.ioOperations.logWrite = meter.Counter("database_io_operations_log_write")
-	m.ioLatency.dataRead = meter.Gauge("database_io_latency_data_read", metrix.WithFloat(true))
-	m.ioLatency.dataWrite = meter.Gauge("database_io_latency_data_write", metrix.WithFloat(true))
-	m.ioLatency.logRead = meter.Gauge("database_io_latency_log_read", metrix.WithFloat(true))
-	m.ioLatency.logWrite = meter.Gauge("database_io_latency_log_write", metrix.WithFloat(true))
+	fields := metrix.WithMeasureSetFields(
+		metrix.MeasureFieldSpec{
+			Name:  "data_read",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "data_write",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "log_read",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "log_write",
+			Float: true,
+		},
+	)
+	m.ioOperations = meter.MeasureSetGauge("database_io_operations", fields)
+	m.ioLatency = meter.MeasureSetGauge("database_io_latency", fields)
 	m.withoutBackup.full = meter.Gauge("database_time_without_backup_full")
 	m.withoutBackup.differential = meter.Gauge("database_time_without_backup_differential")
 	m.withoutBackup.log = meter.Gauge("database_time_without_backup_log")

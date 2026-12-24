@@ -5,100 +5,125 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"math"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 const tempdbID = 2
 
-// ioTotals counts the I/O operations of a kind, and the time that sessions waited for them, since the
-// start of the server.
+type databaseIO struct {
+	id       int64
+	sampleMS int64 // SQL Server's monotonic clock
+	files    map[int64]fileIO
+}
+
+type fileIO struct {
+	guid, handle sql.NullString
+	kind         int
+	read, write  ioTotals
+}
+
 type ioTotals struct {
 	operations int64
 	stallMS    int64
 }
 
-// databaseIO has the totals of the data files and of the log files.
-type databaseIO struct {
-	dataRead, dataWrite ioTotals
-	logRead, logWrite   ioTotals
-}
-
-// collectDatabaseIO keeps the totals for the next collection. The latency of the I/O in between is a
-// ratio of two differences, which a chart cannot calculate from the totals.
-func (c *Collector) collectDatabaseIO(ctx context.Context) error {
-	totals := make(map[string]databaseIO)
+// A database can keep its name while files are replaced or removed. Summing lifetime
+// counters in SQL would hide resets behind activity on other files.
+func (c *Collector) readDatabaseIO(ctx context.Context) (map[string]*databaseIO, error) {
+	current := make(map[string]*databaseIO)
 	err := c.queryRows(ctx, queryDatabaseIO, "database IO", func(rows *sql.Rows) error {
-		var id int64
-		var database string
-		var io databaseIO
-		err := rows.Scan(&id, &database,
-			&io.dataRead.operations, &io.dataRead.stallMS,
-			&io.dataWrite.operations, &io.dataWrite.stallMS,
-			&io.logRead.operations, &io.logRead.stallMS,
-			&io.logWrite.operations, &io.logWrite.stallMS,
-		)
+		var id, sampleMS, fileID int64
+		var name string
+		var f fileIO
+		err := rows.Scan(&id, &name, &sampleMS, &fileID, &f.guid, &f.handle, &f.kind,
+			&f.read.operations, &f.read.stallMS, &f.write.operations, &f.write.stallMS)
 		if err != nil {
 			return err
 		}
-		if !isWorkloadDatabase(database) {
+		if !isWorkloadDatabase(name) {
 			return nil
 		}
-		totals[database] = io
-
-		labels := c.metrics.databaseLabels(database)
-		if id != tempdbID { // the stall chart has only user databases
-			m := &c.metrics.database
-			m.ioStallRead.ObserveTotal(float64(io.dataRead.stallMS+io.logRead.stallMS), labels)
-			m.ioStallWrite.ObserveTotal(float64(io.dataWrite.stallMS+io.logWrite.stallMS), labels)
+		db := current[name]
+		if db == nil {
+			db = &databaseIO{
+				id:       id,
+				sampleMS: sampleMS,
+				files:    make(map[int64]fileIO),
+			}
+			current[name] = db
 		}
-		c.writeIOOperations(labels, io)
-		if before, ok := c.databaseIO[database]; ok {
-			c.writeIOLatency(labels, before, io)
-		}
+		db.sampleMS = max(db.sampleMS, sampleMS)
+		db.files[fileID] = f
 		return nil
 	})
-	if err != nil {
-		return err
+	return current, err
+}
+
+func (c *Collector) writeDatabaseIO(current map[string]*databaseIO) {
+	m := &c.metrics.database
+	for name, db := range current {
+		labels := c.metrics.databaseLabels(name)
+		if db.id != tempdbID {
+			// Preserve the original stall chart's cumulative totals for user databases.
+			var read, write int64
+			for _, f := range db.files {
+				read += f.read.stallMS
+				write += f.write.stallMS
+			}
+			m.ioStallRead.ObserveTotal(float64(read), labels)
+			m.ioStallWrite.ObserveTotal(float64(write), labels)
+		}
+		// An explicit empty frame prevents interpolation over a completely idle interval.
+		rates, latencies := db.interval(c.databaseIO[name])
+		m.ioOperations.ObservePoint(metrix.MeasureSetPoint{
+			Values: rates[:],
+		}, labels)
+		m.ioLatency.ObservePoint(metrix.MeasureSetPoint{
+			Values: latencies[:],
+		}, labels)
 	}
-
-	c.databaseIO = totals
-	return nil
 }
 
-func (c *Collector) writeIOOperations(labels metrix.LabelSet, io databaseIO) {
-	m := &c.metrics.database.ioOperations
-	m.dataRead.ObserveTotal(float64(io.dataRead.operations), labels)
-	m.dataWrite.ObserveTotal(float64(io.dataWrite.operations), labels)
-	m.logRead.ObserveTotal(float64(io.logRead.operations), labels)
-	m.logWrite.ObserveTotal(float64(io.logWrite.operations), labels)
-}
-
-func (c *Collector) writeIOLatency(labels metrix.LabelSet, before, now databaseIO) {
-	m := &c.metrics.database.ioLatency
-	for _, latency := range []struct {
-		metric      metrix.SnapshotGauge
-		before, now ioTotals
-	}{
-		{m.dataRead, before.dataRead, now.dataRead},
-		{m.dataWrite, before.dataWrite, now.dataWrite},
-		{m.logRead, before.logRead, now.logRead},
-		{m.logWrite, before.logWrite, now.logWrite},
-	} {
-		if ms, ok := averageLatency(latency.before, latency.now); ok {
-			latency.metric.Observe(ms, labels)
+// Both charts cover the same pair of successful reads. Fields are in measure set order:
+// data reads and writes, then log reads and writes.
+func (db *databaseIO) interval(prev *databaseIO) (rates, latencies [4]float64) {
+	for i := range rates {
+		rates[i], latencies[i] = math.NaN(), math.NaN()
+	}
+	if prev == nil || prev.id != db.id || db.sampleMS <= prev.sampleMS || len(prev.files) != len(db.files) {
+		return
+	}
+	var changes [4]ioTotals
+	for id, f := range db.files {
+		old, ok := prev.files[id]
+		if !ok || f.guid != old.guid || f.handle != old.handle || f.kind != old.kind {
+			return
+		}
+		offset := 0
+		if f.kind == 1 { // log file
+			offset = 2
+		}
+		if !changes[offset].addDelta(old.read, f.read) || !changes[offset+1].addDelta(old.write, f.write) {
+			return
 		}
 	}
+	seconds := float64(db.sampleMS-prev.sampleMS) / 1000
+	for i, change := range changes {
+		rates[i] = float64(change.operations) / seconds
+		if change.operations > 0 {
+			latencies[i] = float64(change.stallMS) / float64(change.operations)
+		}
+	}
+	return
 }
 
-// averageLatency returns the milliseconds per operation between two reads of the totals. There is no
-// value when nothing was read or written, or when the totals went back. They do when the server closes
-// a database and opens it again, or when another database gets its name.
-func averageLatency(before, now ioTotals) (float64, bool) {
-	operations := now.operations - before.operations
-	stallMS := now.stallMS - before.stallMS
-	if operations <= 0 || stallMS < 0 {
-		return 0, false
+func (sum *ioTotals) addDelta(old, now ioTotals) bool {
+	if now.operations < old.operations || now.stallMS < old.stallMS {
+		return false
 	}
-	return float64(stallMS) / float64(operations), true
+	sum.operations += now.operations - old.operations
+	sum.stallMS += now.stallMS - old.stallMS
+	return true
 }

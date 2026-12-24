@@ -29,6 +29,7 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 	existing := createTestDatabase(t, db, "existing")
 	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
 	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL'")
+	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL' WITH DIFFERENTIAL")
 	created, running := holdCreateDatabase(t, db)
 
 	newCollector := func(t *testing.T) *Collector {
@@ -57,6 +58,12 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 			"database": existing,
 		})
 		assert.True(t, ok, "time without a backup of the existing database")
+		// A full backup can fall back to creation age. Only matching msdb history
+		// can produce the differential dimension.
+		_, ok = c.MetricStore().Read().Value("database_time_without_backup_differential", metrix.Labels{
+			"database": existing,
+		})
+		assert.True(t, ok, "the existing database's backup must remain visible during CREATE DATABASE")
 	})
 	t.Run("top-queries", func(t *testing.T) {
 		response := newCollector(t).funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
