@@ -5,6 +5,7 @@ package yugabytedbfunc
 import (
 	"context"
 	"database/sql"
+	"os"
 	"testing"
 	"time"
 
@@ -14,7 +15,25 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
+
+func TestMetadataDocumentsFunctions(t *testing.T) {
+	metadata, err := os.ReadFile("../metadata.yaml")
+	require.NoError(t, err)
+	router, mock, _ := newTestRouter(t, FunctionsConfig{})
+	mock.MatchExpectationsInOrder(false)
+	expectTimeColumn(mock, "total_exec_time")
+	mock.ExpectQuery("FROM pg_stat_statements").WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery("FROM pg_stat_activity").WillReturnRows(sqlmock.NewRows(nil))
+
+	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
+		Module:        "yugabytedb",
+		Methods:       Methods(),
+		Handler:       router,
+		JobSelectable: true,
+	})
+}
 
 func TestRouter_UnknownMethod(t *testing.T) {
 	router, _, deps := newTestRouter(t, FunctionsConfig{})
