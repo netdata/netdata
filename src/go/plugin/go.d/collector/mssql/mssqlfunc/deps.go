@@ -25,14 +25,15 @@ type ServerInfo struct {
 	AzureSQLManagedInstance bool
 }
 
-// Deps provides access to collector-owned connections. DB serves the longer Functions
-// and returns nil before initialization. They share a server snapshot with metrics.
+// Deps provides access to collector-owned pools. DB returns nil before
+// initialization. Unpinned reads share the metrics server snapshot.
 type Deps interface {
 	DB() Queryer
 	ServerInfo() ServerInfo
 	EnsureServerInfo(context.Context, Queryer) error
 
-	// WithSession calls read on a dedicated connection with its own server properties.
-	// It returns an error only if it cannot acquire or probe the connection.
+	// Pin the session or Function pool connection for the callback, including
+	// its own server probe. Only acquisition and probe failures return here.
 	WithSession(ctx context.Context, read func(Queryer, ServerInfo)) error
+	WithFunctionConnection(ctx context.Context, read func(Queryer, ServerInfo)) error
 }

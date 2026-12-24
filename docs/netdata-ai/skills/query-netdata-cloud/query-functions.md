@@ -40,14 +40,13 @@ Follow [Choose The Task](./SKILL.md#choose-the-task) for explain, review and exe
 
 ## Function classes
 
-The canonical Functions v3 protocol
-(`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`) formally defines
-**two** Function classes, distinguished by the `has_history` flag
-in the `info` response:
+The Functions v3 protocol (`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`)
+describes two common table formats. Check the accepted parameters.
+`has_history: true` alone does not imply support for log pagination.
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
-| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `<db>:deadlock-info`, `<db>:error-info` |
+| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `<db>:error-info` |
 | **Log Explorer** | `true` | Backend filters / facets / histograms before sending; supports infinite scroll, anchor pagination, delta and PLAY modes | `systemd-journal`, `windows-events`, `macos-logs`, `otel-logs` |
 
 Two additional `type` values are used by purpose-built Functions
@@ -297,6 +296,19 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
+`mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
+first. Without `after` it starts at the oldest report. The list fits 1,000 deadlock
+and session rows and keeps the newest deadlock whole. A session's `Parent` is
+its deadlock's `Row ID`. `Database ID N` means the name was missing. An empty
+`Query` can mean a missing frame or truncated `Batch`. `view:patterns` ranks the
+top 500 patterns across the timeframe, including occurrences omitted from the list.
+`Unidentified statements` counts deadlocks excluded from ranking. Inspect them
+in `view:deadlocks`, where `Same Pattern` and `Pattern` are empty.
+When both sources hold the graph, its `system_health` time determines the window.
+Narrow the timeframe to see rows omitted under `More deadlocks`.
+`Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
+unreadable reports or uncertain periods such as earlier session runs.
+`Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are
