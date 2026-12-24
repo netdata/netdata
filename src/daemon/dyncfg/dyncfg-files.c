@@ -440,6 +440,11 @@ static void load_saved(const char *name) {
         nd_log(NDLS_DAEMON, NDLP_WARNING, "DYNCFG: invalid saved %s in '%s'",
                unsafe ? "metadata" : "payload", name);
 
+    // the file does not store access masks: start with the defaults, as
+    // dyncfg_add_low_level() does; registration swaps in the owner's masks
+    tmp.view_access = DYNCFG_DEFAULT_VIEW_ACCESS;
+    tmp.edit_access = DYNCFG_DEFAULT_EDIT_ACCESS;
+
     tmp.dyncfg.status = DYNCFG_STATUS_ORPHAN;
     tmp.dyncfg.restart_required = false;
 
