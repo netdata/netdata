@@ -36,6 +36,7 @@ type DynCfgJobRequest struct {
 }
 
 type DynCfgJobControllerConfig struct {
+	Restore       bool                      // Agent negotiated startup decisions for passive collector jobs
 	PluginName    string                    // owning plugin name
 	Section       string                    // last DynCfg path part; empty means DefaultDynCfgJobsSection
 	Generation    uint64                    // owning run generation
@@ -56,6 +57,7 @@ type JobDependencyIndex interface {
 // DynCfgJobController prepares collector configuration graph/resource
 // transactions. CommandKernel remains the only current-job authority.
 type DynCfgJobController struct {
+	templates        map[string]string         // immutable per-run generations, nil for legacy jobs
 	generation       uint64                    // owning run generation
 	pluginName       string                    // owning plugin
 	prefix           string                    // "<plugin>:collector:" ID prefix
@@ -86,6 +88,7 @@ func NewDynCfgJobController(config DynCfgJobControllerConfig) (*DynCfgJobControl
 		return nil, errors.New("job output: incomplete DynCfg job controller configuration")
 	}
 	return &DynCfgJobController{
+		templates:     restoreTemplates(config),
 		generation:    config.Generation,
 		pluginName:    config.PluginName,
 		prefix:        DynCfgJobPrefix(config.PluginName),
@@ -192,8 +195,19 @@ func (dcjc *DynCfgJobController) Handle(
 		}
 		return passedResult(), nil
 	case dyncfg.CommandGet:
+		if dcjc.templates != nil {
+			if state := dcjc.candidates.view(target.resourceID); state != nil && state.Restore.blocked() && state.Binding == nil {
+				if state.Identity != (jobIdentity{Module: target.module, Name: target.name}) {
+					return rejectedResult(jobFailure{class: failureNotFound, message: "config not found."}), nil
+				}
+				return rejectedResult(unavailableRestore), nil
+			}
+			if failure := dcjc.checkRegistration(target); failure.valid {
+				return rejectedResult(failure.failure), nil
+			}
+		}
 		record, ok := dcjc.graph.Lookup(target.resourceID)
-		if !ok {
+		if !ok || record.Module != target.module || record.Name != target.name {
 			return rejectedResult(jobFailure{
 				class:   failureNotFound,
 				message: fmt.Sprintf("The specified module '%s' job '%s' is not registered.", target.module, target.name),
@@ -240,9 +254,21 @@ func (dcjc *DynCfgJobController) Prepare(
 		return nil, err
 	}
 
+	if failure := dcjc.identityFailure(target, record, exists); failure.valid {
+		return dcjc.reject(scope, current, permit, failure.failure)
+	}
+
+	if dcjc.templates != nil {
+		if failure := dcjc.checkRegistration(target); failure.valid {
+			return dcjc.reject(scope, current, permit, failure.failure)
+		}
+		ctx = context.WithValue(ctx, restoreCommandKey{}, target.wire)
+	}
 	var transaction lifecycle.PreparedResourceTransaction
 	var err error
 	switch target.command {
+	case commandRestore:
+		transaction, err = dcjc.prepareRestore(ctx, request, target, current, scope, permit)
 	case dyncfg.CommandAdd:
 		transaction, err = dcjc.prepareAdd(ctx, request, target, current, scope)
 	case dyncfg.CommandUpdate:
@@ -283,6 +309,11 @@ func (dcjc *DynCfgJobController) externalID(resourceID string) string {
 	if ok {
 		return dcjc.configID(record.Module, record.Name)
 	}
+	if dcjc.templates != nil {
+		if state := dcjc.candidates.view(resourceID); state != nil && state.Restore.blocked() {
+			return dcjc.configID(state.Identity.Module, state.Identity.Name)
+		}
+	}
 	return ""
 }
 
@@ -294,6 +325,7 @@ func (dcjc *DynCfgJobController) configType(creator collectorapi.Creator) dyncfg
 }
 
 type dynCfgTarget struct {
+	wire       restoreCommand
 	command    dyncfg.Command       // parsed dyncfg command
 	module     string               // collector module name
 	name       string               // job name

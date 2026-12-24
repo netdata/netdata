@@ -270,7 +270,7 @@ func (a *API) TryCONFIGCREATE(opts ConfigOpts) error {
 		opts.Path + " " +
 		opts.SourceType + " '" +
 		opts.Source + "' '" +
-		opts.SupportedCommands + "' 0x0000 0x0000\n\n",
+		opts.SupportedCommands + "' 0x0000 0x0000" + opts.Restore.suffix() + "\n\n",
 	))
 	return nil
 }
@@ -283,10 +283,19 @@ func (a *API) CONFIGDELETE(id string) {
 
 // TryCONFIGDELETE deletes a configuration or returns an encoding error.
 func (a *API) TryCONFIGDELETE(id string) error {
+	return a.TryCONFIGDELETEGeneration(id, "")
+}
+
+// TryCONFIGDELETEGeneration scopes a withdrawal to the published registration.
+func (a *API) TryCONFIGDELETEGeneration(id, generation string) error {
+	restore := ConfigRestore{Generation: generation}
+	if err := restore.validate(false); err != nil {
+		return err
+	}
 	if !ValidBareProtocolField(id) {
 		return fmt.Errorf("netdataapi: invalid CONFIG id")
 	}
-	_, _ = a.Write([]byte("CONFIG " + id + " delete\n\n"))
+	_, _ = a.Write([]byte("CONFIG " + id + " delete" + restore.suffix() + "\n\n"))
 	return nil
 }
 
@@ -298,13 +307,22 @@ func (a *API) CONFIGSTATUS(id, status string) {
 
 // TryCONFIGSTATUS updates a configuration status or returns an encoding error.
 func (a *API) TryCONFIGSTATUS(id, status string) error {
+	return a.TryCONFIGSTATUSGeneration(id, status, "")
+}
+
+// TryCONFIGSTATUSGeneration scopes health to the published registration.
+func (a *API) TryCONFIGSTATUSGeneration(id, status, generation string) error {
+	restore := ConfigRestore{Generation: generation}
+	if err := restore.validate(false); err != nil {
+		return err
+	}
 	if !ValidBareProtocolField(id) {
 		return fmt.Errorf("netdataapi: invalid CONFIG id")
 	}
 	if !ValidBareProtocolField(status) {
 		return fmt.Errorf("netdataapi: invalid CONFIG status")
 	}
-	_, _ = a.Write([]byte("CONFIG " + id + " status " + status + "\n\n"))
+	_, _ = a.Write([]byte("CONFIG " + id + " status " + status + restore.suffix() + "\n\n"))
 	return nil
 }
 

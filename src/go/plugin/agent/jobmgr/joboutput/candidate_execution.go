@@ -67,12 +67,17 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 	}
 	var cleanup lifecycle.TaskCleanup = func() error { return nil }
 	if id := dcjc.externalID(scope.ID); id != "" {
-		cleanup = dcjc.configDeleteCleanup(id)
+		cleanup = dcjc.configDeleteCleanup(id, scope.ID)
 	}
 	if binding := delta.Decision.Binding; binding != nil && !binding.Listed {
-		cleanup = dcjc.configDeleteCleanup(dcjc.configID(binding.Config.Module(), binding.Config.Name()))
+		cleanup = dcjc.configDeleteCleanup(dcjc.configID(binding.Config.Module(), binding.Config.Name()), scope.ID)
 	}
-	if postimage != nil {
+	if delta.after.Restore.blocked() {
+		// The saved record keeps its repair route as a file reference appears or disappears.
+		cleanup = dcjc.restorePublication(scope.ID, delta.after)
+	} else if postimage == nil {
+		delta.after.Restore.generation = ""
+	} else {
 		published := postimage
 		if option.published != "" {
 			copied := *postimage
@@ -89,14 +94,38 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 
 func (dcjc *DynCfgJobController) candidateProjectionCleanup(id string, postimage *dyncfg.GraphConfig, delta *candidateDelta) lifecycle.TaskCleanup {
 	// Passive source replacements need a registration to obtain daemon policy.
-	if _, exists := dcjc.graph.Lookup(id); exists && delta.after.Enablement != candidatePassive &&
+	previous, exists := dcjc.graph.Lookup(id)
+	if !exists && delta.before != nil && delta.before.Restore.blocked() {
+		previous.Module, previous.Name = delta.before.Identity.Module, delta.before.Identity.Name
+		exists = true
+	}
+	changed := exists && (previous.Module != postimage.Module || previous.Name != postimage.Name)
+	if exists && !changed && delta.after.Enablement != candidatePassive &&
 		delta.before != nil && delta.before.Binding != nil &&
 		delta.after.Binding != nil && delta.before.Binding.Config.SourceType() == delta.after.Binding.Config.SourceType() &&
 		delta.before.Binding.Config.Source() == delta.after.Binding.Config.Source() {
 		return dcjc.configStatusCleanup(id, dyncfg.Status(postimage.Status))
 	}
 	config := delta.after.Binding.Config
-	return dcjc.configCreateCleanup(*postimage, config.SourceType(), config.Source(), dcjc.configType(dcjc.modules[config.Module()]))
+	role := "publish"
+	if dcjc.templates != nil {
+		r := &delta.after.Restore
+		switch {
+		case delta.after.Enablement == candidatePassive:
+			// A genuine passive binding always needs a new Agent decision.
+			*r = candidateRestore{generation: dcjc.bindingGeneration(delta.after.Binding), revision: r.revision}
+			role = "request"
+		case r.generation == "":
+			// A retry can relist a previously authorized stock job.
+			r.generation = dcjc.bindingGeneration(delta.after.Binding)
+		}
+	}
+	registration := restoreRegistration(delta.after.Restore.generation, role)
+	create := dcjc.registrationCleanup(*postimage, config.SourceType(), config.Source(), dcjc.configType(dcjc.modules[config.Module()]), registration, false)
+	if changed {
+		return joinDynCfgCleanups(dcjc.configDeleteCleanup(dcjc.configID(previous.Module, previous.Name), id), create)
+	}
+	return create
 }
 
 // prepareCandidateCommit resolves dependency keys off-loop. Its returned hook
@@ -265,8 +294,9 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 	successor.state.continuation = work.Token
 	reply := internalReply()
 	reply.candidate = delta
+	publication := dcjc.candidateProjectionCleanup(scope.ID, postimage, delta)
 	return dcjc.prepareMutationWithActivationFallbacks(ctx, scope, current, successor, lifecycle.ResourceTransactionInstalled, postimage, reply,
-		dcjc.candidateProjectionCleanup(scope.ID, postimage, delta),
+		publication,
 		composeAfterApply(
 			func() { dcjc.installActivationRestart(attempt.token, scope.Successor) },
 			attempt.markApplied(),
@@ -274,7 +304,7 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 		),
 		activationFallbackPlan{
 			postimage: postimage,
-			cleanup:   dcjc.configStatusCleanup(scope.ID, dyncfg.StatusAccepted),
+			cleanup:   publication,
 			afterApply: func() {
 				dcjc.scheduler.accepted.waitFor(scope.ID, attempt.token, dcjc.activationRelease(scope.ID, jobmgr.ProcessAttemptJobRuntime))
 			},
@@ -617,9 +647,7 @@ func (dcjc *DynCfgJobController) prepareControlCandidate(id string, postimage *d
 	switch reply.command {
 	case dyncfg.CommandDisable:
 		return dcjc.candidates.prepareDisable(id)
-	case dyncfg.CommandRemove:
-		return dcjc.candidates.prepareRemove(id)
-	case dyncfg.CommandAdd, dyncfg.CommandUpdate, dyncfg.CommandRestart:
+	case dyncfg.CommandUpdate, dyncfg.CommandRestart:
 		if postimage == nil {
 			return nil, errors.New("job output: exact acceptance has no binding")
 		}
@@ -628,7 +656,7 @@ func (dcjc *DynCfgJobController) prepareControlCandidate(id string, postimage *d
 			return nil, err
 		}
 		status := dyncfg.Status(postimage.Status)
-		enabled := status != dyncfg.StatusDisabled && reply.command != dyncfg.CommandAdd
+		enabled := status != dyncfg.StatusDisabled
 		return dcjc.candidates.prepareAdoptExact(config, enabled, status, true, candidateRetryPolicy{}, dcjc.scheduler.retries.now())
 	default:
 		return nil, nil

@@ -98,6 +98,19 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 	}
 	if delta != nil {
 		reply.candidate = delta
+		if wire, ok := ctx.Value(restoreCommandKey{}).(restoreCommand); ok && reply.command != commandRestore {
+			r := &delta.after.Restore
+			r.revision = wire.revision
+			switch reply.command {
+			case dyncfg.CommandDisable:
+				r.policy = "disabled"
+			case dyncfg.CommandUpdate, dyncfg.CommandEnable:
+				r.disposition = restoreAdopted
+			}
+			if reply.command != dyncfg.CommandAdd && !r.blocked() {
+				r.selection = ""
+			}
+		}
 		commit, err := dcjc.prepareCandidateCommit(delta, reply.retainedCandidate, reply.restart)
 		if err != nil {
 			return nil, err
@@ -282,8 +295,7 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 			}
 			quarantined.postimage = postimage
 			if postimage != nil {
-				config := blocked.Decision.Binding.Config
-				quarantined.cleanup = dcjc.configCreateCleanup(*postimage, config.SourceType(), config.Source(), dcjc.configType(dcjc.modules[config.Module()]))
+				quarantined.cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, blocked)
 			}
 			quarantined.afterApply = composeAfterApply(commit, quarantined.afterApply)
 		}
