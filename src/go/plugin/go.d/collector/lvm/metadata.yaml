@@ -56,8 +56,9 @@ modules:
         limits:
           description: |
             - Only thin pools have charts. Other logical volumes, including the thin volumes of a pool, do not.
-            - An inactive pool has no usage. Its charts have gaps until you activate it.
-            - The charts of a removed pool stay, with gaps, until Netdata restarts. If no active pool is left, the alerts of the removed pools also keep their last status until then.
+            - An inactive or failed pool reports no usage. Its charts have gaps, and its alerts clear.
+            - The charts of a removed pool stay, with gaps, until Netdata restarts.
+            - If no pool reports its usage, for example after you remove the last one, raised alerts keep their status until a pool reports its usage again or Netdata restarts.
             - LVM 2.02.158 (2016) or later is required. Older versions, such as the one included in NetBSD, cannot print the report that the collector reads.
         performance_impact:
           description: |
@@ -137,7 +138,7 @@ modules:
         list:
           - error: no thin pools found
             when: Netdata logs it as `check failed` when a job you configured starts, and as `collect failed` when the last thin pool is removed while the job runs. The stock job does not log the first one (see Auto-Detection).
-            cause: "`lvs` reports no thin pool. This is expected on hosts that do not use LVM thin provisioning. In a container, it also means that the container has no access to the physical volumes of the host: `lvs` then prints an empty report instead of an error."
+            cause: "`lvs` reports no thin pool. This is expected on hosts that do not use LVM thin provisioning. In a container, it can also mean that the container has no access to the physical volumes of the host: `lvs` then prints an empty report instead of an error."
             fix: |
               Check that the host has a thin pool, a volume whose attributes start with `t`:
 
@@ -145,11 +146,22 @@ modules:
               sudo lvs -o vg_name,lv_name,lv_attr,data_percent,metadata_percent
               ```
 
-              If you created the pool after Netdata started, restart Netdata. If Netdata runs in a container, give the container access to LVM as described in Prerequisites.
+              If you created the pool after Netdata started, restart Netdata. If Netdata runs in a container, give the container access to LVM as described in Prerequisites, and recreate the container.
           - error: thin pools have no usage readings
-            cause: "`lvs` reports thin pools, but the usage of all of them is empty: they are inactive. In a container, it also means that the container cannot use device-mapper."
+            when: Netdata logs it as `check failed` when a job you configured starts, and as `collect failed` while the job runs. The stock job does not log the first one (see Auto-Detection).
+            cause: "`lvs` reports thin pools, but no usage for any of them: they are inactive or have failed. In a container, it can also mean that the container cannot use device-mapper."
             fix: |
-              Activate the volume group with `sudo vgchange -ay` and its name. If Netdata runs in a container and the pools are active on the host, pass `/dev/mapper/control` to the container and add the `SYS_ADMIN` capability as described in Prerequisites. Then restart Netdata.
+              Check the state of the pools on the host:
+
+              ```bash
+              sudo lvs -o vg_name,lv_name,lv_active,lv_health_status
+              ```
+
+              - Not active: activate the volume group with `sudo vgchange -ay` and its name.
+              - Health `failed`: the pool needs a repair. Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, and follow "Thin Pool Metadata check and repair" in [lvmthin](https://man7.org/linux/man-pages/man7/lvmthin.7.html).
+              - Active and healthy, but Netdata runs in a container: pass `/dev/mapper/control` and add the `SYS_ADMIN` capability as described in Prerequisites, and recreate the container.
+
+              If the job did not start, restart Netdata.
           - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: exit status 4 (stderr: lvs : not available in PATH.)"
             cause: "`lvs` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `lvs` is missing in the container."
             fix: Install the `lvm2` package, or add it to the Netdata container as described in Prerequisites. Then restart Netdata.
@@ -159,7 +171,7 @@ modules:
           - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: context deadline exceeded (stderr: )"
             cause: "`lvs` did not finish within `timeout`, for example because a disk responds slowly or another LVM command holds a lock."
             fix: |
-              Run `time sudo lvs` to see how long it takes, and set `timeout` to a higher value. If the command hangs, look for disk errors in the kernel log with `sudo dmesg`.
+              Run `time sudo lvs` to see how long it takes, and set `timeout` to a higher value. If the command hangs, check whether another LVM command is running, and look for disk errors in the kernel log with `sudo dmesg`.
           - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: a previous run that timed out has not exited (stderr: )"
             cause: An earlier `lvs` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the command again until it exits. The charts have gaps until then.
             fix: |

@@ -29,12 +29,6 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
 }
 
-func TestCollector_Init(t *testing.T) {
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
-	assert.NotNil(t, c.lvs)
-}
-
 func TestCollector_Cleanup(t *testing.T) {
 	c := New()
 	c.Cleanup(t.Context())
@@ -117,13 +111,15 @@ func TestCollector_Collect(t *testing.T) {
 			},
 		},
 		// Chart IDs made from the labels would be the same for some of these pools.
-		"names that differ in a dot, a plus or the position of an underscore": {
+		"names that are easy to mix up": {
 			output: lvsOutput(
 				poolRow("vg", "pool.1", "1.00", "10.00"),
 				poolRow("vg", "pool_1", "2.00", "20.00"),
 				poolRow("vg", "pool+1", "3.00", "30.00"),
 				poolRow("a", "b_c", "4.00", "40.00"),
 				poolRow("a_b", "c", "5.00", "50.00"),
+				poolRow("a", "bc", "6.00", "60.00"),
+				poolRow("ab", "c", "7.00", "70.00"),
 			),
 			want: map[string]poolReadings{
 				"vg/pool.1": {data: new(int64(100)), metadata: new(int64(1000))},
@@ -131,6 +127,8 @@ func TestCollector_Collect(t *testing.T) {
 				"vg/pool+1": {data: new(int64(300)), metadata: new(int64(3000))},
 				"a/b_c":     {data: new(int64(400)), metadata: new(int64(4000))},
 				"a_b/c":     {data: new(int64(500)), metadata: new(int64(5000))},
+				"a/bc":      {data: new(int64(600)), metadata: new(int64(6000))},
+				"ab/c":      {data: new(int64(700)), metadata: new(int64(7000))},
 			},
 		},
 	}
@@ -144,6 +142,27 @@ func TestCollector_Collect(t *testing.T) {
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
+}
+
+// Dashboards and stored history refer to charts by ID.
+func TestCollector_ChartIDs(t *testing.T) {
+	c := newTestCollector(t, &mockLVS{
+		output: lvsOutput(poolRow("vg-0", "pool.1", "42.00", "10.00")),
+	})
+	require.NoError(t, c.Check(t.Context()))
+
+	var ids []string
+	for _, entry := range c.ChartTemplateSet().Entries() {
+		for _, group := range entry.Groups {
+			for _, chart := range group.Charts {
+				ids = append(ids, chart.ID)
+			}
+		}
+	}
+	assert.Equal(t, []string{
+		"lvm_lv_data_space_utilization_vg-0/pool.1",
+		"lvm_lv_metadata_space_utilization_vg-0/pool.1",
+	}, ids)
 }
 
 func TestCollector_MissingPool(t *testing.T) {

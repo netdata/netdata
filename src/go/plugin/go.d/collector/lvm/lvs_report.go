@@ -42,7 +42,7 @@ type poolUsage struct {
 
 func (u poolUsage) hasReadings() bool { return u.data != nil || u.metadata != nil }
 
-// parseLVSReport returns the usage of every thin pool in the report. An inactive pool has no readings.
+// parseLVSReport returns the usage of every thin pool in the report. An inactive or failed pool has no readings.
 func parseLVSReport(data []byte) (map[poolID]poolUsage, error) {
 	var report lvsReport
 	if err := json.Unmarshal(data, &report); err != nil {
@@ -73,7 +73,7 @@ func parseLVSReport(data []byte) (map[poolID]poolUsage, error) {
 	return pools, nil
 }
 
-// parsePercent returns nil for a value that lvs left empty.
+// parsePercent returns nil for a value that is empty or not a number.
 func parsePercent(s string) *float64 {
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
