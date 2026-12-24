@@ -3,10 +3,13 @@
 package yugabytedb
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"strings"
 
-	"context"
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 )
 
@@ -17,28 +20,73 @@ const (
 	srvTypeSQL     = "ysql"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mfs, err := c.prom.ScrapeContext(ctx)
+// Check and Collect both discover operations. Only Collect publishes readings.
+func (c *Collector) scrape(ctx context.Context) (prometheus.MetricFamilies, error) {
+	families, err := c.prom.ScrapeContext(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("scrape YugabyteDB metrics: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	if c.srvType == "" {
-		if c.srvType = c.getSrvType(mfs); c.srvType == "" {
-			return nil, fmt.Errorf("could not determine server type")
+	role := c.srvType
+	if role == "" {
+		role = serverType(families)
+		if role == "" {
+			return nil, errors.New("could not determine server type")
 		}
-		c.addBaseCharts()
 	}
-
-	mx := make(map[string]int64)
-
-	c.collectMetrics(mx, mfs)
-
-	return mx, nil
+	if err := c.discover(families, role); err != nil {
+		return nil, err
+	}
+	c.srvType = role
+	return families, nil
 }
 
-func (c *Collector) getSrvType(mfs prometheus.MetricFamilies) string {
-	for _, mf := range mfs {
+// Publish new operations only after their service templates compile. On a
+// normal scrape all counts are already known and the template set stays put.
+func (c *Collector) discover(families prometheus.MetricFamilies, role string) error {
+	var hasSamples bool
+	operations := make(map[string]operation)
+	services := make(map[string]bool)
+	for name, mf := range families {
+		if len(mf.Metrics()) != 1 {
+			continue
+		}
+		if !hasSamples {
+			_, hasSamples = sample(mf)
+		}
+		base, ok := strings.CutSuffix(name, "_count")
+		if !ok {
+			continue
+		}
+		if _, known := c.metrics.operations[name]; known {
+			continue
+		}
+		op, service := c.metrics.bindOperation(base)
+		if op.gauge == nil {
+			continue
+		}
+		operations[name] = op
+		if service != "" && !c.metrics.services[service] {
+			services[service] = true
+		}
+	}
+	if !hasSamples {
+		return errors.New("no metrics collected")
+	}
+	if len(services) > 0 {
+		if err := c.addServiceTemplates(role, services); err != nil {
+			return err
+		}
+		maps.Copy(c.metrics.services, services)
+	}
+	maps.Copy(c.metrics.operations, operations)
+	return nil
+}
+
+func serverType(families prometheus.MetricFamilies) string {
+	for _, mf := range families {
 		for _, m := range mf.Metrics() {
 			switch m.Labels().Get("metric_id") {
 			case "yb.master":
@@ -55,78 +103,23 @@ func (c *Collector) getSrvType(mfs prometheus.MetricFamilies) string {
 	return ""
 }
 
-func (c *Collector) collectMetrics(mx map[string]int64, mfs prometheus.MetricFamilies) {
-	var maxConn float64
-	var usedConn float64
-
-	for _, mf := range mfs {
-		if len(mf.Metrics()) > 1 {
-			continue
-		}
-
-		if v, ok := strings.CutSuffix(mf.Name(), "_count"); ok {
-			if v, ok = strings.CutPrefix(v, metricPxMasterLatencyMasterClient+"_"); ok {
-				if !c.cacheHasp("MasterClient", v) {
-					c.addMasterClientOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxMasterLatencyMasterDdl+"_"); ok {
-				if !c.cacheHasp("MasterDDL", v) {
-					c.addMasterDDLOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxServerLatencyConsensusService+"_"); ok {
-				if !c.cacheHasp("ConsensusService", v) {
-					c.addConsensusServiceOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxTserverHandlerLatency+"_"); ok {
-				if svc, op, ok := strings.Cut(v, "_"); ok {
-					if !c.cacheHasp(svc, op) {
-						c.addServiceOpCharts(svc, op)
-					}
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxYCQLLatencySQLProcessor+"_"); ok {
-				if strings.HasSuffix(v, "Stmt") || strings.HasSuffix(v, "Stmts") {
-					if !c.cacheHasp("SQLProcessor", v) {
-						c.addCQLStatementCharts(v)
-					}
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxYSQLLatencySQLProcessor+"_"); ok {
-				if strings.HasSuffix(v, "Stmt") || strings.HasSuffix(v, "Stmts") {
-					if !c.cacheHasp("SQLProcessor", v) {
-						c.addSQLStatementCharts(v)
-					}
-				}
-			}
-		}
-
-		m := mf.Metrics()[0]
-
-		switch {
-		case mf.Name() == metricSqlConnTotal && m.Gauge() != nil:
-			usedConn = m.Gauge().Value()
-		case mf.Name() == metricSqlMaxConnTotal && m.Gauge() != nil:
-			maxConn = m.Gauge().Value()
-		}
-
-		if m.Counter() != nil {
-			mx[mf.Name()] += int64(m.Counter().Value())
-		}
-		if m.Gauge() != nil {
-			mx[mf.Name()] += int64(m.Gauge().Value())
-		}
+// Ignore per-table families and quantiles. The server-wide totals have one sample each.
+func sample(mf *prometheus.MetricFamily) (float64, bool) {
+	if mf == nil || len(mf.Metrics()) != 1 {
+		return math.NaN(), false
 	}
-
-	if maxConn > 0 {
-		mx["yb_ysqlserver_connection_available"] = int64(maxConn - usedConn)
+	m := mf.Metrics()[0]
+	var value float64
+	switch {
+	case m.Counter() != nil:
+		value = m.Counter().Value()
+	case m.Gauge() != nil:
+		value = m.Gauge().Value()
+	default:
+		return math.NaN(), false
 	}
-}
-
-func (c *Collector) cacheHasp(key, subkey string) bool {
-	if _, ok := c.cache[key]; !ok {
-		c.cache[key] = make(map[string]bool)
+	if math.IsInf(value, 0) || math.IsNaN(value) {
+		return math.NaN(), false
 	}
-	_, ok := c.cache[key][subkey]
-	if !ok {
-		c.cache[key][subkey] = true
-	}
-	return ok
+	return value, true
 }

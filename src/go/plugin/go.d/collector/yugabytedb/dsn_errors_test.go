@@ -19,10 +19,14 @@ func TestFuncRouter_ConnectionErrorsDoNotShowPassword(t *testing.T) {
 			c := New()
 			c.Functions.DSN = dsn
 
-			err := newFuncRouter(c).ensureDB(t.Context())
-
-			require.ErrorContains(t, err, "percent-encode special characters")
-			assert.NotContains(t, err.Error(), "sentinel")
+			require.NoError(t, c.Init(t.Context()))
+			t.Cleanup(func() { c.Cleanup(t.Context()) })
+			for _, method := range []string{"top-queries", "running-queries"} {
+				resp := c.funcRouter.Handle(t.Context(), method, nil)
+				require.Equal(t, 503, resp.Status)
+				assert.Contains(t, resp.Message, "percent-encode special characters")
+				assert.NotContains(t, resp.Message, "sentinel")
+			}
 		})
 	}
 }

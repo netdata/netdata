@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package yugabytedb
+package yugabytedbfunc
 
 import (
 	"context"
@@ -75,7 +75,7 @@ func newFuncTopQueries(r *funcRouter) *funcTopQueries {
 var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 
 func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.router.deps.TopQueries().Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
 	if err := f.router.ensureDB(ctx); err != nil {
@@ -91,7 +91,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.router.deps.TopQueries().Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	if err := f.router.ensureDB(ctx); err != nil {
@@ -119,10 +119,10 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	}
 
 	sortColumn := f.resolveSortColumn(cols, params.Column("__sort"))
-	limit := f.router.topQueriesLimit()
+	limit := f.router.deps.TopQueries().Limit
 
 	query := f.buildSQL(cols, sortColumn)
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.router.deps.TopQueries().Timeout)
 	defer cancel()
 
 	rows, err := f.router.db.QueryContext(queryCtx, query, limit)
@@ -169,7 +169,7 @@ func (f *funcTopQueries) availableColumns(ctx context.Context) ([]topQueriesColu
 
 func (f *funcTopQueries) pgStatStatementsEnabled(ctx context.Context) (bool, error) {
 	query := `SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'`
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.router.deps.TopQueries().Timeout)
 	defer cancel()
 
 	var exists int
@@ -201,7 +201,7 @@ func (f *funcTopQueries) detectPgStatStatementsColumns(ctx context.Context) (map
 		return f.router.pgStatStatementsColumns, nil
 	}
 
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.router.deps.TopQueries().Timeout)
 	defer cancel()
 
 	cols, err := sqlquery.FetchTableColumns(

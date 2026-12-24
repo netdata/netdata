@@ -496,7 +496,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.master_client_operations_latency
-              description: Master Client Operations Latency
+              description: Master Client Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -522,7 +522,7 @@ modules:
         - name: TabletServerService (Master)
           description: Metrics tracking latency and counts of TabletServer RPC operations on the Master server.
           labels:
-            - name: op
+            - name: operation
               description: The specific TabletServer RPC operation name.
           metrics:
             - name: yugabytedb.master_tabletserverservice_operations
@@ -532,7 +532,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.master_tabletserverservice_operations_latency
-              description: Master TabletServerService Operations Latency
+              description: Master TabletServerService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -557,7 +557,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.master_pgclientservice_operations_latency
-              description: Master PgClientService Operations Latency
+              description: Master PgClientService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -582,7 +582,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.master_remotebootstrapservice_operations_latency
-              description: Master RemoteBootstrapService Operations Latency
+              description: Master RemoteBootstrapService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -607,7 +607,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.master_consensus_operations_latency
-              description: Master Consensus Operations Operations Latency
+              description: Master Consensus Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -622,7 +622,7 @@ modules:
         - name: TabletServerService (Tablet Server)
           description: Metrics tracking latency and counts of TabletServer RPC operations on the Tablet server.
           labels:
-            - name: op
+            - name: operation
               description: The specific TabletServer RPC operation name.
           metrics:
             - name: yugabytedb.tserver_tabletserverservice_operations
@@ -632,7 +632,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_tabletserverservice_operations_latency
-              description: TServer TabletServerService Operations Latency
+              description: TServer TabletServerService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -647,7 +647,7 @@ modules:
         - name: TabletServerAdminService (Tablet Server)
           description: Metrics tracking latency and counts of TabletServerAdmin RPC operations on the Tablet server.
           labels:
-            - name: op
+            - name: operation
               description: The specific TabletServerAdmin RPC operation name.
           metrics:
             - name: yugabytedb.tserver_tabletserveradminservice_operations
@@ -657,7 +657,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_tabletserveradminservice_operations_latency
-              description: TServer TabletServerAdminService Operations Latency
+              description: TServer TabletServerAdminService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -672,7 +672,7 @@ modules:
         - name: TabletServerBackupService (Tablet Server)
           description: Metrics tracking latency and counts of TabletServerBackup RPC operations on the Tablet server.
           labels:
-            - name: op
+            - name: operation
               description: The specific TabletServerBackup RPC operation name.
           metrics:
             - name: yugabytedb.tserver_tabletserverbackupservice_operations
@@ -682,7 +682,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_tabletserverbackupservice_operations_latency
-              description: TServer TabletServerBackupService Operations Latency
+              description: TServer TabletServerBackupService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -707,7 +707,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_pgclientservice_operations_latency
-              description: TServer PgClientService Operations Latency
+              description: TServer PgClientService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -732,7 +732,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_remotebootstrapservice_operations_latency
-              description: TServer RemoteBootstrapService Operations Latency
+              description: TServer RemoteBootstrapService Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -757,7 +757,7 @@ modules:
               dimensions:
                 - name: operations
             - name: yugabytedb.tserver_consensus_operations_latency
-              description: TServer Consensus Operations Operations Latency
+              description: TServer Consensus Operation Latency
               unit: microseconds
               chart_type: line
               dimensions:
@@ -781,7 +781,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: statements
-            - name: yugabytedb.yCql_sql_statements_latency
+            - name: yugabytedb.ycql_sql_statements_latency
               description: YCQL SQL Statements Latency
               unit: microseconds
               chart_type: line

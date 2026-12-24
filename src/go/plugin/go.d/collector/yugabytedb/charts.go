@@ -4,484 +4,249 @@ package yugabytedb
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
+// Keep the chart ordering of the original collector. Latency and traffic
+// immediately follow their operation count.
 const (
-	prioMasterClientOps = collectorapi.Priority + iota
-	prioMasterClientOpsLatency
-	prioMasterDdlOps
-	prioMasterDdlOpsLatency
-
-	prioServiceOps
-	prioServiceOpsLatency
-	prioServiceTraffic
-
-	prioConsensusOps
-	prioConsensusOpsLatency
-	prioConsensusTraffic
-
-	prioYCQLStatements
-	prioYCQLStatementsLatency
-
-	prioYSQLConnectionUsage
-	prioYSQLActiveConnections
-	prioYSQLEstablishedConnections
-	prioYSQLOverLimitConnections
-	prioYSQLStatements
-	prioYSQLStatementsLatency
+	prioMasterClientOps            = chartengine.Priority
+	prioMasterDdlOps               = chartengine.Priority + 2
+	prioServiceOps                 = chartengine.Priority + 4
+	prioConsensusOps               = chartengine.Priority + 7
+	prioYCQLStatements             = chartengine.Priority + 10
+	prioYSQLConnectionUsage        = chartengine.Priority + 12
+	prioYSQLActiveConnections      = chartengine.Priority + 13
+	prioYSQLEstablishedConnections = chartengine.Priority + 14
+	prioYSQLOverLimitConnections   = chartengine.Priority + 15
+	prioYSQLStatements             = chartengine.Priority + 16
 )
 
-var (
-	masterClientOpsChartTmpl = collectorapi.Chart{
-		ID:       "master_client_%s_operations",
-		Title:    "Master Client Operations",
-		Units:    "ops/s",
-		Fam:      "master client ops",
-		Ctx:      "yugabytedb.master_client_operations",
-		Priority: prioMasterClientOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxMasterLatencyMasterClient + "_%s_count", Name: "operations", Algo: collectorapi.Incremental},
+func baseTemplate() chartengine.TemplateEntry {
+	return chartengine.TemplateEntry{
+		ID:               "base",
+		ContextNamespace: "yugabytedb",
+		Groups: []charttpl.Group{
+			operationCharts{
+				prefix:       "master_client",
+				family:       "master client ops",
+				title:        "Master Client Operations",
+				latencyTitle: "Master Client Operation Latency",
+				priority:     prioMasterClientOps,
+			}.group(),
+			operationCharts{
+				prefix:       "master_ddl",
+				family:       "ddl ops",
+				title:        "Master DDL Operations",
+				latencyTitle: "Master DDL Operations Latency",
+				priority:     prioMasterDdlOps,
+			}.group(),
+			statementGroup("ycql", prioYCQLStatements),
+			connectionGroup(),
+			statementGroup("ysql", prioYSQLStatements),
 		},
-	}
-	masterClientOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "master_client_%s_operations_latency",
-		Title:    "Master Client Operation Latency",
-		Units:    "microseconds",
-		Fam:      "master client ops",
-		Ctx:      "yugabytedb.master_client_operations_latency",
-		Priority: prioMasterClientOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxMasterLatencyMasterClient + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-
-	masterDdlOpsChartTmpl = collectorapi.Chart{
-		ID:       "master_ddl_%s_operations",
-		Title:    "Master DDL Operations",
-		Units:    "ops/s",
-		Fam:      "ddl ops",
-		Ctx:      "yugabytedb.master_ddl_operations",
-		Priority: prioMasterDdlOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxMasterLatencyMasterDdl + "_%s_count", Name: "operations", Algo: collectorapi.Incremental},
-		},
-	}
-	masterDdlOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "master_ddl_%s_operations_latency",
-		Title:    "Master DDL Operations Latency",
-		Units:    "microseconds",
-		Fam:      "ddl ops",
-		Ctx:      "yugabytedb.master_ddl_operations_latency",
-		Priority: prioMasterDdlOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxMasterLatencyMasterDdl + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-
-	masterServiceOpsChartTmpl = collectorapi.Chart{
-		ID:       "master_%s_%s_operations",
-		Title:    "Master %s Operations",
-		Units:    "ops/s",
-		Fam:      "master svc operations",
-		Ctx:      "yugabytedb.master_%s_operations",
-		Priority: prioServiceOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverHandlerLatency + "_%s_%s_count", Name: "operations", Algo: collectorapi.Incremental},
-		},
-	}
-	masterServiceOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "master_%s_%s_operation_latency",
-		Title:    "Master %s Operation Latency",
-		Units:    "microseconds",
-		Fam:      "master svc operations",
-		Ctx:      "yugabytedb.master_%s_operations_latency",
-		Priority: prioServiceOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverHandlerLatency + "_%s_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-	masterServiceTrafficChartTmpl = collectorapi.Chart{
-		ID:       "master_%s_%s_traffic",
-		Title:    "Master %s Traffic",
-		Units:    "bytes/s",
-		Fam:      "master svc operations",
-		Ctx:      "yugabytedb.master_%s_traffic",
-		Priority: prioServiceTraffic,
-		Type:     collectorapi.Area,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverResponseBytes + "_%s_%s", Name: "received", Algo: collectorapi.Incremental},
-			{ID: metricPxTserverRequestBytes + "_%s_%s", Name: "sent", Algo: collectorapi.Incremental},
-		},
-	}
-
-	masterConsensusOpsChartTmpl = collectorapi.Chart{
-		ID:       "master_consensus_%s_operations",
-		Title:    "Master Consensus Operations",
-		Units:    "ops/s",
-		Fam:      "master consensus operations",
-		Ctx:      "yugabytedb.master_consensus_operations",
-		Priority: prioConsensusOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerLatencyConsensusService + "_%s_count", Name: "operations", Algo: collectorapi.Incremental},
-		},
-	}
-	masterConsensusOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "master_consensus_%s_operation_latency",
-		Title:    "Master Consensus Operation Latency",
-		Units:    "microseconds",
-		Fam:      "master consensus operations",
-		Ctx:      "yugabytedb.master_consensus_operations_latency",
-		Priority: prioConsensusOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerLatencyConsensusService + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-	masterConsensusTrafficChartTmpl = collectorapi.Chart{
-		ID:       "master_consensus_%s_traffic",
-		Title:    "Master Consensus Traffic",
-		Units:    "bytes/s",
-		Fam:      "master consensus operations",
-		Ctx:      "yugabytedb.master_consensus_traffic",
-		Priority: prioConsensusTraffic,
-		Type:     collectorapi.Area,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerResponseBytesConsensusService + "_%s", Name: "received", Algo: collectorapi.Incremental},
-			{ID: metricPxServerRequestBytesConsensusService + "_%s", Name: "sent", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-var (
-	tserverServiceOpsChartTmpl = collectorapi.Chart{
-		ID:       "tserver_%s_%s_operations",
-		Title:    "TServer %s Operations",
-		Units:    "ops/s",
-		Fam:      "tserver svc operations",
-		Ctx:      "yugabytedb.tserver_%s_operations",
-		Priority: prioServiceOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverHandlerLatency + "_%s_%s_count", Name: "operations", Algo: collectorapi.Incremental},
-		},
-	}
-	tserverServiceOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "tserver_%s_%s_operation_latency",
-		Title:    "TServer %s Operation Latency",
-		Units:    "microseconds",
-		Fam:      "tserver svc operations",
-		Ctx:      "yugabytedb.tserver_%s_operations_latency",
-		Priority: prioServiceOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverHandlerLatency + "_%s_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-	tserverServiceTrafficChartTmpl = collectorapi.Chart{
-		ID:       "tserver_%s_%s_traffic",
-		Title:    "TServer %s Traffic",
-		Units:    "bytes/s",
-		Fam:      "tserver svc operations",
-		Ctx:      "yugabytedb.tserver_%s_traffic",
-		Priority: prioServiceTraffic,
-		Type:     collectorapi.Area,
-		Dims: collectorapi.Dims{
-			{ID: metricPxTserverResponseBytes + "_%s_%s", Name: "received", Algo: collectorapi.Incremental},
-			{ID: metricPxTserverRequestBytes + "_%s_%s", Name: "sent", Algo: collectorapi.Incremental},
-		},
-	}
-
-	tserverConsensusOpsChartTmpl = collectorapi.Chart{
-		ID:       "tserver_consensus_%s_operations",
-		Title:    "TServer Consensus Operations",
-		Units:    "ops/s",
-		Fam:      "tserver consensus operations",
-		Ctx:      "yugabytedb.tserver_consensus_operations",
-		Priority: prioConsensusOps,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerLatencyConsensusService + "_%s_count", Name: "operations", Algo: collectorapi.Incremental},
-		},
-	}
-	tserverConsensusOpLatencyChartTmpl = collectorapi.Chart{
-		ID:       "tserver_consensus_%s_operation_latency",
-		Title:    "TServer Consensus Operation Latency",
-		Units:    "microseconds",
-		Fam:      "tserver consensus operations",
-		Ctx:      "yugabytedb.tserver_consensus_operations_latency",
-		Priority: prioConsensusOpsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerLatencyConsensusService + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-	tserverConsensusTrafficChartTmpl = collectorapi.Chart{
-		ID:       "tserver_consensus_%s_traffic",
-		Title:    "TServer Consensus Traffic",
-		Units:    "bytes/s",
-		Fam:      "tserver consensus operations",
-		Ctx:      "yugabytedb.tserver_consensus_traffic",
-		Priority: prioConsensusTraffic,
-		Type:     collectorapi.Area,
-		Dims: collectorapi.Dims{
-			{ID: metricPxServerResponseBytesConsensusService + "_%s", Name: "received", Algo: collectorapi.Incremental},
-			{ID: metricPxServerRequestBytesConsensusService + "_%s", Name: "sent", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-var ysqlBaseCharts = collectorapi.Charts{
-	ysqlConnectionUsageChart.Copy(),
-	ysqlActiveConnectionsChart.Copy(),
-	ysqlEstablishedConnectionsChart.Copy(),
-	ysqlOverLimitConnectionsChart.Copy(),
-}
-
-var (
-	ysqlConnectionUsageChart = collectorapi.Chart{
-		ID:       "ysql_connections_usage",
-		Title:    "YSQL Connections Usage",
-		Units:    "connections",
-		Fam:      "connections",
-		Ctx:      "yugabytedb.ysql_connection_usage",
-		Type:     collectorapi.Stacked,
-		Priority: prioYSQLConnectionUsage,
-		Dims: collectorapi.Dims{
-			{ID: "yb_ysqlserver_connection_available", Name: "available"},
-			{ID: metricSqlConnTotal, Name: "used"},
-		},
-	}
-	ysqlActiveConnectionsChart = collectorapi.Chart{
-		ID:       "ysql_active_connections",
-		Title:    "YSQL Active Connections",
-		Units:    "connections",
-		Fam:      "connections",
-		Ctx:      "yugabytedb.ysql_active_connections",
-		Priority: prioYSQLActiveConnections,
-		Dims: collectorapi.Dims{
-			{ID: metricSqlActiveConnTotal, Name: "active"},
-		},
-	}
-	ysqlEstablishedConnectionsChart = collectorapi.Chart{
-		ID:       "ysql_established_connections",
-		Title:    "YSQL Established Connections",
-		Units:    "connections/s",
-		Fam:      "connections",
-		Ctx:      "yugabytedb.ysql_established_connections",
-		Priority: prioYSQLEstablishedConnections,
-		Dims: collectorapi.Dims{
-			{ID: metricSqlNewConnTotal, Name: "established"},
-		},
-	}
-	ysqlOverLimitConnectionsChart = collectorapi.Chart{
-		ID:       "ysql_over_limit_connections",
-		Title:    "YSQL Rejected Over Limit Connections",
-		Units:    "rejects/s",
-		Fam:      "connections",
-		Ctx:      "yugabytedb.ysql_over_limit_connections",
-		Priority: prioYSQLOverLimitConnections,
-		Dims: collectorapi.Dims{
-			{ID: metricSqlConnOverLimitTotal, Name: "over_limit", Algo: collectorapi.Incremental},
-		},
-	}
-
-	ysqlStatementsChartTmpl = collectorapi.Chart{
-		ID:       "ysql_sql_%s_statements",
-		Title:    "YSQL SQL Statements",
-		Units:    "statements/s",
-		Fam:      "ysql statements",
-		Ctx:      "yugabytedb.ysql_sql_statements",
-		Priority: prioYSQLStatements,
-		Dims: collectorapi.Dims{
-			{ID: metricPxYSQLLatencySQLProcessor + "_%s_count", Name: "statements", Algo: collectorapi.Incremental},
-		},
-	}
-	ysqlStatementsLatencyChartTmpl = collectorapi.Chart{
-		ID:       "ysql_sql_%s_statements_latency",
-		Title:    "YSQL SQL Statements Latency",
-		Units:    "microseconds",
-		Fam:      "ysql statements",
-		Ctx:      "yugabytedb.ysql_sql_statements_latency",
-		Priority: prioYSQLStatementsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxYSQLLatencySQLProcessor + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-var (
-	ycqlStatementsChartTmpl = collectorapi.Chart{
-		ID:       "ycql_sql_%s_statements",
-		Title:    "YCQL SQL Statements",
-		Units:    "statements/s",
-		Fam:      "ycql statements",
-		Ctx:      "yugabytedb.ycql_sql_statements",
-		Priority: prioYCQLStatements,
-		Dims: collectorapi.Dims{
-			{ID: metricPxYCQLLatencySQLProcessor + "_%s_count", Name: "statements", Algo: collectorapi.Incremental},
-		},
-	}
-	ycqlStatementsLatencyChartTmpl = collectorapi.Chart{
-		ID:       "ysql_cql_%s_statements_latency",
-		Title:    "YSQL SQL Statements Latency",
-		Units:    "microseconds",
-		Fam:      "ycql statements",
-		Ctx:      "yugabytedb.ycql_sql_statements_latency",
-		Priority: prioYCQLStatementsLatency,
-		Dims: collectorapi.Dims{
-			{ID: metricPxYCQLLatencySQLProcessor + "_%s_sum", Name: "latency", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-func (c *Collector) addMasterClientOpCharts(op string) {
-	charts := collectorapi.Charts{
-		masterClientOpsChartTmpl.Copy(),
-		masterClientOpLatencyChartTmpl.Copy(),
-	}
-
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, op)
-		chart.Labels = []collectorapi.Label{
-			{Key: "operation", Value: op},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, op)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
 	}
 }
 
-func (c *Collector) addMasterDDLOpCharts(op string) {
-	charts := collectorapi.Charts{
-		masterDdlOpsChartTmpl.Copy(),
-		masterDdlOpLatencyChartTmpl.Copy(),
+// A service contributes to the context and title, so a newly discovered service
+// needs its own native entry. New operations within it use the same templates.
+func (c *Collector) addServiceTemplates(role string, services map[string]bool) error {
+	entries := c.templates.Entries()
+	for _, service := range slices.Sorted(maps.Keys(services)) {
+		entries = append(entries, chartengine.TemplateEntry{
+			ID:               "service_" + service,
+			ContextNamespace: "yugabytedb",
+			Groups:           []charttpl.Group{serviceGroup(role, service)},
+		})
 	}
+	set, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
+		Entries: entries,
+	})
+	if err != nil {
+		return fmt.Errorf("compile service charts: %w", err)
+	}
+	c.templates = set
+	return nil
+}
 
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, op)
-		chart.Labels = []collectorapi.Label{
-			{Key: "operation", Value: op},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, op)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
+func serviceGroup(server, service string) charttpl.Group {
+	role, title := srvTypeTServer, "TServer"
+	if server == srvTypeMaster {
+		role, title = srvTypeMaster, "Master"
+	}
+	name := service
+	family := role + " svc operations"
+	priority := prioServiceOps
+	if service == consensusService {
+		name = "Consensus"
+		family = role + " consensus operations"
+		priority = prioConsensusOps
+	}
+	title += " " + name
+	return operationCharts{
+		prefix:       role + "_" + strings.ToLower(name),
+		family:       family,
+		title:        title + " Operations",
+		latencyTitle: title + " Operation Latency",
+		priority:     priority,
+		service:      service,
+		trafficTitle: title + " Traffic",
+	}.group()
+}
+
+type operationCharts struct {
+	prefix, family                    string
+	title, latencyTitle, trafficTitle string
+	priority                          int
+	service                           string
+}
+
+func (op operationCharts) group() charttpl.Group {
+	metric := op.prefix
+	var filter string
+	if op.service != "" {
+		metric = "rpc"
+		filter = fmt.Sprintf(`{service=%q}`, op.service)
+	}
+	count, sum := metric+"_count", metric+"_sum"
+	group := charttpl.Group{
+		Family:  op.family,
+		Metrics: []string{count, sum},
+		ChartDefaults: &charttpl.ChartDefaults{
+			Instances: &charttpl.Instances{
+				ByLabels: []string{"operation"},
+			},
+			// The service selects the context. Only the operation appears as a chart label.
+			LabelPromoted: []string{},
+		},
+		Charts: []charttpl.Chart{
+			{
+				ID:         op.prefix + "_operations",
+				Context:    op.prefix + "_operations",
+				Title:      op.title,
+				Units:      "ops/s",
+				Priority:   op.priority,
+				Algorithm:  "incremental",
+				Dimensions: []charttpl.Dimension{{Selector: count + filter, Name: "operations"}},
+			},
+			{
+				ID:         op.prefix + "_latency",
+				Context:    op.prefix + "_operations_latency",
+				Title:      op.latencyTitle,
+				Units:      "microseconds",
+				Priority:   op.priority + 1,
+				Algorithm:  "incremental",
+				Dimensions: []charttpl.Dimension{{Selector: sum + filter, Name: "latency"}},
+			},
+		},
+	}
+	if op.service == "" {
+		return group
+	}
+	group.Metrics = append(group.Metrics, "rpc_received", "rpc_sent")
+	group.Charts = append(group.Charts, charttpl.Chart{
+		ID:        op.prefix + "_traffic",
+		Context:   op.prefix + "_traffic",
+		Title:     op.trafficTitle,
+		Units:     "bytes/s",
+		Type:      "area",
+		Priority:  op.priority + 2,
+		Algorithm: "incremental",
+		Dimensions: []charttpl.Dimension{
+			{Selector: "rpc_received" + filter, Name: "received"},
+			{Selector: "rpc_sent" + filter, Name: "sent"},
+		},
+	})
+	return group
+}
+
+func statementGroup(server string, priority int) charttpl.Group {
+	title := strings.ToUpper(server) + " SQL Statements"
+	return charttpl.Group{
+		Family:  server + " statements",
+		Metrics: []string{server + "_count", server + "_sum"},
+		ChartDefaults: &charttpl.ChartDefaults{
+			Instances: &charttpl.Instances{
+				ByLabels: []string{"statement"},
+			},
+		},
+		Charts: []charttpl.Chart{
+			{
+				ID:         server + "_sql_statements",
+				Context:    server + "_sql_statements",
+				Title:      title,
+				Units:      "statements/s",
+				Priority:   priority,
+				Algorithm:  "incremental",
+				Dimensions: []charttpl.Dimension{{Selector: server + "_count", Name: "statements"}},
+			},
+			{
+				ID:         server + "_sql_latency",
+				Context:    server + "_sql_statements_latency",
+				Title:      title + " Latency",
+				Units:      "microseconds",
+				Priority:   priority + 1,
+				Algorithm:  "incremental",
+				Dimensions: []charttpl.Dimension{{Selector: server + "_sum", Name: "latency"}},
+			},
+		},
 	}
 }
 
-func (c *Collector) addConsensusServiceOpCharts(op string) {
-	var charts collectorapi.Charts
-	if c.srvType == srvTypeMaster {
-		charts = collectorapi.Charts{
-			masterConsensusOpsChartTmpl.Copy(),
-			masterConsensusOpLatencyChartTmpl.Copy(),
-			masterConsensusTrafficChartTmpl.Copy(),
-		}
-	} else {
-		charts = collectorapi.Charts{
-			tserverConsensusOpsChartTmpl.Copy(),
-			tserverConsensusOpLatencyChartTmpl.Copy(),
-			tserverConsensusTrafficChartTmpl.Copy(),
-		}
-	}
-
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, op)
-		chart.Labels = []collectorapi.Label{
-			{Key: "operation", Value: op},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, op)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
-	}
-}
-
-func (c *Collector) addServiceOpCharts(svc, op string) {
-	var charts collectorapi.Charts
-	if c.srvType == srvTypeMaster {
-		charts = collectorapi.Charts{
-			masterServiceOpsChartTmpl.Copy(),
-			masterServiceOpLatencyChartTmpl.Copy(),
-			masterServiceTrafficChartTmpl.Copy(),
-		}
-	} else {
-		charts = collectorapi.Charts{
-			tserverServiceOpsChartTmpl.Copy(),
-			tserverServiceOpLatencyChartTmpl.Copy(),
-			tserverServiceTrafficChartTmpl.Copy(),
-		}
-	}
-
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, svc, op)
-		chart.Title = fmt.Sprintf(chart.Title, svc)
-		chart.Ctx = fmt.Sprintf(chart.Ctx, strings.ToLower(svc))
-		chart.Labels = []collectorapi.Label{
-			{Key: "operation", Value: op},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, svc, op)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
-	}
-}
-
-func (c *Collector) addCQLStatementCharts(stmt string) {
-	charts := collectorapi.Charts{
-		ycqlStatementsChartTmpl.Copy(),
-		ycqlStatementsLatencyChartTmpl.Copy(),
-	}
-
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, stmt)
-		chart.Labels = []collectorapi.Label{
-			{Key: "statement", Value: stmt},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, stmt)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
-	}
-}
-
-func (c *Collector) addSQLStatementCharts(stmt string) {
-	charts := collectorapi.Charts{
-		ysqlStatementsChartTmpl.Copy(),
-		ysqlStatementsLatencyChartTmpl.Copy(),
-	}
-
-	for _, chart := range charts {
-		chart.ID = fmt.Sprintf(chart.ID, stmt)
-		chart.Labels = []collectorapi.Label{
-			{Key: "statement", Value: stmt},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, stmt)
-		}
-		if err := c.Charts().Add(chart.Copy()); err != nil {
-			c.Warning(err)
-		}
-	}
-}
-
-func (c *Collector) addBaseCharts() {
-	switch c.srvType {
-	case srvTypeMaster:
-	case srvTypeTServer:
-	case srvTypeCQL:
-	case srvTypeSQL:
-		if err := c.Charts().Add(*ysqlBaseCharts.Copy()...); err != nil {
-			c.Warning(err)
-		}
+func connectionGroup() charttpl.Group {
+	return charttpl.Group{
+		Family: "connections",
+		Metrics: []string{
+			"connections_available",
+			"connections_used",
+			"connections_active",
+			"connections_established",
+			"connections_over_limit",
+		},
+		Charts: []charttpl.Chart{
+			{
+				ID:       "ysql_connections_usage",
+				Context:  "ysql_connection_usage",
+				Title:    "YSQL Connections Usage",
+				Units:    "connections",
+				Type:     "stacked",
+				Priority: prioYSQLConnectionUsage,
+				Dimensions: []charttpl.Dimension{
+					{Selector: "connections_available", Name: "available"},
+					{Selector: "connections_used", Name: "used"},
+				},
+			},
+			{
+				ID:         "ysql_active_connections",
+				Context:    "ysql_active_connections",
+				Title:      "YSQL Active Connections",
+				Units:      "connections",
+				Priority:   prioYSQLActiveConnections,
+				Dimensions: []charttpl.Dimension{{Selector: "connections_active", Name: "active"}},
+			},
+			{
+				ID:       "ysql_established_connections",
+				Context:  "ysql_established_connections",
+				Title:    "YSQL Established Connections",
+				Units:    "connections/s",
+				Priority: prioYSQLEstablishedConnections,
+				// Preserve the absolute dimension even though the source reports a total.
+				Dimensions: []charttpl.Dimension{{Selector: "connections_established", Name: "established"}},
+			},
+			{
+				ID:         "ysql_over_limit_connections",
+				Context:    "ysql_over_limit_connections",
+				Title:      "YSQL Rejected Over Limit Connections",
+				Units:      "rejects/s",
+				Priority:   prioYSQLOverLimitConnections,
+				Algorithm:  "incremental",
+				Dimensions: []charttpl.Dimension{{Selector: "connections_over_limit", Name: "over_limit"}},
+			},
+		},
 	}
 }

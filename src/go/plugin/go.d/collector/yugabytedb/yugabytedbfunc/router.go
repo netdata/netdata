@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package yugabytedb
+package yugabytedbfunc
 
 import (
 	"context"
@@ -11,17 +11,29 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 var errSQLDSNNotSet = errors.New("SQL DSN is not set")
 
+// Deps provides the job settings needed by the two query methods.
+type Deps interface {
+	Connection() (dsn string, timeout time.Duration)
+	TopQueries() QueryConfig
+	RunningQueries() QueryConfig
+}
+
+type QueryConfig struct {
+	Disabled bool
+	Limit    int
+	Timeout  time.Duration
+}
+
 // funcRouter routes method calls to appropriate function handlers.
 // Owns shared SQL connection used by all function handlers.
 type funcRouter struct {
-	collector *Collector // for config (Functions.DSN, logger)
+	deps Deps
 
 	handlers map[string]funcapi.MethodHandler
 
@@ -34,10 +46,10 @@ type funcRouter struct {
 	pgStatStatementsColumnsMu sync.RWMutex
 }
 
-func newFuncRouter(c *Collector) *funcRouter {
+func New(deps Deps) funcapi.MethodHandler {
 	r := &funcRouter{
-		collector: c,
-		handlers:  make(map[string]funcapi.MethodHandler),
+		deps:     deps,
+		handlers: make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
@@ -54,7 +66,11 @@ func (r *funcRouter) MethodParams(ctx context.Context, method string) ([]funcapi
 	return nil, fmt.Errorf("unknown method: %s", method)
 }
 
-func (r *funcRouter) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (r *funcRouter) Handle(
+	ctx context.Context,
+	method string,
+	params funcapi.ResolvedParams,
+) *funcapi.FunctionResponse {
 	if h, ok := r.handlers[method]; ok {
 		return h.Handle(ctx, method, params)
 	}
@@ -81,15 +97,16 @@ func (r *funcRouter) ensureDB(ctx context.Context) error {
 	if r.db != nil {
 		return nil
 	}
-	if r.collector.Functions.DSN == "" {
+	dsn, timeout := r.deps.Connection()
+	if dsn == "" {
 		return errSQLDSNNotSet
 	}
 
-	connector, err := pgdsn.OpenConnector(r.collector.Functions.DSN)
+	connector, err := pgdsn.OpenConnector(dsn)
 	if err != nil {
 		return fmt.Errorf("error opening SQL connection: %w", err)
 	}
-	timeout := r.sqlTimeout()
+
 	db := sqlpool.OpenSingle(connector, timeout)
 
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -103,28 +120,9 @@ func (r *funcRouter) ensureDB(ctx context.Context) error {
 	return nil
 }
 
-func (r *funcRouter) sqlTimeout() time.Duration {
-	if r.collector.Timeout.Duration() > 0 {
-		return r.collector.Timeout.Duration()
-	}
-	return time.Second
-}
-
-func (r *funcRouter) topQueriesLimit() int {
-	return r.collector.topQueriesLimit()
-}
-
-func yugabyteMethods() []funcapi.FunctionConfig {
+func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		runningQueriesFunctionConfig(),
 	}
-}
-
-func yugabyteFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
-	}
-	return c.funcRouter
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package yugabytedb
+package yugabytedbfunc
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func newFuncRunningQueries(r *funcRouter) *funcRunningQueries {
 var _ funcapi.MethodHandler = (*funcRunningQueries)(nil)
 
 func (f *funcRunningQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.router.deps.RunningQueries().Disabled {
 		return nil, fmt.Errorf("running-queries function disabled in configuration")
 	}
 	return []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)}, nil
@@ -81,7 +81,7 @@ func (f *funcRunningQueries) MethodParams(ctx context.Context, method string) ([
 func (f *funcRunningQueries) Cleanup(ctx context.Context) {}
 
 func (f *funcRunningQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.router.deps.RunningQueries().Disabled {
 		return funcapi.UnavailableResponse("running-queries function has been disabled in configuration")
 	}
 	if err := f.router.ensureDB(ctx); err != nil {
@@ -93,10 +93,10 @@ func (f *funcRunningQueries) Handle(ctx context.Context, method string, params f
 	}
 
 	sortColumn := f.resolveSortColumn(params.Column("__sort"))
-	limit := f.router.collector.runningQueriesLimit()
+	limit := f.router.deps.RunningQueries().Limit
 
 	query := f.buildSQL(sortColumn)
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.runningQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.router.deps.RunningQueries().Timeout)
 	defer cancel()
 
 	rows, err := f.router.db.QueryContext(queryCtx, query, limit)
