@@ -325,6 +325,78 @@ WHERE ws.[waiting_tasks_count] > 0
 ORDER BY ws.[wait_time_ms] DESC;
 `
 
+// queryBackupDatabases returns the databases whose backups this server knows, with the clocks of the
+// server. READPAST is there for the reason given at queryDatabaseStatus.
+//
+// Any replica of an availability group can take the backups of a database, and so can either partner
+// of a mirrored one. No server records all of them, so these databases are left out. So are databases
+// that cannot be backed up: copies of a log shipping primary and database snapshots.
+const queryBackupDatabases = `
+SELECT
+  d.database_id,
+  d.name,
+  d.create_date,
+  CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups, -- 3 is SIMPLE
+  GETDATE() AS local_time,
+  GETUTCDATE() AS utc_time
+FROM sys.databases AS d WITH (READPAST)
+LEFT JOIN sys.database_mirroring AS m ON m.database_id = d.database_id
+WHERE d.database_id > 4
+  AND d.state = 0 -- online
+  AND d.is_in_standby = 0
+  AND d.source_database_id IS NULL
+  AND d.replica_id IS NULL
+  AND m.mirroring_guid IS NULL;
+`
+
+// queryBackups returns the latest backup of each database and type in the part of the history after
+// @after, and always at least one row with the last ID of the history.
+//
+// The history has the name of the database as the backup command spelled it, and local times with the
+// offset from UTC in quarters of an hour (127 when unknown). A restore adds the backup it reads to the
+// history, also one that another server took: such a backup is left out. The name of the server alone
+// does not tell, because it changes when a server is renamed or its container is created again. NOLOCK
+// avoids waiting for a job that deletes old history.
+const queryBackups = `
+SELECT
+  s.server_start,
+  s.last_id,
+  DB_ID(b.database_name) AS database_id,
+  b.type,
+  b.finished_local,
+  b.finished_utc
+FROM (
+  SELECT
+    (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
+    (SELECT COALESCE(MAX(backup_set_id), 0) FROM msdb.dbo.backupset WITH (NOLOCK)) AS last_id
+) AS s
+LEFT JOIN (
+  SELECT
+    h.database_name,
+    h.type,
+    MAX(h.backup_finish_date) AS finished_local,
+    MAX(DATEADD(
+      minute,
+      CASE
+        WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+        ELSE DATEDIFF(minute, GETDATE(), GETUTCDATE())
+      END,
+      h.backup_finish_date
+    )) AS finished_utc
+  FROM msdb.dbo.backupset AS h WITH (NOLOCK)
+  WHERE h.backup_set_id > @after
+    AND h.type IN ('D', 'I', 'L')
+    AND h.backup_finish_date IS NOT NULL
+    AND (
+      h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
+      OR NOT EXISTS (
+        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
+      )
+    )
+  GROUP BY h.database_name, h.type
+) AS b ON 1 = 1;
+`
+
 const queryJobs = `
 SELECT
   CONVERT(varchar(36), job_id) AS job_id,

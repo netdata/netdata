@@ -91,6 +91,8 @@ type databaseMetrics struct {
 	ioOperations struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotCounter }
 	ioLatency    struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotGauge }
 
+	withoutBackup struct{ full, differential, log metrix.SnapshotGauge }
+
 	logFlushes     metrix.SnapshotCounter
 	logFlushed     metrix.SnapshotCounter
 	logGrowths     metrix.SnapshotCounter
@@ -267,6 +269,9 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 	m.ioLatency.dataWrite = meter.Gauge("database_io_latency_data_write", metrix.WithFloat(true))
 	m.ioLatency.logRead = meter.Gauge("database_io_latency_log_read", metrix.WithFloat(true))
 	m.ioLatency.logWrite = meter.Gauge("database_io_latency_log_write", metrix.WithFloat(true))
+	m.withoutBackup.full = meter.Gauge("database_time_without_backup_full")
+	m.withoutBackup.differential = meter.Gauge("database_time_without_backup_differential")
+	m.withoutBackup.log = meter.Gauge("database_time_without_backup_log")
 	return m
 }
 

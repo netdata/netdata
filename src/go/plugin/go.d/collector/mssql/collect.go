@@ -9,7 +9,8 @@ import (
 
 // collect reads every metric area. A failure in the instance, database, lock or wait views
 // fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance, so they only leave gaps. So do the load of the server and tempdb.
+// not exist on the instance, so they only leave gaps. So do the load of the server, tempdb
+// and backups.
 func (c *Collector) collect(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
 		return err
@@ -23,6 +24,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	}
 	c.collectLoad(ctx)
 	c.collectTempdb(ctx)
+	c.collectBackups(ctx)
 	jobs := c.collectJobs(ctx)
 	c.collectReplication(ctx)
 	if c.hadrEnabled {

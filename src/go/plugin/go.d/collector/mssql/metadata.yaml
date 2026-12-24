@@ -48,6 +48,7 @@ modules:
           |:-----|:--------------|
           | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
           | Database: transactions, transaction log usage and growth, data and log file sizes, I/O latency, operations and stall time, state | For every database; data file sizes and the I/O charts need `VIEW ANY DEFINITION` |
+          | Database: time without a backup | For every online user database whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
@@ -81,6 +82,7 @@ modules:
           | Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
           | Active sessions, CPU and worker threads | `sys.dm_exec_requests`, `sys.dm_exec_sessions`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_schedulers`, `sys.dm_os_sys_info` |
           | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases`, `tempdb.sys.dm_db_file_space_usage` |
+          | Backups | `msdb.dbo.backupset`, `msdb.dbo.restorehistory`, `sys.databases`, `sys.database_mirroring` |
           | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
           | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
           | Always On | `sys.availability_groups`, `sys.availability_replicas`, and the `sys.dm_hadr_*` views for group, replica, database, cluster, failover readiness, page repair and thread state |
@@ -124,6 +126,15 @@ modules:
               table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
               versions, and `other` the extents that small objects share. `free` is free space in the files, which can
               still grow.
+            - `mssql.database_time_without_backup` is the time since the last full, differential and log backup in the
+              history of the instance (`msdb`). A database without a full or log backup shows the time since it was
+              created. `differential` starts with the first differential backup, and `log` is left out in the simple
+              recovery model. Copy-only and snapshot backups count as full backups. The chart does not tell whether a
+              backup can be restored or still exists.
+            - After a restart of the job, only backups that are still in the history count, under the current name of the
+              database. Keep the history longer than the longest pause between two backups.
+            - Databases in an availability group have no time without a backup. Every replica records only the backups it
+              took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
             - The worker thread alert is raised when more than 90% of the worker threads are in use for a minute. Every
               query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
               the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
@@ -160,7 +171,7 @@ modules:
               are missing and returns at most 500 blockers.
         performance_impact:
           description: |
-            Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
+            Negligible on the Agent host. On the monitored instance, each collection runs about 25 to 40 lightweight
             queries on one connection against in-memory counters and system views; the per-database and Always On
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
@@ -3563,6 +3574,14 @@ modules:
               chart_type: line
               dimensions:
                 - name: throughput
+            - name: mssql.database_time_without_backup
+              description: Time without a backup
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: full
+                - name: differential
+                - name: log
             - name: mssql.database_state
               description: Database state
               unit: state

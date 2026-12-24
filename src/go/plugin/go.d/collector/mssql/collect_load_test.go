@@ -115,6 +115,7 @@ func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 		WillReturnRows(activeSessionRows().AddRow(51, true, "").RowError(0, errors.New("connection reset")))
 	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
+	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 	expectReplication(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))

@@ -589,6 +589,9 @@ groups:
         by_labels: [database]
     metrics:
       - database_backup_restore_throughput
+      - database_time_without_backup_full
+      - database_time_without_backup_differential
+      - database_time_without_backup_log
     charts:
       - context: database_backup_restore_throughput
         title: Backup/Restore throughput
@@ -599,6 +602,19 @@ groups:
         dimensions:
           - selector: database_backup_restore_throughput
             name: throughput
+      - context: database_time_without_backup
+        title: Time without a backup
+        units: seconds
+        priority: 70040
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_time_without_backup_full
+            name: full
+          - selector: database_time_without_backup_differential
+            name: differential
+          - selector: database_time_without_backup_log
+            name: log
 
   - family: db status
     chart_defaults:

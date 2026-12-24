@@ -78,6 +78,7 @@ type Collector struct {
 	hadrChecked bool
 
 	databaseIO databaseIOHistory
+	backups    backupHistory
 
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob
