@@ -11,29 +11,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type lvmCLI interface {
-	lvsReportJson() ([]byte, error)
+// lvsCLI returns the JSON report of lvs with the columns of lvsColumns for every logical volume of the host.
+type lvsCLI interface {
+	report() ([]byte, error)
 }
 
-func newLVMCLIExec(timeout time.Duration, log *logger.Logger) *lvmCLIExec {
-	return &lvmCLIExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
-type lvmCLIExec struct {
+// ndsudoLVS runs lvs through ndsudo: only root can read the LVM metadata and the usage of thin pools.
+type ndsudoLVS struct {
 	*logger.Logger
 
 	timeout time.Duration
 }
 
-func (e *lvmCLIExec) lvsReportJson() ([]byte, error) {
-	return ndexec.RunNDSudo(
-		e.Logger,
-		e.timeout,
-		"lvs-report-json",
-		"--options",
-		"vg_name,lv_name,lv_size,data_percent,metadata_percent,lv_attr",
-	)
+func (l *ndsudoLVS) report() ([]byte, error) {
+	return ndexec.RunNDSudo(l.Logger, l.timeout, "lvs-report-json", "--options", lvsColumns)
 }

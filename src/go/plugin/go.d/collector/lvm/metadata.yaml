@@ -6,13 +6,19 @@ modules:
       module_name: lvm
       monitored_instance:
         name: LVM logical volumes
-        link: ""
+        link: "https://sourceware.org/lvm2/"
         icon_filename: filesystem.svg
         categories:
           - data-collection.storage
       keywords:
         - lvm
+        - lvm2
         - lvs
+        - logical volume
+        - volume group
+        - thin pool
+        - thin provisioning
+        - lvmthin
       related_resources:
         integrations:
           list: []
@@ -20,11 +26,19 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          Monitor data and metadata space usage in LVM thin pools.
-        method_description: >
-          The collector runs [`lvs`](https://man7.org/linux/man-pages/man8/lvs.8.html) through Netdata's
-          `ndsudo` helper to read the local logical volume report.
+        metrics_description: |
+          Monitor the data and metadata space usage of LVM thin pools, and get alerts before a pool runs out of space.
+
+          Thin volumes take space from their pool only when data is written to them, so a pool can run out of space while its volumes and their file systems still look free. Each thin pool has these charts:
+
+          - **Data space**: the used part of the space that holds the data of the thin volumes and their snapshots. When it is full, writes to the volumes wait or fail, which can damage their file systems.
+          - **Metadata space**: the used part of the space that maps this data to the volumes. When it is full, reads and writes return errors, and the pool can need an offline repair.
+        method_description: |
+          At each collection, the collector runs [`lvs`](https://man7.org/linux/man-pages/man8/lvs.8.html) once. It reports the usage of all thin pools of the host.
+
+          Only root can read this information. Netdata runs `lvs` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+
+          The collector only reads the report. It never changes pools or volumes.
       supported_platforms:
         include: [Linux, NetBSD]
         exclude: []
@@ -33,32 +47,72 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: >
-            Netdata checks for local LVM thin pools automatically. Collection starts when `lvs` reports
-            data or metadata usage for at least one thin pool.
+          description: |
+            The stock configuration runs one `lvm` job that monitors all thin pools. It starts if at least one active pool exists when Netdata starts. Pools created later get their charts at the next collection.
+
+            If the job finds no active pool or cannot run `lvs` when Netdata starts, it does not start and does not try again. After you fix the cause, for example create the first thin pool, restart Netdata. Set `autodetection_retry` to have Netdata try again on its own.
+
+            The stock job does not log why it did not start. To see the reason, run the collector in debug mode (see Diagnostics).
         limits:
-          description: ""
+          description: |
+            - Only thin pools have charts. Other logical volumes, including the thin volumes of a pool, do not.
+            - An inactive pool has no usage. Its charts have gaps until you activate it.
+            - The charts of a removed pool stay, with gaps, until Netdata restarts. If no active pool is left, the alerts of the removed pools also keep their last status until then.
+            - LVM 2.02.158 (2016) or later is required. Older versions, such as the one included in NetBSD, cannot print the report that the collector reads.
         performance_impact:
-          description: ""
+          description: |
+            Each `lvs` run reads a small amount of data from every LVM physical volume, so disks that belong to a volume group do not stay in standby. Raise `update_every` to run it less often.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Add lvs to the Netdata container
+            description: |
+              Applies only to Agents running in a Docker container. The Netdata image does not include `lvs`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts:
+
+              ```bash
+              -e NETDATA_EXTRA_DEB_PACKAGES=lvm2
+              ```
+          - title: Give the Netdata container access to LVM
+            description: |
+              Applies only to Agents running in a Docker container. Find the physical volumes of the host, the disks and partitions that LVM uses:
+
+              ```bash
+              sudo pvs -o pv_name,vg_name
+              ```
+
+              Pass the device-mapper control device and each physical volume to the container (`devices:` in Docker Compose), and keep the `SYS_ADMIN` capability of the recommended `docker run` command. For example, if the physical volumes are `/dev/sda3` and `/dev/sdb`:
+
+              ```bash
+              --cap-add SYS_ADMIN --device /dev/mapper/control --device /dev/sda3:/dev/sda3:r --device /dev/sdb:/dev/sdb:r
+              ```
+
+              Then check that the container can read the usage of the thin pools:
+
+              ```bash
+              docker exec netdata lvs -o vg_name,lv_name,lv_attr,data_percent,metadata_percent
+              ```
+
+              When you add a physical volume to the host, add it here too and recreate the container.
       configuration:
         file:
           name: go.d/lvm.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval, measured in seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: Timeout for executing the binary, specified in seconds.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -66,15 +120,54 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors all thin pools.
               config: |
                 jobs:
                   - name: lvm
-                    update_every: 5  # Collect logical volume statistics every 5 seconds
+            - name: Slow disks
+              description: Use this when `lvs` needs more than 2 seconds, for example on a host with many disks. The longer interval runs it less often.
+              config: |
+                jobs:
+                  - name: lvm
+                    update_every: 60
+                    timeout: 10
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: no thin pools found
+            when: Netdata logs it as `check failed` when a job you configured starts, and as `collect failed` when the last thin pool is removed while the job runs. The stock job does not log the first one (see Auto-Detection).
+            cause: "`lvs` reports no thin pool. This is expected on hosts that do not use LVM thin provisioning. In a container, it also means that the container has no access to the physical volumes of the host: `lvs` then prints an empty report instead of an error."
+            fix: |
+              Check that the host has a thin pool, a volume whose attributes start with `t`:
+
+              ```bash
+              sudo lvs -o vg_name,lv_name,lv_attr,data_percent,metadata_percent
+              ```
+
+              If you created the pool after Netdata started, restart Netdata. If Netdata runs in a container, give the container access to LVM as described in Prerequisites.
+          - error: thin pools have no usage readings
+            cause: "`lvs` reports thin pools, but the usage of all of them is empty: they are inactive. In a container, it also means that the container cannot use device-mapper."
+            fix: |
+              Activate the volume group with `sudo vgchange -ay` and its name. If Netdata runs in a container and the pools are active on the host, pass `/dev/mapper/control` to the container and add the `SYS_ADMIN` capability as described in Prerequisites. Then restart Netdata.
+          - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: exit status 4 (stderr: lvs : not available in PATH.)"
+            cause: "`lvs` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `lvs` is missing in the container."
+            fix: Install the `lvm2` package, or add it to the Netdata container as described in Prerequisites. Then restart Netdata.
+          - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service or container runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service or container.
+          - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: context deadline exceeded (stderr: )"
+            cause: "`lvs` did not finish within `timeout`, for example because a disk responds slowly or another LVM command holds a lock."
+            fix: |
+              Run `time sudo lvs` to see how long it takes, and set `timeout` to a higher value. If the command hangs, look for disk errors in the kernel log with `sudo dmesg`.
+          - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: a previous run that timed out has not exited (stderr: )"
+            cause: An earlier `lvs` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the command again until it exits. The charts have gaps until then.
+            fix: |
+              Find the command with `pgrep -a lvs`. If it does not exit on its own, run `sudo kill` with its process ID.
+          - error: "lvs report: RunNDSudo: `ndsudo` lvs-report-json `options`: exit status `code` (stderr: `message`)"
+            when: With an exit status or a message not listed above.
+            cause: "`lvs` failed. The message can be empty, because `lvs` writes many of its errors into the report instead."
+            fix: Run `sudo lvs --reportformat json` and fix the error it prints. If it does not know the option `--reportformat`, update LVM to version 2.02.158 or later.
     metrics:
       folding:
         title: Metrics
@@ -82,25 +175,25 @@ modules:
       description: ""
       availability: []
       scopes:
-        - name: logical volume
-          description: These metrics refer to the LVM logical volume.
+        - name: thin pool
+          description: One LVM thin pool.
           labels:
-            - name: lv_name
-              description: Logical volume name
             - name: vg_name
-              description: Volume group name
+              description: Name of the volume group, for example `vg0`.
+            - name: lv_name
+              description: Name of the thin pool, for example `data`.
             - name: volume_type
-              description: Type of the volume
+              description: Always `thin_pool`.
           metrics:
             - name: lvm.lv_data_space_utilization
               description: Logical volume space allocated for data
-              unit: '%'
+              unit: percentage
               chart_type: area
               dimensions:
                 - name: utilization
             - name: lvm.lv_metadata_space_utilization
               description: Logical volume space allocated for metadata
-              unit: '%'
+              unit: percentage
               chart_type: area
               dimensions:
                 - name: utilization

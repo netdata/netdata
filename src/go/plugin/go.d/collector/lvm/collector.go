@@ -36,23 +36,18 @@ func New() *Collector {
 			Timeout: confopt.Duration(2 * time.Second),
 		},
 		store: metrix.NewCollectorStore(),
-		pools: make(map[poolID]metrix.SnapshotMeasureSetGauge),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec       lvmCLI
+	lvs lvsCLI
+
 	store      metrix.CollectorStore
-	pools      map[poolID]metrix.SnapshotMeasureSetGauge
-	poolCharts *charttpl.Spec
+	poolCharts *charttpl.Spec                            // charts.yaml: the charts of one thin pool
+	poolGauges map[poolID]metrix.SnapshotMeasureSetGauge // one per charted pool
 	templates  *chartengine.TemplateSet
 }
 
@@ -63,21 +58,24 @@ func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
-	c.exec = newLVMCLIExec(c.Timeout.Duration(), c.Logger)
+	c.lvs = c.initLVS()
 	return c.initCharts()
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.discoverThinPools(ctx)
+	_, err := c.pollPools(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	pools, err := c.discoverThinPools(ctx)
+	pools, err := c.pollPools(ctx)
 	if err != nil {
 		return err
 	}
-	c.writeUsage(pools)
+	// A pool missing from the report has no readings: its charts get gaps.
+	for id, gauge := range c.poolGauges {
+		writePoolUsage(gauge, pools[id])
+	}
 	return nil
 }
 

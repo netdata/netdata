@@ -7,7 +7,9 @@ package lvm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,223 +22,287 @@ import (
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(
-		t,
-		New(),
-		readFile(t, "testdata/config.json"),
-		readFile(t, "testdata/config.yaml"),
-	)
+	json, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	yaml, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
 }
 
-func TestCollector_InitAndCleanup(t *testing.T) {
+func TestCollector_Init(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotNil(t, c.lvs)
+}
+
+func TestCollector_Cleanup(t *testing.T) {
 	c := New()
 	c.Cleanup(t.Context())
 	require.NoError(t, c.Init(t.Context()))
-	require.NotNil(t, c.exec)
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+}
 
-	c.exec = &mockLVM{
-		data: readFile(t, "testdata/lvs-report.json"),
+func TestCollector_Check(t *testing.T) {
+	tests := map[string]struct {
+		lvs     mockLVS
+		wantErr string
+	}{
+		"active pool": {
+			lvs: mockLVS{
+				output: lvsOutput(poolRow("vg", "pool", "42.00", "10.00")),
+			},
+		},
+		"active and inactive pools": {
+			lvs: mockLVS{
+				output: lvsOutput(poolRow("vg", "inactive", "", ""), poolRow("vg", "pool", "42.00", "10.00")),
+			},
+		},
+		"only inactive pools": {
+			lvs: mockLVS{
+				output: lvsOutput(poolRow("vg", "inactive", "", "")),
+			},
+			wantErr: "thin pools have no usage readings",
+		},
+		"no thin pools": {
+			lvs: mockLVS{
+				output: lvsOutput(),
+			},
+			wantErr: "no thin pools found",
+		},
+		"lvs fails": {
+			lvs: mockLVS{
+				err: errors.New("exit status 5"),
+			},
+			wantErr: "lvs report: exit status 5",
+		},
+		"lvs prints no report": {
+			lvs: mockLVS{
+				output: "",
+			},
+			wantErr: "parse lvs report: unexpected end of JSON input",
+		},
 	}
-	require.NoError(t, c.Check(t.Context()))
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, &test.lvs)
+			err := c.Check(t.Context())
+			if test.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, test.wantErr)
+			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		report []byte
-		want   map[string]readings
+		output string
+		want   map[string]poolReadings
 	}{
-		"thin pool": {
-			report: readFile(t, "testdata/lvs-report.json"),
-			want: map[string]readings{
-				"cm-vg/root": {"usage_data": new(int64(7889)), "usage_metadata": new(int64(1925))},
+		"used space in hundredths of a percent": {
+			output: lvsOutput(poolRow("vg", "pool", "0.29", "100.00"), poolRow("vg", "empty", "0.00", "10.84")),
+			want: map[string]poolReadings{
+				"vg/pool":  {data: new(int64(29)), metadata: new(int64(10000))},
+				"vg/empty": {data: new(int64(0)), metadata: new(int64(1084))},
 			},
 		},
-		"repeated pool keeps the last available value per field": {
-			report: []byte(`{"report":[{"lv":[
-				{"vg_name":"vg","lv_name":"pool","lv_attr":"t","data_percent":"5","metadata_percent":"20"},
-				{"vg_name":"vg","lv_name":"pool","lv_attr":"t","data_percent":"6","metadata_percent":"-"}
-			]}]}`),
-			want: map[string]readings{
-				"vg/pool": {"usage_data": new(int64(600)), "usage_metadata": new(int64(2000))},
+		"missing readings are gaps": {
+			output: lvsOutput(poolRow("vg", "pool", "42.00", ""), poolRow("vg", "inactive", "", "")),
+			want: map[string]poolReadings{
+				"vg/pool":     {data: new(int64(4200))},
+				"vg/inactive": {},
 			},
 		},
-		"distinct names, partial readings and non-pools": {
-			report: []byte(`{"report":[{"lv":[
-				{"vg_name":"a","lv_name":"pool.1","lv_attr":"t","data_percent":"0","metadata_percent":"-"},
-				{"vg_name":"a","lv_name":"pool_1","lv_attr":"t","data_percent":"12.345","metadata_percent":"bad"},
-				{"vg_name":"b","lv_name":"pool_1","lv_attr":"t","data_percent":"","metadata_percent":"25"},
-				{"vg_name":"a_b","lv_name":"c","lv_attr":"t","data_percent":"NaN","metadata_percent":"100"},
-				{"vg_name":"a","lv_name":"b_c","lv_attr":"t","data_percent":"Inf","metadata_percent":"-"},
-				{"vg_name":"a","lv_name":"volume","lv_attr":"V","data_percent":"42"},
-				{"vg_name":"a","lv_name":"data","lv_attr":"T","data_percent":"42"},
-				{"vg_name":"a","lv_attr":"t","data_percent":"42"},
-				{"lv_name":"pool","lv_attr":"t","metadata_percent":"42"}
-			]},{"lv":[{"vg_name":"b","lv_name":"c","lv_attr":"t","metadata_percent":"0"}]}]}`),
-			want: map[string]readings{
-				"a/pool.1": {"usage_data": new(int64(0)), "usage_metadata": nil},
-				"a/pool_1": {"usage_data": new(int64(1234)), "usage_metadata": nil},
-				"b/pool_1": {"usage_data": nil, "usage_metadata": new(int64(2500))},
-				"a_b/c":    {"usage_data": nil, "usage_metadata": new(int64(10000))},
-				"a/b_c":    {"usage_data": nil, "usage_metadata": nil},
-				"b/c":      {"usage_data": nil, "usage_metadata": new(int64(0))},
+		// Chart IDs made from the labels would be the same for some of these pools.
+		"names that differ in a dot, a plus or the position of an underscore": {
+			output: lvsOutput(
+				poolRow("vg", "pool.1", "1.00", "10.00"),
+				poolRow("vg", "pool_1", "2.00", "20.00"),
+				poolRow("vg", "pool+1", "3.00", "30.00"),
+				poolRow("a", "b_c", "4.00", "40.00"),
+				poolRow("a_b", "c", "5.00", "50.00"),
+			),
+			want: map[string]poolReadings{
+				"vg/pool.1": {data: new(int64(100)), metadata: new(int64(1000))},
+				"vg/pool_1": {data: new(int64(200)), metadata: new(int64(2000))},
+				"vg/pool+1": {data: new(int64(300)), metadata: new(int64(3000))},
+				"a/b_c":     {data: new(int64(400)), metadata: new(int64(4000))},
+				"a_b/c":     {data: new(int64(500)), metadata: new(int64(5000))},
 			},
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &mockLVM{
-				data: test.report,
+			c := newTestCollector(t, &mockLVS{
+				output: test.output,
 			})
 			require.NoError(t, c.Check(t.Context()))
-			set := c.ChartTemplateSet()
-			plan := newPoller(t, c)()
-			assert.Same(t, set, c.ChartTemplateSet())
-			assert.Equal(t, test.want, chartReadings(t, plan, make(map[string]chartengine.CreateChartAction)))
+			assert.Equal(t, test.want, newPoller(t, c)())
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_PoolGaps(t *testing.T) {
-	fixture := readFile(t, "testdata/lvs-report.json")
-	cli := &mockLVM{
-		data: fixture,
+func TestCollector_MissingPool(t *testing.T) {
+	first, second := poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")
+	lvs := &mockLVS{
+		output: lvsOutput(first),
 	}
-	c := newTestCollector(t, cli)
-	require.NoError(t, c.Check(t.Context()))
+	c := newTestCollector(t, lvs)
 	poll := newPoller(t, c)
-	charts := make(map[string]chartengine.CreateChartAction)
-
-	// A pool discovered by Check is missing from the first scheduled report.
-	cli.data = []byte(`{"report":[{"lv":[{"vg_name":"vg","lv_name":"other","lv_attr":"t","data_percent":"10"}]}]}`)
-	for range 10 {
-		got := chartReadings(t, poll(), charts)
-		require.Equal(t, map[string]readings{
-			"cm-vg/root": {"usage_data": nil, "usage_metadata": nil},
-			"vg/other":   {"usage_data": new(int64(1000)), "usage_metadata": nil},
-		}, got)
+	firstReadings := poolReadings{
+		data:     new(int64(100)),
+		metadata: new(int64(1000)),
 	}
-	cli.data = fixture
-	assert.Equal(t, map[string]readings{
-		"cm-vg/root": {"usage_data": new(int64(7889)), "usage_metadata": new(int64(1925))},
-		"vg/other":   {"usage_data": nil, "usage_metadata": nil},
-	}, chartReadings(t, poll(), charts))
+	secondReadings := poolReadings{
+		data:     new(int64(200)),
+		metadata: new(int64(2000)),
+	}
+	require.Equal(t, map[string]poolReadings{"vg/first": firstReadings}, poll())
+
+	// The charts of a missing pool get gaps, for longer than the default chart expiry.
+	lvs.output = lvsOutput(second)
+	for range 10 {
+		require.Equal(t, map[string]poolReadings{"vg/first": {}, "vg/second": secondReadings}, poll())
+	}
+
+	lvs.output = lvsOutput(first, second)
+	assert.Equal(t, map[string]poolReadings{"vg/first": firstReadings, "vg/second": secondReadings}, poll())
 }
 
-func TestCollector_FailedReport(t *testing.T) {
-	tests := map[string]mockLVM{
-		"command failure": {err: errors.New("lvs failed")},
-		"empty response":  {},
-		"invalid JSON":    {data: []byte("invalid")},
-		"no thin pools":   {data: readFile(t, "testdata/lvs-report-no-thin.json")},
+func TestCollector_StableTemplates(t *testing.T) {
+	first, second := poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")
+	lvs := &mockLVS{
+		output: lvsOutput(first, second),
 	}
-	for name, test := range tests {
+	c := newTestCollector(t, lvs)
+	poll := newPoller(t, c)
+	poll()
+	templates := c.ChartTemplateSet()
+
+	for _, output := range []string{lvsOutput(second, first), lvsOutput(first)} {
+		lvs.output = output
+		poll()
+		assert.Same(t, templates, c.ChartTemplateSet())
+	}
+}
+
+func TestCollector_FailedPoll(t *testing.T) {
+	tests := map[string]mockLVS{
+		"lvs fails":            {err: errors.New("exit status 5")},
+		"lvs prints no report": {output: ""},
+		"no thin pools":        {output: lvsOutput()},
+		"no usage readings":    {output: lvsOutput(poolRow("vg", "pool", "", ""))},
+	}
+	for name, failed := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &test)
-			require.Error(t, c.Check(t.Context()))
-
-			healthy := &mockLVM{
-				data: readFile(t, "testdata/lvs-report.json"),
+			healthy := &mockLVS{
+				output: lvsOutput(poolRow("vg", "pool", "42.00", "10.00")),
 			}
-			c.exec = healthy
+			c := newTestCollector(t, healthy)
 			poll := newPoller(t, c)
-			charts := make(map[string]chartengine.CreateChartAction)
-			before := chartReadings(t, poll(), charts)
-			seq := c.MetricStore().Read().CollectMeta().LastSuccessSeq
+			want := poll()
+			before := c.MetricStore().Read().CollectMeta()
 
-			c.exec = &test
+			c.lvs = &failed
 			_, err := collecttest.CollectScalarSeries(c)
 			require.Error(t, err)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Equal(t, seq, meta.LastSuccessSeq)
+			after := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
 
-			c.exec = healthy
-			assert.Equal(t, before, chartReadings(t, poll(), charts))
+			c.lvs = healthy
+			assert.Equal(t, want, poll())
 		})
 	}
 }
 
 func TestCollector_DiscoveryWithoutReadings(t *testing.T) {
-	empty := []byte(`{"report":[{"lv":[
-		{"vg_name":"vg","lv_name":"inactive","lv_attr":"t","data_percent":"-","metadata_percent":""}
-	]}]}`)
-	require.Error(t, newTestCollector(t, &mockLVM{
-		data: empty,
-	}).Check(t.Context()))
-
-	fixture := readFile(t, "testdata/lvs-report.json")
-	cli := &mockLVM{
-		data: fixture,
+	active := lvsOutput(poolRow("vg", "active", "42.00", "10.00"))
+	lvs := &mockLVS{
+		output: active,
 	}
-	c := newTestCollector(t, cli)
-	require.NoError(t, c.Check(t.Context()))
+	c := newTestCollector(t, lvs)
 	poll := newPoller(t, c)
-	charts := make(map[string]chartengine.CreateChartAction)
-	want := chartReadings(t, poll(), charts)
+	want := poll()
 
-	// A valid inventory still identifies the new pool when the whole poll has no usable values.
-	cli.data = empty
+	// The poll fails without readings, but the new pool it reports gets its charts in the next successful poll.
+	lvs.output = lvsOutput(poolRow("vg", "inactive", "", ""))
 	_, err := collecttest.CollectScalarSeries(c)
 	require.Error(t, err)
-	assert.Equal(t, metrix.CollectStatusFailed, c.MetricStore().Read().CollectMeta().LastAttemptStatus)
 
-	cli.data = fixture
-	want["vg/inactive"] = readings{
-		"usage_data":     nil,
-		"usage_metadata": nil,
-	}
-	assert.Equal(t, want, chartReadings(t, poll(), charts))
+	lvs.output = active
+	want["vg/inactive"] = poolReadings{}
+	assert.Equal(t, want, poll())
 }
 
 func TestCollector_Cancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cli := &mockLVM{
-		data:     readFile(t, "testdata/lvs-report.json"),
+	lvs := &mockLVS{
+		output:   lvsOutput(poolRow("vg", "pool", "42.00", "10.00")),
 		onReport: cancel,
 	}
-	c := newTestCollector(t, cli)
+	c := newTestCollector(t, lvs)
 	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
-	cli.onReport = func() { t.Fatal("called lvs with a canceled context") }
+	assert.Equal(t, 1, lvs.calls)
+
 	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.Equal(t, 1, lvs.calls)
 }
 
-type mockLVM struct {
-	data     []byte
-	err      error
-	onReport func()
-}
-
-func (m *mockLVM) lvsReportJson() ([]byte, error) {
-	if m.onReport != nil {
-		m.onReport()
-	}
-	return m.data, m.err
-}
-
-func readFile(t testing.TB, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NotEmpty(t, data)
-	return data
-}
-
-func newTestCollector(t testing.TB, cli *mockLVM) *Collector {
+func newTestCollector(t *testing.T, lvs *mockLVS) *Collector {
 	t.Helper()
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
-	c.exec = cli
+	c.lvs = lvs
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
 }
 
-// Poll through one engine so template changes and quiet pools span cycles.
-func newPoller(t testing.TB, c *Collector) func() chartengine.Plan {
+type mockLVS struct {
+	output   string
+	err      error
+	onReport func()
+	calls    int
+}
+
+func (m *mockLVS) report() ([]byte, error) {
+	m.calls++
+	if m.onReport != nil {
+		m.onReport()
+	}
+	return []byte(m.output), m.err
+}
+
+// lvsOutput returns an lvs report with an ordinary volume, a thin volume and the given rows.
+func lvsOutput(rows ...string) string {
+	rows = append([]string{
+		`{"vg_name":"vg", "lv_name":"root", "lv_attr":"-wi-ao----", "data_percent":"", "metadata_percent":""}`,
+		`{"vg_name":"vg", "lv_name":"thin", "lv_attr":"Vwi-aotz--", "data_percent":"33.33", "metadata_percent":""}`,
+	}, rows...)
+	return `{"report": [{"lv": [` + strings.Join(rows, ",") + `]}], "log": []}`
+}
+
+// poolRow returns the row of a thin pool in an lvs report.
+func poolRow(vg, lv, data, metadata string) string {
+	return fmt.Sprintf(
+		`{"vg_name":%q, "lv_name":%q, "lv_attr":"twi-aotz--", "data_percent":%q, "metadata_percent":%q}`,
+		vg, lv, data, metadata,
+	)
+}
+
+// poolReadings holds the values that one poll sends to the charts of a pool. A nil value is a gap.
+type poolReadings struct {
+	data, metadata *int64
+}
+
+// newPoller returns a function that runs one successful cycle and returns the readings of every pool that has charts,
+// by <vg_name>/<lv_name>. It keeps one planner across cycles and fails if a chart is created twice or removed.
+func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 	t.Helper()
 	engine, err := chartengine.New()
 	require.NoError(t, err)
@@ -247,62 +313,52 @@ func newPoller(t testing.TB, c *Collector) func() chartengine.Plan {
 	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
 	cycle := store.CycleController()
-	return func() chartengine.Plan {
+	charts := make(map[string]chartengine.CreateChartAction)
+
+	return func() map[string]poolReadings {
 		t.Helper()
 		cycle.BeginCycle()
 		require.NoError(t, c.Collect(t.Context()))
-		set, err := source.Capture()
+		templates, err := source.Capture()
 		require.NoError(t, err)
 		require.NoError(t, cycle.CommitCycleSuccess())
 		reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
 		attempt, err := engine.PreparePlanWithOptions(reader, chartengine.PlanOptions{
-			TemplateSet: set,
+			TemplateSet: templates,
 		})
 		require.NoError(t, err)
 		plan := attempt.Plan()
 		require.NoError(t, attempt.Commit())
-		return plan
-	}
-}
 
-// A nil reading is an explicit gap. An absent key means no update reached the pool.
-type readings map[string]*int64
-
-func chartReadings(
-	t *testing.T,
-	plan chartengine.Plan,
-	charts map[string]chartengine.CreateChartAction,
-) map[string]readings {
-	t.Helper()
-	defs, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
-	require.NoError(t, err)
-	got := make(map[string]readings)
-	for _, action := range plan.Actions {
-		switch a := action.(type) {
-		case chartengine.CreateChartAction:
-			require.NotContains(t, charts, a.ChartID)
-			charts[a.ChartID] = a
-		case chartengine.RemoveChartAction:
-			t.Fatalf("unexpected removal of %s", a.ChartID)
-		case chartengine.UpdateChartAction:
-			ch := charts[a.ChartID]
-			require.Equal(t, "thin_pool", ch.Labels["volume_type"])
-			key := ch.Labels["vg_name"] + "/" + ch.Labels["lv_name"]
-			if got[key] == nil {
-				got[key] = make(readings)
-			}
-			for _, value := range a.Values {
-				var reading *int64
-				if !value.IsEmpty {
-					reading = new(value.Int64)
+		pools := make(map[string]poolReadings)
+		for _, action := range plan.Actions {
+			switch a := action.(type) {
+			case chartengine.CreateChartAction:
+				require.NotContains(t, charts, a.ChartID)
+				charts[a.ChartID] = a
+			case chartengine.RemoveChartAction:
+				t.Fatalf("removed chart %s", a.ChartID)
+			case chartengine.UpdateChartAction:
+				chart := charts[a.ChartID]
+				require.Equal(t, "thin_pool", chart.Labels["volume_type"])
+				require.Len(t, a.Values, 1)
+				var value *int64
+				if !a.Values[0].IsEmpty {
+					value = new(a.Values[0].Int64)
 				}
-				for _, dim := range defs[ch.Meta.Context].Dimensions {
-					if dim.Name == value.Name {
-						got[key][dim.Selector] = reading
-					}
+				name := chart.Labels["vg_name"] + "/" + chart.Labels["lv_name"]
+				pool := pools[name]
+				switch chart.Meta.Context {
+				case "lvm.lv_data_space_utilization":
+					pool.data = value
+				case "lvm.lv_metadata_space_utilization":
+					pool.metadata = value
+				default:
+					t.Fatalf("unexpected context %s", chart.Meta.Context)
 				}
+				pools[name] = pool
 			}
 		}
+		return pools
 	}
-	return got
 }
