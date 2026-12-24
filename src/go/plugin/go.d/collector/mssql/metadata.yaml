@@ -1047,14 +1047,18 @@ modules:
                 type: string
                 unit: ""
                 description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
-              - name: Database
-                type: string
-                unit: ""
-                description: "Database the query ran in. On the plan cache, one of the databases that ran it, or empty."
+              - name: Total Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time spent in all executions together. The default ranking."
               - name: Calls
                 type: integer
                 unit: ""
                 description: "Number of executions."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database the query ran in. On the plan cache, one of the databases that ran it, or empty."
               - name: Error Attribution
                 type: string
                 unit: ""
@@ -1088,10 +1092,6 @@ modules:
                 type: integer
                 unit: ""
                 description: "Sort operators in all stored plans of the query. Query Store only."
-              - name: Total Time
-                type: duration
-                unit: "milliseconds"
-                description: "Time spent in all executions together. The default ranking."
               - name: Avg Time
                 type: duration
                 unit: "milliseconds"
@@ -1465,30 +1465,6 @@ modules:
                 type: string
                 unit: ""
                 description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
-              - name: Database
-                type: string
-                unit: ""
-                description: "Database the query ran in."
-              - name: First Execution
-                type: timestamp
-                unit: ""
-                description: "Earliest finish among the included executions. It can precede the timeframe."
-              - name: Last Execution
-                type: timestamp
-                unit: ""
-                description: "Latest finish among the included executions. It can follow the timeframe."
-              - name: Interval Start
-                type: timestamp
-                unit: ""
-                description: "Start of the first Query Store interval that the numbers of this row cover."
-              - name: Interval End
-                type: timestamp
-                unit: ""
-                description: "End of the last Query Store interval that the numbers of this row cover."
-              - name: Calls
-                type: integer
-                unit: ""
-                description: "Number of executions."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
@@ -1497,22 +1473,46 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 description: "CPU time of all executions together. It can exceed the total time when a query runs in parallel."
-              - name: Total Logical Reads
-                type: integer
-                unit: ""
-                description: "Pages (8 KB) read from the buffer pool by all executions together."
-              - name: Total Wait Time
-                type: duration
-                unit: "milliseconds"
-                description: "Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017."
               - name: Total Lock Wait Time
                 type: duration
                 unit: "milliseconds"
                 description: "Recorded time spent waiting for locks across executions. Available from SQL Server 2017."
+              - name: Total Wait Time
+                type: duration
+                unit: "milliseconds"
+                description: "Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017."
+              - name: Total Logical Reads
+                type: integer
+                unit: ""
+                description: "Pages (8 KB) read from the buffer pool by all executions together."
+              - name: Calls
+                type: integer
+                unit: ""
+                description: "Number of executions."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database the query ran in."
               - name: Implicit Conversion
                 type: string
                 unit: ""
                 description: "Whether the plan of the last execution converts a data type that the query does not ask for, by its worst effect: `Can prevent an index seek`, `Can skew row estimates`, `On a table column` (SQL Server warns of no effect) or `None`. Conversions of constants and parameters do not count. Empty when the plan was not read in time."
+              - name: Last Execution
+                type: timestamp
+                unit: ""
+                description: "Latest finish among the included executions. It can follow the timeframe."
+              - name: First Execution
+                type: timestamp
+                unit: ""
+                description: "Earliest finish among the included executions. It can precede the timeframe."
+              - name: Interval Start
+                type: timestamp
+                unit: ""
+                description: "Start of the first Query Store interval that the numbers of this row cover."
+              - name: Interval End
+                type: timestamp
+                unit: ""
+                description: "End of the last Query Store interval that the numbers of this row cover."
               - name: Avg Time
                 type: duration
                 unit: "milliseconds"
@@ -1892,10 +1892,6 @@ modules:
                 type: float
                 unit: "%"
                 description: "Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators."
-              - name: Est. Rows
-                type: float
-                unit: ""
-                description: "Rows that SQL Server expected from this operator in all its executions together."
               - name: Object
                 type: string
                 unit: ""
@@ -1908,6 +1904,10 @@ modules:
                 type: string
                 unit: ""
                 description: "How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads. Cut at 4096 UTF-8 bytes."
+              - name: Est. Rows
+                type: float
+                unit: ""
+                description: "Rows that SQL Server expected from this operator in all its executions together."
               - name: Warnings
                 type: string
                 unit: ""
@@ -1998,8 +1998,8 @@ modules:
               required: true
               default: Extra Time
               options:
-                - {id: Last Change, name: Most recent plan changes}
                 - {id: Extra Time, name: Queries that lost the most time after a plan change, default: true}
+                - {id: Last Change, name: Most recent plan changes}
             - id: after
               name: After
               description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
@@ -2018,34 +2018,14 @@ modules:
             description: |
               One row per query and pair of plans.
             columns:
-              - name: Last Change
-                type: timestamp
-                unit: ""
-                description: "When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan."
               - name: Query
                 type: string
                 unit: ""
                 description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason."
-              - name: Database
-                type: string
-                unit: ""
-                description: "Database that ran the query."
-              - name: Procedure
-                type: string
-                unit: ""
-                description: "Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it."
               - name: Extra Time
                 type: duration
                 unit: "milliseconds"
                 description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans."
-              - name: Avg Duration Before
-                type: duration
-                unit: "milliseconds"
-                description: "Average duration per run with the previous plan."
-              - name: Avg Duration After
-                type: duration
-                unit: "milliseconds"
-                description: "Average duration per run with the new plan."
               - name: Avg CPU Before
                 type: duration
                 unit: "milliseconds"
@@ -2054,6 +2034,34 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 description: "Average CPU time per run with the new plan."
+              - name: Last Change
+                type: timestamp
+                unit: ""
+                description: "When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan."
+              - name: Avg Duration Before
+                type: duration
+                unit: "milliseconds"
+                description: "Average duration per run with the previous plan."
+              - name: Avg Duration After
+                type: duration
+                unit: "milliseconds"
+                description: "Average duration per run with the new plan."
+              - name: Runs Before
+                type: integer
+                unit: ""
+                description: "Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted."
+              - name: Runs After
+                type: integer
+                unit: ""
+                description: "Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database that ran the query."
+              - name: Procedure
+                type: string
+                unit: ""
+                description: "Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it."
               - name: Avg Reads Before
                 type: float
                 unit: ""
@@ -2070,14 +2078,6 @@ modules:
                 type: float
                 unit: ""
                 description: "Average rows returned or affected per run with the new plan. When it differs much from before, the query had another amount of work to do."
-              - name: Runs Before
-                type: integer
-                unit: ""
-                description: "Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted."
-              - name: Runs After
-                type: integer
-                unit: ""
-                description: "Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted."
               - name: Changes
                 type: integer
                 unit: ""
@@ -2209,14 +2209,38 @@ modules:
                 type: integer
                 unit: ""
                 description: "Sessions that wait for this one, directly or through another session. A session that waits for several others counts only for the first."
-              - name: Blocked By
+              - name: Status
                 type: string
                 unit: ""
-                description: "Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction."
+                description: "Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Application name from the connection string."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Name of the client computer, as the client reports it."
               - name: Duration
                 type: duration
                 unit: "milliseconds"
                 description: "Time since the request started. For an idle session, time since its last request ended."
+              - name: Query
+                type: string
+                unit: ""
+                description: "The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
+              - name: Login
+                type: string
+                unit: ""
+                description: "SQL Server login that the session runs as."
+              - name: Open Transactions
+                type: integer
+                unit: ""
+                description: "Transactions that are open. Their locks stay until they end."
+              - name: Blocked By
+                type: string
+                unit: ""
+                description: "Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction."
               - name: Wait Type
                 type: string
                 unit: ""
@@ -2229,34 +2253,10 @@ modules:
                 type: string
                 unit: ""
                 description: "The lock, page or other resource that the request waits for, as SQL Server names it."
-              - name: Query
-                type: string
-                unit: ""
-                description: "The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
               - name: Database
                 type: string
                 unit: ""
                 description: "Database that the session uses. Empty while that database is being created or restored."
-              - name: Application
-                type: string
-                unit: ""
-                description: "Application name from the connection string."
-              - name: Host
-                type: string
-                unit: ""
-                description: "Name of the client computer, as the client reports it."
-              - name: Login
-                type: string
-                unit: ""
-                description: "SQL Server login that the session runs as."
-              - name: Status
-                type: string
-                unit: ""
-                description: "Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none."
-              - name: Open Transactions
-                type: integer
-                unit: ""
-                description: "Transactions that are open. Their locks stay until they end."
               - name: Row ID
                 type: string
                 unit: ""
@@ -2399,22 +2399,6 @@ modules:
                 type: integer
                 unit: ""
                 description: "Highest number of sessions that waited for the blocker at one time, directly or through another session."
-              - name: Blocking Time
-                type: duration
-                unit: "milliseconds"
-                description: "Estimated time spent blocking others within the selection, counting overlapping intervals once."
-              - name: Longest Wait
-                type: duration
-                unit: "milliseconds"
-                description: "The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer."
-              - name: First Seen
-                type: timestamp
-                unit: ""
-                description: "First sample in the timeframe in which the blocker blocked others."
-              - name: Last Seen
-                type: timestamp
-                unit: ""
-                description: "Last sample in the timeframe in which the blocker blocked others."
               - name: Application
                 type: string
                 unit: ""
@@ -2423,6 +2407,18 @@ modules:
                 type: string
                 unit: ""
                 description: "Name of the client computer of the blocker, as the client reports it."
+              - name: First Seen
+                type: timestamp
+                unit: ""
+                description: "First sample in the timeframe in which the blocker blocked others."
+              - name: Last Seen
+                type: timestamp
+                unit: ""
+                description: "Last sample in the timeframe in which the blocker blocked others."
+              - name: Query
+                type: string
+                unit: ""
+                description: "What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock."
               - name: Login
                 type: string
                 unit: ""
@@ -2431,10 +2427,14 @@ modules:
                 type: string
                 unit: ""
                 description: "The database that the blocker used in its last sample."
-              - name: Query
-                type: string
-                unit: ""
-                description: "What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock."
+              - name: Blocking Time
+                type: duration
+                unit: "milliseconds"
+                description: "Estimated time spent blocking others within the selection, counting overlapping intervals once."
+              - name: Longest Wait
+                type: duration
+                unit: "milliseconds"
+                description: "The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer."
               - name: Note
                 type: string
                 unit: ""

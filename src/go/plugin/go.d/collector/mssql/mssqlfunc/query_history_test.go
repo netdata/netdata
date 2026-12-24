@@ -131,11 +131,11 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 			sql.Named("startedBefore", time.Unix(1_749_993_564, 0)),
 		).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"queryHash", "query", "database", "lastExecution", "intervalStart", "intervalEnd", "calls", "totalTime",
-			"totalWait", "totalLockWait", "implicitConversion", "avgTime", "lastPlan", "lastQuery", "capturesWaits",
+			"queryHash", "query", "totalTime", "totalLockWait", "totalWait", "calls", "database", "implicitConversion",
+			"lastExecution", "intervalStart", "intervalEnd", "avgTime", "lastPlan", "lastQuery", "capturesWaits",
 		}).
-			AddRow("0x01", "SELECT 1", "shop", last, start, end, 4, 10.5, 3, 0, nil, 2.625, 7, 70, 1).
-			AddRow("0x02", strings.Repeat("x", maxQueryTextLength+1), "shop", first, start, end, 1, 1, nil, nil, nil, 1, 8, 80, 1),
+			AddRow("0x01", "SELECT 1", 10.5, 0, 3, 4, "shop", nil, last, start, end, 2.625, 7, 70, 1).
+			AddRow("0x02", strings.Repeat("x", maxQueryTextLength+1), 1, nil, nil, 1, "shop", nil, first, start, end, 1, 8, 80, 1),
 		)
 	mock.ExpectQuery(`query_plan .+ IN \(@p1,@p2\)`).WithArgs(7, 8).
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "ofColumn", "warnings"}).AddRow(7, 1, nil))
@@ -150,12 +150,12 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 	normal := map[string]any{"severity": "normal"}
 	assert.Equal(t, [][]any{
 		{
-			"0x01", "SELECT 1", "shop", last, start, end, int64(4), 10.5,
-			3.0, 0.0, "On a table column", 2.625, normal, "query:shop:7", statementID("shop", 70), "7",
+			"0x01", "SELECT 1", 10.5, 0.0, 3.0, int64(4), "shop", "On a table column",
+			last, start, end, 2.625, normal, "query:shop:7", statementID("shop", 70), "7",
 		},
 		{
-			"0x02", strings.Repeat("x", maxQueryTextLength-3) + "...", "shop", first, start, end, int64(1), 1.0,
-			nil, nil, nil, 1.0, normal, "query:shop:8", statementID("shop", 80), "8",
+			"0x02", strings.Repeat("x", maxQueryTextLength-3) + "...", 1.0, nil, nil, int64(1), "shop", nil,
+			first, start, end, 1.0, normal, "query:shop:8", statementID("shop", 80), "8",
 		},
 	}, response.Data)
 	assert.Equal(t, "totalTime", response.DefaultSortColumn)
@@ -191,17 +191,17 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM \[it's \]\]\]`).
 		WillReturnRows(sqlmock.NewRows([]string{"count_executions"}))
 
-	columns := []string{"queryHash", "query", "database", "calls", "implicitConversion", "lastPlan", "lastQuery", "capturesWaits"}
+	columns := []string{"queryHash", "query", "calls", "database", "implicitConversion", "lastPlan", "lastQuery", "capturesWaits"}
 	mock.ExpectQuery(`N'it''s \]' AS \[database\].+FROM \[it's \]\]\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow("0x01", "second", "it's ]", 9, nil, 1, 10, 0).
-			AddRow("0x02", "fourth", "it's ]", 2, nil, 2, 20, 0))
+			AddRow("0x01", "second", 9, "it's ]", nil, 1, 10, 0).
+			AddRow("0x02", "fourth", 2, "it's ]", nil, 2, 20, 0))
 	mock.ExpectQuery(`FROM \[replica\]`).WillReturnError(errReplica)
 	mock.ExpectQuery(`FROM \[secret\]`).WillReturnError(errNoUser)
 	mock.ExpectQuery(`FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow("0x01", "first", "shop", 11, nil, 1, 10, 0).
-			AddRow("0x01", "third", "shop", 5, nil, 2, 20, 0))
+			AddRow("0x01", "first", 11, "shop", nil, 1, 10, 0).
+			AddRow("0x01", "third", 5, "shop", nil, 2, 20, 0))
 	mock.ExpectQuery(`FROM \[strange\]`).WillReturnError(mssqlDriver.Error{
 		Number:  824,
 		Message: "SQL Server detected a logical consistency-based I/O error",
@@ -234,9 +234,9 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			"warning:4",
 			`No data from databases that failed with "SQL Server detected a logical consistency-based I/O error": strange`,
 		),
-		{"0x01", "first", "shop", int64(11), nil, normal, "query:shop:1", statementID("shop", 10), "1"},
-		{"0x01", "second", "it's ]", int64(9), nil, normal, "query:it's ]:1", statementID("it's ]", 10), "1"},
-		{"0x01", "third", "shop", int64(5), nil, normal, "query:shop:2", statementID("shop", 20), "2"},
+		{"0x01", "first", int64(11), "shop", nil, normal, "query:shop:1", statementID("shop", 10), "1"},
+		{"0x01", "second", int64(9), "it's ]", nil, normal, "query:it's ]:1", statementID("it's ]", 10), "1"},
+		{"0x01", "third", int64(5), "shop", nil, normal, "query:shop:2", statementID("shop", 20), "2"},
 	}, response.Data)
 	assert.NotContains(t, response.Columns, "totalWait")
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -251,16 +251,16 @@ func TestQueryHistory_SortByWaitsNamesDatabasesWithoutThem(t *testing.T) {
 	expectQueryHistoryDatabases(mock, "captured", "empty", "off", "off lately")
 	expectQueryHistoryColumns(mock, "plan_id")
 	columns := []string{
-		"queryHash", "query", "database", "totalWait", "totalLockWait",
+		"queryHash", "query", "totalLockWait", "totalWait", "database",
 		"implicitConversion", "lastPlan", "lastQuery", "capturesWaits",
 	}
 	mock.ExpectQuery(`FROM \[captured\]`).
-		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x01", "captured", "captured", nil, nil, nil, 1, 1, 1))
+		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x01", "captured", nil, nil, "captured", nil, 1, 1, 1))
 	mock.ExpectQuery(`FROM \[empty\]`).WillReturnRows(sqlmock.NewRows(columns))
 	mock.ExpectQuery(`FROM \[off\]`).
-		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x02", "off", "off", nil, nil, nil, 1, 1, 0))
+		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x02", "off", nil, nil, "off", nil, 1, 1, 0))
 	mock.ExpectQuery(`FROM \[off lately\]`).
-		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x03", "off lately", "off lately", 7, 7, nil, 1, 1, 0))
+		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x03", "off lately", 7, 7, "off lately", nil, 1, 1, 0))
 	for _, name := range []string{"off lately", "captured", "off"} {
 		mock.ExpectQuery(`query_plan.+FROM \[` + name + `\]`).WillReturnError(context.DeadlineExceeded)
 	}
@@ -286,19 +286,19 @@ func TestQueryHistory_PartialDatabaseReadCannotDisplaceReadableQueries(t *testin
 	expectQueryHistoryDatabases(mock, "sales", "shop")
 	expectQueryHistoryColumns(mock, "count_executions")
 	columns := []string{
-		"queryHash", "query", "database", "calls", "totalWait", "totalLockWait",
+		"queryHash", "query", "totalLockWait", "totalWait", "calls", "database",
 		"implicitConversion", "lastPlan", "lastQuery", "capturesWaits",
 	}
 	// SQL Server can fail after it has started returning results. Keep only complete reads.
 	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(rs.query_sql_text.+FROM \[sales\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow("0x01", "first", "sales", 9, 1.0, 0.0, nil, 1, 10, 1).
-			AddRow("0x04", "unread", "sales", 8, 1.0, 0.0, nil, 2, 20, 1).
+			AddRow("0x01", "first", 0.0, 1.0, 9, "sales", nil, 1, 10, 1).
+			AddRow("0x04", "unread", 0.0, 1.0, 8, "sales", nil, 2, 20, 1).
 			RowError(1, errReplica))
 	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(rs.query_sql_text.+FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow("0x02", "second", "shop", 2, 1.0, 0.0, nil, 1, 10, 1).
-			AddRow("0x03", "third", "shop", 1, 1.0, 0.0, nil, 2, 20, 1))
+			AddRow("0x02", "second", 0.0, 1.0, 2, "shop", nil, 1, 10, 1).
+			AddRow("0x03", "third", 0.0, 1.0, 1, "shop", nil, 2, 20, 1))
 	mock.ExpectQuery("query_plan").
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "column", "warnings"}).AddRow(1, 0, nil))
 
@@ -309,8 +309,8 @@ func TestQueryHistory_PartialDatabaseReadCannotDisplaceReadableQueries(t *testin
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, [][]any{
 		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}, "warning:0", noStatementID, nil},
-		{"0x02", "second", "shop", int64(2), 1.0, 0.0, "None", map[string]any{"severity": "normal"}, "query:shop:1", statementID("shop", 10), "1"},
-		{"0x03", "third", "shop", int64(1), 1.0, 0.0, nil, map[string]any{"severity": "normal"}, "query:shop:2", statementID("shop", 20), "2"},
+		{"0x02", "second", 0.0, 1.0, int64(2), "shop", "None", map[string]any{"severity": "normal"}, "query:shop:1", statementID("shop", 10), "1"},
+		{"0x03", "third", 0.0, 1.0, int64(1), "shop", nil, map[string]any{"severity": "normal"}, "query:shop:2", statementID("shop", 20), "2"},
 	}, response.Data)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -373,7 +373,7 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 	expectQueryHistoryColumns(mock, "count_executions")
 	const limit = queryStoreIDBatch + 1
 	queries := sqlmock.NewRows([]string{
-		"queryHash", "query", "database", "calls", "totalWait", "totalLockWait",
+		"queryHash", "query", "totalLockWait", "totalWait", "calls", "database",
 		"implicitConversion", "lastPlan", "lastQuery", "capturesWaits",
 	})
 	plans := sqlmock.NewRows([]string{"plan_id", "ofColumn", "warnings"})
@@ -381,10 +381,10 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 		queries.AddRow(
 			fmt.Sprintf("0x%x", plan),
 			fmt.Sprintf("SELECT %d", plan),
-			"shop",
+			nil,
+			nil,
 			limit+1-plan,
-			nil,
-			nil,
+			"shop",
 			nil,
 			plan,
 			plan,
@@ -466,7 +466,7 @@ func TestQueryHistory_InfoOffersSortsOfTheServer(t *testing.T) {
 	for _, option := range response.RequiredParams[0].Options {
 		sorts = append(sorts, option.ID)
 	}
-	assert.Equal(t, []string{"lastExecution", "calls", "totalTime", "totalWait", "totalLockWait", "avgTime"}, sorts)
+	assert.Equal(t, []string{"totalTime", "totalLockWait", "totalWait", "calls", "lastExecution", "avgTime"}, sorts)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

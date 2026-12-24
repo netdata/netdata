@@ -586,11 +586,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value: session(func(s *deadlock.Session) any { return optional(statementName(s.Statement)) }),
 		},
 		{
-			ColumnMeta: queryColumnMeta(
+			ColumnMeta: wrapped(queryColumnMeta(
 				"Query",
 				"The waiting statement. If the stack or batch cannot identify it, only the captured Batch is shown. "+
 					"SQL Server does not identify which earlier statement took a lock.",
-			),
+			)),
 			value: func(r *deadlockRow) any {
 				if r.session == nil {
 					return optional(r.notice)
@@ -638,7 +638,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 	return append(
 		visible,
 		column{
-			ColumnMeta: queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning."),
+			ColumnMeta: wrapped(queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning.")),
 			value: session(func(s *deadlock.Session) any {
 				return optional(strmutil.TruncateText(s.Batch, maxQueryTextLength))
 			}),

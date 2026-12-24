@@ -417,6 +417,38 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 			measured(func(l *blockerLine) any { return l.blockedSessions }),
 		),
 		column(
+			textColumnMeta("Application", "Application name from the connection string of the blocker"),
+			session(func(s *sessionhistory.Session) any { return optional(s.Application) }),
+		),
+		column(
+			textColumnMeta("Host", "Name of the client computer of the blocker, as the client reports it"),
+			session(func(s *sessionhistory.Session) any { return optional(s.Host) }),
+		),
+		column(
+			timeColumnMeta("First Seen", "First sample in the timeframe in which the blocker blocked others"),
+			func(l *blockerLine) any { return optionalTime(l.first) },
+		),
+		column(
+			timeColumnMeta("Last Seen", "Last sample in the timeframe in which the blocker blocked others"),
+			func(l *blockerLine) any { return optionalTime(l.last) },
+		),
+		column(
+			queryColumnMeta(
+				"Query",
+				"What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the "+
+					"statement that took the lock.",
+			),
+			session(func(s *sessionhistory.Session) any { return optional(s.Query) }),
+		),
+		column(
+			textColumnMeta("Login", "SQL Server login that the blocker runs as"),
+			session(func(s *sessionhistory.Session) any { return optional(s.Login) }),
+		),
+		column(
+			textColumnMeta("Database", "The database that the blocker used in its last sample"),
+			session(func(s *sessionhistory.Session) any { return optional(s.Database) }),
+		),
+		column(
 			durationColumnMeta(
 				"Blocking Time",
 				"Estimated time spent blocking others within the selection, counting overlapping intervals once",
@@ -429,38 +461,6 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 				"The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer.",
 			),
 			measured(func(l *blockerLine) any { return l.longestWait.Milliseconds() }),
-		),
-		column(
-			timeColumnMeta("First Seen", "First sample in the timeframe in which the blocker blocked others"),
-			func(l *blockerLine) any { return optionalTime(l.first) },
-		),
-		column(
-			timeColumnMeta("Last Seen", "Last sample in the timeframe in which the blocker blocked others"),
-			func(l *blockerLine) any { return optionalTime(l.last) },
-		),
-		column(
-			textColumnMeta("Application", "Application name from the connection string of the blocker"),
-			session(func(s *sessionhistory.Session) any { return optional(s.Application) }),
-		),
-		column(
-			textColumnMeta("Host", "Name of the client computer of the blocker, as the client reports it"),
-			session(func(s *sessionhistory.Session) any { return optional(s.Host) }),
-		),
-		column(
-			textColumnMeta("Login", "SQL Server login that the blocker runs as"),
-			session(func(s *sessionhistory.Session) any { return optional(s.Login) }),
-		),
-		column(
-			textColumnMeta("Database", "The database that the blocker used in its last sample"),
-			session(func(s *sessionhistory.Session) any { return optional(s.Database) }),
-		),
-		column(
-			queryColumnMeta(
-				"Query",
-				"What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the "+
-					"statement that took the lock.",
-			),
-			session(func(s *sessionhistory.Session) any { return optional(s.Query) }),
 		),
 		column(
 			textColumnMeta("Note", "Gaps in sampling or missing blockers"),

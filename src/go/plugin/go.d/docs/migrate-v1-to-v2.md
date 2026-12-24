@@ -295,6 +295,10 @@ context namespaces, and chart context leaves. V2 autogen also has `engine.autoge
 The migration MUST prove that contexts and dimension names match the old contract, including dynamically generated
 instances. Chart and dimension IDs follow "Chart And Dimension IDs"; changed IDs alone are not a migration blocker.
 
+Check whether V1 discovers instances before it finds any usable measurements. Test a valid report that identifies
+a new instance but supplies no values: if V1 creates its charts, V2 publishes them too, with gaps, instead of failing
+the poll. See `TestCollector_Collect` in the LVM collector.
+
 ## Config Rules
 
 Migrations MUST keep existing YAML and JSON field names. Do not rename config keys to match new code style.

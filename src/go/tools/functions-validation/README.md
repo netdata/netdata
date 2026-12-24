@@ -58,7 +58,7 @@ echo '{"status":200,"type":"table","columns":{},"data":[]}' | \
 
 Data responses of the logs Functions that `plugin/go.d/pkg/eventjournal` answers through the journal SDK do not
 match the schema: the SDK lists `facets` as an array and sets `help` to null. Validate their `info` response (it
-passes for `postgres:plan-history`), and check their data by reading entries back through the handler.
+passes for `postgres:plan-changes`), and check their data by reading entries back through the handler.
 
 ## Validate topology v1 fixtures
 

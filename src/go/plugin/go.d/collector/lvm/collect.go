@@ -1,133 +1,124 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build linux || netbsd
+//go:build linux
 
 package lvm
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"strconv"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 )
 
-type lvsReport struct {
-	Report []struct {
-		Lv []struct {
-			VGName          string `json:"vg_name"`
-			LVName          string `json:"lv_name"`
-			LVSize          string `json:"lv_size"`
-			DataPercent     string `json:"data_percent"`
-			MetadataPercent string `json:"metadata_percent"`
-			LVAttr          string `json:"lv_attr"`
-		} `json:"lv"`
-	} `json:"report"`
+// queryPools runs lvs and returns the thin pools it reports. A running lvs cannot be canceled, so the context is
+// checked before and after it.
+func (c *Collector) queryPools(ctx context.Context) (map[poolID]poolUsage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	output, err := c.lvs.report()
+	if err != nil {
+		return nil, fmt.Errorf("lvs report: %w", err)
+	}
+	pools, err := parseLVSReport(output)
+	if err != nil {
+		return nil, fmt.Errorf("parse lvs report: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return pools, nil
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.lvsReportJson()
-	if err != nil {
-		return nil, err
+// collectPools writes the usage of every pool. A report without pools is not an error: it removes the charts of the
+// last pool.
+func (c *Collector) collectPools(pools map[poolID]poolUsage) error {
+	if err := c.keepUnreadablePools(pools); err != nil {
+		return err
 	}
-
-	var report lvsReport
-	if err = json.Unmarshal(bs, &report); err != nil {
-		return nil, err
-	}
-
-	mx := make(map[string]int64)
-
-	for _, r := range report.Report {
-		for _, lv := range r.Lv {
-			if lv.VGName == "" || lv.LVName == "" {
-				continue
-			}
-
-			if !isThinPool(lv.LVAttr) {
-				c.Debugf("skipping lv '%s' vg '%s': not a thin pool", lv.LVName, lv.VGName)
-				continue
-			}
-
-			key := fmt.Sprintf("lv_%s_vg_%s", lv.LVName, lv.VGName)
-			if !c.lvmThinPools[key] {
-				c.addLVMThinPoolCharts(lv.LVName, lv.VGName)
-				c.lvmThinPools[key] = true
-			}
-			if v, ok := parseFloat(lv.DataPercent); ok {
-				mx[key+"_data_percent"] = int64(v * 100)
-			}
-			if v, ok := parseFloat(lv.MetadataPercent); ok {
-				mx[key+"_metadata_percent"] = int64(v * 100)
-			}
+	if !c.hasPools(pools) {
+		if err := c.setPools(pools); err != nil {
+			return err
 		}
 	}
-
-	return mx, nil
+	for id, usage := range pools {
+		writePoolUsage(c.poolGauges[id], usage)
+	}
+	return nil
 }
 
-func isThinPool(lvAttr string) bool {
-	return getLVType(lvAttr) == "thin_pool"
+// keepUnreadablePools adds to pools, without readings, the charted pools that lvs left out but that are still active.
+// When lvs cannot read the disks of a volume group, it leaves the group out and reports no error, as if the group did
+// not exist.
+func (c *Collector) keepUnreadablePools(pools map[poolID]poolUsage) error {
+	var missing []poolID
+	for id := range c.poolGauges {
+		if _, ok := pools[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	devices, err := deviceMapperNames(c.sysBlockDir)
+	if err != nil {
+		return fmt.Errorf("list device-mapper devices: %w", err)
+	}
+	var unreadable []string
+	for _, id := range missing {
+		if devices[id.dataDevice()] {
+			pools[id] = poolUsage{}
+			unreadable = append(unreadable, id.vg+"/"+id.lv)
+		}
+	}
+	if len(unreadable) > 0 {
+		slices.Sort(unreadable)
+		c.Limit("lvm:unreadable-pools", 1, time.Hour).Warningf(
+			"lvs does not report active thin pools, check that their physical volumes are readable: %s",
+			strings.Join(unreadable, ", "),
+		)
+	}
+	return nil
 }
 
-func getLVType(lvAttr string) string {
-	if len(lvAttr) == 0 {
-		return ""
+// hasPools reports whether the charted pools are exactly the given pools.
+func (c *Collector) hasPools(pools map[poolID]poolUsage) bool {
+	if len(pools) != len(c.poolGauges) {
+		return false
 	}
-
-	// https://man7.org/linux/man-pages/man8/lvs.8.html#NOTES
-	switch lvAttr[0] {
-	case 'C':
-		return "cache"
-	case 'm':
-		return "mirrored"
-	case 'M':
-		return "mirrored_without_initial_sync"
-	case 'o':
-		return "origin"
-	case 'O':
-		return "origin_with_merging_snapshot"
-	case 'g':
-		return "integrity"
-	case 'r':
-		return "raid"
-	case 'R':
-		return "raid_without_initial_sync"
-	case 's':
-		return "snapshot"
-	case 'S':
-		return "merging_snapshot"
-	case 'p':
-		return "pvmove"
-	case 'v':
-		return "virtual"
-	case 'i':
-		return "mirror_or_raid_image"
-	case 'I':
-		return "mirror_or_raid_mage_out_of_sync"
-	case 'l':
-		return "log_device"
-	case 'c':
-		return "under_conversion"
-	case 'V':
-		return "thin_volume"
-	case 't':
-		return "thin_pool"
-	case 'T':
-		return "thin_pool_data"
-	case 'd':
-		return "vdo_pool"
-	case 'D':
-		return "vdo_pool_data"
-	case 'e':
-		return "raid_or_pool_metadata"
-	default:
-		return ""
+	for id := range pools {
+		if _, ok := c.poolGauges[id]; !ok {
+			return false
+		}
 	}
+	return true
 }
 
-func parseFloat(s string) (float64, bool) {
-	if s == "-" {
-		return 0, false
+// setPools replaces the template set with one entry for each pool, and keeps the gauges of the pools that remain.
+func (c *Collector) setPools(pools map[poolID]poolUsage) error {
+	entries := make([]chartengine.TemplateEntry, 0, len(pools))
+	gauges := make(map[poolID]metrix.SnapshotMeasureSetGauge, len(pools))
+	for id := range pools {
+		entries = append(entries, poolTemplate(c.poolCharts, id))
+		gauge, ok := c.poolGauges[id]
+		if !ok {
+			gauge = newPoolGauge(c.store, id)
+		}
+		gauges[id] = gauge
 	}
-	v, err := strconv.ParseFloat(s, 64)
-	return v, err == nil
+
+	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
+		Entries: entries,
+	})
+	if err != nil {
+		return fmt.Errorf("compile thin pool charts: %w", err)
+	}
+	c.poolGauges, c.templates = gauges, templates
+	return nil
 }

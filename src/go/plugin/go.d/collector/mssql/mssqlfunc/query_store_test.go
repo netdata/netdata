@@ -145,7 +145,7 @@ func TestQueryStoreColumns_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
 
 func TestQueryStoreSQL_QuotesDatabaseLabel(t *testing.T) {
 	store := newQueryStore(&testDeps{})
-	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", 0, 10)
+	query := store.buildSQL([]queryColumn{queryColumns[3], queryColumns[4]}, "calls", 0, 10)
 
 	assert.Contains(t, query, "N' + QUOTENAME(name, '''') + N'")
 	assert.NotContains(t, query, "''' + name + N'''")
@@ -176,7 +176,7 @@ func TestQueryStoreSQL_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
 		},
 	})
 
-	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", 0, 10)
+	query := store.buildSQL([]queryColumn{queryColumns[3], queryColumns[4]}, "calls", 0, 10)
 
 	assert.Contains(t, query, "DB_NAME() AS [database]")
 	assert.Contains(t, query, "FROM sys.query_store_query q")

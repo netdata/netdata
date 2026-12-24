@@ -42,7 +42,7 @@ modules:
           | Replication | WAL lag per standby, files per replication slot. | |
           | Database load | How many sessions run a statement and what they wait for, across the server and in each database. | PostgreSQL 10 or later. |
           | Query statistics | Queries, execution and planning time, latency and rows, across the server and for the statements that spend the most time. | PostgreSQL 10 or later and `pg_stat_statements`. |
-          | Live Data | [Top Queries](#top-queries), [Running Queries](#running-queries), [Query Plan](#query-plan) and [Plan History](#plan-history), opened from the dashboard. | See each Function. |
+          | Live Data | [Top Queries](#top-queries), [Running Queries](#running-queries), [Query Plan](#query-plan) and [Plan Changes](#plan-changes), opened from the dashboard. | See each Function. |
         method_description: |
           The collector connects to PostgreSQL with the `dsn` connection string, over TCP or a Unix socket, and only reads
           statistics views, catalogs and settings. It never changes data or server settings, and plans statements
@@ -52,7 +52,7 @@ modules:
           |:---|:---|:---|
           | Metrics | The DSN database | While the job runs. |
           | Tables and indexes | Each database `collect_databases_matching` selects | While the job runs. |
-          | Functions | The DSN database | For each Function request and plan history round. |
+          | Functions | The DSN database | For each Function request and Plan Changes round. |
           | Planning | The statement's database | For each estimated plan. |
 
           :::tip
@@ -65,11 +65,11 @@ modules:
 
           Database load is one sample of `pg_stat_activity` per update interval. Query statistics come from
           `pg_stat_statements` in the DSN database, read about every 10 seconds without query text. Top Queries,
-          Running Queries and Query Plan can show SQL text. When enabled, Plan History also stores statement text
+          Running Queries and Query Plan can show SQL text. When enabled, Plan Changes also stores statement text
           and plans on the Agent's disk. Both can contain literal values.
 
           A server with only `pg_stat_monitor` supports Top Queries and, with version 2.4 or later, Query Plan.
-          Query statistics charts and Plan History require `pg_stat_statements`.
+          Query statistics charts and Plan Changes require `pg_stat_statements`.
 
           <details><summary>How database load is sampled</summary>
 
@@ -114,7 +114,7 @@ modules:
           `target_session_attrs` in the DSN makes on each new connection, which the driver sends without it. The comment
           tells Netdata's statements apart from those of applications that share the monitoring role:
 
-          - They get no per-statement charts and no Plan History plans. Query Plan opens on one of them only when no
+          - They get no per-statement charts and no Plan Changes events. Query Plan opens on one of them only when no
             other statement can show a plan.
           - Top Queries lists them, and the server-wide query charts count them.
 
@@ -194,7 +194,7 @@ modules:
             | Table and index selection | At startup and about every five minutes, while a limit is set | Statistics of every accessible table and the size of every accessible index. |
             | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
             | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. About every five minutes, while `max_statements` is above 0, one more scan reads the query texts on the server to find Netdata's own statements. |
-            | Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
+            | Plan Changes | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
             | Functions | On request | One statistics query per request; Running Queries reads the server version first. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
             Lower `max_db_tables`, `max_db_indexes` or `max_statements` to reduce the cost. Setting a table or index limit
@@ -206,7 +206,7 @@ modules:
           | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
           | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
           | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
-          | `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan History. Reading a recorded plan needs no separate connection or table grants. |
+          | `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan Changes. Reading a recorded plan needs no separate connection or table grants. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
           | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
           | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
@@ -233,7 +233,7 @@ modules:
               created jobs connect again.
           - title: Enable pg_stat_statements for query statistics (optional)
             description: |
-              Query statistics charts and Plan History need `pg_stat_statements` in the database named by `dsn`.
+              Query statistics charts and Plan Changes need `pg_stat_statements` in the database named by `dsn`.
               Top Queries and Query Plan also use it unless `pg_stat_monitor` is installed there.
 
               1. Run `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, add it to the existing list.
@@ -388,7 +388,7 @@ modules:
               detailed_description: |
                 The collector charts the statements that spent the most execution and planning time, chosen again about
                 every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
-                table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements.
+                table and index limits, 0 does not mean unlimited. Plan Changes records the plans of these statements.
             - name: transaction_time_histogram
               description: "Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket."
               default_value: "[0.1,0.5,1,2.5,5,10]"
@@ -420,7 +420,7 @@ modules:
               detailed_description: |
                 The Query Plan selectors also list the displayed statement and plan when they rank lower.
             - name: functions.query_plan.disabled
-              description: "Disable the Query Plan Function. Plan History stops recording too."
+              description: "Disable the Query Plan Function. Plan Changes stops recording too."
               default_value: false
               required: false
               group: Functions
@@ -455,7 +455,7 @@ modules:
                 PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request
                 fails instead of queuing behind a schema change.
             - name: functions.query_plan.history
-              description: "Record the plans of the statements with their own charts (`max_statements`) in Plan History, every five minutes."
+              description: "Record the plans of the statements with their own charts (`max_statements`) in Plan Changes, every five minutes."
               default_value: false
               required: false
               group: Functions
@@ -544,9 +544,9 @@ modules:
                   - name: local
                     dsn: 'postgresql://netdata@127.0.0.1:5432/postgres'
                     collect_databases_matching: '!test_* *'
-            - name: Record plan history
+            - name: Record plan changes
               description: |
-                Record the plans of the statements that have their own charts in [Plan History](#plan-history), every
+                Record the plans of the statements that have their own charts in [Plan Changes](#plan-changes), every
                 five minutes.
               config: |
                 jobs:
@@ -555,7 +555,7 @@ modules:
                     functions:
                       query_plan:
                         history: yes
-            - name: Record plan history on Aurora PostgreSQL
+            - name: Record plan changes on Aurora PostgreSQL
               description: |
                 Replace the host with your Aurora endpoint and set the paths to the
                 [RDS CA bundle for your Region](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.SSL.html)
@@ -730,7 +730,7 @@ modules:
       description: |
         Four Functions help troubleshoot the server's statements: [Top Queries](#top-queries) and
         [Running Queries](#running-queries) list them, [Query Plan](#query-plan) shows how PostgreSQL runs one, and
-        [Plan History](#plan-history) logs how their plans change.
+        [Plan Changes](#plan-changes) logs how their plans change.
       list:
         - id: top-queries
           name: Top Queries
@@ -1220,7 +1220,7 @@ modules:
 
             | Plan | Where it comes from | What it holds |
             |:---|:---|:---|
-            | Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one, and, like Plan History, compares only the first 512 bytes of a `pg_stat_monitor` plan without values, so plans that differ only further down a long plan are one choice too. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
+            | Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one, and, like Plan Changes, compares only the first 512 bytes of a `pg_stat_monitor` plan without values, so plans that differ only further down a long plan are one choice too. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
             | Estimated generic | PostgreSQL plans the statement now, without running it. | The planner's costs and row estimates for unknown parameter values. An execution with particular values can use another plan. |
 
             :::tip
@@ -1258,7 +1258,7 @@ modules:
             | Its text belongs to another user | Grant `pg_read_all_stats` to the monitoring user. |
             | `pg_stat_monitor` shortened its text | Raise `pg_stat_monitor.pgsm_query_max_len`. |
             | `pg_stat_monitor` recorded it in another encoding than the listing database's | Nothing. |
-            | The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan History skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
+            | The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan Changes skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
             | Its database or role no longer exists | Nothing. |
 
             </details>
@@ -1291,7 +1291,7 @@ modules:
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one."
+              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan Changes events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one."
               type: select
               required: true
               default: auto
@@ -1486,7 +1486,7 @@ modules:
                   lists its recorded plans.
               - title: Grant access to application tables for generic estimates
                 description: |
-                  Only generic estimates need a connection to the statement's database. Query Plan and Plan History
+                  Only generic estimates need a connection to the statement's database. Query Plan and Plan Changes
                   read recorded plans from the DSN database, even when the monitoring login cannot connect to the
                   statement's database. Leave access to Aurora's internal `rdsadmin` database unchanged.
 
@@ -1516,8 +1516,8 @@ modules:
           availability: |
             Needs PostgreSQL 12 or later and `pg_stat_statements`, or `pg_stat_monitor` 2.4 or later, in the DSN database; otherwise it returns HTTP 503. The description lists the other response codes.
           require_cloud: true
-        - id: plan-history
-          name: Plan History
+        - id: plan-changes
+          name: Plan Changes
           description: |
             Logs the plans of the statements that have their own charts, so you can compare a statement's plan before and
             after a slowdown. It opens in the Logs view and records events while a job has `functions.query_plan.history`
@@ -1665,9 +1665,9 @@ modules:
             Statement text and plans, with their literal values, are stored on the Agent's disk and shown to anyone who can use this node's Functions. Turning capture off keeps the stored events until retention removes them.
           prerequisites:
             list:
-              - title: Turn on plan history
+              - title: Turn on Plan Changes
                 description: |
-                  Set `functions.query_plan.history` to `yes` on the job, as in the "Record plan history" example. Capture
+                  Set `functions.query_plan.history` to `yes` on the job, as in the "Record plan changes" example. Capture
                   also needs:
 
                   - `max_statements` above 0, and `functions.query_plan.disabled` off;
@@ -1683,10 +1683,10 @@ modules:
                   every five minutes. On Aurora, the first read of a statement's recorded plans sets a baseline.
                   Run the statement again after that read and keep it charted through the next capture.
 
-                  Plan History appears in Logs once the first event creates the journal. Check the **Plan Source**
+                  Plan Changes appears in Logs once the first event creates the journal. Check the **Plan Source**
                   column for `aurora` or `pg_stat_monitor` for recorded plans, or `generic` for estimates.
           availability: |
-            Appears once `go.d.plugin` finds the plan history journal, at startup or while a PostgreSQL job runs. A job records events only when it meets the prerequisites below.
+            Appears once `go.d.plugin` finds the journal of Plan Changes, at startup or while a PostgreSQL job runs. A job records events only when it meets the prerequisites below.
           require_cloud: true
     metrics:
       folding:

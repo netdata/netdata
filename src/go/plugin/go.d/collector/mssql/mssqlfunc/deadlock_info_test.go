@@ -261,6 +261,16 @@ func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {
 	)
 }
 
+func TestDeadlockInfo_LongTextWraps(t *testing.T) {
+	columns := make(map[string]bool)
+	for _, column := range deadlockColumns {
+		columns[column.Name] = column.Wrap
+	}
+	for _, name := range []string{"Query", "Held", "Waited For", "Batch"} {
+		assert.True(t, columns[name], name)
+	}
+}
+
 func TestDeadlockInfo_SessionsBelongToTheirDeadlock(t *testing.T) {
 	server := deadlockServer{
 		health: runningSession(
