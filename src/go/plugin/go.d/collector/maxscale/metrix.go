@@ -9,54 +9,53 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// MaxScale can report several of these states for a single server.
-// https://github.com/mariadb-corporation/MaxScale/blob/f72af9927243f59f2b20cc835273dbe6dc158623/system-test/maxtest/src/maxscales.cc#L43
-var serverStates = map[string]string{
-	"Master":       "master",
-	"Slave":        "slave",
-	"Running":      "running",
-	"Down":         "down",
-	"Maintenance":  "maintenance",
-	"Draining":     "draining",
-	"Drained":      "drained",
-	"Relay Master": "relay_master",
-	"Binlog Relay": "binlog_relay",
-	"Synced":       "synced",
-}
+type collectorMetrics struct {
+	meter metrix.SnapshotMeter
 
-type metrics struct {
-	meter             metrix.SnapshotMeter
-	uptime            metrix.SnapshotGauge
-	threads           metrix.SnapshotMeasureSetGauge
+	uptime metrix.SnapshotGauge
+
+	threadReads    metrix.SnapshotCounter
+	threadWrites   metrix.SnapshotCounter
+	threadAccepts  metrix.SnapshotCounter
+	threadErrors   metrix.SnapshotCounter
+	threadHangups  metrix.SnapshotCounter
+	threadSessions metrix.SnapshotGauge
+	threadZombies  metrix.SnapshotGauge
+	threadFDs      metrix.SnapshotGauge
+
+	threadsActive   metrix.SnapshotGauge
+	threadsDraining metrix.SnapshotGauge
+	threadsDormant  metrix.SnapshotGauge
+
+	qcCacheHits      metrix.SnapshotCounter
+	qcCacheMisses    metrix.SnapshotCounter
+	qcCacheInserts   metrix.SnapshotCounter
+	qcCacheEvictions metrix.SnapshotCounter
+
 	serverState       metrix.StateSetInstrument
 	serverConnections metrix.SnapshotGauge
 }
 
-func newMetrics(store metrix.CollectorStore) metrics {
+func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
-
-	// Use a MeasureSet gauge to report gaps even when the first thread list is empty.
-	// The template marks the cumulative fields as incremental.
-	return metrics{
-		meter:  meter,
-		uptime: meter.Gauge("uptime"),
-		threads: meter.MeasureSetGauge("threads", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "reads"},
-			metrix.MeasureFieldSpec{Name: "writes"},
-			metrix.MeasureFieldSpec{Name: "accepts"},
-			metrix.MeasureFieldSpec{Name: "errors"},
-			metrix.MeasureFieldSpec{Name: "hangups"},
-			metrix.MeasureFieldSpec{Name: "sessions"},
-			metrix.MeasureFieldSpec{Name: "zombies"},
-			metrix.MeasureFieldSpec{Name: "current_fds"},
-			metrix.MeasureFieldSpec{Name: "qc_cache_hits"},
-			metrix.MeasureFieldSpec{Name: "qc_cache_misses"},
-			metrix.MeasureFieldSpec{Name: "qc_cache_inserts"},
-			metrix.MeasureFieldSpec{Name: "qc_cache_evictions"},
-			metrix.MeasureFieldSpec{Name: "active"},
-			metrix.MeasureFieldSpec{Name: "draining"},
-			metrix.MeasureFieldSpec{Name: "dormant"},
-		)),
+	return collectorMetrics{
+		meter:            meter,
+		uptime:           meter.Gauge("uptime"),
+		threadReads:      meter.Counter("threads_reads"),
+		threadWrites:     meter.Counter("threads_writes"),
+		threadAccepts:    meter.Counter("threads_accepts"),
+		threadErrors:     meter.Counter("threads_errors"),
+		threadHangups:    meter.Counter("threads_hangups"),
+		threadSessions:   meter.Gauge("threads_sessions"),
+		threadZombies:    meter.Gauge("threads_zombies"),
+		threadFDs:        meter.Gauge("threads_current_fds"),
+		threadsActive:    meter.Gauge("threads_active"),
+		threadsDraining:  meter.Gauge("threads_draining"),
+		threadsDormant:   meter.Gauge("threads_dormant"),
+		qcCacheHits:      meter.Counter("threads_qc_cache_hits"),
+		qcCacheMisses:    meter.Counter("threads_qc_cache_misses"),
+		qcCacheInserts:   meter.Counter("threads_qc_cache_inserts"),
+		qcCacheEvictions: meter.Counter("threads_qc_cache_evictions"),
 		serverState: meter.StateSet("server_state",
 			metrix.WithStateSetMode(metrix.ModeBitSet),
 			metrix.WithStateSetStates(slices.Sorted(maps.Values(serverStates))...),

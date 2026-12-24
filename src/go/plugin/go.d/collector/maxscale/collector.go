@@ -5,12 +5,9 @@ package maxscale
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -33,28 +30,10 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL:      "http://127.0.0.1:8989",
-					Username: "admin",
-					Password: "mariadb",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second * 1),
-				},
-			},
-		},
+		Config:  defaultConfig(),
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
@@ -62,52 +41,35 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics metrics
+	metrics collectorMetrics
 
 	httpClient *http.Client
 
-	// Current owner of each server chart ID, including those discovered by Check.
-	servers map[string]selectedServer
+	chartedServers map[string]server // servers of the last collection, by serverChartKey
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("URL required but not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("failed initializing http client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.fetch(ctx)
+	_, err := c.fetchSnapshot(ctx)
 	return err
 }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	data, err := c.fetch(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.uptime.Observe(float64(data.global.Data.Attrs.Uptime))
-	c.metrics.writeThreads(data.threads)
-	for _, srv := range c.servers {
-		c.metrics.writeServer(srv)
-	}
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {

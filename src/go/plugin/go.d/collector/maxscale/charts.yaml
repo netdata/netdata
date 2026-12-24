@@ -1,6 +1,8 @@
 version: v1
 context_namespace: maxscale
 
+# The priorities keep the order of these charts.
+# Every response lists all servers, so the charts of a removed server go away at once.
 groups:
   - family: poll events
     metrics:
@@ -13,7 +15,6 @@ groups:
       - context: poll_events
         title: Poll Events
         units: events/s
-        algorithm: incremental
         dimensions:
           - selector: threads_reads
             name: reads
@@ -133,7 +134,6 @@ groups:
         title: QC Cache Efficiency
         units: requests/s
         type: stacked
-        algorithm: incremental
         priority: 70007
         dimensions:
           - selector: threads_qc_cache_hits
@@ -144,7 +144,6 @@ groups:
         title: QC Cache Operations
         units: operations/s
         type: stacked
-        algorithm: incremental
         priority: 70008
         dimensions:
           - selector: threads_qc_cache_inserts
