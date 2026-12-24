@@ -562,6 +562,8 @@ groups:
             name: size
 
   - family: tempdb
+    chart_defaults:
+      priority: 70039
     metrics:
       - tempdb_space_user_objects
       - tempdb_space_internal_objects
@@ -573,7 +575,6 @@ groups:
         title: Space in the tempdb data files
         units: bytes
         type: stacked
-        priority: 70039
         lifecycle:
           expire_after_cycles: 0
         dimensions:

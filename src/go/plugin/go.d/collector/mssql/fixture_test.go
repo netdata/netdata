@@ -200,14 +200,16 @@ func backupRows() *sqlmock.Rows {
 	})
 }
 
+func schedulerRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit", "server_start"})
+}
+
 func expectLoad(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows().
 		AddRow(51, true, "").
 		AddRow(52, true, "LCK_M_S").
 		AddRow(53, true, "LCK_M_S"))
-	mock.ExpectQuery(querySchedulers).
-		WillReturnRows(sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"}).
-			AddRow(9100, 1200, 6, 11, 95, 576))
+	mock.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(9100, 1200, 6, 11, 95, 576, serverStart))
 }
 
 func activeSessionRows() *sqlmock.Rows {

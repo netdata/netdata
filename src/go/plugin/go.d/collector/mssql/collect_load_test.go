@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -226,9 +227,8 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 		{257, 256, 100.390625},
 		{0, 256, 0},
 	} {
-		m.ExpectQuery(querySchedulers).
-			WillReturnRows(sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"}).
-				AddRow(100, 200, 1, 2, sample.active, sample.limit))
+		m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().
+			AddRow(100, 200, 1, 2, sample.active, sample.limit, serverStart))
 		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
 		got, ok := c.MetricStore().
 			Read(metrix.ReadFlatten()).
@@ -240,21 +240,84 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 	}
 }
 
+func TestCollector_CPUAcrossServerRuns(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+	restart := serverStart.Add(time.Hour)
+	older := serverStart.Add(-time.Hour)
+	var dimensions []string
+	for i, sample := range []struct {
+		started      time.Time
+		user, kernel int64
+		want         map[string]float64
+	}{
+		{serverStart, 2_000_000_000, 900, map[string]float64{"user": 0, "system": 0}},
+		{serverStart, 6_000_000_000, 1100, map[string]float64{"user": 4_000_000_000, "system": 200}},
+		{}, // A failed read must leave both baselines intact.
+		{serverStart, 6_000_010_000, 1400, map[string]float64{"user": 4_000_010_000, "system": 500}},
+		{restart, 10_000, 100, map[string]float64{"user": 0, "system": 0}},
+		{restart, 12_000, 120, map[string]float64{"user": 2000, "system": 20}},
+		{older, 910_000_000, 520_000, map[string]float64{"user": 0, "system": 0}},
+		{older, 910_000_300, 520_010, map[string]float64{"user": 300, "system": 10}},
+	} {
+		// A reconnect can happen after the sessions query, which still reports serverStart.
+		expectRequired(m)
+		m.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows())
+		if sample.started.IsZero() {
+			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("connection reset"))
+		} else {
+			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().
+				AddRow(sample.user, sample.kernel, 1, 2, 3, 4, sample.started))
+		}
+		expectTempdb(m)
+		m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
+		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectReplication(m)
+
+		var got map[string]float64
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+			switch a := action.(type) {
+			case chartengine.CreateDimensionAction:
+				if a.ChartMeta.Context == "mssql.cpu_usage" {
+					dimensions = append(dimensions, a.Name)
+					assert.True(t, a.Float)
+					assert.Equal(t, "incremental", string(a.Algorithm))
+					assert.Equal(t, 10, a.Divisor)
+				}
+			case chartengine.UpdateChartAction:
+				if a.ChartID == "mssql_cpu_usage" {
+					got = make(map[string]float64)
+					for _, v := range a.Values {
+						assert.False(t, v.IsEmpty)
+						assert.True(t, v.IsFloat)
+						got[v.Name] = v.Float64
+					}
+				}
+			}
+		}
+		assert.Equal(t, sample.want, got, "sample %d", i)
+	}
+	assert.ElementsMatch(t, []string{"user", "system"}, dimensions)
+}
+
 func TestCollector_SchedulersByVersion(t *testing.T) {
 	c, m := mockCollector(t)
 	for _, version := range []string{"10.0.6000", "10.50.6000", "10.00.1600", "16.0"} {
 		c.refreshServerInfo(version, 3)
 		cpu := version == "10.50.6000" || version == "16.0"
-		rows := sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"})
+		rows := schedulerRows()
 		if cpu {
-			m.ExpectQuery(querySchedulers).WillReturnRows(rows.AddRow(2, 3, 4, 5, 6, 8))
+			m.ExpectQuery(querySchedulers).WillReturnRows(rows.AddRow(2, 3, 4, 5, 6, 8, serverStart))
 		} else {
-			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 5, 6, 8))
+			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 5, 6, 8, serverStart))
 		}
 		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
 		reader := c.MetricStore().Read()
-		_, ok := reader.Value("cpu_user_ms", nil)
-		assert.Equal(t, cpu, ok, version)
+		for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
+			_, ok := reader.Value(name, nil)
+			assert.Equal(t, cpu, ok, "%s on %s", name, version)
+		}
 		for name, want := range map[string][]float64{"tasks_waiting": {4, 5}, "worker_threads": {6, 8, 75}} {
 			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)

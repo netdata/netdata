@@ -61,6 +61,13 @@ func TestIntegration_FullCollection(t *testing.T) {
 			assert.GreaterOrEqual(t, life, 0.0)
 		}
 		// An optional read can fail without failing the cycle. Check actual samples.
+		if c.currentServerInfo().hasProcessCPU() {
+			for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
+				value, ok := reader.Value(name, nil)
+				require.True(t, ok, name)
+				assert.GreaterOrEqual(t, value, 0.0, name)
+			}
+		}
 		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
 			values, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)

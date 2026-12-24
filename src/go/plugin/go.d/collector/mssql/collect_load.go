@@ -95,6 +95,11 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 	return nil
 }
 
+type cpuBaseline struct {
+	started          time.Time
+	userMS, kernelMS int64
+}
+
 func (c *Collector) collectSchedulers(ctx context.Context) error {
 	query := querySchedulers
 	if !c.currentServerInfo().hasProcessCPU() {
@@ -102,16 +107,22 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 	}
 	var userMS, kernelMS sql.NullInt64
 	var runnable, queued, workers, maxWorkers int64
+	var started time.Time
 	err := c.queryRow(ctx, query, "schedulers",
-		&userMS, &kernelMS, &runnable, &queued, &workers, &maxWorkers)
+		&userMS, &kernelMS, &runnable, &queued, &workers, &maxWorkers, &started)
 	if err != nil {
 		return err
 	}
 
 	m := &c.metrics.instance
 	if userMS.Valid && kernelMS.Valid {
-		m.cpuUser.ObserveTotal(float64(userMS.Int64))
-		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64))
+		// A reconnect can land on a server with higher totals. Use the start time
+		// from this read so the Agent only sees increases within one server run.
+		if !started.Equal(c.cpuBase.started) {
+			c.cpuBase = cpuBaseline{started: started, userMS: userMS.Int64, kernelMS: kernelMS.Int64}
+		}
+		m.cpuUser.ObserveTotal(float64(userMS.Int64 - c.cpuBase.userMS))
+		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64 - c.cpuBase.kernelMS))
 	}
 	m.tasksWaiting.ObservePoint(metrix.MeasureSetPoint{Values: []float64{float64(runnable), float64(queued)}})
 	// The limit can change online. The alert needs the percentage at each sample.

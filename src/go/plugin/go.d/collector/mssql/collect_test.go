@@ -99,8 +99,8 @@ func TestCollector_Collect(t *testing.T) {
 				"os_memory_available":          235,
 				"os_pagefile_used":             510,
 				"os_pagefile_available":        490,
-				"cpu_user_ms":                  9100,
-				"cpu_system_ms":                1200,
+				"cpu_user_ms":                  0,
+				"cpu_system_ms":                0,
 			},
 		},
 		{

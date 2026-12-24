@@ -82,6 +82,7 @@ type Collector struct {
 	serverStart time.Time
 	databaseIO  map[string]*databaseIO
 	backups     backupHistory
+	cpuBase     cpuBaseline
 
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob

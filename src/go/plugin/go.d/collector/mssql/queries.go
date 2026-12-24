@@ -59,7 +59,8 @@ const schedulerColumns = `
   s.runnable_tasks,
   s.queued_tasks,
   s.active_workers,
-  i.max_workers_count
+  i.max_workers_count,
+  i.sqlserver_start_time
 FROM sys.dm_os_sys_info AS i
 CROSS JOIN (
   SELECT

@@ -199,8 +199,9 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
 
 		activeSessions: meter.MeasureSetGauge("active_sessions", metrix.WithMeasureSetFields(activeSessions[:]...)),
-		cpuUser:        meter.Counter("cpu_user_ms"),
-		cpuSystem:      meter.Counter("cpu_system_ms"),
+		// Float counters keep the Agent from treating a reset as integer wraparound.
+		cpuUser:   meter.Counter("cpu_user_ms", metrix.WithFloat(true)),
+		cpuSystem: meter.Counter("cpu_system_ms", metrix.WithFloat(true)),
 		tasksWaiting: meter.MeasureSetGauge("tasks_waiting", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "cpu"},
 			metrix.MeasureFieldSpec{Name: "worker_thread"},

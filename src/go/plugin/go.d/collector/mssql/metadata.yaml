@@ -113,6 +113,8 @@ modules:
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
             - The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
               happened between two collections. CPU usage is calculated from counters and can span a missed sample.
+              When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
+              across a restart or server switch is discarded.
             - If a query for active sessions, waiting tasks, worker threads, tempdb space or backup history fails,
               the collector skips the affected readings. When collection resumes, the Netdata Agent can fill a short
               gap by interpolating between readings. This also applies to backup ages while a database is closed.
