@@ -90,7 +90,6 @@ var queryPlanColumns = func() []queryPlanColumn {
 		func(o showplan.Operator) string { return o.Name },
 	)
 	operator.Sticky = true
-	operator.FullWidth = true
 	operator.TreeParent = queryPlanParentColumn
 	cost := estimate(
 		"Cost %",
@@ -133,7 +132,6 @@ var queryPlanColumns = func() []queryPlanColumn {
 		order,
 		operator,
 		cost,
-		rows,
 		object,
 		index,
 		text(
@@ -141,6 +139,7 @@ var queryPlanColumns = func() []queryPlanColumn {
 			"How the operator selects or joins rows. A seek reads only matching rows of an index, a filter checks each row it reads.",
 			func(o showplan.Operator) string { return strings.Join(o.Conditions, "\n") },
 		),
+		rows,
 		text(
 			"Warnings",
 			"What SQL Server warns about in this plan, and indexes that it suggests",

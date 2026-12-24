@@ -124,16 +124,21 @@ var planHistoryColumns = func() []planHistoryColumn {
 	const before, after = " per run with the previous plan", " per run with the new plan"
 
 	return []planHistoryColumn{
-		last,
 		query,
-		text("Database", "Database of the query", true, func(c planChange) any { return c.database }),
-		text(
-			"Procedure",
-			"Procedure, function or trigger that contains the query",
-			true,
-			func(c planChange) any { return emptyAsNil(c.procedure) },
-		),
 		extra,
+		duration(
+			"Avg CPU Before",
+			"Average CPU time"+before,
+			true,
+			func(c planChange) any { return c.old.average(c.old.cpu) },
+		),
+		duration(
+			"Avg CPU After",
+			"Average CPU time"+after,
+			true,
+			func(c planChange) any { return c.new.average(c.new.cpu) },
+		),
+		last,
 		duration(
 			"Avg Duration Before",
 			"Average duration"+before,
@@ -146,17 +151,14 @@ var planHistoryColumns = func() []planHistoryColumn {
 			true,
 			func(c planChange) any { return c.new.average(c.new.duration) },
 		),
-		duration(
-			"Avg CPU Before",
-			"Average CPU time"+before,
+		number("Runs Before", "Runs with the previous plan", true, func(c planChange) any { return c.old.runs }),
+		number("Runs After", "Runs with the new plan", true, func(c planChange) any { return c.new.runs }),
+		text("Database", "Database of the query", true, func(c planChange) any { return c.database }),
+		text(
+			"Procedure",
+			"Procedure, function or trigger that contains the query",
 			true,
-			func(c planChange) any { return c.old.average(c.old.cpu) },
-		),
-		duration(
-			"Avg CPU After",
-			"Average CPU time"+after,
-			true,
-			func(c planChange) any { return c.new.average(c.new.cpu) },
+			func(c planChange) any { return emptyAsNil(c.procedure) },
 		),
 		average(
 			"Avg Reads Before",
@@ -172,8 +174,6 @@ var planHistoryColumns = func() []planHistoryColumn {
 		),
 		average("Avg Rows Before", "Average rows"+before, true, func(c planChange) any { return c.old.average(c.old.rows) }),
 		average("Avg Rows After", "Average rows"+after, true, func(c planChange) any { return c.new.average(c.new.rows) }),
-		number("Runs Before", "Runs with the previous plan", true, func(c planChange) any { return c.old.runs }),
-		number("Runs After", "Runs with the new plan", true, func(c planChange) any { return c.new.runs }),
 		number(
 			"Changes",
 			"How often the query changed from the previous to the new plan in the timeframe",
