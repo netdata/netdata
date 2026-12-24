@@ -1857,7 +1857,7 @@ static int dyncfg_unittest_remove_as(const char *id, HTTP_ACCESS access) {
 }
 
 // A configuration loaded from a saved file has no registered owner yet. It carries the default access masks,
-// so removing it needs the same access as editing a registered configuration.
+// so removing it needs the same access as editing a registered configuration that uses the defaults.
 static void dyncfg_loaded_access_unittest(void) {
     const char *id = "unittest:dyncfg-load:access";
 
@@ -1909,7 +1909,7 @@ static void dyncfg_loaded_access_unittest(void) {
     rc = dyncfg_unittest_remove_as(id, HTTP_ACCESS_ANONYMOUS_DATA | DYNCFG_DEFAULT_EDIT_ACCESS);
     dyncfg_status_unittest_check(rc == HTTP_RESP_OK, id, "removing a loaded job with the default edit access succeeds");
     dyncfg_status_unittest_check(
-        dictionary_get(dyncfg_globals.nodes, id) == NULL && access(filename, F_OK) != 0, id,
+        dictionary_get(dyncfg_globals.nodes, id) == NULL && access(filename, F_OK) != 0 && errno == ENOENT, id,
         "a successful remove deletes the loaded job and its file");
 
     // leave nothing behind when a check above failed
