@@ -20,7 +20,7 @@ type connectionMetrics struct {
 	available   metrix.SnapshotGauge
 	used        metrix.SnapshotGauge
 	active      metrix.SnapshotGauge
-	established metrix.SnapshotGauge
+	established metrix.SnapshotCounter
 	overLimit   metrix.SnapshotCounter
 }
 
@@ -42,8 +42,8 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 		rpc: operationCounters{
 			readingCount:         services.Counter("rpc_operations"),
 			readingTime:          services.Counter("rpc_latency"),
-			readingResponseBytes: services.Counter("rpc_received"),
-			readingRequestBytes:  services.Counter("rpc_sent"),
+			readingRequestBytes:  services.Counter("rpc_received"),
+			readingResponseBytes: services.Counter("rpc_sent"),
 		},
 		ycql: operationCounters{
 			readingCount: statements.Counter("ycql_statements"),
@@ -57,7 +57,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 			available:   meter.Gauge("ysql_connections_available"),
 			used:        meter.Gauge("ysql_connections_used"),
 			active:      meter.Gauge("ysql_connections_active"),
-			established: meter.Gauge("ysql_connections_established"),
+			established: meter.Counter("ysql_connections_established"),
 			overLimit:   meter.Counter("ysql_connections_over_limit"),
 		},
 	}

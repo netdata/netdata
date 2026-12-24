@@ -219,7 +219,6 @@ groups:
         dimensions:
           - selector: ysql_connections_active
             name: active
-      # The chart shows the total since the server start, not a rate: the collector writes this total as a gauge.
       - id: ysql_established_connections
         context: ysql_established_connections
         title: YSQL Established Connections

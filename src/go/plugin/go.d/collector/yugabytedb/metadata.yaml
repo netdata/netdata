@@ -726,8 +726,7 @@ modules:
       description: |
         - A job has only the charts of the server it monitors.
         - Latency charts show how much time the server spent on an operation or a statement in each second, for all requests together. To get the average time of one request, divide the latency by the number of operations or statements.
-        - In traffic charts, `received` is the size of the responses, and `sent` is the size of the requests.
-        - `yugabytedb.ysql_established_connections` shows all connections since the server started, not connections per second.
+        - In traffic charts, `received` is the size of the requests that the server got, and `sent` is the size of its responses.
         - An RPC service that is not in this list, for example from a newer version of YugabyteDB, gets the same three charts as the others.
       availability: []
       scopes:

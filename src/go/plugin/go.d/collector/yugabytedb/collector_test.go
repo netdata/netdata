@@ -85,14 +85,14 @@ func TestCollector_Collect(t *testing.T) {
 			`master_ddl_latency{operation="GetTableSchema"}`:                         2398868,
 			`rpc_operations{operation="GetNodeInstance",service="ConsensusService"}`: 1,
 			`rpc_latency{operation="GetNodeInstance",service="ConsensusService"}`:    570,
-			`rpc_received{operation="Read",service="TabletServerService"}`:           3010360,
-			`rpc_sent{operation="Read",service="TabletServerService"}`:               8118,
+			`rpc_received{operation="Read",service="TabletServerService"}`:           8118,
+			`rpc_sent{operation="Read",service="TabletServerService"}`:               3010360,
 		},
 		"tserver": {
 			`rpc_operations{operation="Write",service="TabletServerService"}`: 30245,
 			`rpc_latency{operation="Write",service="TabletServerService"}`:    514906289,
-			`rpc_received{operation="Write",service="TabletServerService"}`:   2267216,
-			`rpc_sent{operation="Write",service="TabletServerService"}`:       77026294,
+			`rpc_received{operation="Write",service="TabletServerService"}`:   77026294,
+			`rpc_sent{operation="Write",service="TabletServerService"}`:       2267216,
 		},
 		"ycql": {
 			`ycql_statements{statement="SelectStmt"}`: 161,
