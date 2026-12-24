@@ -1447,19 +1447,15 @@ static struct rrdengine_datafile *fixture_index_last(struct rrdengine_instance *
     bool acquired = file && datafile_acquire(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
     netdata_rwlock_rdunlock(&ctx->datafiles.rwlock);
     if(!acquired) return NULL;
-    bool ready;
-    usec_t until = now_monotonic_usec() + 5 * USEC_PER_SEC;
+    usec_t until = now_monotonic_usec() + 30 * USEC_PER_SEC;
     do {
-        spinlock_lock(&file->writers.spinlock);
-        ready = !file->writers.running && !file->writers.flushed_to_open_running;
-        spinlock_unlock(&file->writers.spinlock);
-        if(!ready) sleep_usec(USEC_PER_MS);
-    } while(!ready && now_monotonic_usec() < until);
-    if(ready) {
-        pgc_open_cache_to_journal_v2(open_cache, (Word_t)ctx, file->fileno, ctx->config.page_type,
-                                   journalfile_migrate_to_v2_callback, file->journalfile, true);
+        // Another thread may still write pages of this file. And the Agent may index another file, which postpones this one.
+        if(!__atomic_load_n(&ctx->atomic.extents_currently_being_flushed, __ATOMIC_ACQUIRE))
+            pgc_open_cache_to_journal_v2(open_cache, (Word_t)ctx, file->fileno, ctx->config.page_type,
+                                       journalfile_migrate_to_v2_callback, file->journalfile, true);
         if(journalfile_v2_data_available(file->journalfile)) return file;
-    }
+        sleep_usec(USEC_PER_MS);
+    } while(now_monotonic_usec() < until);
     datafile_release(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
     return NULL;
 }
