@@ -14,6 +14,11 @@ struct dyncfg_call {
     nrpc_result_cb_t result_cb;
     void *result_cb_data;
     bool from_dyncfg_echo;
+    char *child;
+    uint64_t binding;
+    uint64_t revision;
+    uint64_t health;
+    bool restoring_disable;
 };
 
 // ----------------------------------------------------------------------------
@@ -109,74 +114,67 @@ static void dyncfg_log_user_action(DYNCFG *df, struct dyncfg_call *dc) {
 // ----------------------------------------------------------------------------
 // we intercept the config function calls of the plugin
 
-static void dyncfg_function_intercept_job_successfully_added(DYNCFG *df_template, int code, struct dyncfg_call *dc) {
-    size_t id_size = strlen(dc->id) + strlen(dc->add_name) + 2;
-    CLEAN_CHAR_P *id = mallocz(id_size);
-    snprintfz(id, id_size, "%s:%s", dc->id, dc->add_name);
-
+static const DICTIONARY_ITEM *dyncfg_create_child(DYNCFG *df_template, const char *id, const char *source) {
     RRDHOST *host = dyncfg_rrdhost(df_template);
-    if(!host) {
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "DYNCFG: cannot add job '%s' because host is missing", id);
+    if(!host)
+        return NULL;
+
+    // snapshot the template's execute pair and PIN its transport under the
+    // template node's leaf lock: a lock-free read here could race a
+    // conflict-transfer's displaced release (plugin restart) and hand the
+    // new job node a freed transport. Our pin covers the window until the
+    // job node's insert callback takes its own; released below.
+    nrpc_handler_cb_t template_cb;
+    void *template_cb_data;
+    struct nrpc_transport *template_transport_pin =
+        dyncfg_node_execute_snapshot(df_template, &template_cb, &template_cb_data);
+
+    const DICTIONARY_ITEM *item = dyncfg_add_internal(&(struct dyncfg_add_spec) {
+        .host = host,
+        .id = id,
+        .path = string2str(df_template->path),
+        .status = DYNCFG_STATUS_ACCEPTED,
+        .type = DYNCFG_TYPE_JOB,
+        .source_type = DYNCFG_SOURCE_TYPE_DYNCFG,
+        .source = source,
+        .cmds = (df_template->cmds & ~DYNCFG_CMD_ADD) | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE | DYNCFG_CMD_TEST |
+                DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_REMOVE,
+        .sync = df_template->sync,
+        .view_access = df_template->view_access,
+        .edit_access = df_template->edit_access,
+        .handler = template_cb,
+        .handler_data = template_cb_data,
+        .transport = template_transport_pin,
+    }, false);
+
+    nrpc_transport_entry_release(template_transport_pin);
+
+    if(unlikely(!item)) {
+        // the nodes dictionary is destroyed - the job node cannot be
+        // created; the snapshot pin is released above and
+        // dyncfg_add_internal() unwound its own tmp, so nothing is held
+        nd_log(NDLS_DAEMON, NDLP_NOTICE,
+               "DYNCFG: cannot add job '%s' - the dyncfg registry is not available", id);
+        return NULL;
     }
-    else {
-        // snapshot the template's execute pair and PIN its transport under the
-        // template node's leaf lock: a lock-free read here could race a
-        // conflict-transfer's displaced release (plugin restart) and hand the
-        // new job node a freed transport. Our pin covers the window until the
-        // job node's insert callback takes its own; released below.
-        nrpc_handler_cb_t template_cb;
-        void *template_cb_data;
-        struct nrpc_transport *template_transport_pin =
-            dyncfg_node_execute_snapshot(df_template, &template_cb, &template_cb_data);
 
-        const DICTIONARY_ITEM *item = dyncfg_add_internal(&(struct dyncfg_add_spec) {
-            .host = host,
-            .id = id,
-            .path = string2str(df_template->path),
-            .status = dyncfg_status_from_successful_response(code),
-            .type = DYNCFG_TYPE_JOB,
-            .source_type = DYNCFG_SOURCE_TYPE_DYNCFG,
-            .source = dc->source,
-            .cmds = (df_template->cmds & ~DYNCFG_CMD_ADD) | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE | DYNCFG_CMD_TEST |
-                    DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_REMOVE,
-            .sync = df_template->sync,
-            .view_access = df_template->view_access,
-            .edit_access = df_template->edit_access,
-            .handler = template_cb,
-            .handler_data = template_cb_data,
-            .transport = template_transport_pin,
-        }, false);
+    return item;
+}
 
-        nrpc_transport_entry_release(template_transport_pin);
-
-        if(unlikely(!item)) {
-            // the nodes dictionary is destroyed - the job node cannot be
-            // created; the snapshot pin is released above and
-            // dyncfg_add_internal() unwound its own tmp, so nothing is held
-            nd_log(NDLS_DAEMON, NDLP_NOTICE,
-                   "DYNCFG: cannot add job '%s' - the dyncfg registry is not available", id);
-            return;
-        }
-
-        // adding does not create df->dyncfg
-        // we have to do it here
-
-        DYNCFG *df = dictionary_acquired_item_value(item);
-        SWAP(df->dyncfg.payload, dc->payload);
-        dyncfg_set_dyncfg_source_from_txt(df, dc->source);
-        df->dyncfg.user_disabled = false;
-        df->dyncfg.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
-        df->dyncfg.status = dyncfg_status_from_successful_response(code);
-
-        dyncfg_file_save(id, df); // updates also the df->dyncfg timestamps
-        dyncfg_update_status_on_successful_add_or_update(df, code);
-
-        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
-    }
+static bool dyncfg_save_added(DYNCFG *df, int code, struct dyncfg_call *dc) {
+    SWAP(df->dyncfg.payload, dc->payload);
+    dyncfg_set_dyncfg_source_from_txt(df, dc->source);
+    df->dyncfg.invalid_payload = false;
+    df->dyncfg.user_disabled = false;
+    df->dyncfg.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+    df->dyncfg.status = dyncfg_status_from_successful_response(code);
+    bool saved = dyncfg_file_save(dc->child, df);
+    dyncfg_update_status_on_successful_add_or_update(df, code);
+    return saved;
 }
 
 static void dyncfg_function_intercept_job_successfully_updated(DYNCFG *df, int code, struct dyncfg_call *dc) {
+    df->dyncfg.invalid_payload = false;
     df->dyncfg.status = dyncfg_status_from_successful_response(code);
     df->dyncfg.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
     SWAP(df->dyncfg.payload, dc->payload);
@@ -186,55 +184,115 @@ static void dyncfg_function_intercept_job_successfully_updated(DYNCFG *df, int c
     df->cmds = dyncfg_sanitize_cmds(df->type, df->current.source_type, df->cmds);
 }
 
-void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_data) {
-    struct dyncfg_call *dc = result_cb_data;
-
-    bool called_from_dyncfg_echo = dc->from_dyncfg_echo;
-
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item_advanced(dyncfg_globals.nodes, dc->id, -1);
-    if(item) {
-        DYNCFG *df = dictionary_acquired_item_value(item);
-        bool old_user_disabled = df->dyncfg.user_disabled;
-        bool save_required = false;
-
-        if (!called_from_dyncfg_echo) {
-            // the command was sent by a user
-
-            if (DYNCFG_RESP_SUCCESS(code)) {
-                if (dc->cmd == DYNCFG_CMD_ADD) {
-                    dyncfg_function_intercept_job_successfully_added(df, code, dc);
-                } else if (dc->cmd == DYNCFG_CMD_UPDATE) {
-                    dyncfg_function_intercept_job_successfully_updated(df, code, dc);
-                    save_required = true;
-                }
-                else if (dc->cmd == DYNCFG_CMD_ENABLE) {
-                    df->dyncfg.user_disabled = false;
-                }
-                else if (dc->cmd == DYNCFG_CMD_DISABLE) {
-                    df->dyncfg.user_disabled = true;
-                }
-                else if (dc->cmd == DYNCFG_CMD_REMOVE) {
-                    dyncfg_file_delete(dc->id);
-                    dictionary_del(dyncfg_globals.nodes, dc->id);
-                }
-
-                if (save_required || old_user_disabled != df->dyncfg.user_disabled)
-                    dyncfg_file_save(dc->id, df);
-
-                dyncfg_log_user_action(df, dc);
-            }
+static int dyncfg_complete_add(DYNCFG *parent, struct dyncfg_call *dc, BUFFER *wb, int code,
+                               struct dyncfg_delivery **delivery) {
+    DYNCFG *child = dyncfg_lookup(dc->child);
+    const DICTIONARY_ITEM *item = NULL;
+    if(dc->binding) {
+        if(!child || child->registration.parent != dc->binding || child->registration.revision != dc->revision)
+            return dyncfg_default_response(wb, HTTP_RESP_SERVICE_UNAVAILABLE, "job registration changed");
+        if(!DYNCFG_RESP_SUCCESS(code)) {
+            if(!child->registration.published)
+                dictionary_del(dyncfg_globals.nodes, dc->child);
             else
-                nd_log(NDLS_DAEMON, NDLP_ERR,
-                       "DYNCFG: plugin returned code %d to user initiated call: %s", code, dc->function);
+                child->registration.phase = DYNCFG_UNCERTAIN;
+            return code;
+        }
+    }
+    else {
+        if(!DYNCFG_RESP_SUCCESS(code))
+            return code;
+        item = dyncfg_create_child(parent, dc->child, dc->source);
+        if(!item)
+            return dyncfg_default_response(wb, HTTP_RESP_SERVICE_UNAVAILABLE, "job unavailable");
+        child = dictionary_acquired_item_value(item);
+    }
+    if(!dyncfg_save_added(child, code, dc))
+        code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not save the new job");
+    else if(dc->binding) {
+        child->registration.add_saved = true;
+        if(child->registration.published)
+            *delivery = dyncfg_restore_begin(dc->child, child, parent, false);
+    }
+    if(item)
+        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+    return code;
+}
+
+static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, struct dyncfg_delivery **delivery) {
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(dc->child ? dc->child : dc->id);
+    DYNCFG *df = dyncfg_lookup(dc->id);
+    DYNCFG *parent = df ? dyncfg_parent(df) : NULL;
+    if(!df || df->registration.binding != dc->binding ||
+       (df->registration.parent && (!parent || parent->registration.binding != df->registration.parent)) ||
+       (dc->binding && !dc->child && dc->revision != df->registration.revision))
+        return dyncfg_default_response(wb, HTTP_RESP_SERVICE_UNAVAILABLE, "registration changed");
+
+    if(dc->cmd == DYNCFG_CMD_ADD) {
+        code = dyncfg_complete_add(df, dc, wb, code, delivery);
+        if(DYNCFG_RESP_SUCCESS(code))
+            dyncfg_log_user_action(df, dc);
+        return code;
+    }
+
+    struct dyncfg_registration *r = &df->registration;
+    if(dc->restoring_disable) {
+        if(code == DYNCFG_RESP_ACCEPTED_DISABLED || code == 422) {
+            df->dyncfg.plugin_rejected = code == 422;
+            r->phase = code == 422 ? DYNCFG_BLOCKED : DYNCFG_ADOPTED;
+            code = dyncfg_default_response(wb, HTTP_RESP_OK, "disabled");
         }
         else {
-            // the command was sent by dyncfg
-            // these are handled by the echo callback, we don't need to do anything here
-            ;
+            r->phase = DYNCFG_UNCERTAIN;
+            code = dyncfg_default_response(wb, HTTP_RESP_SERVICE_UNAVAILABLE, "disable not confirmed");
+        }
+    }
+
+    if(DYNCFG_RESP_SUCCESS(code)) {
+        bool old_disabled = df->dyncfg.user_disabled;
+        if(dc->cmd == DYNCFG_CMD_UPDATE) {
+            DYNCFG_STATUS latest = df->current.status;
+            dyncfg_function_intercept_job_successfully_updated(df, code, dc);
+            if(dc->binding) {
+                r->phase = DYNCFG_ADOPTED;
+                if(r->health != dc->health)
+                    df->current.status = latest;
+            }
+        }
+        else if(dc->cmd == DYNCFG_CMD_DISABLE || dc->cmd == DYNCFG_CMD_ENABLE)
+            df->dyncfg.user_disabled = dc->cmd == DYNCFG_CMD_DISABLE;
+        else if(dc->cmd == DYNCFG_CMD_REMOVE) {
+            if(dyncfg_file_delete(dc->id)) {
+                dyncfg_log_user_action(df, dc);
+                RRDHOST *host = dyncfg_rrdhost(df);
+                if(host && dc->binding)
+                    nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
+                dictionary_del(dyncfg_globals.nodes, dc->id);
+                return code;
+            }
+            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
         }
 
-        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+        if((dc->cmd == DYNCFG_CMD_UPDATE || old_disabled != df->dyncfg.user_disabled) && !dyncfg_file_save(dc->id, df))
+            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not save configuration");
+        dyncfg_log_user_action(df, dc);
     }
+    if(dc->binding)
+        *delivery = dyncfg_finish_mutation(dc->id, df);
+    return code;
+}
+
+static bool dyncfg_mutation(DYNCFG_CMDS cmd) {
+    return cmd & (DYNCFG_CMD_ADD | DYNCFG_CMD_UPDATE | DYNCFG_CMD_REMOVE | DYNCFG_CMD_ENABLE |
+                  DYNCFG_CMD_DISABLE | DYNCFG_CMD_RESTART);
+}
+
+void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_data) {
+    struct dyncfg_call *dc = result_cb_data;
+    struct dyncfg_delivery *delivery = NULL;
+    if(!dc->from_dyncfg_echo && dyncfg_mutation(dc->cmd))
+        code = dyncfg_complete_edit(dc, wb, code, &delivery);
+    dyncfg_deliver(delivery);
 
     if(dc->result_cb)
         dc->result_cb(wb, code, dc->result_cb_data);
@@ -244,6 +302,7 @@ void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_d
     freez((void *)dc->id);
     freez((void *)dc->source);
     freez((void *)dc->add_name);
+    freez(dc->child);
     freez(dc);
 }
 
@@ -254,7 +313,8 @@ static void dyncfg_apply_action_on_all_template_jobs(struct nrpc_request *req, c
     DYNCFG *df;
 
     size_t all = 0, done = 0;
-    dfe_start_read(dyncfg_globals.nodes, df) {
+    dfe_start_reentrant(dyncfg_globals.nodes, df) {
+        CLEAN_DYNCFG_GUARD guard = dyncfg_lock(df_dfe.name);
         if(df->template == template && df->type == DYNCFG_TYPE_JOB)
             all++;
     }
@@ -264,6 +324,7 @@ static void dyncfg_apply_action_on_all_template_jobs(struct nrpc_request *req, c
         req->progress.cb(req->call_id, req->progress.data, done, all);
 
     dfe_start_reentrant(dyncfg_globals.nodes, df) {
+        CLEAN_DYNCFG_GUARD guard = dyncfg_lock(df_dfe.name);
         if(df->template == template && df->type == DYNCFG_TYPE_JOB) {
             DYNCFG_CMDS cmd_to_send_to_plugin = c;
 
@@ -272,6 +333,7 @@ static void dyncfg_apply_action_on_all_template_jobs(struct nrpc_request *req, c
             else if(c == DYNCFG_CMD_DISABLE)
                 cmd_to_send_to_plugin = DYNCFG_CMD_DISABLE;
 
+            dyncfg_unlock(&guard);
             dyncfg_echo(df_dfe.item, df, df_dfe.name, cmd_to_send_to_plugin);
 
             if(req->progress.cb)
@@ -343,6 +405,8 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
 
     char *words[20];
     size_t num_words = quoted_strings_splitter_whitespace(buf, words, 20);
+    if(nrpc_call_has_result_cb(req->call_id, dyncfg_restore_result))
+        return dyncfg_restore_dispatch(req, words, num_words);
 
     size_t i = 0;
     char *config = get_word(words, num_words, i++);
@@ -350,7 +414,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
     char *cmd_str = get_word(words, num_words, i++);
     char *add_name = get_word(words, num_words, i++);
 
-    if(!config || !*config || strcmp(config, PLUGINSD_FUNCTION_CONFIG) != 0)
+    if(!config || !*config || !id || !*id || !cmd_str || strcmp(config, PLUGINSD_FUNCTION_CONFIG) != 0)
         return dyncfg_intercept_early_error(
             req, HTTP_RESP_BAD_REQUEST,
             "dyncfg functions intercept: this is not a dyncfg request");
@@ -405,6 +469,16 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             req, HTTP_RESP_BAD_REQUEST,
             "dyncfg functions intercept: this action does not require a payload");
 
+    CLEAN_CHAR_P *child = NULL;
+    if(cmd == DYNCFG_CMD_ADD) {
+        if(strchr(add_name, ':') || !dyncfg_is_valid_id(add_name))
+            return dyncfg_intercept_early_error(req, HTTP_RESP_BAD_REQUEST, "invalid job name");
+        size_t len = strlen(id) + strlen(add_name) + 2;
+        child = mallocz(len);
+        snprintfz(child, len, "%s:%s", id, add_name);
+    }
+
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(child ? child : id);
     item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
     if(!item) {
         if(cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_USERCONFIG) {
@@ -412,21 +486,29 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             item = dyncfg_get_template_of_new_job(id);
         }
 
-        if(!item)
+        if(!item) {
+            dyncfg_unlock(&guard);
             return dyncfg_intercept_early_error(
                 req, HTTP_RESP_NOT_FOUND,
                 "dyncfg functions intercept: id is not found");
+        }
     }
 
     DYNCFG *df = dictionary_acquired_item_value(item);
 
     // 1. check the permissions of the request
+    DYNCFG *route = df;
+    if(df->registration.via_template && !df->registration.published) {
+        DYNCFG *parent = dyncfg_parent(df);
+        if(parent && parent->registration.published && df->registration.parent == parent->registration.binding)
+            route = parent;
+    }
 
     switch(cmd) {
         case DYNCFG_CMD_GET:
         case DYNCFG_CMD_SCHEMA:
         case DYNCFG_CMD_USERCONFIG:
-            if(!http_access_user_has_enough_access_level_for_endpoint(req->user_access, df->view_access)) {
+            if(!http_access_user_has_enough_access_level_for_endpoint(req->user_access, route->view_access)) {
                 make_the_call_to_plugin = false;
                 rc = dyncfg_default_response(
                     req->result.wb, HTTP_RESP_FORBIDDEN,
@@ -441,7 +523,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
         case DYNCFG_CMD_UPDATE:
         case DYNCFG_CMD_REMOVE:
         case DYNCFG_CMD_RESTART:
-            if(!http_access_user_has_enough_access_level_for_endpoint(req->user_access, df->edit_access)) {
+            if(!http_access_user_has_enough_access_level_for_endpoint(req->user_access, route->edit_access)) {
                 make_the_call_to_plugin = false;
                 rc = dyncfg_default_response(
                     req->result.wb, HTTP_RESP_FORBIDDEN,
@@ -496,6 +578,39 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
         }
     }
 
+    struct dyncfg_registration *r = &df->registration;
+    struct dyncfg_delivery *retry = NULL;
+    bool restoring_disable = false;
+    if(make_the_call_to_plugin && r->phase) {
+        bool busy = dyncfg_registration_busy(df);
+        DYNCFG *parent = dyncfg_parent(df);
+        bool unsafe = dyncfg_file_unsafe(id) || (child && dyncfg_file_unsafe(child)) ||
+                      (parent && dyncfg_file_unsafe(string2str(df->template)));
+        const char *reason = NULL;
+        if(called_from_dyncfg_echo || (!r->published && route == df) ||
+           (r->parent && (!parent || parent->registration.binding != r->parent)))
+            reason = "registration changed";
+        else if(dyncfg_mutation(cmd)) {
+            if(unsafe || (df->dyncfg.invalid_payload && cmd != DYNCFG_CMD_REMOVE && cmd != DYNCFG_CMD_UPDATE))
+                reason = "repair the saved configuration before changing this job";
+            else if(child && dyncfg_lookup(child))
+                reason = "job name unavailable";
+            else if(busy && cmd == DYNCFG_CMD_DISABLE && !r->mutation && r->phase != DYNCFG_ADDING)
+                restoring_disable = true;
+            else if(busy) {
+                if(r->phase == DYNCFG_UNCERTAIN)
+                    retry = dyncfg_restore_begin(id, df, parent, true);
+                reason = "job configuration is pending, retry the command";
+            }
+            else if(r->phase == DYNCFG_BLOCKED && (cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_RESTART))
+                reason = "replace or remove the rejected configuration first";
+        }
+        if(reason) {
+            make_the_call_to_plugin = false;
+            rc = dyncfg_default_response(req->result.wb, HTTP_RESP_SERVICE_UNAVAILABLE, reason);
+        }
+    }
+
     // 3. check if it is one of the commands we should execute
 
     if(make_the_call_to_plugin) {
@@ -507,8 +622,12 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
                 else if (cmd == DYNCFG_CMD_DISABLE)
                     df->dyncfg.user_disabled = true;
 
-                if (df->dyncfg.user_disabled != old_user_disabled)
-                    dyncfg_file_save(id, df);
+                if(df->dyncfg.user_disabled != old_user_disabled && !dyncfg_file_save(id, df)) {
+                    df->dyncfg.user_disabled = old_user_disabled;
+                    dyncfg_unlock(&guard);
+                    dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+                    return dyncfg_intercept_early_error(req, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not save template policy");
+                }
 
                 // log it
                 {
@@ -529,7 +648,12 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
                 }
             }
 
-            dyncfg_apply_action_on_all_template_jobs(req, id, cmd);
+            uint64_t binding = r->binding;
+            dyncfg_unlock(&guard);
+            if(binding)
+                dyncfg_restore_children(id, binding, cmd);
+            else
+                dyncfg_apply_action_on_all_template_jobs(req, id, cmd);
 
             rc = dyncfg_default_response(req->result.wb, HTTP_RESP_OK, "applied to all template job");
             make_the_call_to_plugin = false;
@@ -554,7 +678,49 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
     // 4. execute the command
 
     if(make_the_call_to_plugin) {
+        CLEAN_BUFFER *command = NULL;
+        CLEAN_BUFFER *replacement = NULL;
+        uint64_t revision = 0;
+        if(r->phase) {
+            command = buffer_create(128, NULL);
+            if(restoring_disable) {
+                dyncfg_pending_disable(id, df, command, &replacement);
+                revision = r->revision;
+            }
+            else {
+                revision = dyncfg_revision();
+                buffer_sprintf(command, "%s " DYNCFG_RESTORE_VERSION " %s %" PRIu64,
+                               req->function, r->generation, revision);
+            }
+            if(child) {
+                const DICTIONARY_ITEM *reservation = dyncfg_create_child(df, child, req->source);
+                if(!reservation) {
+                    dyncfg_unlock(&guard);
+                    dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+                    return dyncfg_intercept_early_error(req, HTTP_RESP_SERVICE_UNAVAILABLE, "could not reserve job");
+                }
+                DYNCFG *job = dictionary_acquired_item_value(reservation);
+                job->registration = (struct dyncfg_registration){
+                    .phase = DYNCFG_ADDING, .parent = r->binding, .binding = dyncfg_revision(),
+                    .revision = revision, .deadline = *req->stop_monotonic_ut,
+                };
+                snprintfz(job->registration.generation, DYNCFG_GENERATION_SIZE, "a%" PRIu64, revision);
+                dictionary_acquired_item_release(dyncfg_globals.nodes, reservation);
+            }
+            else if(dyncfg_mutation(cmd)) {
+                r->revision = revision;
+                r->mutation = cmd;
+                r->deadline = *req->stop_monotonic_ut;
+            }
+        }
+
         struct dyncfg_call *dc = callocz(1, sizeof(*dc));
+        dc->binding = r->binding;
+        dc->revision = revision;
+        dc->health = r->health;
+        dc->restoring_disable = restoring_disable;
+        dc->child = child;
+        child = NULL;
         uuid_copy(dc->transaction.uuid, *req->call_id);
         dc->function = strdupz(req->function);
         dc->id = strdupz(id);
@@ -576,14 +742,27 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
         nrpc_handler_cb_t handler;
         void *handler_data;
         struct nrpc_transport *transport_pin =
-            dyncfg_node_execute_snapshot(df, &handler, &handler_data);
+            dyncfg_node_execute_snapshot(route, &handler, &handler_data);
 
+        dyncfg_unlock(&guard);
+        const char *function = req->function;
+        BUFFER *payload = req->payload;
+        if(command)
+            req->function = buffer_tostring(command);
+        if(replacement)
+            req->payload = replacement;
         rc = handler(req, handler_data);
+        req->function = function;
+        req->payload = payload;
 
         nrpc_transport_entry_release(transport_pin);
     }
-    else if(req->result.cb)
-        req->result.cb(req->result.wb, rc, req->result.data);
+    else {
+        dyncfg_unlock(&guard);
+        dyncfg_deliver(retry);
+        if(req->result.cb)
+            req->result.cb(req->result.wb, rc, req->result.data);
+    }
 
     dictionary_acquired_item_release(dyncfg_globals.nodes, item);
     return rc;

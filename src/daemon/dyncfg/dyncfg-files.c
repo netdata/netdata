@@ -9,27 +9,190 @@
 // a bad file cannot force an unbounded heap allocation (mallocz fatals on OOM).
 #define DYNCFG_MAX_PAYLOAD_SIZE (20 * 1024 * 1024)
 
-void dyncfg_file_delete(const char *id) {
-    CLEAN_CHAR_P *escaped_id = dyncfg_escape_id_for_filename(id);
-    char filename[FILENAME_MAX];
-    snprintfz(filename, sizeof(filename), "%s/%s.dyncfg", dyncfg_globals.dir, escaped_id);
-    unlink(filename);
+// Filename escaping is not injective (':' and the literal "%3A" collide).
+// Reserve both the on-disk name and the canonical name. Keep historical names
+// in place so a scan can never rename over another, possibly unreadable record.
+static struct {
+    DICTIONARY *paths;
+    bool incomplete;
+} inventory;
+
+struct file_owner {
+    const char *id;
+    const char *alias;
+    bool unsafe;
+};
+
+static void file_owner_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
+    struct file_owner *owner = value;
+    owner->id = strdupz(owner->id);
+    if(owner->alias)
+        owner->alias = strdupz(owner->alias);
 }
 
-void dyncfg_file_save(const char *id, DYNCFG *df) {
-    CLEAN_CHAR_P *escaped_id = dyncfg_escape_id_for_filename(id);
-    char filename[FILENAME_MAX];
-    snprintfz(filename, sizeof(filename), "%s/%s.dyncfg", dyncfg_globals.dir, escaped_id);
+static void file_owner_delete(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
+    struct file_owner *owner = value;
+    freez((void *)owner->id);
+    freez((void *)owner->alias);
+}
 
-    FILE *fp = fopen(filename, "w");
-    if(!fp) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot create file '%s'", filename);
+void dyncfg_files_shutdown(void) {
+    if(inventory.paths)
+        dictionary_destroy(inventory.paths);
+    inventory.paths = NULL;
+    inventory.incomplete = false;
+}
+
+static char *canonical_name(const char *id) {
+    CLEAN_CHAR_P *escaped = dyncfg_escape_id_for_filename(id);
+    size_t size = strlen(escaped) + sizeof(".dyncfg");
+    char *name = mallocz(size);
+    snprintf(name, size, "%s.dyncfg", escaped);
+    return name;
+}
+
+// Startup only. An unreadable entry still owns its path. Any second claim
+// poisons the shared path regardless of readdir order.
+static void inventory_claim(const char *name, const char *id, const char *alias, bool unsafe) {
+    struct file_owner *owner = dictionary_get(inventory.paths, name);
+    if(owner) {
+        owner->unsafe = true;
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: conflicting saved configurations for '%s'", name);
         return;
     }
 
-    df->dyncfg.modified_ut = now_realtime_usec();
-    if(!df->dyncfg.created_ut)
-        df->dyncfg.created_ut = df->dyncfg.modified_ut;
+    struct file_owner claim = {.id = id, .alias = alias, .unsafe = unsafe};
+    dictionary_set(inventory.paths, name, &claim, sizeof(claim));
+}
+
+static void inventory_record(const char *name, const char *id, bool unsafe) {
+    if(!id) {
+        inventory_claim(name, "", NULL, true);
+        // Older agents may have used the literal ID as the filename.
+        CLEAN_CHAR_P *raw = strndupz(name, strlen(name) - strlen(".dyncfg"));
+        CLEAN_CHAR_P *escaped = canonical_name(raw);
+        if(strcmp(name, escaped))
+            inventory_claim(escaped, "", NULL, true);
+        return;
+    }
+
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    bool alias = strcmp(canonical, name) != 0;
+    inventory_claim(canonical, id, alias ? name : NULL, unsafe);
+    if(alias)
+        inventory_claim(name, id, NULL, unsafe);
+}
+
+// The node owner serializes mutations for one ID. Claiming a new path in
+// the dictionary also excludes a simultaneous save for a different ID that
+// escapes to the same name. Never hold a dictionary lock across file I/O.
+static bool file_target(const char *id, const char *canonical, char **name, bool *create) {
+    if(inventory.incomplete)
+        return false;
+
+    const DICTIONARY_ITEM *item = inventory.paths ? dictionary_get_and_acquire_item(inventory.paths, canonical) : NULL;
+    if(!item && create && inventory.paths) {
+        struct file_owner claim = {.id = id};
+        item = dictionary_set_and_acquire_item(inventory.paths, canonical, &claim, sizeof(claim));
+        if(!item)
+            return false;
+        *create = true;
+    }
+
+    if(!item)
+        return true;
+
+    const struct file_owner *owner = dictionary_acquired_item_value(item);
+    bool safe = !owner->unsafe && !strcmp(owner->id, id);
+    if(safe && owner->alias) {
+        const DICTIONARY_ITEM *alias = dictionary_get_and_acquire_item(inventory.paths, owner->alias);
+        const struct file_owner *other = alias ? dictionary_acquired_item_value(alias) : NULL;
+        safe = other && !other->unsafe && !strcmp(other->id, id);
+        dictionary_acquired_item_release(inventory.paths, alias);
+    }
+    if(safe && name)
+        *name = strdupz(owner->alias ? owner->alias : canonical);
+    dictionary_acquired_item_release(inventory.paths, item);
+    return safe;
+}
+
+bool dyncfg_file_unsafe(const char *id) {
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    return !file_target(id, canonical, NULL, NULL);
+}
+
+// The optional saves counter is not evidence that a record is absent.
+bool dyncfg_file_present(const char *id) {
+    if(!inventory.paths)
+        return false;
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(inventory.paths, canonical);
+    if(!item)
+        return false;
+    const struct file_owner *owner = dictionary_acquired_item_value(item);
+    bool present = !strcmp(owner->id, id);
+    dictionary_acquired_item_release(inventory.paths, item);
+    return present;
+}
+
+static bool file_path(char *filename, size_t size, const char *name) {
+    int len = snprintf(filename, size, "%s/%s", dyncfg_globals.dir, name);
+    if(len < 0 || (size_t)len >= size) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: saved configuration path is too long");
+        return false;
+    }
+    return true;
+}
+
+bool dyncfg_file_delete(const char *id) {
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    CLEAN_CHAR_P *name = NULL;
+    char filename[PATH_MAX];
+    if(!file_target(id, canonical, &name, NULL) ||
+       !file_path(filename, sizeof(filename), name ? name : canonical))
+        return false;
+
+    if(inventory.paths && !name) {
+        struct stat st;
+        return lstat(filename, &st) == -1 && errno == ENOENT;
+    }
+
+    if(unlink(filename) != 0 && errno != ENOENT)
+        return false;
+
+    if(inventory.paths) {
+        if(strcmp(name, canonical))
+            dictionary_del(inventory.paths, name);
+        dictionary_del(inventory.paths, canonical);
+    }
+    return true;
+}
+
+bool dyncfg_file_save(const char *id, DYNCFG *df) {
+    if(df->dyncfg.invalid_payload)
+        return false;
+
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    CLEAN_CHAR_P *name = NULL;
+    bool create = false;
+    if(!file_target(id, canonical, &name, &create))
+        return false;
+
+    char filename[PATH_MAX];
+    if(!file_path(filename, sizeof(filename), name ? name : canonical))
+        return false;
+
+    FILE *fp = fopen(filename, create ? "wbx" : "wb");
+    if(!fp) {
+        if(create)
+            dictionary_del(inventory.paths, canonical);
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot create file '%s'", filename);
+        return false;
+    }
+
+    usec_t modified_ut = now_realtime_usec();
+    usec_t created_ut = df->dyncfg.created_ut ? df->dyncfg.created_ut : modified_ut;
+    uint32_t saves = df->dyncfg.saves + 1;
 
     fprintf(fp, "version=%zu\n", DYNCFG_VERSION);
     fprintf(fp, "id=%s\n", id);
@@ -47,11 +210,11 @@ void dyncfg_file_save(const char *id, DYNCFG *df) {
     fprintf(fp, "source_type=%s\n", dyncfg_id2source_type(df->dyncfg.source_type));
     fprintf(fp, "source=%s\n", string2str(df->dyncfg.source));
 
-    fprintf(fp, "created=%"PRIu64"\n", df->dyncfg.created_ut);
-    fprintf(fp, "modified=%"PRIu64"\n", df->dyncfg.modified_ut);
+    fprintf(fp, "created=%"PRIu64"\n", created_ut);
+    fprintf(fp, "modified=%"PRIu64"\n", modified_ut);
     fprintf(fp, "sync=%s\n", df->sync ? "true" : "false");
     fprintf(fp, "user_disabled=%s\n", df->dyncfg.user_disabled ? "true" : "false");
-    fprintf(fp, "saves=%"PRIu32"\n", ++df->dyncfg.saves);
+    fprintf(fp, "saves=%"PRIu32"\n", saves);
 
     fprintf(fp, "cmds=");
     dyncfg_cmds2fp(df->cmds, fp);
@@ -64,7 +227,15 @@ void dyncfg_file_save(const char *id, DYNCFG *df) {
         fwrite(buffer_tostring(df->dyncfg.payload), 1, buffer_strlen(df->dyncfg.payload), fp);
     }
 
-    fclose(fp);
+    bool failed = ferror(fp);
+    if(fclose(fp) != 0 || failed) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot write file '%s'", filename);
+        return false;
+    }
+    df->dyncfg.created_ut = created_ut;
+    df->dyncfg.modified_ut = modified_ut;
+    df->dyncfg.saves = saves;
+    return true;
 }
 
 bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size) {
@@ -78,168 +249,196 @@ bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size) {
     return read_size == expected_size && !ferror(fp);
 }
 
-void dyncfg_file_load(const char *d_name) {
-    char filename[PATH_MAX];
-    snprintf(filename, sizeof(filename), "%s/%s", dyncfg_globals.dir, d_name);
-
-    FILE *fp = fopen(filename, "r");
-    if (!fp) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot open file '%s'", filename);
-        return;
-    }
-
-    DYNCFG tmp = { 0 };
-
+// Keep legacy parsing defaults for nonparticipants, but remember when those
+// defaults cannot determine a participating job's enabledness or selection.
+static bool read_saved(FILE *fp, off_t size, const char *filename, DYNCFG *tmp, char **id, bool *unsafe) {
     char line[PLUGINSD_LINE_MAX];
-    CLEAN_CHAR_P *id = NULL;
-
     HTTP_CONTENT_TYPE content_type = CT_NONE;
     size_t content_length = 0;
-    bool read_payload = false;
+    bool seen_disabled = false, seen_source = false;
+    bool seen_length = false, seen_content_type = false, read_payload = false;
 
-    while (fgets(line, sizeof(line), fp)) {
+    while(fgets(line, sizeof(line), fp)) {
         if(strcmp(line, "---\n") == 0) {
             read_payload = true;
             break;
         }
 
+        // A truncated header line or embedded NUL can hide a second key.
+        if(!strchr(line, '\n'))
+            *unsafe = true;
+
         char *value = strchr(line, '=');
-        if(!value) continue;
+        if(!value) {
+            if(trim(line))
+                *unsafe = true;
+            continue;
+        }
 
         *value++ = '\0';
-
-        value = trim(value);
-        if(!value) continue;
-
         char *key = trim(line);
-        if(!key) continue;
+        if(!key)
+            continue;
+        value = trim(value);
 
-        // Parse key-value pairs
-        if (strcmp(key, "version") == 0) {
+        if(strcmp(key, "id") == 0) {
+            if(*id || !value) {
+                *unsafe = true;
+                if(*id) {
+                    CLEAN_CHAR_P *previous = canonical_name(*id);
+                    inventory_claim(previous, "", NULL, true);
+                }
+            }
+            if(value) {
+                freez(*id);
+                *id = strdupz(value);
+            }
+        }
+        else if(strcmp(key, "user_disabled") == 0) {
+            if(seen_disabled || !value || (strcmp(value, "true") && strcmp(value, "false")))
+                *unsafe = true;
+            seen_disabled = true;
+            if(value)
+                tmp->dyncfg.user_disabled = !strcmp(value, "true");
+        }
+        else if(strcmp(key, "source_type") == 0) {
+            if(value)
+                tmp->dyncfg.source_type = dyncfg_source_type2id(value);
+            if(seen_source || !value ||
+               (strcmp(value, "none") && strcmp(dyncfg_id2source_type(tmp->dyncfg.source_type), value)))
+                *unsafe = true;
+            seen_source = true;
+        }
+        else if(strcmp(key, "content_type") == 0) {
+            if(seen_content_type || !value)
+                tmp->dyncfg.invalid_payload = true;
+            seen_content_type = true;
+            if(value)
+                content_type = content_type_string2id(value);
+        }
+        else if(strcmp(key, "content_length") == 0) {
+            if(seen_length || !value)
+                tmp->dyncfg.invalid_payload = true;
+            seen_length = true;
+            if(value) {
+                char *end;
+                errno = 0;
+                unsigned long long length = strtoull(value, &end, 10);
+                if(!isdigit((unsigned char)*value) || *end || errno || length > DYNCFG_MAX_PAYLOAD_SIZE)
+                    tmp->dyncfg.invalid_payload = true;
+                content_length = (size_t)length;
+            }
+        }
+        else if(!value)
+            continue;
+        else if(strcmp(key, "version") == 0) {
             size_t version = strtoull(value, NULL, 10);
-
             if(version > DYNCFG_VERSION)
                 nd_log(NDLS_DAEMON, NDLP_NOTICE,
                        "DYNCFG: configuration file '%s' has version %zu, which is newer than our version %zu",
                        filename, version, DYNCFG_VERSION);
+        }
+        else if(strcmp(key, "template") == 0) {
+            string_freez(tmp->template);
+            tmp->template = string_strdupz(value);
+        }
+        else if(strcmp(key, "host") == 0)
+            uuid_parse_flexi(value, tmp->host_uuid.uuid);
+        else if(strcmp(key, "path") == 0) {
+            string_freez(tmp->path);
+            tmp->path = string_strdupz(value);
+        }
+        else if(strcmp(key, "type") == 0)
+            tmp->type = dyncfg_type2id(value);
+        else if(strcmp(key, "source") == 0)
+            dyncfg_set_dyncfg_source_from_txt(tmp, value);
+        else if(strcmp(key, "created") == 0)
+            tmp->dyncfg.created_ut = strtoull(value, NULL, 10);
+        else if(strcmp(key, "modified") == 0)
+            tmp->dyncfg.modified_ut = strtoull(value, NULL, 10);
+        else if(strcmp(key, "sync") == 0)
+            tmp->sync = !strcmp(value, "true");
+        else if(strcmp(key, "saves") == 0)
+            tmp->dyncfg.saves = strtoull(value, NULL, 10);
+        else if(strcmp(key, "cmds") == 0)
+            tmp->cmds = dyncfg_cmds2id(value);
+    }
 
-        } else if (strcmp(key, "id") == 0) {
-            freez(id);
-            id = strdupz(value);
-        } else if (strcmp(key, "template") == 0) {
-            tmp.template = string_strdupz(value);
-        } else if (strcmp(key, "host") == 0) {
-            uuid_parse_flexi(value, tmp.host_uuid.uuid);
-        } else if (strcmp(key, "path") == 0) {
-            tmp.path = string_strdupz(value);
-        } else if (strcmp(key, "type") == 0) {
-            tmp.type = dyncfg_type2id(value);
-        } else if (strcmp(key, "source_type") == 0) {
-            tmp.dyncfg.source_type = dyncfg_source_type2id(value);
-        } else if (strcmp(key, "source") == 0) {
-            tmp.dyncfg.source = string_strdupz(value);
-        } else if (strcmp(key, "created") == 0) {
-            tmp.dyncfg.created_ut = strtoull(value, NULL, 10);
-        } else if (strcmp(key, "modified") == 0) {
-            tmp.dyncfg.modified_ut = strtoull(value, NULL, 10);
-        } else if (strcmp(key, "sync") == 0) {
-            tmp.sync = (strcmp(value, "true") == 0);
-        } else if (strcmp(key, "user_disabled") == 0) {
-            tmp.dyncfg.user_disabled = (strcmp(value, "true") == 0);
-        } else if (strcmp(key, "saves") == 0) {
-            tmp.dyncfg.saves = strtoull(value, NULL, 10);
-        } else if (strcmp(key, "content_type") == 0) {
-            content_type = content_type_string2id(value);
-        } else if (strcmp(key, "content_length") == 0) {
-            content_length = strtoull(value, NULL, 10);
-        } else if (strcmp(key, "cmds") == 0) {
-            tmp.cmds = dyncfg_cmds2id(value);
+    if(ferror(fp) || !*id)
+        return false;
+
+    if(!seen_disabled)
+        *unsafe = true;
+
+    // The registration guard covers the parent derived from the exact job ID.
+    // Never let a stale template field point a lookup at some other owner.
+    if(tmp->template) {
+        const char *colon = strrchr(*id, ':');
+        if(tmp->type != DYNCFG_TYPE_JOB || !colon || (size_t)(colon - *id) != string_strlen(tmp->template) ||
+           strncmp(*id, string2str(tmp->template), colon - *id)) {
+            *unsafe = true;
+            string_freez(tmp->template);
+            tmp->template = NULL; // The node insert callback derives it from the ID.
         }
     }
 
-    if(ferror(fp)) {
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "DYNCFG: failed while reading metadata from file '%s'. Ignoring it.", filename);
-        fclose(fp);
-        dyncfg_cleanup(&tmp);
-        return;
+    bool replacement = tmp->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG;
+    if(!read_payload) {
+        if(replacement || seen_content_type || seen_length)
+            tmp->dyncfg.invalid_payload = true;
+        return true;
     }
 
-    if (read_payload) {
-        // Determine the actual size of the remaining file content
-        int rc = 0;
-        long saved_position = ftell(fp); // Save current position
+    long position = ftell(fp);
+    if(position < 0 || size < position || size - position > DYNCFG_MAX_PAYLOAD_SIZE)
+        return false;
 
-        long total_size = 0;
-        size_t actual_size = 0;
-        if (saved_position != -1) {
-            rc = fseek(fp, 0, SEEK_END);
-            if (!rc) {
-                total_size = ftell(fp);                      // Total size of the file
-                rc = fseek(fp, saved_position, SEEK_SET);    // Reset file pointer to the beginning of the payload
+    size_t actual = (size_t)(size - position);
+    tmp->dyncfg.payload = buffer_create(actual, NULL);
+    tmp->dyncfg.payload->content_type = content_type;
+
+    if(!dyncfg_file_read_payload(fp, tmp->dyncfg.payload, actual) || fgetc(fp) != EOF || ferror(fp))
+        return false;
+
+    if(!replacement || !seen_content_type || !seen_length || !actual || content_length != actual)
+        tmp->dyncfg.invalid_payload = true;
+
+    return true;
+}
+
+static void load_saved(const char *name) {
+    char filename[PATH_MAX];
+    struct stat st;
+    DYNCFG tmp = {0};
+    CLEAN_CHAR_P *id = NULL;
+    bool unsafe = false, loaded = false;
+
+    // Check the file itself for every directory entry, including DT_UNKNOWN
+    // and symlinks. Do not block startup on a pipe masquerading as a file.
+    if(file_path(filename, sizeof(filename), name) && stat(filename, &st) == 0 && S_ISREG(st.st_mode)) {
+        int fd = open(filename, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if(fd >= 0) {
+            FILE *fp = fdopen(fd, "rb");
+            if(fp) {
+                if(fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+                    loaded = read_saved(fp, st.st_size, filename, &tmp, &id, &unsafe);
+                if(fclose(fp) != 0)
+                    unsafe = true;
             }
-        }
-
-        // Check if any of the system calls failed
-        if (rc || saved_position == -1 || total_size == -1) {
-            nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: error while accessing '%s' to calculate the %s.", filename,
-                   saved_position == -1 ? "payload position" : "file size");
-            fclose(fp);
-            dyncfg_cleanup(&tmp);
-            return;
-        }
-
-        if (total_size < saved_position) {
-            nd_log(NDLS_DAEMON, NDLP_ERR,
-                   "DYNCFG: payload position %ld is beyond file size %ld for file '%s'. Ignoring it.",
-                   saved_position, total_size, filename);
-            fclose(fp);
-            dyncfg_cleanup(&tmp);
-            return;
-        }
-
-        actual_size = (size_t)(total_size - saved_position); // Calculate remaining content size
-
-        if (actual_size > DYNCFG_MAX_PAYLOAD_SIZE) {
-            nd_log(NDLS_DAEMON, NDLP_ERR,
-                   "DYNCFG: payload size %zu exceeds the maximum allowed %d for file '%s'. Ignoring it.",
-                   actual_size, DYNCFG_MAX_PAYLOAD_SIZE, filename);
-            fclose(fp);
-            dyncfg_cleanup(&tmp);
-            return;
-        }
-
-        // Use actual_size instead of content_length to handle the whole remaining file
-        tmp.dyncfg.payload = buffer_create(actual_size, NULL);
-        tmp.dyncfg.payload->content_type = content_type;
-
-        if(!dyncfg_file_read_payload(fp, tmp.dyncfg.payload, actual_size)) {
-            nd_log(NDLS_DAEMON, NDLP_ERR,
-                   "DYNCFG: failed to read the complete payload from file '%s': expected %zu bytes, read %zu, stream error: %s. Ignoring it.",
-                   filename, actual_size, (size_t)tmp.dyncfg.payload->len, ferror(fp) ? "yes" : "no");
-
-            fclose(fp);
-            dyncfg_cleanup(&tmp);
-            return;
-        }
-
-        if (content_length != tmp.dyncfg.payload->len) {
-            nd_log(NDLS_DAEMON, NDLP_WARNING,
-                   "DYNCFG: content_length %zu does not match actual payload size %zu for file '%s'",
-                   content_length, (size_t)tmp.dyncfg.payload->len, filename);
+            else
+                close(fd);
         }
     }
 
-    fclose(fp);
-
-    if(!id) {
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "DYNCFG: configuration file '%s' does not include a unique id. Ignoring it.",
-               filename);
-
+    inventory_record(name, id, !loaded || unsafe);
+    if(!loaded) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot read saved configuration '%s'", name);
         dyncfg_cleanup(&tmp);
         return;
     }
+    if(unsafe || tmp.dyncfg.invalid_payload)
+        nd_log(NDLS_DAEMON, NDLP_WARNING, "DYNCFG: invalid saved %s in '%s'",
+               unsafe ? "metadata" : "payload", name);
 
     tmp.dyncfg.status = DYNCFG_STATUS_ORPHAN;
     tmp.dyncfg.restart_required = false;
@@ -261,34 +460,38 @@ void dyncfg_file_load(const char *d_name) {
         dyncfg_cleanup(&tmp);
         return;
     }
-
-    // check if we need to rename the file
-    CLEAN_CHAR_P *fixed_id = dyncfg_escape_id_for_filename(id);
-    char fixed_filename[PATH_MAX];
-    snprintf(fixed_filename, sizeof(fixed_filename), "%s/%s.dyncfg", dyncfg_globals.dir, fixed_id);
-
-    if(strcmp(filename, fixed_filename) != 0) {
-        if(rename(filename, fixed_filename) != 0)
-            nd_log(NDLS_DAEMON, NDLP_ERR,
-                "DYNCFG: cannot rename file '%s' into '%s'. Saving a new configuration may not overwrite the old one.",
-                filename, fixed_filename);
-    }
 }
 
 void dyncfg_load_all(void) {
+    inventory.paths = dictionary_create(DICT_OPTION_DONT_OVERWRITE_VALUE);
+    dictionary_register_insert_callback(inventory.paths, file_owner_insert, NULL);
+    dictionary_register_delete_callback(inventory.paths, file_owner_delete, NULL);
+
+    // Registration starts only after this scan. Until it completes, absence
+    // cannot authorize file fallback or a write, even for an unlisted ID.
+    inventory.incomplete = true;
     DIR *dir = opendir(dyncfg_globals.dir);
-    if (!dir) {
+    if(!dir) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot open directory '%s'", dyncfg_globals.dir);
         return;
     }
 
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if ((entry->d_type == DT_REG || entry->d_type == DT_LNK) && strendswith(entry->d_name, ".dyncfg"))
-            dyncfg_file_load(entry->d_name);
+    for(;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if(!entry) {
+            inventory.incomplete = errno != 0;
+            break;
+        }
+        if(strendswith(entry->d_name, ".dyncfg"))
+            load_saved(entry->d_name);
     }
 
-    closedir(dir);
+    if(closedir(dir) != 0)
+        inventory.incomplete = true;
+
+    if(inventory.incomplete)
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: incomplete scan of directory '%s'", dyncfg_globals.dir);
 }
 
 // ----------------------------------------------------------------------------

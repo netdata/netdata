@@ -3,21 +3,34 @@
 #include "dyncfg-internals.h"
 #include "dyncfg.h"
 
-static int dyncfg_tree_compar(const void *a, const void *b) {
-    const DICTIONARY_ITEM *item1 = *(const DICTIONARY_ITEM **)a;
-    const DICTIONARY_ITEM *item2 = *(const DICTIONARY_ITEM **)b;
+// Copy immutable strings and scalar metadata, never the saved payload or
+// handler. Both the sort key and the JSON then refer to one registration.
+struct tree_item {
+    char *id;
+    DYNCFG node;
+    size_t length;
+    HTTP_CONTENT_TYPE content_type;
+};
 
-    DYNCFG *df1 = dictionary_acquired_item_value(item1);
-    DYNCFG *df2 = dictionary_acquired_item_value(item2);
-
-    int rc = string_cmp(df1->path, df2->path);
-    if(rc == 0)
-        rc = strcmp(dictionary_acquired_item_name(item1), dictionary_acquired_item_name(item2));
-
-    return rc;
+static bool dyncfg_orphan(RRDHOST *host, DYNCFG *df) {
+    if(dyncfg_registration_busy(df) || (df->registration.via_template && !df->registration.published))
+        return false;
+    DYNCFG *parent = dyncfg_parent(df);
+    if(parent && parent->registration.published && df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG &&
+       df->registration.parent != parent->registration.binding)
+        return false; // template registration has not yet reached this saved child
+    return !nrpc_method_available(rrdhost_nrpc_owner(host), string2str(df->function));
 }
 
-static void dyncfg_to_json(DYNCFG *df, const char *id, BUFFER *wb, bool anonymous) {
+static int dyncfg_tree_compar(const void *a, const void *b) {
+    const struct tree_item *first = a, *second = b;
+    int rc = string_cmp(first->node.path, second->node.path);
+    return rc ? rc : strcmp(first->id, second->id);
+}
+
+static void dyncfg_to_json(struct tree_item *item, BUFFER *wb, bool anonymous) {
+    DYNCFG *df = &item->node;
+    const char *id = item->id;
     buffer_json_member_add_object(wb, id);
     {
         buffer_json_member_add_string(wb, "type", dyncfg_id2type(df->type));
@@ -41,15 +54,15 @@ static void dyncfg_to_json(DYNCFG *df, const char *id, BUFFER *wb, bool anonymou
         buffer_json_member_add_boolean(wb, "plugin_rejected", df->dyncfg.plugin_rejected);
         buffer_json_member_add_object(wb, "payload");
         {
-            if (df->dyncfg.payload && buffer_strlen(df->dyncfg.payload)) {
+            if (item->length) {
                 buffer_json_member_add_boolean(wb, "available", true);
                 buffer_json_member_add_string(wb, "status", dyncfg_id2status(df->dyncfg.status));
                 buffer_json_member_add_string(wb, "source_type", dyncfg_id2source_type(df->dyncfg.source_type));
                 buffer_json_member_add_string(wb, "source", df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG && anonymous ? "User details hidden in anonymous mode. Sign in to access configuration details." :string2str(df->dyncfg.source));
                 buffer_json_member_add_uint64(wb, "created_ut", df->dyncfg.created_ut);
                 buffer_json_member_add_uint64(wb, "modified_ut", df->dyncfg.modified_ut);
-                buffer_json_member_add_string(wb, "content_type", content_type_id2string(df->dyncfg.payload->content_type));
-                buffer_json_member_add_uint64(wb, "content_length", df->dyncfg.payload->len);
+                buffer_json_member_add_string(wb, "content_type", content_type_id2string(item->content_type));
+                buffer_json_member_add_uint64(wb, "content_length", item->length);
             } else
                 buffer_json_member_add_boolean(wb, "available", false);
         }
@@ -64,7 +77,7 @@ static void dyncfg_to_json(DYNCFG *df, const char *id, BUFFER *wb, bool anonymou
 static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, const char *id, bool anonymous) {
     size_t entries = 0;
     size_t used = 0;
-    const DICTIONARY_ITEM **items = NULL;
+    struct tree_item *items = NULL;
     size_t restart_required = 0, plugin_rejected = 0, status_incomplete = 0, status_failed = 0;
 
     STRING *template = NULL;
@@ -73,40 +86,46 @@ static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, co
 
     size_t path_len = strlen(path);
     DYNCFG *df;
-    dfe_start_read(dyncfg_globals.nodes, df) {
-        if(!items) {
-            // size items[] while we hold the dictionary read lock, so that no
-            // writer can add entries between counting them and filling them in
-            entries = dictionary_entries(dyncfg_globals.nodes);
-            if(!entries)
-                break;
+    dfe_start_reentrant(dyncfg_globals.nodes, df) {
+        CLEAN_DYNCFG_GUARD guard = dyncfg_lock(df_dfe.name);
+        if(dyncfg_lookup(df_dfe.name) != df || !UUIDeq(df->host_uuid, host->host_id) ||
+           strncmp(string2str(df->path), path, path_len) != 0 ||
+           (id && strcmp(id, df_dfe.name) && template && df->template != template))
+            continue;
 
-            items = callocz(entries, sizeof(*items));
+        if(used == entries) {
+            entries = entries ? entries * 2 : 16;
+            items = reallocz(items, entries * sizeof(*items));
         }
-
-        if(!UUIDeq(df->host_uuid, host->host_id))
-            continue;
-
-        if(strncmp(string2str(df->path), path, path_len) != 0)
-            continue;
-
-        if(!nrpc_method_available(rrdhost_nrpc_owner(host), string2str(df->function)))
-            df->current.status = DYNCFG_STATUS_ORPHAN;
-
-        if((id && strcmp(id, df_dfe.name) != 0) && (template && df->template != template))
-            continue;
-
-        if(used >= entries)
-            break;
-
-        items[used++] = dictionary_acquired_item_dup(dyncfg_globals.nodes, df_dfe.item);
+        bool orphan = dyncfg_orphan(host, df);
+        struct tree_item *snapshot = &items[used++];
+        *snapshot = (struct tree_item){
+            .id = strdupz(df_dfe.name),
+            .node = {
+                .type = df->type, .cmds = df->cmds, .sync = df->sync,
+                .view_access = df->view_access, .edit_access = df->edit_access,
+                .template = string_dup(df->template), .path = string_dup(df->path),
+                .current = df->current, .dyncfg = df->dyncfg,
+            },
+        };
+        snapshot->node.current.source = string_dup(df->current.source);
+        snapshot->node.dyncfg.source = string_dup(df->dyncfg.source);
+        snapshot->node.dyncfg.payload = NULL;
+        if(orphan)
+            snapshot->node.current.status = DYNCFG_STATUS_ORPHAN;
+        else if(snapshot->node.current.status == DYNCFG_STATUS_ORPHAN)
+            snapshot->node.current.status = DYNCFG_STATUS_INCOMPLETE;
+        if(df->dyncfg.payload) {
+            snapshot->length = buffer_strlen(df->dyncfg.payload);
+            snapshot->content_type = df->dyncfg.payload->content_type;
+        }
     }
     dfe_done(df);
 
     string_freez(template);
 
     if(used > 1)
-        qsort(items, used, sizeof(const DICTIONARY_ITEM *), dyncfg_tree_compar);
+        qsort(items, used, sizeof(*items), dyncfg_tree_compar);
 
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
@@ -117,7 +136,7 @@ static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, co
     {
         STRING *last_path = NULL;
         for (size_t i = 0; i < used; i++) {
-            df = dictionary_acquired_item_value(items[i]);
+            df = &items[i].node;
             if (df->path != last_path) {
                 last_path = df->path;
 
@@ -127,7 +146,7 @@ static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, co
                 buffer_json_member_add_object(wb, string2str(last_path));
             }
 
-            dyncfg_to_json(df, dictionary_acquired_item_name(items[i]), wb, anonymous);
+            dyncfg_to_json(&items[i], wb, anonymous);
 
             if (df->dyncfg.plugin_rejected)
                 plugin_rejected++;
@@ -163,8 +182,10 @@ static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, co
 
     buffer_json_finalize(wb);
 
-    for(size_t i = 0; i < used ;i++)
-        dictionary_acquired_item_release(dyncfg_globals.nodes, items[i]);
+    for(size_t i = 0; i < used; i++) {
+        freez(items[i].id);
+        dyncfg_cleanup(&items[i].node);
+    }
 
     freez(items);
 }
@@ -227,6 +248,7 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
             goto cleanup;
         }
 
+        CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
         const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
         if(!item) {
             item = dyncfg_get_template_of_new_job(id);
@@ -241,11 +263,18 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
         if(item) {
             DYNCFG *df = dictionary_acquired_item_value(item);
 
-            if(!nrpc_method_available(rrdhost_nrpc_owner(host), string2str(df->function)))
-                df->current.status = DYNCFG_STATUS_ORPHAN;
+            bool orphan = dyncfg_orphan(host, df);
 
+            if(!orphan && df->registration.via_template && !df->registration.published &&
+               (cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE || cmd == DYNCFG_CMD_RESTART)) {
+                // A missing child announcement may mean a lost delivery.
+                // Recheck the live template and permissions at admission.
+                dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+                dyncfg_unlock(&guard);
+                return dyncfg_function_intercept_cb(req, data);
+            }
             if(cmd == DYNCFG_CMD_REMOVE) {
-                bool delete = (df->current.status == DYNCFG_STATUS_ORPHAN);
+                bool delete = orphan && !strcmp(dictionary_acquired_item_name(item), id);
 
                 if(delete) {
                     if(!http_access_user_has_enough_access_level_for_endpoint(req->user_access, df->edit_access)) {
@@ -257,16 +286,21 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
                         goto cleanup;
                     }
 
+                    if(!dyncfg_file_delete(id)) {
+                        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+                        code = dyncfg_default_response(req->result.wb, HTTP_RESP_SERVICE_UNAVAILABLE,
+                                                       "could not safely remove the saved configuration");
+                        goto cleanup;
+                    }
                     dictionary_del(dyncfg_globals.nodes, id);
                     dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                     item = NULL;
                     dictionary_garbage_collect(dyncfg_globals.nodes);
-                    dyncfg_file_delete(id);
                     code = dyncfg_default_response(req->result.wb, 200, "");
                     goto cleanup;
                 }
             }
-            else if((cmd == DYNCFG_CMD_USERCONFIG || cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_GET) && df->current.status != DYNCFG_STATUS_ORPHAN)  {
+            else if((cmd == DYNCFG_CMD_USERCONFIG || cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_GET) && !orphan)  {
                 const char *old_rfe_function = req->function;
                 char buf2[2048];
                 if(cmd == DYNCFG_CMD_GET)
@@ -276,6 +310,7 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
                 req->function = buf2;
                 dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                 item = NULL;
+                dyncfg_unlock(&guard);
                 code = dyncfg_function_intercept_cb(req, data);
                 req->function = old_rfe_function;
                 return code;

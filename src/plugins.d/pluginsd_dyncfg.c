@@ -2,6 +2,24 @@
 
 #include "pluginsd_dyncfg.h"
 
+static bool restore_fields(char **words, size_t count, size_t pos, const char **generation, const char **role) {
+    const char *version = get_word(words, count, pos);
+    if(!version || strcmp(version, DYNCFG_RESTORE_VERSION) != 0)
+        return true; // legacy registrations can have unrelated trailing fields
+
+    const char *token = get_word(words, count, pos + 1);
+    if(!token || !*token || strlen(token) >= DYNCFG_GENERATION_SIZE || count != pos + (role ? 3 : 2))
+        return false;
+    for(const unsigned char *p = (const unsigned char *)token; *p; p++)
+        if(*p <= ' ' || *p == 127 || strchr("=\"'\\", *p))
+            return false;
+
+    *generation = token;
+    if(role)
+        *role = get_word(words, count, pos + 2);
+    return true;
+}
+
 
 // ----------------------------------------------------------------------------
 
@@ -13,6 +31,7 @@ PARSER_RC pluginsd_config(char **words, size_t num_words, PARSER *parser) {
     size_t i = 1;
     char *id     = get_word(words, num_words, i++);
     char *action = get_word(words, num_words, i++);
+    const char *generation = NULL, *role = NULL;
 
     if(!action) return PARSER_RC_ERROR;
     if(strcmp(action, PLUGINSD_KEYWORD_CONFIG_ACTION_CREATE) == 0) {
@@ -24,6 +43,8 @@ PARSER_RC pluginsd_config(char **words, size_t num_words, PARSER *parser) {
         char *supported_cmds_str    = get_word(words, num_words, i++);
         char *view_permissions_str  = get_word(words, num_words, i++);
         char *edit_permissions_str  = get_word(words, num_words, i++);
+        if(!restore_fields(words, num_words, i, &generation, &role))
+            return PARSER_RC_ERROR;
 
         DYNCFG_STATUS status = dyncfg_status2id(status_str);
         DYNCFG_TYPE type = dyncfg_type2id(type_str);
@@ -52,15 +73,21 @@ PARSER_RC pluginsd_config(char **words, size_t num_words, PARSER *parser) {
             .handler = pluginsd_nrpc_handler,
             .handler_data = parser->inflight.transport,
             .transport = parser->inflight.transport,
+            .generation = generation,
+            .restore_role = role,
         }))
             return PARSER_RC_ERROR;
     }
     else if(strcmp(action, PLUGINSD_KEYWORD_CONFIG_ACTION_DELETE) == 0) {
-        dyncfg_del_low_level(host, id);
+        if(!restore_fields(words, num_words, i, &generation, NULL))
+            return PARSER_RC_ERROR;
+        dyncfg_plugin_delete(host, id, parser->inflight.transport, generation);
     }
     else if(strcmp(action, PLUGINSD_KEYWORD_CONFIG_ACTION_STATUS) == 0) {
         char *status_str         = get_word(words, num_words, i++);
-        dyncfg_status_low_level(host, id, dyncfg_status2id(status_str));
+        if(!restore_fields(words, num_words, i, &generation, NULL))
+            return PARSER_RC_ERROR;
+        dyncfg_plugin_status(id, dyncfg_status2id(status_str), parser->inflight.transport, generation);
     }
     else
         nd_log(NDLS_COLLECTORS, NDLP_WARNING, "DYNCFG: unknown action '%s' received from plugin", action);

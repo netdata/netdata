@@ -29,6 +29,19 @@ DynCfg consists of several API layers:
 2. **High-level API**: Simplified API for internal plugins and modules
 3. **External Plugin API**: Used by external plugins like go.d.plugin
 
+### Registration and saved state
+
+The daemon inventories saved configurations before plugins register. The inventory preserves
+historical filenames and records ambiguous paths or incomplete data before legacy defaults apply.
+Each node keeps the saved state separate from its published source and current status.
+
+The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
+lets the Agent send settings and enabledness in one decision. The node owner serializes changes
+to an ID and its immediate parent. A dictionary reference protects the node's lifetime, and a
+transport reference protects the handler. Neither reference proves the registration is current.
+Snapshot the command and payload while holding the owner, release it before dispatch, and check
+the registration again on completion. A callback can run inline.
+
 ## Integration Approaches
 
 There are two main ways to integrate with DynCfg:

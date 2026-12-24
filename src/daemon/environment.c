@@ -69,6 +69,7 @@ void set_environment_for_plugins_and_scripts(void) {
     }
 
     nd_setenv("NETDATA_VERSION", NETDATA_VERSION, 1);
+    nd_setenv("NETDATA_DYNCFG_RESTORE", "1", 1);
     nd_setenv("NETDATA_HOSTNAME", netdata_configured_hostname, 1);
     nd_setenv("NETDATA_HOST_PREFIX", netdata_configured_host_prefix, 1);
 #ifdef OS_LINUX
