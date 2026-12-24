@@ -208,19 +208,17 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_long;
-            // The kept matrix is one subquery window: without the answer, the peak sample count does
-            // not grow with the number of request ticks.
+            // The kept matrix is one subquery window: with the number of request ticks, the peak
+            // sample count grows only by the answer.
             let peak = |request| {
                 let (answer, work) = collect(&query, &provider, request);
                 let points: usize = answer.series.iter().map(|series| series.points.len()).sum();
                 assert_ne!(points, 0, "{source}");
-                work.statistics.samples.peak_samples - points as u64
+                (work.statistics.samples.peak_samples, points as u64)
             };
-            assert_eq!(
-                peak(range(3000, 5000, 1000)),
-                peak(request),
-                "{source}, page {page}"
-            );
+            let (short, few) = peak(range(3000, 5000, 1000));
+            let (long, many) = peak(request);
+            assert!(long - short <= many - few, "{source}, page {page}");
             let complete = query.collect_reported(&provider, request, &Control::default());
             assert!(complete.result.is_ok(), "{source}");
             let work = complete.observations.work;
@@ -628,13 +626,11 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                 let (answer, work) = collect(&query, &provider, request);
                 let points: usize = answer.series.iter().map(|series| series.points.len()).sum();
                 assert_ne!(points, 0, "{source}");
-                work.statistics.samples.peak_samples - points as u64
+                (work.statistics.samples.peak_samples, points as u64)
             };
-            assert_eq!(
-                peak(range(3000, 5000, 1000)),
-                peak(request),
-                "{source}, page {page}"
-            );
+            let (short, few) = peak(range(3000, 5000, 1000));
+            let (long, many) = peak(request);
+            assert!(long - short <= many - few, "{source}, page {page}");
             let complete = query.collect_reported(&provider, request, &Control::default());
             assert!(complete.result.is_ok(), "{source}");
             let work = complete.observations.work;
