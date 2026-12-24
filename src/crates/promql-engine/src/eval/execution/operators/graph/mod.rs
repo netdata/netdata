@@ -4543,44 +4543,74 @@ impl<'q> Graph<'q> {
         if let Some(projection) = Self::source_projection(&nodes[index].operation) {
             return Ok(projected_labels(&roster[ordinal], projection).1);
         }
-        match (&nodes[index].operation, &mut states[index]) {
-            (Operation::Info, RuntimeState::Info(state)) => {
-                Ok(state.labels.labels(ordinal).views_checked(account))
-            }
-            (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
-                Ok(state.descriptors[ordinal].labels.views_checked(account))
-            }
-            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => {
-                Ok(state.descriptors[ordinal].labels.views_checked(account))
-            }
-            (Operation::Rule, RuntimeState::Rule(state)) => Ok(state.labels(ordinal, account)),
-            (Operation::Binary, RuntimeState::Binary(state)) => Ok(state.labels(ordinal, account)),
-            (Operation::Subquery, RuntimeState::Subquery(state)) => {
-                Ok(state.labels(ordinal, account))
-            }
-            (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
+        if Self::lends_labels(nodes, states, index) {
+            let labels = Self::kept_labels(nodes, states, index, ordinal);
+            return Ok(labels.map_or_else(Vec::new, |labels| labels.views_checked(account)));
+        }
+        match &mut states[index] {
+            RuntimeState::Rule(state) => Ok(state.binding_labels(ordinal, account)),
+            RuntimeState::Histogram(state) => {
                 let cache = state.cache.get_mut();
                 Ok(cache
                     .binding_labels(ordinal)
                     .expect("emitted histogram binding")
                     .views_checked(account))
             }
+            RuntimeState::Map(state) => {
+                let Some(MapLabels::Selection { labels, .. }) = &mut state.labels else {
+                    unreachable!("other maps lend their labels")
+                };
+                let selection = selection.expect("selection label specification");
+                let depth = selection.depth(nodes[index].ast).expect("selection map");
+                *labels = selection.rewrite(depth, true, &roster[ordinal], account)?.0;
+                Ok(labels.views_checked(account))
+            }
+            _ => unreachable!("other nodes lend their labels"),
+        }
+    }
+
+    /// Whether the labels of a row can be read as often as wanted and stay the same: not those that a call makes in
+    /// one place for all rows, those in a cell, and those of a range function, whose names go when a mark changes.
+    fn lends_labels<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        index: usize,
+    ) -> bool {
+        match &states[Self::label_owner(nodes, states, index)] {
+            RuntimeState::ComputedWindow(_) | RuntimeState::Histogram(_) => false,
+            RuntimeState::Rule(state) => state.lends_labels(),
+            RuntimeState::Map(state) => !matches!(state.labels, Some(MapLabels::Selection { .. })),
+            _ => true,
+        }
+    }
+
+    /// The labels that a node has for its row, for a node that `lends_labels` and reads no storage. None for the row of
+    /// `vector()`, which has no labels.
+    fn kept_labels<'a, Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &'a [RuntimeState<'_, '_, '_, Q>],
+        index: usize,
+        ordinal: usize,
+    ) -> Option<&'a OwnedLabels> {
+        Some(match (&nodes[index].operation, &states[index]) {
+            (Operation::Info, RuntimeState::Info(state)) => state.labels.labels(ordinal),
+            (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
+                &state.descriptors[ordinal].labels
+            }
+            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => {
+                &state.descriptors[ordinal].labels
+            }
+            (Operation::Rule, RuntimeState::Rule(state)) => state.kept_labels(ordinal),
+            (Operation::Binary, RuntimeState::Binary(state)) => state.labels(ordinal),
+            (Operation::Subquery, RuntimeState::Subquery(state)) => state.labels(ordinal),
             (Operation::Map(_), RuntimeState::Map(state)) => {
-                match state.labels.as_mut().expect("initialized map labels") {
-                    MapLabels::Forward => unreachable!("forward labels resolved above"),
-                    MapLabels::Selection { labels, .. } => {
-                        let selection = selection.expect("selection label specification");
-                        let depth = selection.depth(nodes[index].ast).expect("selection map");
-                        *labels = selection.rewrite(depth, true, &roster[ordinal], account)?.0;
-                        Ok(labels.views_checked(account))
-                    }
-                    MapLabels::Owned { labels, .. } => Ok(labels[ordinal].views_checked(account)),
-                }
+                let Some(MapLabels::Owned { labels, .. }) = &state.labels else {
+                    unreachable!("a map that lends its own labels")
+                };
+                &labels[ordinal]
             }
-            (Operation::Absence(_), RuntimeState::Absence(state)) => {
-                Ok(state.labels.views_checked(account))
-            }
-            (Operation::ToVector, RuntimeState::Conversion(_)) => Ok(Vec::new()),
+            (Operation::Absence(_), RuntimeState::Absence(state)) => &state.labels,
+            (Operation::ToVector, RuntimeState::Conversion(_)) => return None,
             (Operation::ToScalar, RuntimeState::Conversion(_)) => {
                 unreachable!("scalar output has no vector labels")
             }
@@ -4588,7 +4618,7 @@ impl<'q> Graph<'q> {
                 unreachable!("scalar has no vector labels")
             }
             _ => unreachable!("graph operation and runtime node differ"),
-        }
+        })
     }
 
     // Metadata keeps its dense ordinal even when a label call cannot encode this member.

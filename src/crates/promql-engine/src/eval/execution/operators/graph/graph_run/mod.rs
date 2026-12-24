@@ -1049,24 +1049,42 @@ where
         })
     }
 
-    /// The rows from ordinal `start` on.
-    pub(in crate::eval::execution) fn current_descriptors(
-        &mut self,
-        start: usize,
-        account: &QueryAccounting,
-    ) -> Result<Vec<crate::plan::descriptors::Descriptor>, ExecutionError> {
-        if self.blocked_before_input() {
-            return Ok(Vec::new());
+    /// Whether the row can have a sample.
+    fn available(&self, ordinal: usize) -> bool {
+        Graph::available(self.nodes, &self.states, self.root, ordinal)
+    }
+
+    fn lends_labels(&self) -> bool {
+        Graph::lends_labels(self.nodes, &self.states, self.root)
+    }
+
+    /// The labels of a row, for a graph that `lends_labels`.
+    fn lent_labels(&self, ordinal: usize) -> Vec<LabelRef<'_>> {
+        let index = Graph::label_owner(self.nodes, &self.states, self.root);
+        if let Some(projection) = Graph::source_projection(&self.nodes[index].operation) {
+            return projected_labels(&self.roster[ordinal], projection).1;
         }
-        Graph::current_descriptors(
-            self.nodes,
-            &mut self.states,
-            self.roster,
-            self.selection,
-            self.root,
-            start,
-            account,
-        )
+        Graph::kept_labels(self.nodes, &self.states, index, ordinal)
+            .map_or_else(Vec::new, OwnedLabels::views)
+    }
+
+    /// Adds the labels of the rows that `rows` does not have.
+    fn copy_labels(
+        &mut self,
+        rows: &mut Vec<OwnedLabels>,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let count = self.cardinality();
+        rows.reserve(count - rows.len());
+        for ordinal in rows.len()..count {
+            let labels = if self.available(ordinal) {
+                OwnedLabels::copy_from_checked(&self.local_labels(ordinal, account)?, account)
+            } else {
+                OwnedLabels::new()
+            };
+            rows.push(labels);
+        }
+        Ok(())
     }
 
     pub(in crate::eval::execution) fn set_progress_publish(&self, publish: bool) {

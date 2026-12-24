@@ -2,7 +2,7 @@
 // Derived from Prometheus stringlabels and cespare/xxhash v2.3.0; see NOTICE.
 use crate::{
     base::accounting::QueryAccounting,
-    model::result::{OwnedLabel, OwnedLabels},
+    model::result::{LabelSet, OwnedLabels},
     plan::rules::EvaluationError,
     storage::LabelRef,
 };
@@ -182,44 +182,27 @@ pub(crate) fn full(
     labels: &OwnedLabels,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
-    full_iter(labels.0.iter(), account)
+    full_views(
+        (0..labels.label_count()).map(|index| labels.label_at(index)),
+        account,
+    )
 }
 
-pub(crate) fn full_pair(
-    left: &OwnedLabels,
-    right: &OwnedLabels,
+pub(crate) fn full_filtered<'a>(
+    labels: &'a (impl LabelSet + ?Sized),
     account: &QueryAccounting,
-) -> Result<u64, EvaluationError> {
-    full_iter(left.0.iter().chain(right.0.iter()), account)
-}
-
-pub(crate) fn full_filtered(
-    labels: &OwnedLabels,
-    account: &QueryAccounting,
-    mut keep: impl FnMut(&OwnedLabel) -> bool,
+    mut keep: impl FnMut(LabelRef<'a>) -> bool,
 ) -> Result<u64, EvaluationError> {
     let mut digest = Digest::new();
-    for label in &*labels.0 {
+    for index in 0..labels.label_count() {
+        let label = labels.label_at(index);
         account.work(1);
         if keep(label) {
-            digest.sized_field(&label.name, account)?;
-            digest.sized_field(&label.value, account)?;
+            digest.sized_field(label.name, account)?;
+            digest.sized_field(label.value, account)?;
         }
     }
     Ok(digest.finish())
-}
-
-fn full_iter<'a>(
-    labels: impl Iterator<Item = &'a OwnedLabel>,
-    account: &QueryAccounting,
-) -> Result<u64, EvaluationError> {
-    full_views(
-        labels.map(|label| LabelRef {
-            name: &label.name,
-            value: &label.value,
-        }),
-        account,
-    )
 }
 
 pub(crate) fn full_views<'a>(

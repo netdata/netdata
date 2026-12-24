@@ -9,17 +9,19 @@ use crate::{
     functions::binary::value::{self, Diagnostic},
     model::label_hash,
     model::label_sets,
-    model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
-    model::sample_labels::SampleLabels,
-    plan::descriptors::Descriptor,
+    model::result::{OwnedValue, append_bytes_checked},
     plan::rules::{EvaluationError, EvaluationOptions},
-    storage::Control,
+    storage::{Control, LabelRef},
     support::position_index::{PositionIndex, SignatureIndex},
 };
+use std::collections::BTreeMap;
 
-pub(crate) struct Side {
-    pub(crate) rows: Vec<Descriptor>,
-    signatures: Vec<u32>,
+/// The rows of the two operands. A row keeps its position and its labels as long as the query runs.
+pub(crate) trait Operands<'a> {
+    /// Whether the row can have a sample.
+    fn available(&self, side: usize, row: usize) -> bool;
+
+    fn labels(&self, side: usize, row: usize) -> Vec<LabelRef<'a>>;
 }
 
 /// The labels that a match reads, as the first row with them has them.
@@ -30,175 +32,158 @@ struct Signature {
     hash: u64,
 }
 
-enum CacheKey {
-    // Original-side positions remain valid for this Plan's immutable labels.
-    Rows([u32; 2]),
-    Encoded(Box<[u8]>),
+/// The row of each side that a result comes from.
+type Rows = [u32; 2];
+
+/// In place of a row: a side that gives a fill value, or the side that a set operator does not take.
+const NO_ROW: u32 = u32::MAX;
+
+/// The side and the row under which a result is remembered: the row on the "many" side, if there is one.
+fn owner(many: usize, rows: Rows) -> (usize, usize) {
+    let side = if rows[many] == NO_ROW { 1 - many } else { many };
+    (side, rows[side] as usize)
 }
 
-/// The labels that a pair gives its result. The output takes them over at the first point.
-pub(crate) enum PairLabels {
-    New(OwnedLabels),
-    Output(usize),
-}
-
-impl PairLabels {
-    /// Leaves the number of the output series in place of the labels.
-    pub(crate) fn hand_over(&mut self, ordinal: usize) -> Option<OwnedLabels> {
-        match std::mem::replace(self, Self::Output(ordinal)) {
-            Self::New(labels) => Some(labels),
-            Self::Output(_) => None,
-        }
-    }
-}
-
+/// The result of two rows, once some step had it.
 struct CacheEntry {
-    key: CacheKey,
+    rows: Rows,
+    /// The series of the output, which has the labels. None before the first point.
+    output: Option<u32>,
+    key: u64,
     hash: u64,
-    result: PairLabels,
-    result_hash: u64,
 }
 
 // One entry for each result row.
-const _: () = assert!(size_of::<CacheEntry>() <= 56);
+const _: () = assert!(size_of::<CacheEntry>() <= 32);
 
 pub(crate) struct Cache {
     entries: Vec<CacheEntry>,
-    index: PositionIndex,
-    // The entry of the last match of each row on the "many" side. Its key tells whether it still holds.
-    last: Vec<u32>,
+    by_key: PositionIndex,
+    // The last entry of each row, by its `owner`.
+    last: [Vec<u32>; 2],
+    // The entries that another one took the place of in `last`, and the entry of each pair that has the key of an
+    // earlier one. Most rows have neither.
+    others: BTreeMap<Rows, u32>,
 }
 
 impl Cache {
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
-            index: PositionIndex::new(),
-            last: Vec::new(),
+            by_key: PositionIndex::new(),
+            last: [Vec::new(), Vec::new()],
+            others: BTreeMap::new(),
         }
     }
 
-    /// The entry of these two rows, if they are also the last match of the row on the "many" side.
-    fn last_match(&self, many: usize, rows: [u32; 2]) -> Option<usize> {
-        let position = *self.last.get(rows[many] as usize)? as usize;
-        let entry = self.entries.get(position)?;
-        matches!(entry.key, CacheKey::Rows(stored) if stored == rows).then_some(position)
+    /// The entry with the result of these rows.
+    fn find(&mut self, many: usize, rows: Rows) -> Option<usize> {
+        let (side, row) = owner(many, rows);
+        let last = self.last[side].get(row).copied();
+        if let Some(entry) = last.and_then(|last| self.entries.get(last as usize))
+            && entry.rows == rows
+        {
+            return last.map(|last| last as usize);
+        }
+        let position = *self.others.get(&rows)? as usize;
+        if self.entries[position].rows == rows {
+            self.remember(many, position);
+        }
+        Some(position)
     }
 
-    fn remember(&mut self, sides: &[Side; 2], many: usize, rows: [u32; 2], position: usize) {
-        self.entries[position].key = CacheKey::Rows(rows);
-        self.last.resize(sides[many].rows.len(), u32::MAX);
-        self.last[rows[many] as usize] = position as u32;
+    /// Makes an entry the last one of its row.
+    fn remember(&mut self, many: usize, position: usize) {
+        let (side, row) = owner(many, self.entries[position].rows);
+        if self.last[side].len() <= row {
+            self.last[side].resize(row + 1, u32::MAX);
+        }
+        let prior = std::mem::replace(&mut self.last[side][row], position as u32);
+        if let Some(entry) = self.entries.get(prior as usize) {
+            self.others.insert(entry.rows, prior);
+        }
     }
 
-    fn position(
-        &self,
-        sides: &[Side; 2],
-        many: usize,
-        operands: [&OwnedLabels; 2],
-        rows: Option<[u32; 2]>,
-        account: &QueryAccounting,
-    ) -> Result<(u64, Option<usize>), EvaluationError> {
-        let hash = label_hash::full_pair(operands[0], operands[1], account)?;
-        let position = self.index.find(
+    fn insert(&mut self, many: usize, rows: Rows, key: u64, hash: u64) -> usize {
+        let position = self.entries.len();
+        self.entries.push(CacheEntry {
+            rows,
+            output: None,
+            key,
             hash,
-            |position| {
-                let entry = &self.entries[position];
-                if entry.hash != hash {
-                    return false;
-                }
-                match &entry.key {
-                    CacheKey::Rows(stored) => {
-                        if rows == Some(*stored) {
-                            return true;
-                        }
-                        label_sets::same_pair(
-                            [
-                                &sides[many].rows[stored[many] as usize].labels,
-                                &sides[1 - many].rows[stored[1 - many] as usize].labels,
-                            ],
-                            operands,
-                            account,
-                        )
-                    }
-                    CacheKey::Encoded(stored) => {
-                        label_sets::equal_encoded(stored, operands, account)
-                    }
-                }
-            },
-            account,
-        );
-        Ok((hash, position))
+        });
+        self.remember(many, position);
+        position
     }
 }
 
+/// What the labels of the operands say about their match.
 pub(crate) struct Plan {
-    pub(crate) sides: [Side; 2],
+    // The signature of each row of a side, `NO_ROW` for one that is not available.
+    sides: [Vec<u32>; 2],
     signatures: Vec<Signature>,
     index: PositionIndex,
 }
 
 impl Plan {
-    pub(crate) fn new(
-        rows: [Vec<Descriptor>; 2],
-        matching: &VectorMatching,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, EvaluationError> {
-        let side = || Side {
-            rows: Vec::new(),
-            signatures: Vec::new(),
-        };
-        let mut plan = Self {
-            sides: [side(), side()],
+    pub(crate) fn new() -> Self {
+        Self {
+            sides: [Vec::new(), Vec::new()],
             signatures: Vec::new(),
             index: PositionIndex::new(),
-        };
-        plan.append_rows(rows, matching, control, account)?;
-        Ok(plan)
+        }
     }
 
-    /// Adds the new rows of the two operands. The rows before them keep their positions.
-    pub(crate) fn append_rows(
+    pub(crate) fn rows(&self, side: usize) -> usize {
+        self.sides[side].len()
+    }
+
+    /// Adds the rows of an operand up to `count`. The rows before them keep their positions.
+    pub(crate) fn append_rows<'a>(
         &mut self,
-        rows: [Vec<Descriptor>; 2],
+        side: usize,
+        count: usize,
+        operands: &impl Operands<'a>,
         matching: &VectorMatching,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        for (side, rows) in rows.into_iter().enumerate() {
-            self.sides[side].rows.reserve(rows.len());
-            for row in rows {
-                control.check()?;
-                let signature = if row.available() {
-                    // Far fewer than 2^32 rows fit into memory.
-                    self.signature(side, &row.labels, matching, account)? as u32
-                } else {
-                    u32::MAX
-                };
-                self.sides[side].signatures.push(signature);
-                self.sides[side].rows.push(row);
-            }
+        let start = self.rows(side);
+        self.sides[side].reserve(count - start);
+        for row in start..count {
+            control.check()?;
+            let signature = if operands.available(side, row) {
+                // Far fewer than 2^32 rows fit into memory.
+                self.signature(side, row, operands, matching, account)? as u32
+            } else {
+                NO_ROW
+            };
+            self.sides[side].push(signature);
         }
         Ok(())
     }
 
-    /// The signature of the next row of `side`.
-    fn signature(
+    fn signature<'a>(
         &mut self,
         side: usize,
-        row: &OwnedLabels,
+        row: usize,
+        operands: &impl Operands<'a>,
         matching: &VectorMatching,
         account: &QueryAccounting,
     ) -> Result<usize, EvaluationError> {
-        let (part, hash) = label_sets::MatchingPart::new(row, matching, account)?;
+        let labels = operands.labels(side, row);
+        let (part, hash) = label_sets::MatchingPart::new(&labels, matching, account)?;
         let signatures = &mut self.signatures;
         let found = self.index.find(
             hash,
             |position| {
                 let first = &signatures[position];
-                let labels = &self.sides[first.side].rows[first.row].labels;
-                first.hash == hash && part.of(row).same(first.part.of(labels), matching, account)
+                first.hash == hash
+                    && part.of(&labels).same(
+                        first.part.of(&operands.labels(first.side, first.row)),
+                        matching,
+                        account,
+                    )
             },
             account,
         );
@@ -210,7 +195,7 @@ impl Plan {
             .insert_new(hash, position, |prior| signatures[prior].hash, account);
         signatures.push(Signature {
             side,
-            row: self.sides[side].rows.len(),
+            row,
             part,
             hash,
         });
@@ -242,6 +227,21 @@ enum Choice {
     },
 }
 
+impl Choice {
+    fn rows(self) -> Rows {
+        let mut rows = [NO_ROW; 2];
+        let operands = match self {
+            Self::Set(operand) => [operand; 2],
+            Self::Pair { left, right, .. } => [left, right],
+        };
+        // A fill value stands for a row of the other side, and names that row itself.
+        for operand in operands {
+            rows[operand.side] = operand.row as u32;
+        }
+        rows
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     StartLeft,
@@ -258,37 +258,25 @@ enum Phase {
     Finished,
 }
 
-pub(crate) enum ResultLabels<'a> {
-    Operand(&'a OwnedLabels),
-    Pair(&'a mut PairLabels),
-}
-
-impl ResultLabels<'_> {
-    /// The labels, or the number of the output series that has them.
-    pub(crate) fn get(&self) -> Result<&OwnedLabels, usize> {
-        match self {
-            Self::Operand(labels) => Ok(labels),
-            Self::Pair(PairLabels::New(labels)) => Ok(labels),
-            Self::Pair(PairLabels::Output(ordinal)) => Err(*ordinal),
-        }
-    }
-}
-
 pub(crate) enum Action<'a> {
     Child {
         side: usize,
         position: Option<usize>,
     },
     Sample {
-        labels: ResultLabels<'a>,
+        /// The series of the output, None before its first point.
+        output: &'a mut Option<u32>,
+        /// The labels of a result without a series.
+        labels: Option<Vec<LabelRef<'a>>>,
         hash: u64,
         parts: crate::base::statistics::ValueParts,
     },
     Done(Option<Diagnostic>),
 }
 
-pub(crate) struct Step<'a> {
+pub(crate) struct Step<'a, O> {
     plan: &'a Plan,
+    operands: &'a O,
     matching: &'a VectorMatching,
     operator: TokenKind,
     return_bool: bool,
@@ -308,15 +296,17 @@ pub(crate) struct Step<'a> {
     last_diagnostic: Option<Diagnostic>,
 }
 
-impl<'a> Step<'a> {
+impl<'a, O: Operands<'a>> Step<'a, O> {
     pub(crate) fn new(
         plan: &'a Plan,
+        operands: &'a O,
         matching: &'a VectorMatching,
         operator: TokenKind,
         return_bool: bool,
     ) -> Self {
         Self {
             plan,
+            operands,
             matching,
             operator,
             return_bool,
@@ -337,7 +327,7 @@ impl<'a> Step<'a> {
         }
     }
 
-    // The graph supplies dense descriptors, including placeholders. Active rows
+    // The graph supplies dense rows, including placeholders. Active rows
     // retain tick order so a selected operand indexes the unchanged input directly.
     pub(crate) fn activate(
         &mut self,
@@ -349,11 +339,8 @@ impl<'a> Step<'a> {
         self.active[side].reserve(ordinals.len());
         for row in ordinals {
             account.work(1);
-            if !self.plan.sides[side]
-                .rows
-                .get(row)
-                .is_some_and(|descriptor| descriptor.ordinal == row && descriptor.available())
-            {
+            let signature = self.plan.sides[side].get(row);
+            if signature.is_none_or(|&signature| signature == NO_ROW) {
                 return Err(EvaluationError::Invalid(
                     "binary child replay row is missing",
                 ));
@@ -376,7 +363,7 @@ impl<'a> Step<'a> {
     }
 
     fn signature(&self, side: usize, active: Active) -> usize {
-        self.plan.sides[side].signatures[active.row] as usize
+        self.plan.sides[side][active.row] as usize
     }
 
     fn operand(&self, index: usize) -> Option<Operand> {
@@ -405,71 +392,84 @@ impl<'a> Step<'a> {
         }
     }
 
-    fn labels(&self, operand: Operand, account: &QueryAccounting) -> SampleLabels<'a> {
-        let labels = &self.plan.sides[operand.side].rows[operand.row].labels;
-        if operand.fill.is_some() {
-            SampleLabels::Owned(label_sets::matched(labels, self.matching, account))
-        } else {
-            SampleLabels::Borrowed(labels)
-        }
+    /// The labels of the two operands of a result, first those of the "many" side. A set operator takes one of them.
+    fn operand_labels(&self, rows: Rows, account: &QueryAccounting) -> [Vec<LabelRef<'a>>; 2] {
+        let many = usize::from(self.swapped());
+        [many, 1 - many].map(|side| {
+            if rows[side] != NO_ROW {
+                return self.operands.labels(side, rows[side] as usize);
+            }
+            if self.operator.is_set() {
+                return Vec::new();
+            }
+            // A fill value has the labels that a row for this match must have.
+            let other = self.operands.labels(1 - side, rows[1 - side] as usize);
+            label_sets::matched(other, self.matching, account)
+        })
     }
 
     fn result_labels(
         &self,
-        cache: &mut Cache,
-        operands: [&OwnedLabels; 2],
-        rows: Option<[u32; 2]>,
-        drop_name: bool,
+        [left, right]: [Vec<LabelRef<'a>>; 2],
+        options: EvaluationOptions,
         account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        let many = usize::from(self.swapped());
-        if let Some(position) = rows.and_then(|rows| cache.last_match(many, rows)) {
-            return Ok(position);
+    ) -> Vec<LabelRef<'a>> {
+        if self.operator.is_set() {
+            return if left.is_empty() { right } else { left };
         }
-        let (hash, position) = cache.position(&self.plan.sides, many, operands, rows, account)?;
-        if let Some(position) = position {
-            if let Some(rows) = rows {
-                cache.remember(&self.plan.sides, many, rows, position);
-            }
-            return Ok(position);
-        }
-        let key = if let Some(rows) = rows {
-            CacheKey::Rows(rows)
-        } else {
-            let mut bytes = Vec::new();
-            for labels in operands {
-                label_sets::append(&mut bytes, labels, None, account)?;
-            }
-            CacheKey::Encoded(bytes.into_boxed_slice())
-        };
-        let labels = label_sets::projected(
-            operands[0],
-            operands[1],
+        label_sets::projected(
+            left,
+            &right,
             self.operator,
             self.matching,
-            drop_name,
+            !options.delayed_name_removal && self.return_bool,
             account,
-        );
-        let result_hash = label_hash::full(&labels, account)?;
-        let position = cache.entries.len();
-        cache.entries.push(CacheEntry {
-            key,
-            hash,
-            result: PairLabels::New(labels),
-            result_hash,
-        });
-        cache
-            .index
-            .insert_new(hash, position, |prior| cache.entries[prior].hash, account);
-        if let Some(rows) = rows {
-            cache.remember(&self.plan.sides, many, rows, position);
+        )
+    }
+
+    /// The entry with the result of these rows, and the labels if this call made them.
+    fn result(
+        &self,
+        cache: &mut Cache,
+        rows: Rows,
+        options: EvaluationOptions,
+        account: &QueryAccounting,
+    ) -> Result<(usize, Option<Vec<LabelRef<'a>>>), EvaluationError> {
+        let many = usize::from(self.swapped());
+        if let Some(position) = cache.find(many, rows) {
+            return Ok((position, None));
         }
-        Ok(position)
+        let operands = self.operand_labels(rows, account);
+        // Go keeps a result under the bytes of both label sets, with no border between them (`resultMetric`). So these
+        // rows can get the labels that other rows made, even if their own would differ. A set operator has no such store.
+        let key = label_hash::full_views(operands.iter().flatten().copied(), account)?;
+        if self.operator.is_set() {
+            let position = cache.insert(many, rows, key, key);
+            return Ok((
+                position,
+                Some(self.result_labels(operands, options, account)),
+            ));
+        }
+        let same = |position: usize| {
+            let entry = &cache.entries[position];
+            let prior = || self.operand_labels(entry.rows, account);
+            entry.key == key && label_sets::same_pair(&prior(), &operands, account)
+        };
+        if let Some(first) = cache.by_key.find(key, same, account) {
+            cache.others.insert(rows, first as u32);
+            return Ok((first, None));
+        }
+        let labels = self.result_labels(operands, options, account);
+        let hash = label_hash::full_views(labels.iter().copied(), account)?;
+        let position = cache.insert(many, rows, key, hash);
+        let key_of = |prior: usize| cache.entries[prior].key;
+        cache.by_key.insert_new(key, position, key_of, account);
+        Ok((position, Some(labels)))
     }
 
     fn prepare_active(&mut self, side: usize, account: &QueryAccounting) {
         let active = &self.active[side];
-        let signatures = &self.plan.sides[side].signatures;
+        let signatures = &self.plan.sides[side];
         let index = &mut self.active_index[side];
         for position in 0..active.len() {
             account.work(1);
@@ -572,12 +572,12 @@ impl<'a> Step<'a> {
             let active = &self.active[side][position];
             let previous = &self.active[side][previous];
             account.work(1);
-            let row = &self.plan.sides[side].rows[active.row].labels;
-            let prior = &self.plan.sides[side].rows[previous.row].labels;
+            let row = self.operands.labels(side, active.row);
+            let prior = self.operands.labels(side, previous.row);
+            let mut a = label_sets::render(&row[..], account);
+            let mut b = label_sets::render(&prior[..], account);
             let group = label_sets::matched(row, self.matching, account);
-            let group = label_sets::render(&group, account);
-            let mut a = label_sets::render(row, account);
-            let mut b = label_sets::render(prior, account);
+            let group = label_sets::render(&group[..], account);
             if label_sets::compare(&a, &b, account).is_gt() {
                 std::mem::swap(&mut a, &mut b);
             }
@@ -805,17 +805,14 @@ impl<'a> Step<'a> {
                 Phase::Emit => {
                     self.phase = Phase::Pairs;
                     let value = self.values[0].take().expect("first replay value");
-                    let (labels, parts, hash) = match self.choice.expect("binary choice") {
-                        Choice::Set(operand) => {
-                            let descriptor = &self.plan.sides[operand.side].rows[operand.row];
-                            let labels = ResultLabels::Operand(&descriptor.labels);
-                            (labels, value, descriptor.hash)
+                    let choice = self.choice.expect("binary choice");
+                    let rows = choice.rows();
+                    let (position, made, parts) = match choice {
+                        Choice::Set(_) => {
+                            let (position, made) = self.result(cache, rows, options, account)?;
+                            (position, made, value)
                         }
-                        Choice::Pair {
-                            left,
-                            right,
-                            signature,
-                        } => {
+                        Choice::Pair { signature, .. } => {
                             let other = self.values[1].take().expect("second replay value");
                             let (lhs, rhs) = if self.swapped() {
                                 (other, value)
@@ -830,42 +827,31 @@ impl<'a> Step<'a> {
                             let Some(mut value) = pair.value else {
                                 continue;
                             };
-                            let rows = if left.fill.is_none() && right.fill.is_none() {
-                                let mut rows = [0; 2];
-                                rows[left.side] = left.row as u32;
-                                rows[right.side] = right.row as u32;
-                                Some(rows)
-                            } else {
-                                None
-                            };
-                            let left = self.labels(left, account);
-                            let right = self.labels(right, account);
-                            let position = self.result_labels(
-                                cache,
-                                [left.as_ref(), right.as_ref()],
-                                rows,
-                                !options.delayed_name_removal && self.return_bool,
-                                account,
-                            )?;
-                            let hash = cache.entries[position].result_hash;
-                            self.reserve_pair(signature, hash, account)?;
+                            let (position, made) = self.result(cache, rows, options, account)?;
+                            self.reserve_pair(signature, cache.entries[position].hash, account)?;
                             if self.return_bool {
                                 value = OwnedValue::Float(f64::from(pair.keep));
                             } else if !pair.keep {
                                 continue;
                             }
                             drop((lhs.float_samples, rhs.float_samples));
-                            (
-                                ResultLabels::Pair(&mut cache.entries[position].result),
-                                crate::base::statistics::ValueParts::new(value, account),
-                                hash,
-                            )
+                            let parts = crate::base::statistics::ValueParts::new(value, account);
+                            (position, made, parts)
                         }
                     };
-                    self.record_seen(hash, account);
+                    let entry = &mut cache.entries[position];
+                    // A comparison can drop the first values of a pair, and the labels with them.
+                    let labels = entry.output.is_none().then(|| {
+                        made.unwrap_or_else(|| {
+                            let operands = self.operand_labels(entry.rows, account);
+                            self.result_labels(operands, options, account)
+                        })
+                    });
+                    self.record_seen(entry.hash, account);
                     return Ok(Action::Sample {
+                        output: &mut entry.output,
                         labels,
-                        hash,
+                        hash: entry.hash,
                         parts,
                     });
                 }
@@ -892,7 +878,43 @@ fn reservation_hash(signature: usize, hash: u64) -> u64 {
 mod tests {
 
     use super::*;
-    use crate::{base::accounting::QueryAccounting, storage::LabelRef};
+    use crate::{base::accounting::QueryAccounting, model::result::OwnedLabels, storage::LabelRef};
+
+    /// None is a row that is not available.
+    type TestRows = [Vec<Option<OwnedLabels>>; 2];
+
+    impl<'a> Operands<'a> for &'a TestRows {
+        fn available(&self, side: usize, row: usize) -> bool {
+            self[side][row].is_some()
+        }
+
+        fn labels(&self, side: usize, row: usize) -> Vec<LabelRef<'a>> {
+            self[side][row].as_ref().expect("available row").views()
+        }
+    }
+
+    fn append(
+        plan: &mut Plan,
+        rows: &TestRows,
+        counts: [usize; 2],
+        matching: &VectorMatching,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        for (side, count) in counts.into_iter().enumerate() {
+            plan.append_rows(side, count, &rows, matching, &Control::default(), account)?;
+        }
+        Ok(())
+    }
+
+    fn plan(
+        rows: &TestRows,
+        matching: &VectorMatching,
+        account: &QueryAccounting,
+    ) -> Result<Plan, EvaluationError> {
+        let mut plan = Plan::new();
+        let counts = [rows[0].len(), rows[1].len()];
+        append(&mut plan, rows, counts, matching, account).map(|()| plan)
+    }
 
     #[test]
     fn matching_signatures_borrow_bytes() {
@@ -923,7 +945,7 @@ mod tests {
                                     if !collapsed {
                                         value[0] = b'a' + position as u8;
                                     }
-                                    let labels = OwnedLabels::copy_from(&[
+                                    rows.push(Some(OwnedLabels::copy_from(&[
                                         LabelRef {
                                             name: b"__name__",
                                             value: if side == 0 { b"m" } else { b"n" },
@@ -936,21 +958,11 @@ mod tests {
                                             name: b"job",
                                             value: &value,
                                         },
-                                    ]);
-                                    let hash = label_hash::full(&labels, &account).unwrap();
-                                    rows.push(Descriptor {
-                                        labels,
-                                        hash,
-                                        ordinal: position * 2 + 42,
-                                        kinds: 1,
-                                    });
+                                    ])));
                                 }
                                 rows
                             });
-                            let [left, right] = sides;
-                            let plan =
-                                Plan::new([left, right], &matching, &Control::default(), &account)
-                                    .unwrap();
+                            let plan = plan(&sides, &matching, &account).unwrap();
                             let unique = mode == 0 || !collapsed;
                             assert_eq!(
                                 plan.signatures.len(),
@@ -972,16 +984,7 @@ mod tests {
                                         }
                                     })
                                     .collect::<Vec<_>>();
-                                assert_eq!(&*rows.signatures, &expected);
-                                for (physical, row) in rows.rows.iter().enumerate() {
-                                    let position = if (side == 1) != reverse {
-                                        count - physical - 1
-                                    } else {
-                                        physical
-                                    };
-                                    assert_eq!(row.ordinal, position * 2 + 42);
-                                    assert_eq!(row.labels.0[2].value.len(), width);
-                                }
+                                assert_eq!(*rows, expected);
                             }
                         }
                     }
@@ -1006,11 +1009,11 @@ mod tests {
             [Some(1), None, Some(2), Some(1), Some(3), Some(4)],
             [Some(2), Some(4), Some(3), None, Some(1), Some(5)],
         ];
-        let rows = |side: usize, range: std::ops::Range<usize>| {
+        let rows: TestRows = [0, 1].map(|side: usize| {
             let mut rows = Vec::new();
-            for ordinal in range {
-                let Some(job) = jobs[side][ordinal] else {
-                    rows.push(Descriptor::unavailable(ordinal));
+            for (ordinal, job) in jobs[side].into_iter().enumerate() {
+                let Some(job) = job else {
+                    rows.push(None);
                     continue;
                 };
                 let label = |name, value| LabelRef { name, value };
@@ -1019,35 +1022,25 @@ mod tests {
                     label(&b"id"[..], id.as_bytes()),
                     label(&b"job"[..], job.as_bytes()),
                 ];
-                rows.push(Descriptor {
-                    labels: OwnedLabels::copy_from(&fields),
-                    hash: 0,
-                    ordinal,
-                    kinds: 1,
-                });
+                rows.push(Some(OwnedLabels::copy_from(&fields)));
             }
             rows
-        };
+        });
         for (left, right) in [(0, 0), (0, 6), (6, 0), (1, 4), (3, 3), (5, 1)] {
-            let first = [rows(0, 0..left), rows(1, 0..right)];
-            let mut plan = Plan::new(first, &matching, &Control::default(), &account).unwrap();
+            let mut plan = Plan::new();
+            append(&mut plan, &rows, [left, right], &matching, &account).unwrap();
             // One row at a time on the left, two on the right.
             for step in 0..6 {
-                let [left, right] = [0, 1].map(|side| plan.sides[side].rows.len());
-                let added = [
-                    rows(0, left..(left + 1).min(6)),
-                    rows(1, right..(right + 2).min(6)),
-                ];
-                plan.append_rows(added, &matching, &Control::default(), &account)
+                let counts = [(plan.rows(0) + 1).min(6), (plan.rows(1) + 2).min(6)];
+                append(&mut plan, &rows, counts, &matching, &account)
                     .unwrap_or_else(|_| panic!("step {step}"));
             }
             assert_eq!(plan.signatures.len(), 5);
             for (side, plan_side) in plan.sides.iter().enumerate() {
-                assert_eq!(plan_side.rows.len(), 6);
-                for (ordinal, &signature) in plan_side.signatures.iter().enumerate() {
-                    assert_eq!(plan_side.rows[ordinal].ordinal, ordinal);
+                assert_eq!(plan_side.len(), 6);
+                for (ordinal, &signature) in plan_side.iter().enumerate() {
                     let Some(job) = jobs[side][ordinal] else {
-                        assert_eq!(signature, u32::MAX);
+                        assert_eq!(signature, NO_ROW);
                         continue;
                     };
                     let owner = &plan.signatures[signature as usize];
@@ -1078,16 +1071,9 @@ mod tests {
             ..Default::default()
         };
         let rows = |sources: &[&[LabelRef<'_>]]| {
-            let mut rows = Vec::new();
-            for (position, fields) in sources.iter().enumerate() {
-                rows.push(Descriptor {
-                    labels: OwnedLabels::copy_from(fields),
-                    hash: 0,
-                    ordinal: position,
-                    kinds: 1,
-                });
-            }
-            rows
+            let rows = sources.iter();
+            rows.map(|fields| Some(OwnedLabels::copy_from(fields)))
+                .collect::<Vec<_>>()
         };
         let base = [
             LabelRef {
@@ -1117,11 +1103,9 @@ mod tests {
         ];
         let left = rows(&[&interleaved, &base, &reversed]);
         let right = rows(&[&base, &changed, &interleaved]);
-        let plan = Plan::new([left, right], &matching, &Control::default(), &account).unwrap();
-        assert_eq!(plan.signatures.len(), 3);
-        assert_eq!(&*plan.sides[0].signatures, &[0, 0, 1]);
-        assert_eq!(&*plan.sides[1].signatures, &[0, 2, 0]);
-        drop(plan);
+        let mixed = plan(&[left, right], &matching, &account).unwrap();
+        assert_eq!(mixed.signatures.len(), 3);
+        assert_eq!(mixed.sides, [[0, 0, 1], [0, 2, 0]]);
         let bytes = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
         let invalid = [
             base[0],
@@ -1130,12 +1114,8 @@ mod tests {
                 value: &bytes,
             },
         ];
-        let result = Plan::new(
-            [rows(&[&base]), rows(&[&base, &invalid])],
-            &matching,
-            &Control::default(),
-            &account,
-        );
+        let rows = [rows(&[&base]), rows(&[&base, &invalid])];
+        let result = plan(&rows, &matching, &account);
         assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
             if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
     }

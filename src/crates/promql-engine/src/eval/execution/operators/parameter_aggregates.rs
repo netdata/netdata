@@ -258,24 +258,32 @@ impl State {
         matches!(self.kind, Kind::Selection(_))
     }
 
-    pub(super) fn labels(
+    /// The bindings of `count_values` are in a cell.
+    pub(super) fn lends_labels(&self) -> bool {
+        !matches!(self.kind, Kind::CountValues { .. })
+    }
+
+    pub(super) fn kept_labels(&self, ordinal: usize) -> &OwnedLabels {
+        match &self.kind {
+            Kind::Selection(plan) => plan.input_labels(ordinal),
+            Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
+            Kind::CountValues { .. } => None,
+        }
+        .expect("rule label ordinal")
+    }
+
+    pub(super) fn binding_labels(
         &mut self,
         ordinal: usize,
         account: &QueryAccounting,
     ) -> Vec<LabelRef<'_>> {
-        let labels = match &mut self.kind {
-            Kind::Selection(plan) => plan.input_labels(ordinal),
-            Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
-            Kind::CountValues { cache, .. } => {
-                let labels = cache
-                    .get_mut()
-                    .binding_labels(ordinal)
-                    .expect("emitted count_values binding");
-                return labels.views_checked(account);
-            }
-        }
-        .expect("rule label ordinal");
-        labels.views_checked(account)
+        let Kind::CountValues { cache, .. } = &mut self.kind else {
+            unreachable!("other rules lend their labels")
+        };
+        let labels = cache.get_mut().binding_labels(ordinal);
+        labels
+            .expect("emitted count_values binding")
+            .views_checked(account)
     }
 
     fn feed<'a>(

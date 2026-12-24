@@ -577,9 +577,9 @@ impl SubqueryState {
         self.rows.len()
     }
 
-    pub(super) fn labels(&self, ordinal: usize, account: &QueryAccounting) -> Vec<LabelRef<'_>> {
+    pub(super) fn labels(&self, ordinal: usize) -> &OwnedLabels {
         debug_assert!(self.matrix_use != MatrixUse::Publish);
-        self.rows[ordinal].labels.views_checked(account)
+        &self.rows[ordinal].labels
     }
 
     pub(super) fn representative(&self, ordinal: usize) -> usize {
@@ -988,7 +988,7 @@ fn repeats_series(
     for row in rows.iter().filter(|row| row.produced) {
         let drops = drops_name || row.drop_name;
         let hash = crate::model::label_hash::full_filtered(&row.labels, account, |label| {
-            !drops || !is_reserved(label)
+            !drops || LabelProjection::DropReserved.keeps(label.name)
         })?;
         let same = |position: usize| {
             let (other, prior): (u64, &TypedRow) = seen[position];

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Current-tick vector Binary evaluation over the existing matcher protocol.
 use super::*;
-use crate::functions::binary::vector_matching::ResultLabels;
+use crate::functions::binary::vector_matching;
 use crate::histogram::work::HistogramWork;
 use crate::support::position_index::PositionIndex;
 
@@ -49,7 +49,7 @@ fn locate(
     index: &PositionIndex,
     rows: &[OwnedLabels],
     copies: Option<&mut [Copies]>,
-    labels: &OwnedLabels,
+    labels: &[LabelRef<'_>],
     hash: u64,
     account: &QueryAccounting,
 ) -> (u64, usize, Option<usize>) {
@@ -74,14 +74,45 @@ fn locate(
     (key, copy, find(copies, key, copy))
 }
 
+/// The labels of the operands that cannot lend them. Few joins have one, and every node of a graph has the size of
+/// the largest kind of node.
+type HeldLabels = Option<Box<[Vec<OwnedLabels>; 2]>>;
+
+/// Reads the rows of the two operands. Most operands keep the labels of their rows as long as the query runs, so the
+/// join keeps no copy.
+struct Operands<'a, 'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    children: [&'a GraphRun<'r, 'q, Q>; 2],
+    held: &'a HeldLabels,
+}
+
+impl<'a, Q: QueryProvider> vector_matching::Operands<'a> for Operands<'a, '_, '_, Q> {
+    fn available(&self, side: usize, row: usize) -> bool {
+        self.children[side].available(row)
+    }
+
+    fn labels(&self, side: usize, row: usize) -> Vec<LabelRef<'a>> {
+        let held = self.held.as_ref().and_then(|held| held[side].get(row));
+        match held {
+            Some(labels) => labels.views(),
+            None => self.children[side].lent_labels(row),
+        }
+    }
+}
+
 pub(crate) struct BinaryState {
     pub(super) left: usize,
     pub(super) right: usize,
     matching: VectorMatching,
     operator: TokenKind,
     return_bool: bool,
-    plan: crate::functions::binary::vector_matching::Plan,
-    cache: crate::functions::binary::vector_matching::Cache,
+    held: HeldLabels,
+    plan: vector_matching::Plan,
+    cache: vector_matching::Cache,
     output: Option<TickVector>,
     output_labels: Vec<OwnedLabels>,
     output_names: OutputNames,
@@ -113,25 +144,18 @@ impl BinaryState {
         } = spec;
         let (child, children) = child_run(runs, *left);
         let inherit_left = operator.is_set() && child.mark_may_change(children);
-        let left_rows = child.current_descriptors(0, account)?;
         let (child, children) = child_run(runs, *right);
         let inherit =
             inherit_left || *operator == TokenKind::LOR && child.mark_may_change(children);
-        let right_rows = child.current_descriptors(0, account)?;
-        let plan = crate::functions::binary::vector_matching::Plan::new(
-            [left_rows, right_rows],
-            matching,
-            control,
-            account,
-        )?;
-        Ok(Self {
+        let mut state = Self {
             left: *left,
             right: *right,
             matching: std::mem::take(matching),
             operator: *operator,
             return_bool: *return_bool,
-            plan,
-            cache: crate::functions::binary::vector_matching::Cache::new(),
+            held: None,
+            plan: vector_matching::Plan::new(),
+            cache: vector_matching::Cache::new(),
             output: None,
             output_labels: Vec::new(),
             output_names: if inherit {
@@ -146,11 +170,13 @@ impl BinaryState {
             matching_error: None,
             complete: false,
             fixed_complete: false,
-        })
+        };
+        state.rebind(runs, control, account)?;
+        Ok(state)
     }
 
-    pub(crate) fn labels(&self, ordinal: usize, account: &QueryAccounting) -> Vec<LabelRef<'_>> {
-        self.output_labels[ordinal].views_checked(account)
+    pub(crate) fn labels(&self, ordinal: usize) -> &OwnedLabels {
+        &self.output_labels[ordinal]
     }
 
     pub(crate) fn inherits_late_mark(&self) -> bool {
@@ -229,23 +255,31 @@ impl BinaryState {
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let counts = [self.left, self.right].map(|id| runs[id].as_ref().unwrap().cardinality());
-        let bounds = [0, 1].map(|side| self.plan.sides[side].rows.len());
+        let bounds = [0, 1].map(|side| self.plan.rows(side));
         if counts == bounds {
             return Ok(());
         }
         if counts[0] < bounds[0] || counts[1] < bounds[1] {
             return Err(ExecutionError::Internal);
         }
-        let mut new_rows = |id: usize, start| {
+        for (side, id) in [self.left, self.right].into_iter().enumerate() {
             let child = runs[id].as_mut().unwrap();
-            child.current_descriptors(start, account)
-        };
-        let rows = [
-            new_rows(self.left, bounds[0])?,
-            new_rows(self.right, bounds[1])?,
-        ];
-        self.plan
-            .append_rows(rows, &self.matching, control, account)?;
+            if counts[side] > bounds[side] && !child.lends_labels() {
+                child.copy_labels(&mut self.held.get_or_insert_default()[side], account)?;
+            }
+            let operands = Operands {
+                children: [self.left, self.right].map(|id| runs[id].as_ref().unwrap()),
+                held: &self.held,
+            };
+            self.plan.append_rows(
+                side,
+                counts[side],
+                &operands,
+                &self.matching,
+                control,
+                account,
+            )?;
+        }
         self.fixed_complete = false;
         Ok(())
     }
@@ -270,8 +304,13 @@ impl BinaryState {
         let left_output = runs[self.left].as_ref().unwrap().output(left_owner);
         let right_output = runs[self.right].as_ref().unwrap().output(right_owner);
         let options = self.clock.options(run, time);
-        let mut step = crate::functions::binary::vector_matching::Step::new(
+        let operands = Operands {
+            children: [self.left, self.right].map(|id| runs[id].as_ref().unwrap()),
+            held: &self.held,
+        };
+        let mut step = vector_matching::Step::new(
             &self.plan,
+            &operands,
             &self.matching,
             self.operator,
             self.return_bool,
@@ -303,7 +342,7 @@ impl BinaryState {
                 Err(error) => return Err(error.into()),
             };
             match action {
-                crate::functions::binary::vector_matching::Action::Child { side, position } => {
+                vector_matching::Action::Child { side, position } => {
                     let input = if side == 0 { left_output } else { right_output };
                     if let Some(position) = position {
                         let sample = &input.samples[position];
@@ -321,7 +360,8 @@ impl BinaryState {
                         )?;
                     }
                 }
-                crate::functions::binary::vector_matching::Action::Sample {
+                vector_matching::Action::Sample {
+                    output: series,
                     labels,
                     hash,
                     parts,
@@ -332,9 +372,9 @@ impl BinaryState {
                     } else {
                         self.return_bool
                     };
-                    let (key, copy, existing) = match labels.get() {
-                        Err(ordinal) => (hash, 0, Some(ordinal)),
-                        Ok(labels) => locate(
+                    let (key, copy, existing) = match &labels {
+                        None => (hash, 0, series.map(|ordinal| ordinal as usize)),
+                        Some(labels) => locate(
                             &self.output_index,
                             &self.output_labels,
                             self.copies.as_deref_mut(),
@@ -344,12 +384,7 @@ impl BinaryState {
                         ),
                     };
                     let next = self.output_labels.len();
-                    let labels = match labels {
-                        ResultLabels::Pair(pair) => pair.hand_over(existing.unwrap_or(next)),
-                        ResultLabels::Operand(labels) => {
-                            existing.is_none().then(|| labels.copy_checked(run.account))
-                        }
-                    };
+                    *series = Some(existing.unwrap_or(next) as u32);
                     let ordinal = if let Some(ordinal) = existing {
                         // rangeEval fixes a set series' mark when its first point creates the series.
                         if !self.operator.is_set() {
@@ -359,8 +394,9 @@ impl BinaryState {
                         }
                         ordinal
                     } else {
+                        let labels = labels.expect("labels of a new series");
                         self.output_labels
-                            .push(labels.expect("labels of a new series"));
+                            .push(OwnedLabels::copy_from_checked(&labels, run.account));
                         self.output_names.push(drop_name, selected.0, selected.1);
                         if let Some(copies) = &mut self.copies {
                             copies.push(Copies {
@@ -385,7 +421,7 @@ impl BinaryState {
                     };
                     output.samples.push(sample);
                 }
-                crate::functions::binary::vector_matching::Action::Done(diagnostic) => {
+                vector_matching::Action::Done(diagnostic) => {
                     if let Some(crate::functions::binary::value::Diagnostic::Annotation(kind)) =
                         diagnostic
                     {

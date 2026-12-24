@@ -1170,6 +1170,14 @@ const JOINS: [&str; 12] = [
     "right - on(job) group_right(source) fill_left(7) fill_right(3) left",
 ];
 
+/// Rises above the values of `present_in`.
+fn rising(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::Float(index as f64 / 3.0),
+        ..present_in::<{ u32::MAX }>(index)
+    }
+}
+
 /// A step of a range knows the earlier steps, the same time as an instant query does not.
 #[test]
 fn a_join_answers_a_step_as_if_it_were_the_first() {
@@ -1185,7 +1193,7 @@ fn a_join_answers_a_step_as_if_it_were_the_first() {
     let gaps: Presence = present_in::<0xf0f0_cc35>;
     let holes: Presence = present_in::<0x0f0f_33ca>;
     let late: Presence = present_in::<0xffff_0000>;
-    let datasets: [(&str, FixtureProvider); 6] = [
+    let datasets: [(&str, FixtureProvider); 7] = [
         // The partner of `a` alternates between two series, once with a label of its own and once without.
         (
             "partners take turns",
@@ -1224,6 +1232,13 @@ fn a_join_answers_a_step_as_if_it_were_the_first() {
             partners(
                 &[("a/l1", always), ("b/l1", always)],
                 &[("a/r1", gaps), ("a/r1", holes), ("b/r1", always)],
+            ),
+        ),
+        (
+            "a comparison drops the first values",
+            partners(
+                &[("a/l1", rising), ("b/l1", rising)],
+                &[("a/r1", always), ("b/r1", gaps)],
             ),
         ),
     ];
@@ -1267,35 +1282,307 @@ fn a_join_answers_a_step_as_if_it_were_the_first() {
     );
 }
 
-/// The bytes of the labels count as work, so the work tells how often they were read.
+/// The work of a sum over `steps` steps. The bytes of the labels count as work, so it tells how often they were read.
+fn work_of(expression: &str, provider: &FixtureProvider, steps: i64) -> u64 {
+    let options = EngineOptions {
+        parser: ParserOptions {
+            binop_fill_modifiers: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    let query =
+        CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
+    let (answer, seen) = collect(&query, provider, range(1000, steps * 1000, 1000));
+    assert_eq!(
+        answer.series[0].points.len(),
+        steps as usize,
+        "{expression}"
+    );
+    seen.work
+}
+
 #[test]
 fn a_join_reads_the_labels_of_a_pair_once() {
-    let control = Control::default();
-    let work = |expression: &str, width: usize, steps: i64| {
-        let always: Presence = present_in::<{ u32::MAX }>;
-        let mut provider = partners(
-            &[("a/l1", always), ("a/l2", always), ("b/l1", always)],
-            &[("a/r1", always), ("b/r1", always)],
-        );
-        for series in &mut provider.series {
-            series.labels[2].1.splice(..0, vec![b'x'; width]);
-        }
-        let query =
-            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
-        let (answer, seen) = collect(&query, &provider, range(1000, steps * 1000, 1000));
-        assert_eq!(answer.series[0].points.len(), steps as usize);
-        seen.work
-    };
+    let always: Presence = present_in::<{ u32::MAX }>;
+    let gaps: Presence = present_in::<0xf0f0_cc35>;
+    let holes: Presence = present_in::<0x0f0f_33ca>;
+    let left = [("a/l1", always), ("a/l2", always), ("b/l1", always)];
+    let stay = [("a/r1", always), ("b/r1", always)];
+    let turns = [("a/r1", gaps), ("a/r2", holes), ("b/r1", always)];
+    for (expression, right) in [
+        ("sum(left - on(job) group_left right)", &stay[..]),
+        (
+            "sum(left{source=~\".*l1\"} - on(job) group_left(source) right)",
+            &stay,
+        ),
+        ("sum(right - on(job) group_right left)", &stay),
+        ("sum(left > bool on(job) group_left right)", &stay),
+        ("sum(left{source=~\".*l1\"} / on(job) right)", &stay),
+        ("sum(left - on(job) group_left right)", &turns),
+        (
+            "sum(left{source=~\".*l1\"} - on(job) group_left(source) right)",
+            &turns,
+        ),
+        (
+            "sum(left - on(job) group_left fill(7) right{job=\"b\"})",
+            &stay,
+        ),
+        (
+            "sum(left{job=\"b\"} - on(job) group_left fill(7) right)",
+            &stay,
+        ),
+        ("sum(left and on(job) right)", &stay),
+        ("sum(left{job=\"b\"} or on(job) right)", &stay),
+        ("sum(left unless on(job) right{job=\"b\"})", &stay),
+    ] {
+        let work = |width: usize, steps: i64| {
+            let mut provider = partners(&left, right);
+            for series in &mut provider.series {
+                series.labels[2].1.splice(..0, vec![b'x'; width]);
+            }
+            work_of(expression, &provider, steps)
+        };
+        let bytes = |steps| work(4096, steps) - work(64, steps);
+        // The rest is a different number of probes in the hash tables.
+        assert!(bytes(30).abs_diff(bytes(8)) < 4096, "{expression}");
+    }
+}
+
+#[test]
+fn a_join_copies_no_labels_of_an_operand() {
+    let always: Presence = present_in::<{ u32::MAX }>;
     for expression in [
         "sum(left - on(job) group_left right)",
-        "sum(left{source=~\".*l1\"} - on(job) group_left(source) right)",
-        "sum(right - on(job) group_right left)",
-        "sum(left > bool on(job) group_left right)",
-        "sum(left{source=~\".*l1\"} / on(job) right)",
+        "sum(left and on(job) right)",
+        "sum(max_over_time(left[2s]) - on(job) group_left right)",
+        "sum(left - on(job) sum by (job) (right))",
     ] {
-        let bytes = |steps| work(expression, 4096, steps) - work(expression, 64, steps);
-        // The rest is a different number of probes in the hash tables.
-        assert!(bytes(30).abs_diff(bytes(2)) < 4096, "{expression}");
+        // Only a row without a partner has the long label.
+        let work = |width: usize| {
+            let mut provider = partners(
+                &[("a/l1", always), ("b/l1", always)],
+                &[("a/r1", always), ("c/r1", always)],
+            );
+            provider.series[1].labels[2].1 = vec![b'x'; width];
+            work_of(expression, &provider, 4)
+        };
+        // The search for series reads the label once.
+        assert!(work(4096) - work(64) < 4096, "{expression}");
+    }
+}
+
+/// `x and x` gives the rows of `x`. Some operators make the labels of their rows only when they are asked for.
+#[test]
+fn a_join_reads_the_labels_of_every_kind_of_operand() {
+    let always: Presence = present_in::<{ u32::MAX }>;
+    let gaps: Presence = present_in::<0xf0f0_cc35>;
+    let provider = partners(
+        &[("a/l1", always), ("a/l2", gaps), ("b/l1", rising)],
+        &[("a/r1", gaps), ("b/r1", always)],
+    );
+    for operand in [
+        "left",
+        "-left",
+        "sum by (job) (left)",
+        "max by (job) (-left)",
+        "topk(2, left)",
+        "quantile by (job) (0.5, left)",
+        "count_values(\"value\", left)",
+        "label_replace(left, \"new\", \"$1\", \"source\", \"(.).*\")",
+        "-label_replace(left, \"job\", \"c\", \"job\", \"b\")",
+        "label_replace(sum by (job) (left), \"__name__\", \"sum\", \"\", \"\")",
+        "max_over_time(left[3s])",
+        "last_over_time(left[3s:1s])",
+        "max_over_time((-left)[3s:1s])",
+        "(left or right)",
+        "(left - ignoring(source) group_left() max without (source) (right))",
+        "vector(1)",
+        "absent(nosuch)",
+        "info(left)",
+    ] {
+        for delayed_name_removal in [false, true] {
+            let options = EngineOptions {
+                delayed_name_removal,
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..ParserOptions::default()
+                },
+                ..EngineOptions::default()
+            };
+            let rows = |expression: String| {
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &Control::default())
+                        .unwrap();
+                let (answer, _) = collect(&query, &provider, range(1000, 32000, 1000));
+                provider.assert_closed();
+                let mut rows: Vec<_> = answer
+                    .series
+                    .iter()
+                    .map(|series| (format!("{:?}", series.labels), floats(series)))
+                    .collect();
+                rows.sort();
+                rows
+            };
+            let expected = rows(operand.to_owned());
+            assert!(!expected.is_empty(), "{operand}");
+            assert_eq!(
+                rows(format!("{operand} and {operand}")),
+                expected,
+                "{operand}"
+            );
+        }
+    }
+}
+
+/// The answer over the 32 steps, each series with its labels but the name of the metric, and its number of points.
+fn labels_and_points(expression: &str, provider: &FixtureProvider) -> Vec<(String, usize)> {
+    let options = EngineOptions {
+        parser: ParserOptions {
+            binop_fill_modifiers: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    let query =
+        CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
+    let (answer, _) = collect(&query, provider, range(1000, 32000, 1000));
+    let mut rows: Vec<_> = answer
+        .series
+        .iter()
+        .map(|series| {
+            let labels: Vec<_> = series
+                .labels
+                .0
+                .iter()
+                .filter(|label| label.name[..] != b"__name__"[..])
+                .map(|label| {
+                    let value = String::from_utf8_lossy(&label.value);
+                    format!("{}={value}", String::from_utf8_lossy(&label.name))
+                })
+                .collect();
+            (labels.join(","), series.points.len())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Go finds the labels of a pair by the bytes of both label sets, one after the other. Two pairs of rows have the same
+/// bytes here, so the second gets the labels of the first, however often it comes back.
+#[test]
+fn a_pair_with_the_bytes_of_another_keeps_its_labels() {
+    // `source` belongs to the left row in the first pair, and to the right row in the second.
+    let first: Presence = present_in::<0b0_0001>;
+    let second: Presence = present_in::<0b1_1110>;
+    let bare: Presence = present_in::<0b0_1001>;
+    let labelled: Presence = present_in::<0b1_0110>;
+    let mut provider = partners(
+        &[("a/x", first), ("a/x", second)],
+        &[("a/x", bare), ("a/x", labelled)],
+    );
+    for index in [1, 2] {
+        provider.series[index].labels.pop();
+    }
+    for series in &mut provider.series {
+        series.labels.remove(1);
+    }
+    assert_eq!(
+        labels_and_points(
+            "left <= bool on() group_left(source) sum by (source) (right)",
+            &provider
+        ),
+        [(String::new(), 5)]
+    );
+}
+
+#[test]
+fn a_fill_value_has_only_the_labels_of_the_match() {
+    let always: Presence = present_in::<{ u32::MAX }>;
+    let provider = partners(&[("a/l1", always)], &[("b/r1", always)]);
+    for (expression, expected) in [
+        (
+            "left - on(job) group_left fill(7) right",
+            ["job=a,source=l1", "job=b"],
+        ),
+        (
+            "left - on(job) group_left(source) fill(7) right",
+            ["job=a", "job=b,source=r1"],
+        ),
+        (
+            "left - on(job) group_right(source) fill(7) right",
+            ["job=a,source=l1", "job=b"],
+        ),
+    ] {
+        assert_eq!(
+            labels_and_points(expression, &provider),
+            expected.map(|labels| (labels.to_owned(), 32)),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn a_grouped_match_reserves_the_labels_of_its_result() {
+    let always: Presence = present_in::<{ u32::MAX }>;
+    // Both left rows get the `source` of the right row, and the comparison drops both results.
+    let provider = partners(&[("a/l1", always), ("a/l2", always)], &[("a/r1", always)]);
+    let expression = "left > on(job) group_left(source) right + 1e9";
+    let query = CompiledQuery::compile(
+        expression.as_bytes(),
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let request = QueryRequest::Instant { time_ms: 1000 };
+    let report = query.collect_reported(&provider, request, &Control::default());
+    let expected = "multiple matches for labels: grouping labels must ensure unique matches";
+    assert!(
+        matches!(
+            report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(message))) if message == expected
+        ),
+        "{:?}",
+        report.result
+    );
+}
+
+/// The series without a sample would get a label that is too long. Only a sample makes that an error.
+#[test]
+fn a_join_passes_over_the_labels_of_a_row_without_a_sample() {
+    let always: Presence = present_in::<{ u32::MAX }>;
+    let never: Presence = present_in::<0>;
+    let mut provider = partners(
+        &[("a/l1", never), ("b/l1", always)],
+        &[("a/r1", always), ("b/r1", always)],
+    );
+    let long = crate::model::label_encoding::FIELD_BOUNDARY - 1;
+    provider.series[0].labels[2].1 = vec![b'x'; long];
+    let joined =
+        |input: &str| format!("label_join({input}, \"new\", \"--\", \"source\", \"none\")");
+    for operand in [
+        joined("left"),
+        format!("-{}", joined("left")),
+        format!("topk(3, {})", joined("left")),
+        joined("sum by (job, source) (left)"),
+        joined("max_over_time(left[2s])"),
+    ] {
+        for (expression, labels) in [
+            (format!("{operand} - on(job) right"), "job=b"),
+            (
+                format!("{operand} and on(job) right"),
+                "job=b,new=l1--,source=l1",
+            ),
+            (
+                format!("right - on(job) group_right {operand}"),
+                "job=b,new=l1--,source=l1",
+            ),
+        ] {
+            assert_eq!(
+                labels_and_points(&expression, &provider),
+                [(labels.to_owned(), 32)],
+                "{expression}"
+            );
+        }
     }
 }

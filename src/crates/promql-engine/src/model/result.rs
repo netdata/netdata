@@ -201,6 +201,13 @@ impl OwnedLabels {
         }
     }
 
+    /// For a reader that counts what it does with the labels.
+    pub(crate) fn views(&self) -> Vec<LabelRef<'_>> {
+        (0..self.label_count())
+            .map(|index| self.label_at(index))
+            .collect()
+    }
+
     pub(crate) fn views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
         let mut result = Vec::new();
         for label in &*self.0 {
@@ -213,13 +220,9 @@ impl OwnedLabels {
         result
     }
 
-    pub fn same(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
-            && self
-                .0
-                .iter()
-                .zip(other.0.iter())
-                .all(|(a, b)| *a.name == *b.name && *a.value == *b.value)
+    pub(crate) fn same(&self, other: &(impl LabelSet + ?Sized)) -> bool {
+        self.label_count() == other.label_count()
+            && (0..self.label_count()).all(|index| self.label_at(index) == other.label_at(index))
     }
 
     pub(crate) fn compare_checked(
