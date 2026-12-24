@@ -570,7 +570,8 @@ Operators place profile files under `/etc/netdata/go.d/snmp.trap-profiles/` and 
 
 1. **Same filename in higher-priority directory replaces the lower-priority one entirely.** Operator `ciscosystems.yaml`
    fully replaces stock `ciscosystems.yaml` or installed `ciscosystems.yaml.zst` — copy + edit the whole file to
-   customize one vendor.
+   customize one vendor. When a vendor changes names, its stock filename can stay the same. Use the `file` value
+   in `catalogue.json` to name your replacement.
 2. **Different filename adds entries.** Operator `site-additions.yaml` (different filename) merges its `traps:` into the
    loaded set without touching stock files. Metric-only site profiles can also use a different filename and reference
    stock traps by MIB-qualified trap name in `on_trap`, `problem_trap`, or `clear_trap`.
