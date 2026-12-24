@@ -3,81 +3,76 @@
 package nginxplus
 
 import (
+	"maps"
 	"math"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 type metrics struct {
-	info, connections, ssl, httpRequests            metricSet
-	httpCaches, httpServerZones, httpLocationZones  entityGroup
-	httpUpstreams, httpPeers                        entityGroup
-	streamServerZones, streamUpstreams, streamPeers entityGroup
-	resolvers                                       entityGroup
-}
+	nginx        readings
+	connections  readings
+	ssl          readings
+	httpRequests readings
 
-// A missing endpoint must leave a gap even for counters and state flags,
-// including on the first poll after detection. Only snapshot measure set
-// gauges accept NaN. The template marks cumulative fields as incremental.
-type metricSet struct {
-	metrix.SnapshotMeasureSetGauge
-	gap metrix.MeasureSetPoint
-}
-
-func newMetricSet(meter metrix.SnapshotMeter, name string, fields ...string) metricSet {
-	specs := make([]metrix.MeasureFieldSpec, len(fields))
-	gap := make([]float64, len(fields))
-	for i, field := range fields {
-		specs[i].Name = field
-		gap[i] = math.NaN()
-	}
-	return metricSet{
-		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...)),
-		gap:                     metrix.MeasureSetPoint{Values: gap},
-	}
+	httpServerZones   entityGroup
+	httpLocationZones entityGroup
+	httpUpstreams     entityGroup
+	httpPeers         entityGroup
+	httpCaches        entityGroup
+	streamServerZones entityGroup
+	streamUpstreams   entityGroup
+	streamPeers       entityGroup
+	resolverZones     entityGroup
 }
 
 func newMetrics(store metrix.CollectorStore) metrics {
 	meter := store.Write().SnapshotMeter("")
 	return metrics{
-		info:        newMetricSet(meter, "nginx", "uptime"),
-		connections: newMetricSet(meter, "connections", "accepted", "dropped", "active", "idle"),
-		ssl: newMetricSet(meter, "ssl",
-			"handshakes", "handshakes_failed", "session_reuses", "no_common_protocol", "no_common_cipher",
-			"handshake_timeout", "peer_rejected_cert", "verify_failures_no_cert", "verify_failures_expired_cert",
-			"verify_failures_revoked_cert", "verify_failures_hostname_mismatch", "verify_failures_other",
-		),
-		httpRequests: newMetricSet(meter, "http_requests", "total", "current"),
-		httpCaches: newEntityGroup(meter, "http_cache",
-			"state_warm", "state_cold", "size", "served_responses", "written_responses", "bypassed_responses",
-			"served_bytes", "written_bytes", "bypassed_bytes",
-		),
-		httpServerZones: newEntityGroup(meter, "http_server_zone",
-			"requests_processing", "requests", "requests_discarded", "bytes_received", "bytes_sent",
-			"responses_1xx", "responses_2xx", "responses_3xx", "responses_4xx", "responses_5xx",
-		),
-		httpLocationZones: newEntityGroup(meter, "http_location_zone",
-			"requests", "requests_discarded", "bytes_received", "bytes_sent",
-			"responses_1xx", "responses_2xx", "responses_3xx", "responses_4xx", "responses_5xx",
-		),
-		httpUpstreams: newEntityGroup(meter, "http_upstream", "zombies", "keepalive", "peers"),
-		httpPeers: newEntityGroup(meter, "http_upstream_server",
-			"active", "state_up", "state_down", "state_draining", "state_unavail", "state_checking", "state_unhealthy",
-			"bytes_received", "bytes_sent", "requests", "responses_1xx", "responses_2xx", "responses_3xx", "responses_4xx",
-			"responses_5xx", "response_time", "header_time", "downtime",
-		),
-		streamServerZones: newEntityGroup(meter, "stream_server_zone",
-			"connections", "connections_processing", "connections_discarded", "bytes_received", "bytes_sent",
-			"sessions_2xx", "sessions_4xx", "sessions_5xx",
-		),
-		streamUpstreams: newEntityGroup(meter, "stream_upstream", "zombies", "peers"),
-		streamPeers: newEntityGroup(meter, "stream_upstream_server",
-			"active", "connections", "state_up", "state_down", "state_unavail", "state_checking", "state_unhealthy",
-			"bytes_received", "bytes_sent", "downtime",
-		),
-		resolvers: newEntityGroup(meter, "resolver_zone",
-			"requests_name", "requests_srv", "requests_addr", "responses_noerror", "responses_formerr", "responses_servfail",
-			"responses_nxdomain", "responses_notimp", "responses_refused", "responses_timedout", "responses_unknown",
-		),
+		nginx:        newReadings(meter, "nginx", nginxFields(&nginxInfo{})),
+		connections:  newReadings(meter, "connections", connectionFields(&connections{})),
+		ssl:          newReadings(meter, "ssl", sslFields(&ssl{})),
+		httpRequests: newReadings(meter, "http_requests", httpRequestFields(&httpRequests{})),
+
+		httpServerZones:   newEntityGroup(meter, "http_server_zone", httpServerZoneFields(&httpServerZone{})),
+		httpLocationZones: newEntityGroup(meter, "http_location_zone", httpZoneFields(&httpZone{})),
+		httpUpstreams:     newEntityGroup(meter, "http_upstream", httpUpstreamFields(&httpUpstream{})),
+		httpPeers:         newEntityGroup(meter, "http_upstream_server", httpPeerFields(&httpPeer{})),
+		httpCaches:        newEntityGroup(meter, "http_cache", httpCacheFields(&httpCache{})),
+		streamServerZones: newEntityGroup(meter, "stream_server_zone", streamServerZoneFields(&streamServerZone{})),
+		streamUpstreams:   newEntityGroup(meter, "stream_upstream", streamUpstreamFields(&streamUpstream{})),
+		streamPeers:       newEntityGroup(meter, "stream_upstream_server", streamPeerFields(&streamPeer{})),
+		resolverZones:     newEntityGroup(meter, "resolver_zone", resolverZoneFields(&resolverZone{})),
 	}
 }
+
+func (m *metrics) entityGroups() [9]*entityGroup {
+	return [...]*entityGroup{
+		&m.httpServerZones, &m.httpLocationZones, &m.httpUpstreams, &m.httpPeers, &m.httpCaches,
+		&m.streamServerZones, &m.streamUpstreams, &m.streamPeers, &m.resolverZones,
+	}
+}
+
+// readings is a snapshot measure set gauge: the only instrument that can keep the charts of a missing answer with
+// gaps. The chart template marks the cumulative fields as incremental.
+type readings struct {
+	metrix.SnapshotMeasureSetGauge
+	gap metrix.MeasureSetPoint // NaN in every field
+}
+
+// newReadings declares the fields of a write map, which ObserveFields then requires exactly.
+func newReadings(meter metrix.SnapshotMeter, name string, fields map[string]metrix.SampleValue) readings {
+	specs := make([]metrix.MeasureFieldSpec, 0, len(fields))
+	gap := make([]metrix.SampleValue, 0, len(fields))
+	for _, field := range slices.Sorted(maps.Keys(fields)) {
+		specs = append(specs, metrix.MeasureFieldSpec{Name: field})
+		gap = append(gap, math.NaN())
+	}
+	return readings{
+		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...)),
+		gap:                     metrix.MeasureSetPoint{Values: gap},
+	}
+}
+
+func (r readings) observeGap(labels ...metrix.LabelSet) { r.ObservePoint(r.gap, labels...) }

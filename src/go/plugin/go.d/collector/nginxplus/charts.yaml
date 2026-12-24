@@ -1,8 +1,8 @@
 version: v1
 context_namespace: nginxplus
 
-# Keep the original priorities and fixed chart IDs. A missing instance reports
-# gaps for two polls, then its first omitted observation retires the chart.
+# The charts without instances have an explicit ID, which keeps their history. An entity that disappears first gets gaps
+# from the collector (inventory.go), so its charts expire with the first poll that omits it.
 groups:
   - family: connections
     metrics:
