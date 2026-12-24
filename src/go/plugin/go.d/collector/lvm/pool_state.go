@@ -39,19 +39,28 @@ func (lv logicalVolume) isActive() bool {
 	return len(lv.Attr) > attrState && (lv.Attr[attrState] == 'a' || lv.Attr[attrState] == 'c')
 }
 
+func (lv logicalVolume) hasFailed() bool {
+	return len(lv.Attr) > attrHealth && lv.Attr[attrHealth] == 'F'
+}
+
+// isRunning reports whether the row of a pool shows that the kernel runs the pool.
+func (lv logicalVolume) isRunning() bool {
+	return lv.isActive() || lv.DataPercent != "" || lv.hasFailed()
+}
+
 // poolState returns the state of a thin pool. For a pool with a missing physical volume, lvs prints only p, whatever
-// its other problems are. Such a pool has failed if it is active and has no usage, and is read-only if its metadata
+// its other problems are. Such a pool has failed if it is running and has no usage, and is read-only if its metadata
 // needs a check.
-func (lv logicalVolume) poolState() poolState {
+func (lv logicalVolume) poolState(running bool) poolState {
 	if len(lv.Attr) <= attrHealth {
 		return stateUnknown
 	}
-	state, health, hasUsage := lv.Attr[attrState], lv.Attr[attrHealth], lv.DataPercent != ""
+	health, hasUsage := lv.Attr[attrHealth], lv.DataPercent != ""
 
 	switch {
-	case health == 'F', health == 'p' && lv.isActive() && !hasUsage:
+	case lv.hasFailed(), health == 'p' && running && !hasUsage:
 		return stateFailed
-	case health == 'M', state == 'c':
+	case health == 'M', lv.Attr[attrState] == 'c':
 		return stateMetadataReadOnly
 	case health == 'D':
 		return stateOutOfData
@@ -59,7 +68,7 @@ func (lv logicalVolume) poolState() poolState {
 		return statePartial
 	case health == '-' && hasUsage:
 		return stateHealthy
-	case state == '-':
+	case health == '-' && !running:
 		return stateInactive
 	default:
 		return stateUnknown

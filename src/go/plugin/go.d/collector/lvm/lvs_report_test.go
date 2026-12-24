@@ -6,6 +6,7 @@ package lvm
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,10 @@ import (
 func TestParseLVSReport(t *testing.T) {
 	// Output of LVM 2.03.31 on a host with two volume groups named vg_lab, one of them inactive.
 	hostReport, err := os.ReadFile("testdata/lvs-report.json")
+	require.NoError(t, err)
+	// Output of LVM 2.03.31 without one disk of vg_lab. Its pools are used by thin volumes, but their own volumes are
+	// inactive. The kernel put all of them except healthy in fail mode. The pools of vg_labx are not in use.
+	missingDiskReport, err := os.ReadFile("testdata/lvs-report-missing-disk.json")
 	require.NoError(t, err)
 	noThinPools, err := os.ReadFile("testdata/lvs-report-no-thin.json")
 	require.NoError(t, err)
@@ -32,8 +37,28 @@ func TestParseLVSReport(t *testing.T) {
 				{vg: "vg_lab", lv: "pool_1"}: {state: stateHealthy, data: new(0.0), metadata: new(10.84)},
 			},
 		},
+		"pools used by thin volumes and a missing disk": {
+			output: string(missingDiskReport),
+			want: map[poolID]poolStatus{
+				{vg: "vg_lab", lv: "failed"}:   {state: stateFailed},
+				{vg: "vg_lab", lv: "healthy"}:  {state: stateHealthy, data: new(12.50), metadata: new(10.94)},
+				{vg: "vg_lab", lv: "lost"}:     {state: stateFailed},
+				{vg: "vg_lab", lv: "lostfail"}: {state: stateFailed},
+				{vg: "vg_labx", lv: "failed"}:  {state: stateInactive},
+				{vg: "vg_labx", lv: "healthy"}: {state: stateInactive},
+			},
+		},
 		"inactive pool of the same name listed last": {
 			output: lvsOutput(poolRow("vg", "pool", "42.00", "10.00"), inactivePoolRow("vg", "pool")),
+			want: map[poolID]poolStatus{
+				{vg: "vg", lv: "pool"}: {state: stateHealthy, data: new(42.0), metadata: new(10.0)},
+			},
+		},
+		"used pool and an inactive pool of the same name": {
+			output: lvsOutput(
+				inactivePoolRow("vg", "pool"),
+				strings.Replace(poolRow("vg", "pool", "42.00", "10.00"), "twi-aotz--", "twi---tz--", 1),
+			),
 			want: map[poolID]poolStatus{
 				{vg: "vg", lv: "pool"}: {state: stateHealthy, data: new(42.0), metadata: new(10.0)},
 			},
@@ -109,7 +134,7 @@ func TestLogicalVolume_PoolState(t *testing.T) {
 				Attr:        test.attr,
 				DataPercent: test.dataPercent,
 			}
-			assert.Equal(t, test.want, lv.poolState())
+			assert.Equal(t, test.want, lv.poolState(lv.isRunning()))
 		})
 	}
 }

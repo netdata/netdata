@@ -12,6 +12,7 @@ import (
 
 // write observes the status of one pool. A usage without a reading is a gap: its chart stays and shows no value.
 func (m *poolMetrics) write(status poolStatus) {
+	m.lastState = status.state
 	m.state.Enable(string(status.state))
 	m.usage.ObservePoint(metrix.MeasureSetPoint{
 		Values: []metrix.SampleValue{

@@ -51,7 +51,7 @@ func (c *Collector) collectPools(pools map[poolID]poolStatus) error {
 	return nil
 }
 
-// keepUnreadablePools adds to pools, as unreadable, the charted pools that lvs left out but that are still active.
+// keepUnreadablePools adds to pools, as unreadable or failed, the charted pools that lvs left out but that are still active.
 // When lvs cannot read the disks of a volume group, it leaves the group out and reports no error, as if the group did
 // not exist.
 func (c *Collector) keepUnreadablePools(pools map[poolID]poolStatus) error {
@@ -72,8 +72,13 @@ func (c *Collector) keepUnreadablePools(pools map[poolID]poolStatus) error {
 	var unreadable []string
 	for _, id := range missing {
 		if devices[id.dataDevice()] {
+			state := stateUnreadable
+			// A failed pool does not recover on its own, so it is still failed.
+			if c.poolMetrics[id].lastState == stateFailed {
+				state = stateFailed
+			}
 			pools[id] = poolStatus{
-				state: stateUnreadable,
+				state: state,
 			}
 			unreadable = append(unreadable, id.vg+"/"+id.lv)
 		}

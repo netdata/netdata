@@ -8,6 +8,8 @@ import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 // poolMetrics holds the instruments of one thin pool.
 type poolMetrics struct {
+	lastState poolState
+
 	state metrix.StateSetInstrument
 	usage metrix.SnapshotMeasureSetGauge // data and metadata, in the order that write observes them
 }

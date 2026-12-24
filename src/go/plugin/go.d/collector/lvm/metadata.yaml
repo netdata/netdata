@@ -35,7 +35,7 @@ modules:
           - **Data space**: the used part of the space that holds the data of the thin volumes and their snapshots. When it is full, writes to the volumes wait or fail, which can damage their file systems.
           - **Metadata space**: the used part of the space that maps this data to the volumes. When it is full, reads and writes return errors, and the pool can need an offline repair.
         method_description: |
-          At each collection, the collector runs [`lvs`](https://man7.org/linux/man-pages/man8/lvs.8.html) once. It reports the usage of all thin pools of the host.
+          At each collection, the collector runs [`lvs`](https://man7.org/linux/man-pages/man8/lvs.8.html) once. It reports the health and the usage of all thin pools of the host.
 
           Only root can read this information. Netdata runs `lvs` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
 
@@ -164,20 +164,20 @@ modules:
             when: The chart shows a state other than `healthy` or `inactive`. An alert raises when the state is `failed`.
             cause: |
               - `failed`: the kernel switched the pool to fail mode, usually after I/O errors on its metadata, and permits no I/O.
-              - `metadata_read_only`: the kernel could not write the metadata. Writes to new space fail, even if the pool has free space.
+              - `metadata_read_only`: the kernel could not write the metadata, because of a disk error or because the metadata space is full. Writes to new space fail, even if the pool has free data space.
               - `out_of_data`: the pool is full. Writes to new space wait or fail.
               - `partial`: LVM cannot find one of the physical volumes of the pool. In a container, it can also mean that the container has no access to it.
-              - `unreadable`: the pool is active, but `lvs` does not report it, because it cannot read its physical volumes.
+              - `unreadable`: the pool is active, but `lvs` does not report it, because it cannot read its physical volumes. If the pool had already failed, the chart still shows `failed`.
               - `unknown`: `lvs` reports a state that Netdata does not know.
             fix: |
               Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, and check that all disks of the volume group work.
 
-              - `failed` and `metadata_read_only`: repair the pool as described under "Thin Pool Metadata check and repair" in [lvmthin](https://man7.org/linux/man-pages/man7/lvmthin.7.html).
+              - `failed` and `metadata_read_only`: repair the pool as described under "Thin Pool Metadata check and repair" in [lvmthin](https://man7.org/linux/man-pages/man7/lvmthin.7.html). If the metadata space was full, follow "Thin Pool Metadata Exhaustion" there.
               - `out_of_data`: extend the pool with `sudo lvextend`, or free space in it.
               - `partial` and `unreadable`: restore the access to the disks. If Netdata runs in a container, pass all physical volumes to it as described in Prerequisites.
           - error: "lvs does not report active thin pools, check that their physical volumes are readable: `vg`/`pool`"
             when: While the job runs. Netdata logs it at most once an hour.
-            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pools are still active, so their charts stay: the health chart shows `unreadable`, and the space charts have gaps."
+            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pools are still active, so their charts stay: the health chart shows `unreadable`, or `failed` if the pool had already failed, and the space charts have gaps."
             fix: |
               Look for disk errors in the kernel log with `sudo dmesg`, and restore the access to the disks. The charts then continue on their own. If the disks are lost for good, restart Netdata to remove the charts.
 

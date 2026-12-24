@@ -247,6 +247,7 @@ func TestCollector_UnreadablePools(t *testing.T) {
 		poolRow("vg-0", "pool-1", "42.00", "10.00"),
 		poolRow("vg", "data", "1.00", "2.00"),
 		poolRow("vg", "removed", "3.00", "4.00"),
+		failedPoolRow("vg", "failed"),
 	)
 	lvs := &mockLVS{
 		output: report,
@@ -255,6 +256,7 @@ func TestCollector_UnreadablePools(t *testing.T) {
 	c.Logger = logger.NewWithWriter(&log)
 	addDeviceMapperDevice(t, c.sysBlockDir, "dm-3", "vg--0-pool--1_tdata")
 	addDeviceMapperDevice(t, c.sysBlockDir, "dm-4", "vg-data_tdata")
+	addDeviceMapperDevice(t, c.sysBlockDir, "dm-5", "vg-failed_tdata")
 	poll := newPoller(t, c)
 	want := poll()
 
@@ -264,17 +266,21 @@ func TestCollector_UnreadablePools(t *testing.T) {
 		require.Equal(t, map[string]poolReadings{
 			"vg-0/pool-1": {state: "unreadable"},
 			"vg/data":     {state: "unreadable"},
+			"vg/failed":   {state: "failed"},
 		}, poll())
 	}
 	assert.Equal(t, 1, strings.Count(log.String(), "lvs does not report active thin pools"))
-	assert.Contains(t, log.String(), "readable: vg-0/pool-1, vg/data")
+	assert.Contains(t, log.String(), "readable: vg-0/pool-1, vg/data, vg/failed")
 
 	lvs.output = report
 	assert.Equal(t, want, poll())
 
 	lvs.output = lvsOutput()
 	require.NoError(t, os.RemoveAll(filepath.Join(c.sysBlockDir, "dm-3")))
-	assert.Equal(t, map[string]poolReadings{"vg/data": {state: "unreadable"}}, poll())
+	assert.Equal(t, map[string]poolReadings{
+		"vg/data":   {state: "unreadable"},
+		"vg/failed": {state: "failed"},
+	}, poll())
 }
 
 func TestCollector_UnknownDevices(t *testing.T) {
