@@ -2450,7 +2450,8 @@ modules:
               has a filter or has dropped events, another session must cover that time to rule out a gap.
             - If SQL Server cannot open the `system_health` files, Netdata tries its ring buffer. If the buffer is
               unavailable, a readable dedicated session can still supply results with a warning. A failure reading the
-              dedicated session preserves available results from `system_health`. A timeout or cancellation ends the request.
+              dedicated session preserves available results from `system_health`. A timeout, cancellation or lost connection
+              ends the request.
             - The list comes from the server that answers now. After a failover of an availability group, the earlier
               deadlocks are on the other replica.
             - For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
@@ -2692,7 +2693,11 @@ modules:
                   Deadlock Info and check for read warnings. A missing session name can go unnoticed because
                   `system_health` alone may cover the selected timeframe.
           availability: |
-            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or no session has readable records, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
+            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE`
+            (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing and HTTP 504 when the query exceeds
+            `functions.deadlock_info.timeout`. HTTP 503 means the Function is disabled or no recording session is available.
+            If SQL Server cannot open the `system_health` files and neither its ring buffer nor a dedicated session can
+            supply history, the Function returns HTTP 500 with the file error.
           require_cloud: true
         - id: error-info
           name: Error Info

@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -119,7 +121,7 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 		health, healthErr = r.readHealth(ctx, history, healthSession, extraSession != nil)
 		// If neither the files nor the ring are available, a dedicated
 		// session can still serve. Keep permission and query errors fatal.
-		if healthErr != nil && !isUnreadableEventFile(healthErr) {
+		if healthErr != nil && !canFallBackToDeadlockSource(ctx, healthErr) {
 			return nil, healthErr
 		}
 	}
@@ -152,8 +154,20 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 // Cancellation or a lost connection affects the entire read. Neither
 // can be treated as a problem confined to one optional source.
 func deadlockReadAborted(ctx context.Context, err error) bool {
-	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone))
+	if err == nil {
+		return false
+	}
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// Once rows are streaming, go-mssqldb invalidates the connection
+	// but returns the original error without wrapping ErrBadConn.
+	_, network := errors.AsType[net.Error](err)
+	_, stream := errors.AsType[mssqlDriver.StreamError](err)
+	_, server := errors.AsType[mssqlDriver.ServerError](err)
+	return network || stream || server
 }
 
 func (r *deadlockReader) readHealth(
@@ -166,7 +180,7 @@ func (r *deadlockReader) readHealth(
 	var unreadable error
 	if !r.useRingBuffer && session.target.filePath != "" {
 		source, err := r.readFiles(ctx, history, healthSessionName, session, match)
-		if !isUnreadableEventFile(err) {
+		if !canFallBackToDeadlockSource(ctx, err) {
 			return source, err
 		}
 		r.log.Debugf("deadlock-info: reading the ring buffer instead of the files of %s: %v", healthSessionName, err)
@@ -202,10 +216,10 @@ func (r *deadlockReader) readHealth(
 	return source, nil
 }
 
-// isUnreadableEventFile reports whether SQL Server cannot find or open the files of an event session.
-func isUnreadableEventFile(err error) bool {
+// Only a missing or inaccessible file permits switching sources on the same connection.
+func canFallBackToDeadlockSource(ctx context.Context, err error) bool {
 	number := sqlErrorNumber(err)
-	return number == 25717 || number == 25718
+	return (number == 25717 || number == 25718) && !deadlockReadAborted(ctx, err)
 }
 
 // sqlErrorNumber returns the number of an error from SQL Server, or zero.

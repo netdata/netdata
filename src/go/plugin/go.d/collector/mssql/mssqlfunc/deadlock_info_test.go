@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -777,6 +779,16 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	patterns := history.patternRows()
 	require.Len(t, patterns, 1)
 	assert.Equal(t, 20, patterns[0].pattern.deadlocks)
+
+	// A single deadlock may exceed the budget. Keep its summary and every session.
+	history.limit = 2
+	history.trim()
+	rows = history.deadlockRows()
+	require.Len(t, rows, 1+3)
+	assert.Contains(t, rows[0].notice, "19 deadlocks at or before this time")
+	assert.True(t, rows[1].at.Equal(deadlockTime(-41*time.Minute)))
+	assert.Equal(t, "Session 93", rows[2].name)
+	assert.Equal(t, "Session 70", rows[3].name)
 }
 
 // The oldest pattern repeats twice. Its groups do not fit in the
@@ -982,11 +994,15 @@ func TestDeadlockInfo_OptionalFailures(t *testing.T) {
 		extra  eventSessionState
 		status int
 	}{
-		"metadata error":  {eventSessionState{err: failure}, 200},
-		"file error":      {eventSessionState{exists: true, filesErr: failure}, 200},
-		"lookup canceled": {eventSessionState{err: context.Canceled}, 499},
-		"read timed out":  {eventSessionState{exists: true, filesErr: context.DeadlineExceeded}, 504},
-		"connection lost": {eventSessionState{exists: true, filesErr: sql.ErrConnDone}, 500},
+		"metadata error":      {eventSessionState{err: failure}, 200},
+		"file error":          {eventSessionState{exists: true, filesErr: failure}, 200},
+		"lookup canceled":     {eventSessionState{err: context.Canceled}, 499},
+		"read timed out":      {eventSessionState{exists: true, filesErr: context.DeadlineExceeded}, 504},
+		"connection lost":     {eventSessionState{exists: true, filesErr: sql.ErrConnDone}, 500},
+		"stream interrupted":  {eventSessionState{exists: true, rowErr: mssqlDriver.StreamError{InnerError: io.ErrUnexpectedEOF}}, 500},
+		"network read failed": {eventSessionState{exists: true, rowErr: &net.OpError{Op: "read", Err: errors.New("connection reset")}}, 500},
+		"fatal server error":  {eventSessionState{exists: true, oldestErr: mssqlDriver.ServerError{}}, 500},
+		"retention EOF":       {eventSessionState{exists: true, oldestErr: io.EOF}, 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := deadlockServer{

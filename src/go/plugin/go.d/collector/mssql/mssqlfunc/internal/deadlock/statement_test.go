@@ -222,6 +222,19 @@ func TestPatternSQLTokens(t *testing.T) {
 		left, right string
 		same        bool
 	}{
+		"first value after TOP": {"INSERT INTO t(v) SELECT TOP 1 -5 FROM src", "INSERT INTO t(v) SELECT TOP 1 5 FROM src", true},
+		"TOP expression":        {"SELECT TOP (1) -5 FROM t", "SELECT TOP (1) 5 FROM t", true},
+		"TOP modifiers": {
+			"SELECT TOP ((1)) PERCENT WITH TIES -5, id FROM t ORDER BY id",
+			"SELECT TOP ((1)) PERCENT WITH TIES 5, id FROM t ORDER BY id",
+			true,
+		},
+		"binary after TOP":           {"SELECT TOP (1) x-5 FROM t", "SELECT TOP (1) x+5 FROM t", false},
+		"output value":               {"UPDATE t SET v=1 OUTPUT -5, inserted.id", "UPDATE t SET v=1 OUTPUT 5, inserted.id", true},
+		"column after TOP":           {"SELECT TOP (2) output -5 FROM t", "SELECT TOP (2) output +5 FROM t", false},
+		"binary after literal":       {"SELECT TOP (1) -5 -1 FROM t", "SELECT TOP (1) 5 +1 FROM t", false},
+		"output column":              {"SELECT output-5 FROM t", "SELECT output+5 FROM t", false},
+		"qualified column":           {"SELECT t.output-5 FROM t", "SELECT t.output+5 FROM t", false},
 		"negative value":             {"SET x=-5", "SET x=5", true},
 		"positive sign":              {"SET x=+5", "SET x=@p", true},
 		"signed list":                {"WHERE id IN (-1, +2, - /* x */ .03e+4)", "WHERE id IN (5)", true},
@@ -244,7 +257,7 @@ func TestPatternSQLTokens(t *testing.T) {
 		"values in a function call":  {"SET x=round(1,2)", "SET x=round(1,2,3)", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, b := pattern("UPDATE t "+tc.left), pattern("UPDATE t "+tc.right)
+			a, b := pattern(tc.left), pattern(tc.right)
 			assert.Equal(t, tc.same, a.ID == b.ID, "%s vs %s", a.Sides[0].Statement.Text, b.Sides[0].Statement.Text)
 		})
 	}

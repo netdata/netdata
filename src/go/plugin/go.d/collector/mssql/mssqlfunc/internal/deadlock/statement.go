@@ -172,15 +172,15 @@ func (s *Side) key(statement string) string {
 }
 
 type patternToken struct {
-	text, key string
-	space     bool
+	text, key      string
+	space, numeric bool
 }
 
 // Normalize both outputs from the same tokens. A local parameter stands for
 // a value in the key, but its name is useful in the displayed statement.
 func patternSQL(text string) (display, key string) {
 	var tokens []patternToken
-	var space bool
+	var space, hasSign bool
 	for text != "" {
 		if strings.HasPrefix(text, "/*") {
 			text = afterBlockComment(text[2:])
@@ -194,24 +194,27 @@ func patternSQL(text string) (display, key string) {
 			continue
 		}
 		id := token
+		numeric := false
 		switch c := token[0]; {
 		case c == '\'', (c == 'N' || c == 'n') && len(token) > 1 && token[1] == '\'':
 			token, id = "?", "?"
 		case c >= '0' && c <= '9', (c == '.' || c == '$') && len(token) > 1:
-			if hasUnarySign(tokens) {
-				space = tokens[len(tokens)-1].space
-				tokens = tokens[:len(tokens)-1]
-			}
+			numeric = true
 			token, id = "?", "?"
 		case c == '@' && len(token) > 1 && token[1] != '@':
 			id = "?"
+		case token == "+" || token == "-":
+			hasSign = true
 		case c != '[' && c != '"':
 			id = strings.ToLower(token)
 		}
-		tokens = append(tokens, patternToken{text: token, key: id, space: space})
+		tokens = append(tokens, patternToken{text: token, key: id, space: space, numeric: numeric})
 		space = false
 	}
 
+	if hasSign {
+		tokens = foldNumericSigns(tokens)
+	}
 	var shown, identity strings.Builder
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
@@ -239,23 +242,51 @@ func patternSQL(text string) (display, key string) {
 	return strings.TrimRight(shown.String(), "; "), strings.TrimRight(identity.String(), "; ")
 }
 
-// Fold a sign into a numeric literal only where an operand can start.
-// Token spacing cannot distinguish "a -1" from "a - 1".
-func hasUnarySign(tokens []patternToken) bool {
-	n := len(tokens)
-	if n == 0 || (tokens[n-1].key != "-" && tokens[n-1].key != "+") {
-		return false
+// Only fold signs where a value can start. Spacing cannot distinguish
+// "a -1" from "a - 1". Track TOP counts because the select list starts
+// after the count, whereas a normal closing parenthesis ends an operand.
+func foldNumericSigns(tokens []patternToken) []patternToken {
+	out := tokens[:0]
+	var topCounts []bool
+	var prev string
+	wantValue := true
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if wantValue && (t.key == "-" || t.key == "+") && i+1 < len(tokens) && tokens[i+1].numeric {
+			i++
+			tokens[i].space = t.space
+			t = tokens[i]
+		}
+		switch t.key {
+		case "(":
+			topCounts = append(topCounts, prev == "top")
+			wantValue = true
+		case ")":
+			n := len(topCounts)
+			wantValue = n > 0 && topCounts[n-1]
+			if n > 0 {
+				topCounts = topCounts[:n-1]
+			}
+		case "?":
+			wantValue = prev == "top"
+		case "percent":
+			wantValue = wantValue && (prev == "?" || prev == ")")
+		case "ties":
+			wantValue = prev == "with"
+		case "output":
+			// OUTPUT also works as a column name, including t.output.
+			wantValue = !wantValue && prev != "."
+		case ",", "=", ">", "<", "+", "-", "*", "/", "%", "&", "|", "^", "~",
+			"select", "distinct", "all", "top", "by", "return", "between", "and", "or", "not",
+			"case", "when", "then", "else", "where", "having", "on":
+			wantValue = true
+		default:
+			wantValue = false
+		}
+		out = append(out, t)
+		prev = t.key
 	}
-	if n == 1 {
-		return true
-	}
-	switch tokens[n-2].key {
-	case "(", ",", "=", ">", "<", "+", "-", "*", "/", "%", "&", "|", "^", "~",
-		"select", "distinct", "all", "top", "by", "return", "between", "and", "or", "not",
-		"case", "when", "then", "else", "where", "having", "on":
-		return true
-	}
-	return false
+	return out
 }
 
 func (t patternToken) show(b *strings.Builder) {
