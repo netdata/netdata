@@ -292,14 +292,14 @@ modules:
             - name: phpdaemon.workers
               description: Workers
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: alive
                 - name: shutdown
             - name: phpdaemon.alive_workers
               description: Alive Workers State
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: idle
                 - name: busy
@@ -307,7 +307,7 @@ modules:
             - name: phpdaemon.idle_workers
               description: Idle Workers State
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: preinit
                 - name: init
