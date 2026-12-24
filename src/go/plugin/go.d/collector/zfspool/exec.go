@@ -5,6 +5,7 @@
 package zfspool
 
 import (
+	"context"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -12,8 +13,8 @@ import (
 )
 
 type zpoolCli interface {
-	list() ([]byte, error)
-	listWithVdev(pool string) ([]byte, error)
+	list(ctx context.Context) ([]byte, error)
+	listWithVdev(ctx context.Context, pool string) ([]byte, error)
 }
 
 func newZpoolCLIExec(binPath string, timeout time.Duration) *zpoolCLIExec {
@@ -30,10 +31,21 @@ type zpoolCLIExec struct {
 	timeout time.Duration
 }
 
-func (e *zpoolCLIExec) list() ([]byte, error) {
-	return ndexec.RunUnprivileged(e.Logger, e.timeout, e.binPath, "list", "-p")
+func (e *zpoolCLIExec) list(ctx context.Context) ([]byte, error) {
+	return e.run(ctx, "list", "-p")
 }
 
-func (e *zpoolCLIExec) listWithVdev(pool string) ([]byte, error) {
-	return ndexec.RunUnprivileged(e.Logger, e.timeout, e.binPath, "list", "-p", "-v", "-L", pool)
+func (e *zpoolCLIExec) listWithVdev(ctx context.Context, pool string) ([]byte, error) {
+	return e.run(ctx, "list", "-p", "-v", "-L", pool)
+}
+
+func (e *zpoolCLIExec) run(ctx context.Context, args ...string) ([]byte, error) {
+	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(
+		ctx,
+		e.Logger,
+		e.timeout,
+		ndexec.RunOptions{},
+		e.binPath,
+		args...)
+	return out, err
 }

@@ -34,7 +34,9 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The default job looks for `zpool` in `/usr/bin`, `/usr/sbin`, and `/sbin`.
+            Collection starts when `zpool list -p` reports at least one pool and the collector can list the virtual devices in each pool.
         limits:
           description: ""
         performance_impact:

@@ -7,78 +7,33 @@ package zfspool
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
 type zpoolEntry struct {
-	name       string
-	sizeBytes  string
 	allocBytes string
 	freeBytes  string
 	fragPerc   string
 	capPerc    string
-	dedupRatio string
 	health     string
 }
 
-func (c *Collector) collectZpoolList(mx map[string]int64) error {
-	bs, err := c.exec.list()
+func (c *Collector) queryPools(ctx context.Context) (map[string]zpoolEntry, error) {
+	bs, err := c.exec.list(ctx)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("zpool list: %w", err)
 	}
-
-	zpools, err := parseZpoolListOutput(bs)
+	pools, err := parseZpoolListOutput(bs)
 	if err != nil {
-		return fmt.Errorf("bad zpool list output: %v", err)
+		return nil, fmt.Errorf("bad zpool list output: %w", err)
 	}
-
-	seen := make(map[string]bool)
-
-	for _, zpool := range zpools {
-		seen[zpool.name] = true
-
-		if !c.seenZpools[zpool.name] {
-			c.addZpoolCharts(zpool.name)
-			c.seenZpools[zpool.name] = true
-		}
-
-		px := "zpool_" + zpool.name + "_"
-
-		if v, ok := parseInt(zpool.sizeBytes); ok {
-			mx[px+"size"] = v
-		}
-		if v, ok := parseInt(zpool.freeBytes); ok {
-			mx[px+"free"] = v
-		}
-		if v, ok := parseInt(zpool.allocBytes); ok {
-			mx[px+"alloc"] = v
-		}
-		if v, ok := parseFloat(zpool.capPerc); ok {
-			mx[px+"cap"] = int64(v)
-		}
-		if v, ok := parseFloat(zpool.fragPerc); ok {
-			mx[px+"frag"] = int64(v)
-		}
-		for _, s := range zpoolHealthStates {
-			mx[px+"health_state_"+s] = 0
-		}
-		mx[px+"health_state_"+zpool.health] = 1
-	}
-
-	for name := range c.seenZpools {
-		if !seen[name] {
-			c.removeZpoolCharts(name)
-			delete(c.seenZpools, name)
-		}
-	}
-
-	return nil
+	return pools, nil
 }
 
-func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
+func parseZpoolListOutput(bs []byte) (map[string]zpoolEntry, error) {
 	/*
 	   # zpool list -p
 	   NAME          SIZE       ALLOC         FREE  EXPANDSZ   FRAG    CAP  DEDUP  HEALTH  ALTROOT
@@ -87,7 +42,7 @@ func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
 	*/
 
 	var headers []string
-	var zpools []zpoolEntry
+	zpools := make(map[string]zpoolEntry)
 	sc := bufio.NewScanner(bytes.NewReader(bs))
 
 	for sc.Scan() {
@@ -100,7 +55,7 @@ func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
 			if !strings.HasPrefix(line, "NAME") {
 				return nil, fmt.Errorf("missing headers (line '%s')", line)
 			}
-			headers = strings.Fields(line)
+			headers = strings.Fields(strings.ToLower(line))
 			continue
 		}
 
@@ -109,15 +64,13 @@ func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
 			return nil, fmt.Errorf("unequal columns: headers(%d) != values(%d)", len(headers), len(values))
 		}
 
+		var name string
 		var zpool zpoolEntry
 
 		for i, v := range values {
-			v = strings.TrimSpace(v)
-			switch strings.ToLower(headers[i]) {
+			switch headers[i] {
 			case "name":
-				zpool.name = v
-			case "size":
-				zpool.sizeBytes = v
+				name = v
 			case "alloc":
 				zpool.allocBytes = v
 			case "free":
@@ -126,16 +79,18 @@ func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
 				zpool.fragPerc = v
 			case "cap":
 				zpool.capPerc = v
-			case "dedup":
-				zpool.dedupRatio = v
 			case "health":
 				zpool.health = strings.ToLower(v)
 			}
 		}
 
-		if zpool.name != "" && zpool.health != "" {
-			zpools = append(zpools, zpool)
+		if name != "" && zpool.health != "" {
+			zpools[name] = zpool
 		}
+	}
+
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 
 	if len(zpools) == 0 {
@@ -143,20 +98,4 @@ func parseZpoolListOutput(bs []byte) ([]zpoolEntry, error) {
 	}
 
 	return zpools, nil
-}
-
-func parseInt(s string) (int64, bool) {
-	if s == "-" {
-		return 0, false
-	}
-	v, err := strconv.ParseInt(s, 10, 64)
-	return v, err == nil
-}
-
-func parseFloat(s string) (float64, bool) {
-	if s == "-" {
-		return 0, false
-	}
-	v, err := strconv.ParseFloat(s, 64)
-	return v, err == nil
 }

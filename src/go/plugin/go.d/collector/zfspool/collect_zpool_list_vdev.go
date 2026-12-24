@@ -7,6 +7,7 @@ package zfspool
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 )
@@ -21,48 +22,16 @@ type vdevEntry struct {
 	level int
 }
 
-func (c *Collector) collectZpoolListVdev(mx map[string]int64) error {
-	seen := make(map[string]bool)
-
-	for pool := range c.seenZpools {
-		bs, err := c.exec.listWithVdev(pool)
-		if err != nil {
-			return err
-		}
-
-		vdevs, err := parseZpoolListVdevOutput(bs)
-		if err != nil {
-			return fmt.Errorf("bad zpool list vdev output (pool '%s'): %v", pool, err)
-		}
-
-		for _, vdev := range vdevs {
-			if vdev.health == "" || vdev.health == "-" {
-				continue
-			}
-
-			seen[vdev.vdev] = true
-			if !c.seenVdevs[vdev.vdev] {
-				c.seenVdevs[vdev.vdev] = true
-				c.addVdevCharts(pool, vdev.vdev)
-			}
-
-			px := fmt.Sprintf("vdev_%s_", vdev.vdev)
-
-			for _, s := range zpoolHealthStates {
-				mx[px+"health_state_"+s] = 0
-			}
-			mx[px+"health_state_"+vdev.health] = 1
-		}
+func (c *Collector) queryVdevs(ctx context.Context, pool string) ([]vdevEntry, error) {
+	bs, err := c.exec.listWithVdev(ctx, pool)
+	if err != nil {
+		return nil, fmt.Errorf("zpool list vdevs for pool %q: %w", pool, err)
 	}
-
-	for name := range c.seenVdevs {
-		if !seen[name] {
-			c.removeVdevCharts(name)
-			delete(c.seenVdevs, name)
-		}
+	vdevs, err := parseZpoolListVdevOutput(bs)
+	if err != nil {
+		return nil, fmt.Errorf("bad zpool list vdev output for pool %q: %w", pool, err)
 	}
-
-	return nil
+	return vdevs, nil
 }
 
 func parseZpoolListVdevOutput(bs []byte) ([]vdevEntry, error) {
@@ -80,13 +49,18 @@ func parseZpoolListVdevOutput(bs []byte) ([]vdevEntry, error) {
 			if !strings.HasPrefix(line, "NAME") {
 				return nil, fmt.Errorf("missing headers (line '%s')", line)
 			}
-			headers = strings.Fields(line)
+			headers = strings.Fields(strings.ToLower(line))
 			continue
 		}
 
 		values := strings.Fields(line)
 		if len(values) == 0 || len(values) > len(headers) {
-			return nil, fmt.Errorf("unexpected columns: headers(%d)  values(%d) (line '%s')", len(headers), len(values), line)
+			return nil, fmt.Errorf(
+				"unexpected columns: headers(%d)  values(%d) (line '%s')",
+				len(headers),
+				len(values),
+				line,
+			)
 		}
 
 		vdev := vdevEntry{
@@ -94,7 +68,7 @@ func parseZpoolListVdevOutput(bs []byte) ([]vdevEntry, error) {
 		}
 
 		for i, v := range values {
-			switch strings.ToLower(headers[i]) {
+			switch headers[i] {
 			case "name":
 				vdev.name = v
 			case "health":
@@ -110,6 +84,10 @@ func parseZpoolListVdevOutput(bs []byte) ([]vdevEntry, error) {
 		}
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+
 	// set parent/child relationships
 	for i := range vdevs {
 		v := &vdevs[i]
@@ -121,7 +99,7 @@ func parseZpoolListVdevOutput(bs []byte) ([]vdevEntry, error) {
 			// find parent with a lower level
 			for j := i - 1; j >= 0; j-- {
 				if vdevs[j].level < v.level {
-					v.vdev = fmt.Sprintf("%s/%s", vdevs[j].vdev, v.name)
+					v.vdev = vdevs[j].vdev + "/" + v.name
 					break
 				}
 			}

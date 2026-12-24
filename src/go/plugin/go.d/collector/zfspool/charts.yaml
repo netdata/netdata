@@ -1,0 +1,72 @@
+version: v1
+context_namespace: zfspool
+
+# One group per pool and one per vdev. Membership follows zpool list.
+groups:
+  - metrics: [pool_health_state, space_utilization, space_free, space_used, space_fragmentation]
+    charts:
+      - context: pool_health_state
+        title: Zpool health state
+        family: health
+        units: state
+        priority: 2820
+        dimensions:
+          - selector: pool_health_state
+      - context: pool_space_utilization
+        title: Zpool space utilization
+        family: space usage
+        units: percentage
+        type: area
+        priority: 2822
+        dimensions:
+          - selector: space_utilization
+            name: utilization
+      - context: pool_space_usage
+        title: Zpool space usage
+        family: space usage
+        units: bytes
+        type: stacked
+        priority: 2823
+        dimensions:
+          - selector: space_free
+            name: free
+          - selector: space_used
+            name: used
+      - context: pool_fragmentation
+        title: Zpool fragmentation
+        family: fragmentation
+        units: percentage
+        priority: 2824
+        dimensions:
+          - selector: space_fragmentation
+            name: fragmentation
+
+  - family: health
+    metrics:
+      - vdev_online
+      - vdev_degraded
+      - vdev_faulted
+      - vdev_offline
+      - vdev_unavail
+      - vdev_removed
+      - vdev_suspended
+    charts:
+      - context: vdev_health_state
+        title: Zpool Vdev health state
+        units: state
+        priority: 2821
+        dimensions:
+          - selector: vdev_online
+            name: online
+          - selector: vdev_degraded
+            name: degraded
+          - selector: vdev_faulted
+            name: faulted
+          - selector: vdev_offline
+            name: offline
+          - selector: vdev_unavail
+            name: unavail
+          - selector: vdev_removed
+            name: removed
+          - selector: vdev_suspended
+            name: suspended

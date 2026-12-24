@@ -4,26 +4,67 @@
 
 package zfspool
 
-var zpoolHealthStates = []string{
-	"online",
-	"degraded",
-	"faulted",
-	"offline",
-	"removed",
-	"unavail",
-	"suspended",
+import (
+	"context"
+	"time"
+)
+
+func (c *Collector) collect(ctx context.Context) error {
+	pools, vdevs, err := c.query(ctx)
+	if err != nil {
+		if pools == nil {
+			return err
+		}
+
+		// A partial scan still supplies pool readings and any vdevs already read.
+		// Only a complete scan can retire vdevs. Keep gaps for the rest.
+		c.Limit("zfspool:list-vdevs", 1, time.Hour).Warning(err)
+		for path := range c.vdevs {
+			if _, ok := vdevs[path]; !ok {
+				vdevs[path] = ""
+			}
+		}
+	}
+
+	if err := c.setCharts(pools, vdevs); err != nil {
+		return err
+	}
+	for name, pool := range pools {
+		c.pools[name].write(pool)
+	}
+	for path, state := range vdevs {
+		c.vdevs[path].ObservePoint(vdevHealth(state))
+	}
+	return ctx.Err()
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-
-	mx := make(map[string]int64)
-
-	if err := c.collectZpoolList(mx); err != nil {
-		return nil, err
+// On error, a non-nil pool inventory means only the vdev scan failed.
+func (c *Collector) query(ctx context.Context) (map[string]zpoolEntry, map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
-	if err := c.collectZpoolListVdev(mx); err != nil {
-		return mx, err
+	pools, err := c.queryPools(ctx)
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return mx, nil
+	vdevs := make(map[string]string)
+	for name := range pools {
+		entries, err := c.queryVdevs(ctx, name)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		if err != nil {
+			return pools, vdevs, err
+		}
+		for _, v := range entries {
+			if v.health != "" && v.health != "-" {
+				vdevs[v.vdev] = v.health
+			}
+		}
+	}
+	return pools, vdevs, nil
 }
