@@ -5,123 +5,79 @@ package openvpn
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/openvpn/client"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("openvpn", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address: "127.0.0.1:7505",
 			Timeout: confopt.Duration(time.Second),
 		},
-
-		charts:         charts.Copy(),
-		collectedUsers: make(map[string]bool),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
 
-type Config struct {
-	Vnode              string             `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int                `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string             `yaml:"address" json:"address"`
-	Timeout            confopt.Duration   `yaml:"timeout,omitempty" json:"timeout"`
-	PerUserStats       matcher.SimpleExpr `yaml:"per_user_stats,omitempty" json:"per_user_stats"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
+
+	userMatcher matcher.Matcher // nil when per_user_stats is not set
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		charts *Charts
-
-		client openVPNClient
-
-		collectedUsers map[string]bool
-		perUserMatcher matcher.Matcher
-	}
-	openVPNClient interface {
-		socket.Client
-		Version() (*client.Version, error)
-		LoadStats() (*client.LoadStats, error)
-		Users() (client.Users, error)
-	}
-)
-
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return err
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	m, err := c.initPerUserMatcher()
-	if err != nil {
-		return err
+	if !c.PerUserStats.Empty() {
+		m, err := c.PerUserStats.Parse()
+		if err != nil {
+			return fmt.Errorf("per_user_stats: %w", err)
+		}
+		c.userMatcher = m
 	}
-	c.perUserMatcher = m
-
-	c.client = c.initClient()
-
-	c.Infof("using address: %s, timeout: %s", c.Address, c.Timeout)
-
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if err := c.client.Connect(); err != nil {
-		return err
-	}
-	defer func() { _ = c.client.Disconnect() }()
-
-	ver, err := c.client.Version()
-	if err != nil {
-		c.Cleanup(ctx)
-		return err
-	}
-
-	c.Infof("connected to OpenVPN v%d.%d.%d, Management v%d", ver.Major, ver.Minor, ver.Patch, ver.Management)
-
-	return nil
+	return c.check(ctx)
 }
 
-func (c *Collector) Charts() *Charts { return c.charts }
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
-func (c *Collector) Cleanup(context.Context) {
-	if c.client == nil {
-		return
-	}
-	_ = c.client.Disconnect()
-}
+// Cleanup has nothing to close: Check and Collect do not keep their connection.
+func (c *Collector) Cleanup(context.Context) {}
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
