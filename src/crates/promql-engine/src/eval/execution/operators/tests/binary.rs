@@ -1118,3 +1118,184 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
     assert_eq!((sink.points, sink.commits), (2, 0));
     provider.assert_closed();
 }
+
+/// A series of 32 steps that is present where MASK has a bit.
+fn present_in<const MASK: u32>(index: usize) -> Sample {
+    let present = MASK >> (index % 32) & 1 != 0;
+    let value = if present {
+        (index % 5) as f64 + 1.0
+    } else {
+        f64::from_bits(STALE_NAN_BITS)
+    };
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(value),
+    }
+}
+
+type Presence = fn(usize) -> Sample;
+
+/// Series with the labels `job` (one letter of the text) and `source`, on both sides of a join.
+fn partners(left: &[(&str, Presence)], right: &[(&str, Presence)]) -> FixtureProvider {
+    let names: Vec<_> = std::iter::repeat_n(&b"left"[..], left.len())
+        .chain(std::iter::repeat_n(&b"right"[..], right.len()))
+        .collect();
+    let mut provider = binary_provider(32, 17, &names);
+    for (series, (labels, sample)) in provider.series.iter_mut().zip(left.iter().chain(right)) {
+        let (job, source) = labels.split_once('/').expect("job/source");
+        let name = series.labels[0].clone();
+        series.labels = vec![
+            name,
+            (b"job".to_vec(), job.as_bytes().to_vec()),
+            (b"source".to_vec(), source.as_bytes().to_vec()),
+        ];
+        series.source.sample = *sample;
+    }
+    provider
+}
+
+const JOINS: [&str; 12] = [
+    "left - ignoring(source) right",
+    "right - on(job) left",
+    "left > on(job) right",
+    "left > bool on(job) right",
+    "left - on(job) group_left right",
+    "left - on(job) group_left(source) right",
+    "right - on(job) group_right(source) left",
+    "left < on(job) group_left right",
+    "left < bool on(job) group_left right",
+    "left - on(job) fill(7) right",
+    "left - on(job) group_left fill_right(7) right",
+    "right - on(job) group_right(source) fill_left(7) fill_right(3) left",
+];
+
+/// A step of a range knows the earlier steps, the same time as an instant query does not.
+#[test]
+fn a_join_answers_a_step_as_if_it_were_the_first() {
+    let control = Control::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            binop_fill_modifiers: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    let always: Presence = present_in::<{ u32::MAX }>;
+    let gaps: Presence = present_in::<0xf0f0_cc35>;
+    let holes: Presence = present_in::<0x0f0f_33ca>;
+    let late: Presence = present_in::<0xffff_0000>;
+    let datasets: [(&str, FixtureProvider); 6] = [
+        // The partner of `a` alternates between two series, once with a label of its own and once without.
+        (
+            "partners take turns",
+            partners(
+                &[("a/l1", always), ("b/l2", gaps)],
+                &[("a/r1", gaps), ("a/r2", holes), ("b/r1", always)],
+            ),
+        ),
+        (
+            "the many side takes turns",
+            partners(
+                &[("a/l1", gaps), ("a/l2", holes), ("b/l1", late)],
+                &[("a/r1", always), ("b/r1", gaps)],
+            ),
+        ),
+        (
+            "many matches come late",
+            partners(
+                &[("a/l1", always), ("a/l2", late), ("b/l1", always)],
+                &[("a/r1", always), ("b/r1", always)],
+            ),
+        ),
+        (
+            "a second partner comes late",
+            partners(&[("a/l1", always)], &[("a/r1", always), ("a/r2", late)]),
+        ),
+        (
+            "a partner comes late",
+            partners(
+                &[("a/l1", always), ("b/l1", always)],
+                &[("a/r1", late), ("b/r1", gaps)],
+            ),
+        ),
+        (
+            "rows with equal labels take turns",
+            partners(
+                &[("a/l1", always), ("b/l1", always)],
+                &[("a/r1", gaps), ("a/r1", holes), ("b/r1", always)],
+            ),
+        ),
+    ];
+    let (mut answers, mut errors) = (0, 0);
+    for (name, provider) in &datasets {
+        for expression in JOINS {
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
+            let run = |request| {
+                let report = query.collect_reported(provider, request, &control);
+                provider.assert_closed();
+                let mut points = Vec::new();
+                for series in &report.result.as_ref().map_err(|e| format!("{e:?}"))?.series {
+                    let labels = format!("{:?}", series.labels);
+                    points.extend(floats(series).into_iter().map(|p| (p, labels.clone())));
+                }
+                points.sort();
+                Ok::<_, String>(points)
+            };
+            let range = run(range(1000, 32000, 1000));
+            let steps: Result<Vec<_>, _> = (1..=32)
+                .map(|step| {
+                    run(QueryRequest::Instant {
+                        time_ms: step * 1000,
+                    })
+                })
+                .collect();
+            assert_eq!(
+                range,
+                steps.map(|steps| steps.concat()),
+                "{name}: {expression}"
+            );
+            match range {
+                Ok(points) => answers += usize::from(!points.is_empty()),
+                Err(_) => errors += 1,
+            }
+        }
+    }
+    assert!(
+        answers >= 40 && errors >= 10,
+        "{answers} answers, {errors} errors"
+    );
+}
+
+/// The bytes of the labels count as work, so the work tells how often they were read.
+#[test]
+fn a_join_reads_the_labels_of_a_pair_once() {
+    let control = Control::default();
+    let work = |expression: &str, width: usize, steps: i64| {
+        let always: Presence = present_in::<{ u32::MAX }>;
+        let mut provider = partners(
+            &[("a/l1", always), ("a/l2", always), ("b/l1", always)],
+            &[("a/r1", always), ("b/r1", always)],
+        );
+        for series in &mut provider.series {
+            series.labels[2].1.splice(..0, vec![b'x'; width]);
+        }
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+        let (answer, seen) = collect(&query, &provider, range(1000, steps * 1000, 1000));
+        assert_eq!(answer.series[0].points.len(), steps as usize);
+        seen.work
+    };
+    for expression in [
+        "sum(left - on(job) group_left right)",
+        "sum(left{source=~\".*l1\"} - on(job) group_left(source) right)",
+        "sum(right - on(job) group_right left)",
+        "sum(left > bool on(job) group_left right)",
+        "sum(left{source=~\".*l1\"} / on(job) right)",
+    ] {
+        let bytes = |steps| work(expression, 4096, steps) - work(expression, 64, steps);
+        // The rest is a different number of probes in the hash tables.
+        assert!(bytes(30).abs_diff(bytes(2)) < 4096, "{expression}");
+    }
+}

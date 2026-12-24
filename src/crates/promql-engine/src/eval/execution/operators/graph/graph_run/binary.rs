@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Current-tick vector Binary evaluation over the existing matcher protocol.
 use super::*;
+use crate::functions::binary::vector_matching::ResultLabels;
 use crate::histogram::work::HistogramWork;
 use crate::support::position_index::PositionIndex;
 
@@ -331,14 +332,24 @@ impl BinaryState {
                     } else {
                         self.return_bool
                     };
-                    let (key, copy, existing) = locate(
-                        &self.output_index,
-                        &self.output_labels,
-                        self.copies.as_deref_mut(),
-                        labels,
-                        hash,
-                        run.account,
-                    );
+                    let (key, copy, existing) = match labels.get() {
+                        Err(ordinal) => (hash, 0, Some(ordinal)),
+                        Ok(labels) => locate(
+                            &self.output_index,
+                            &self.output_labels,
+                            self.copies.as_deref_mut(),
+                            labels,
+                            hash,
+                            run.account,
+                        ),
+                    };
+                    let next = self.output_labels.len();
+                    let labels = match labels {
+                        ResultLabels::Pair(pair) => pair.hand_over(existing.unwrap_or(next)),
+                        ResultLabels::Operand(labels) => {
+                            existing.is_none().then(|| labels.copy_checked(run.account))
+                        }
+                    };
                     let ordinal = if let Some(ordinal) = existing {
                         // rangeEval fixes a set series' mark when its first point creates the series.
                         if !self.operator.is_set() {
@@ -348,8 +359,8 @@ impl BinaryState {
                         }
                         ordinal
                     } else {
-                        let ordinal = self.output_labels.len();
-                        self.output_labels.push(labels.copy_checked(run.account));
+                        self.output_labels
+                            .push(labels.expect("labels of a new series"));
                         self.output_names.push(drop_name, selected.0, selected.1);
                         if let Some(copies) = &mut self.copies {
                             copies.push(Copies {
@@ -360,11 +371,11 @@ impl BinaryState {
                         self.output_hashes.push(key);
                         self.output_index.insert_new(
                             key,
-                            ordinal,
+                            next,
                             |prior| self.output_hashes[prior],
                             run.account,
                         );
-                        ordinal
+                        next
                     };
                     let mut sample = TickSample::computed_value(ordinal, parts, time);
                     sample.drop_name = if self.operator.is_set() {

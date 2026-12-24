@@ -19,7 +19,7 @@ use crate::{
 
 pub(crate) struct Side {
     pub(crate) rows: Vec<Descriptor>,
-    signatures: Vec<usize>,
+    signatures: Vec<u32>,
 }
 
 /// The labels that a match reads, as the first row with them has them.
@@ -32,22 +32,41 @@ struct Signature {
 
 enum CacheKey {
     // Original-side positions remain valid for this Plan's immutable labels.
-    Rows([usize; 2]),
-    Encoded(Vec<u8>),
+    Rows([u32; 2]),
+    Encoded(Box<[u8]>),
 }
 
-// One entry for each result row.
-const _: () = assert!(size_of::<CacheKey>() == size_of::<Vec<u8>>());
+/// The labels that a pair gives its result. The output takes them over at the first point.
+pub(crate) enum PairLabels {
+    New(OwnedLabels),
+    Output(usize),
+}
+
+impl PairLabels {
+    /// Leaves the number of the output series in place of the labels.
+    pub(crate) fn hand_over(&mut self, ordinal: usize) -> Option<OwnedLabels> {
+        match std::mem::replace(self, Self::Output(ordinal)) {
+            Self::New(labels) => Some(labels),
+            Self::Output(_) => None,
+        }
+    }
+}
 
 struct CacheEntry {
     key: CacheKey,
     hash: u64,
-    labels: OwnedLabels,
+    result: PairLabels,
+    result_hash: u64,
 }
+
+// One entry for each result row.
+const _: () = assert!(size_of::<CacheEntry>() <= 56);
 
 pub(crate) struct Cache {
     entries: Vec<CacheEntry>,
     index: PositionIndex,
+    // The entry of the last match of each row on the "many" side. Its key tells whether it still holds.
+    last: Vec<u32>,
 }
 
 impl Cache {
@@ -55,7 +74,21 @@ impl Cache {
         Self {
             entries: Vec::new(),
             index: PositionIndex::new(),
+            last: Vec::new(),
         }
+    }
+
+    /// The entry of these two rows, if they are also the last match of the row on the "many" side.
+    fn last_match(&self, many: usize, rows: [u32; 2]) -> Option<usize> {
+        let position = *self.last.get(rows[many] as usize)? as usize;
+        let entry = self.entries.get(position)?;
+        matches!(entry.key, CacheKey::Rows(stored) if stored == rows).then_some(position)
+    }
+
+    fn remember(&mut self, sides: &[Side; 2], many: usize, rows: [u32; 2], position: usize) {
+        self.entries[position].key = CacheKey::Rows(rows);
+        self.last.resize(sides[many].rows.len(), u32::MAX);
+        self.last[rows[many] as usize] = position as u32;
     }
 
     fn position(
@@ -63,7 +96,7 @@ impl Cache {
         sides: &[Side; 2],
         many: usize,
         operands: [&OwnedLabels; 2],
-        rows: Option<[usize; 2]>,
+        rows: Option<[u32; 2]>,
         account: &QueryAccounting,
     ) -> Result<(u64, Option<usize>), EvaluationError> {
         let hash = label_hash::full_pair(operands[0], operands[1], account)?;
@@ -81,8 +114,8 @@ impl Cache {
                         }
                         label_sets::same_pair(
                             [
-                                &sides[many].rows[stored[many]].labels,
-                                &sides[1 - many].rows[stored[1 - many]].labels,
+                                &sides[many].rows[stored[many] as usize].labels,
+                                &sides[1 - many].rows[stored[1 - many] as usize].labels,
                             ],
                             operands,
                             account,
@@ -138,9 +171,10 @@ impl Plan {
             for row in rows {
                 control.check()?;
                 let signature = if row.available() {
-                    self.signature(side, &row.labels, matching, account)?
+                    // Far fewer than 2^32 rows fit into memory.
+                    self.signature(side, &row.labels, matching, account)? as u32
                 } else {
-                    usize::MAX
+                    u32::MAX
                 };
                 self.sides[side].signatures.push(signature);
                 self.sides[side].rows.push(row);
@@ -224,13 +258,29 @@ enum Phase {
     Finished,
 }
 
+pub(crate) enum ResultLabels<'a> {
+    Operand(&'a OwnedLabels),
+    Pair(&'a mut PairLabels),
+}
+
+impl ResultLabels<'_> {
+    /// The labels, or the number of the output series that has them.
+    pub(crate) fn get(&self) -> Result<&OwnedLabels, usize> {
+        match self {
+            Self::Operand(labels) => Ok(labels),
+            Self::Pair(PairLabels::New(labels)) => Ok(labels),
+            Self::Pair(PairLabels::Output(ordinal)) => Err(*ordinal),
+        }
+    }
+}
+
 pub(crate) enum Action<'a> {
     Child {
         side: usize,
         position: Option<usize>,
     },
     Sample {
-        labels: &'a OwnedLabels,
+        labels: ResultLabels<'a>,
         hash: u64,
         parts: crate::base::statistics::ValueParts,
     },
@@ -326,7 +376,7 @@ impl<'a> Step<'a> {
     }
 
     fn signature(&self, side: usize, active: Active) -> usize {
-        self.plan.sides[side].signatures[active.row]
+        self.plan.sides[side].signatures[active.row] as usize
     }
 
     fn operand(&self, index: usize) -> Option<Operand> {
@@ -368,18 +418,19 @@ impl<'a> Step<'a> {
         &self,
         cache: &mut Cache,
         operands: [&OwnedLabels; 2],
-        rows: Option<[usize; 2]>,
+        rows: Option<[u32; 2]>,
         drop_name: bool,
         account: &QueryAccounting,
     ) -> Result<usize, EvaluationError> {
-        let (hash, position) = cache.position(
-            &self.plan.sides,
-            usize::from(self.swapped()),
-            operands,
-            rows,
-            account,
-        )?;
+        let many = usize::from(self.swapped());
+        if let Some(position) = rows.and_then(|rows| cache.last_match(many, rows)) {
+            return Ok(position);
+        }
+        let (hash, position) = cache.position(&self.plan.sides, many, operands, rows, account)?;
         if let Some(position) = position {
+            if let Some(rows) = rows {
+                cache.remember(&self.plan.sides, many, rows, position);
+            }
             return Ok(position);
         }
         let key = if let Some(rows) = rows {
@@ -389,7 +440,7 @@ impl<'a> Step<'a> {
             for labels in operands {
                 label_sets::append(&mut bytes, labels, None, account)?;
             }
-            CacheKey::Encoded(bytes)
+            CacheKey::Encoded(bytes.into_boxed_slice())
         };
         let labels = label_sets::projected(
             operands[0],
@@ -399,11 +450,20 @@ impl<'a> Step<'a> {
             drop_name,
             account,
         );
+        let result_hash = label_hash::full(&labels, account)?;
         let position = cache.entries.len();
-        cache.entries.push(CacheEntry { key, hash, labels });
+        cache.entries.push(CacheEntry {
+            key,
+            hash,
+            result: PairLabels::New(labels),
+            result_hash,
+        });
         cache
             .index
             .insert_new(hash, position, |prior| cache.entries[prior].hash, account);
+        if let Some(rows) = rows {
+            cache.remember(&self.plan.sides, many, rows, position);
+        }
         Ok(position)
     }
 
@@ -413,8 +473,8 @@ impl<'a> Step<'a> {
         let index = &mut self.active_index[side];
         for position in 0..active.len() {
             account.work(1);
-            let signature = signatures[active[position].row];
-            let key_of = |prior: usize| signatures[active[prior].row];
+            let signature = signatures[active[position].row] as usize;
+            let key_of = |prior: usize| signatures[active[prior].row] as usize;
             if let Some(prior) = index.find(signature, key_of, account) {
                 self.duplicate_pairs[side].get_or_insert((position, prior));
             } else {
@@ -748,7 +808,8 @@ impl<'a> Step<'a> {
                     let (labels, parts, hash) = match self.choice.expect("binary choice") {
                         Choice::Set(operand) => {
                             let descriptor = &self.plan.sides[operand.side].rows[operand.row];
-                            (&descriptor.labels, value, descriptor.hash)
+                            let labels = ResultLabels::Operand(&descriptor.labels);
+                            (labels, value, descriptor.hash)
                         }
                         Choice::Pair {
                             left,
@@ -771,8 +832,8 @@ impl<'a> Step<'a> {
                             };
                             let rows = if left.fill.is_none() && right.fill.is_none() {
                                 let mut rows = [0; 2];
-                                rows[left.side] = left.row;
-                                rows[right.side] = right.row;
+                                rows[left.side] = left.row as u32;
+                                rows[right.side] = right.row as u32;
                                 Some(rows)
                             } else {
                                 None
@@ -786,7 +847,7 @@ impl<'a> Step<'a> {
                                 !options.delayed_name_removal && self.return_bool,
                                 account,
                             )?;
-                            let hash = label_hash::full(&cache.entries[position].labels, account)?;
+                            let hash = cache.entries[position].result_hash;
                             self.reserve_pair(signature, hash, account)?;
                             if self.return_bool {
                                 value = OwnedValue::Float(f64::from(pair.keep));
@@ -795,7 +856,7 @@ impl<'a> Step<'a> {
                             }
                             drop((lhs.float_samples, rhs.float_samples));
                             (
-                                &cache.entries[position].labels,
+                                ResultLabels::Pair(&mut cache.entries[position].result),
                                 crate::base::statistics::ValueParts::new(value, account),
                                 hash,
                             )
@@ -900,14 +961,14 @@ mod tests {
                                 }
                             );
                             for (side, rows) in plan.sides.iter().enumerate() {
-                                let expected = (0..count)
+                                let expected = (0..count as u32)
                                     .map(|physical| {
                                         if !unique {
                                             0
                                         } else if side == 0 {
                                             physical
                                         } else {
-                                            count - physical - 1
+                                            count as u32 - physical - 1
                                         }
                                     })
                                     .collect::<Vec<_>>();
@@ -986,10 +1047,10 @@ mod tests {
                 for (ordinal, &signature) in plan_side.signatures.iter().enumerate() {
                     assert_eq!(plan_side.rows[ordinal].ordinal, ordinal);
                     let Some(job) = jobs[side][ordinal] else {
-                        assert_eq!(signature, usize::MAX);
+                        assert_eq!(signature, u32::MAX);
                         continue;
                     };
-                    let owner = &plan.signatures[signature];
+                    let owner = &plan.signatures[signature as usize];
                     assert_eq!(jobs[owner.side][owner.row], Some(job));
                 }
             }
