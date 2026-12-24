@@ -16,7 +16,7 @@ import (
 const (
 	planHistoryMethodID = "plan-history"
 	planHistoryHelp     = "Queries that started to use another execution plan in the selected timeframe, from Query Store. " +
-		"Last Change uses the first recorded completion with the new plan. For a return within one interval, " +
+		"Last Change uses the first recorded completion with the new plan. When the query used that plan before, " +
 		"it uses the completion that shows the plan returned. Earlier runs may be missing. " +
 		"Before and after are averages per run over the whole time that each plan was in use, also outside the timeframe. " +
 		"Extra Time compares the runs with the new plan to the average before the change. " +

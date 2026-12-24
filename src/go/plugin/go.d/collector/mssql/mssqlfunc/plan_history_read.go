@@ -113,15 +113,21 @@ func (r *planHistoryReader) readDatabase(
 }
 
 // planHistorySQL finds the plan changes of one database. Query Store has no record of a change, only the runs of each
-// plan per interval (1 hour by default). Ordered by interval and first run, they show when another plan came into use,
-// also when both plans ran in the same interval. A plan with fewer runs than the other can be the new one: it may run
-// less often because it is slow.
+// plan per interval (1 hour by default). A run belongs to the interval in which it ended. A plan with fewer runs than
+// the other can be the new one: it may run less often because it is slow.
 //
-// A plan came back within an interval when its last run started after the first run of another plan had ended. So each
-// plan has two points in an interval. Order a possible return by its start, before any first completion at the same
-// instant. Report and filter both points by their observed completion. It is not enough that the last run
-// ended later: when a plan changes on a busy server, some runs with the old plan are still under way. Nothing tells how
-// many runs were before and after another plan's, so the runs of a plan that came back count for neither side.
+// Two runs per plan and interval have a known start: the run that ended last, and the run that ended first, which took
+// at most max_duration. A plan came back when a run with it started after a run with another plan had ended, and that
+// one ended after the previous known start of this plan. It is not enough that a run ended later: when a plan changes,
+// some runs with the old plan are still under way, and can end in a later interval. Such a run belongs to the use in
+// which it started.
+//
+// So other_ends, the number of runs with other plans that had ended before a start, is the same until a use can have
+// ended. The end of a run that was under way raises it as well. Then no use of the other plan lies in between, and both
+// parts are one use.
+//
+// Nothing tells how many runs of an interval started before and after another plan's. When its first and last run
+// belong to different uses, the runs of the plan in that interval count for neither.
 //
 // The statistics of a change cover the whole uninterrupted use of both plans, not only the part inside the timeframe.
 func planHistorySQL(db queryStoreDatabase, sortColumn string, limit int) string {
@@ -131,24 +137,28 @@ func planHistorySQL(db queryStoreDatabase, sortColumn string, limit int) string 
 	}
 	return fmt.Sprintf(`
 WITH plan_shapes AS (%[5]s), timed_runs AS (
-  -- Several runtime rows can describe one interval. Keep the end paired with the latest start.
+  -- Several runtime rows can describe one interval. Keep the last end paired with the latest start.
   SELECT p.query_id, p.shape, p.plan_id, rs.runtime_stats_interval_id AS interval_id,
-         rs.first_execution_time, rs.last_execution_time, timing.started,
+         rs.first_execution_time, rs.last_execution_time, timing.first_started, timing.last_started,
          rs.count_executions, rs.avg_duration, rs.avg_cpu_time, rs.avg_logical_io_reads, rs.avg_rowcount,
          ROW_NUMBER() OVER (
            PARTITION BY p.query_id, p.shape, rs.runtime_stats_interval_id
-           ORDER BY timing.started DESC, rs.last_execution_time
+           ORDER BY timing.last_started DESC, rs.last_execution_time
          ) AS latest
   FROM plan_shapes AS p
   JOIN %[1]ssys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
   -- DATEADD takes an int. Keep the microseconds even for runs longer than 24 days.
-  CROSS APPLY (VALUES (DATEADD(MICROSECOND, -(rs.last_duration %% 1000000),
-                       DATEADD(SECOND, -(rs.last_duration / 1000000), rs.last_execution_time)))) AS timing(started)
+  CROSS APPLY (
+    VALUES (DATEADD(MICROSECOND, -(rs.max_duration %% 1000000),
+              DATEADD(SECOND, -(rs.max_duration / 1000000), rs.first_execution_time)),
+            DATEADD(MICROSECOND, -(rs.last_duration %% 1000000),
+              DATEADD(SECOND, -(rs.last_duration / 1000000), rs.last_execution_time)))
+  ) AS timing(first_started, last_started)
   WHERE rs.count_executions > 0
 ), interval_usage AS (
   SELECT query_id, shape, interval_id, MAX(plan_id) AS plan_id,
-         MIN(first_execution_time) AS first_run, MAX(started) AS last_start,
-         MAX(CASE WHEN latest = 1 THEN last_execution_time END) AS last_end,
+         MIN(first_started) AS first_start, MIN(first_execution_time) AS first_end,
+         MAX(last_started) AS last_start, MAX(CASE WHEN latest = 1 THEN last_execution_time END) AS last_end,
          SUM(count_executions) AS runs,
          SUM(avg_duration * count_executions) AS duration,
          SUM(avg_cpu_time * count_executions) AS cpu,
@@ -156,18 +166,59 @@ WITH plan_shapes AS (%[5]s), timed_runs AS (
          SUM(avg_rowcount * count_executions) AS row_count
   FROM timed_runs
   GROUP BY query_id, shape, interval_id
-), points AS (
-  SELECT u.*, p.point, p.at, p.completed, p.priority
-  FROM interval_usage AS u
+), neighbors AS (
+  SELECT interval_usage.*, COUNT(*) OVER (PARTITION BY query_id, interval_id) AS plans
+  FROM interval_usage
+), settled_usage AS (
+  -- Most intervals have runs with one plan only, the same as in the interval before. When these runs also started after
+  -- a run of that interval had ended, no other plan's run ended in between, and the plan was in use all the time. Such
+  -- intervals count as one, which saves most of the work below.
+  SELECT neighbors.*,
+         CASE WHEN plans = 1 AND LAG(plans) OVER (PARTITION BY query_id ORDER BY interval_id, shape) = 1
+                AND shape = LAG(shape) OVER (PARTITION BY query_id ORDER BY interval_id, shape)
+                AND first_start > LAG(first_end) OVER (PARTITION BY query_id ORDER BY interval_id, shape)
+              THEN 1 ELSE 0 END AS settled
+  FROM neighbors
+), stretches AS (
+  SELECT settled_usage.*,
+         SUM(1 - settled) OVER (PARTITION BY query_id ORDER BY interval_id, shape ROWS UNBOUNDED PRECEDING) AS stretch
+  FROM settled_usage
+), plan_usage AS (
+  SELECT query_id, shape, MIN(interval_id) AS interval_id, MAX(plan_id) AS plan_id,
+         MIN(first_start) AS first_start, MIN(first_end) AS first_end,
+         MAX(last_start) AS last_start, MAX(last_end) AS last_end,
+         SUM(runs) AS runs, SUM(duration) AS duration, SUM(cpu) AS cpu, SUM(reads) AS reads,
+         SUM(row_count) AS row_count
+  FROM stretches
+  GROUP BY query_id, shape, settled, stretch
+), events AS (
+  -- A start comes before an end at the same time: equal times do not prove that the plan came back.
+  SELECT u.*, e.point, e.ends,
+         SUM(e.ends) OVER (PARTITION BY query_id ORDER BY e.at, e.ends ROWS UNBOUNDED PRECEDING)
+           - SUM(e.ends) OVER (PARTITION BY query_id, shape ORDER BY e.at, e.ends ROWS UNBOUNDED PRECEDING) AS other_ends
+  FROM plan_usage AS u
   CROSS APPLY (
-    VALUES (1, first_run, first_run, 1),
-           (2, CASE WHEN last_start > first_run THEN last_start ELSE first_run END, last_end,
-               CASE WHEN last_start > first_run THEN 0 ELSE 1 END)
-  ) AS p(point, at, completed, priority)
+    VALUES (1, first_start, 0), (2, last_start, 0), (1, first_end, 1), (2, last_end, 1)
+  ) AS e(point, at, ends)
+), starts AS (
+  SELECT events.*, CASE WHEN point = 1 THEN first_end ELSE last_end END AS completed,
+         CASE WHEN point = 1 AND first_end < last_start THEN first_end ELSE last_start END AS at,
+         MAX(other_ends) OVER (
+           PARTITION BY query_id, shape ORDER BY interval_id, point ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+         ) AS known_ends
+  FROM events
+  WHERE ends = 0
+), points AS (
+  -- All points of a use are ordered by its first known start.
+  SELECT starts.*,
+         MAX(CASE WHEN known_ends >= other_ends THEN NULL ELSE at END) OVER (
+           PARTITION BY query_id, shape ORDER BY interval_id, point ROWS UNBOUNDED PRECEDING
+         ) AS used_since
+  FROM starts
 ), boundaries AS (
   SELECT points.*,
          CASE WHEN shape = LAG(shape) OVER (PARTITION BY query_id ORDER BY %[8]s)
-              THEN 0 ELSE 1 END AS starts,
+              THEN 0 ELSE 1 END AS changed,
          -- 1 when the two points of a plan in an interval follow each other
          CASE WHEN shape = CASE point
                 WHEN 1 THEN LEAD(shape) OVER (PARTITION BY query_id ORDER BY %[8]s)
@@ -176,7 +227,7 @@ WITH plan_shapes AS (%[5]s), timed_runs AS (
   FROM points
 ), numbered AS (
   SELECT boundaries.*, 1 - same_plan AS mixed, CASE WHEN point = 1 THEN same_plan ELSE 0 END AS counted,
-         SUM(starts) OVER (
+         SUM(changed) OVER (
            PARTITION BY query_id ORDER BY %[8]s ROWS UNBOUNDED PRECEDING
          ) AS use_number
   FROM boundaries
@@ -232,6 +283,6 @@ ORDER BY c.%[6]s DESC;`,
 		)),
 		order,
 		fmt.Sprintf(queryStoreProcedures, db.prefix),
-		"interval_id, at, priority, first_run DESC, plan_id, point",
+		"used_since, shape, interval_id, point",
 	)
 }

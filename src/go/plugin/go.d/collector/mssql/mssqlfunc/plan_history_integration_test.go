@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -133,10 +134,97 @@ func TestIntegration_PlanHistorySQL(t *testing.T) {
 		},
 		"a run of 30 days": {
 			runs: []runs{
-				{"A", 1, 0, 100, 1, 2, 1},
-				{"B", 1, 200, 300, 30 * 24 * 3600 * 1000, 2, 3},
+				{"A", 1, 0, 100, 30 * 24 * 3600 * 1000, 2, 1},
+				{"B", 1, 200, 300, 1, 2, 3},
 			},
 			want: []string{"A > B, 1 times, 2 runs 1.00 ms, 2 runs 3.00 ms, extra 4.00"},
+		},
+		"the first run ends after the runs with the next plan": {
+			runs: []runs{
+				{"A", 1, 3000, 3000, 3000, 1, 3000},
+				{"B", 1, 100, 2000, 1, 50, 1},
+			},
+			want: []string{"A > B, 1 times, 1 runs 3000.00 ms, 50 runs 1.00 ms, extra -149950.00"},
+		},
+		"a run with the old plan ends in the next interval": {
+			runs: []runs{
+				{"A", 1, 100, 3599000, 1, 1000, 1},
+				{"B", 1, 3599900, 3599950, 10, 5, 10},
+				{"A", 2, 50, 50, 200, 1, 200},
+			},
+			want: []string{"A > B, 1 times, 1001 runs 1.20 ms, 5 runs 10.00 ms, extra 44.01"},
+		},
+		"a run with the old plan ends in the next interval among runs with the new plan": {
+			runs: []runs{
+				{"A", 1, 100, 3599000, 1, 1000, 1},
+				{"B", 1, 3599900, 3599950, 10, 5, 10},
+				{"A", 2, 50, 50, 200, 1, 200},
+				{"B", 2, 60, 900000, 10, 1000, 10},
+			},
+			want: []string{"A > B, 1 times, 1001 runs 1.20 ms, 1005 runs 10.00 ms, extra 8845.20"},
+		},
+		"a run with the old plan ends among runs with the new plan": {
+			runs: []runs{
+				{"A", 1, 100, 3500050, 200, 1001, 1.2},
+				{"B", 1, 3499900, 3599950, 10, 1005, 10},
+			},
+			want: []string{"A > B, 1 times, 1001 runs 1.20 ms, 1005 runs 10.00 ms, extra 8844.00"},
+		},
+		"a run with the old plan ends three intervals later": {
+			runs: []runs{
+				{"A", 1, 100, 3599000, 1, 1000, 1},
+				{"B", 1, 3599900, 3599950, 10, 5, 10},
+				{"B", 2, 0, 3000000, 10, 5, 10},
+				{"B", 3, 0, 3000000, 10, 5, 10},
+				{"A", 4, 100, 100, 3*3600000 + 100 - 3599850, 1, 1},
+				{"B", 4, 200, 3000000, 10, 5, 10},
+			},
+			want: []string{"A > B, 1 times, 1001 runs 1.00 ms, 20 runs 10.00 ms, extra 180.00"},
+		},
+		"the old plan comes back in the next interval": {
+			runs: []runs{
+				{"A", 1, 100, 3599000, 1, 1000, 1},
+				{"B", 1, 3599900, 3599950, 10, 5, 10},
+				{"A", 2, 300, 900000, 1, 100, 2},
+			},
+			want: []string{
+				"A > B, 1 times, 1000 runs 1.00 ms, 5 runs 10.00 ms, extra 45.00",
+				"B > A, 1 times, 5 runs 10.00 ms, 100 runs 2.00 ms, extra -800.00",
+			},
+		},
+		"a run with the old plan ends in the interval in which the plan comes back": {
+			runs: []runs{
+				{"A", 1, 100, 3599000, 1, 1000, 1},
+				{"B", 1, 3599900, 3599950, 10, 5, 10},
+				{"A", 2, 50, 50, 200, 1, 200},
+				{"B", 2, 60, 400000, 10, 50, 10},
+				{"A", 2, 800000, 900000, 1, 100, 1},
+			},
+			want: []string{
+				"A > B, 1 times, 1000 runs 1.00 ms, 55 runs 10.00 ms, extra 495.00, mixed",
+				"B > A, 1 times, 55 runs 10.00 ms, 0 runs -, extra -, mixed",
+			},
+		},
+		"a run ends after the old plan came back": {
+			runs: []runs{
+				{"A", 1, 0, 100, 1, 100, 1},
+				{"B", 2, 0, 3599950, 10, 1000, 10},
+				{"A", 2, 3599980, 3599990, 1, 3, 1},
+				{"B", 3, 20, 20, 500, 1, 500},
+				{"A", 3, 30, 900000, 1, 1000, 1},
+			},
+			want: []string{
+				"A > B, 1 times, 100 runs 1.00 ms, 1001 runs 10.49 ms, extra 9499.00",
+				"B > A, 1 times, 1001 runs 10.49 ms, 1003 runs 1.00 ms, extra -9517.98",
+			},
+		},
+		"the first run with the new plan starts before the last one with the old plan": {
+			runs: []runs{
+				{"A", 1, 100, 3599899, 1, 1000, 1},
+				{"B", 2, 50, 50, 1050, 1, 1050},
+				{"B", 3, 0, 800, 10, 100, 10},
+			},
+			want: []string{"A > B, 1 times, 1000 runs 1.00 ms, 101 runs 20.30 ms, extra 1949.00"},
 		},
 		"a change before the timeframe": {
 			runs: []runs{
@@ -164,6 +252,23 @@ func TestIntegration_PlanHistorySQL(t *testing.T) {
 				}
 			}
 			queries[fmt.Sprintf("%s last duration %g ms", plans, duration)] = q
+		}
+		// The same with a run that ends in the next interval.
+		for _, duration := range []float64{150.001, 150, 149.999} {
+			q := query{runs: []runs{
+				{old, 1, 100, 3500000, 1, 2, 2},
+				{next, 1, 3599900, 3599900, 1, 5, 10},
+				{old, 2, 50, 50, duration, 1, duration},
+			}}
+			if duration >= 150 {
+				q.want = []string{old + " > " + next + ", 1 times, 3 runs 51.33 ms, 5 runs 10.00 ms, extra -206.67"}
+			} else {
+				q.want = []string{
+					old + " > " + next + ", 1 times, 2 runs 2.00 ms, 5 runs 10.00 ms, extra 40.00",
+					next + " > " + old + ", 1 times, 5 runs 10.00 ms, 1 runs 150.00 ms, extra 140.00",
+				}
+			}
+			queries[fmt.Sprintf("%s last duration %g ms in the next interval", plans, duration)] = q
 		}
 	}
 
@@ -193,8 +298,8 @@ CREATE TABLE dbo.query_store_plan (
   force_failure_count BIGINT, last_force_failure_reason_desc NVARCHAR(128), initial_compile_start_time DATETIMEOFFSET);
 CREATE TABLE dbo.query_store_runtime_stats (
   plan_id BIGINT, runtime_stats_interval_id BIGINT, first_execution_time DATETIMEOFFSET, last_execution_time DATETIMEOFFSET,
-  count_executions BIGINT, avg_duration FLOAT, last_duration BIGINT, avg_cpu_time FLOAT, avg_logical_io_reads FLOAT,
-  avg_rowcount FLOAT);`)
+  count_executions BIGINT, avg_duration FLOAT, last_duration BIGINT, max_duration BIGINT, avg_cpu_time FLOAT,
+  avg_logical_io_reads FLOAT, avg_rowcount FLOAT);`)
 	start := time.Now().UTC().Truncate(time.Hour)
 	var id int64
 	shapes := make(map[string]string)
@@ -215,8 +320,10 @@ CREATE TABLE dbo.query_store_runtime_stats (
 			at := func(milliseconds int) time.Time {
 				return start.Add(time.Duration(r.interval)*time.Hour + time.Duration(milliseconds)*time.Millisecond)
 			}
-			exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, 1, 1, 1)",
-				plan, r.interval, at(r.first), at(r.last), r.count, r.duration*1000, int64(r.lastDuration*1000))
+			last := int64(math.Round(r.lastDuration * 1000))
+			longest := max(last, int64(math.Round(r.duration*1000)))
+			exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, 1, 1, 1)",
+				plan, r.interval, at(r.first), at(r.last), r.count, r.duration*1000, last, longest)
 		}
 	}
 	reader := planHistoryReader{
