@@ -76,6 +76,7 @@ func TestCollector_Init(t *testing.T) {
 func TestCollector_Check(t *testing.T) {
 	for name, tc := range map[string]struct {
 		server  *managementServer
+		timeout time.Duration
 		wantErr string
 	}{
 		"OpenVPN": {
@@ -101,13 +102,17 @@ func TestCollector_Check(t *testing.T) {
 		"password": {
 			server: &managementServer{
 				greeting: "ENTER PASSWORD:",
-				replies:  map[string]string{"version": "ERROR: bad password\n"},
+				replies:  map[string]string{"version": "ENTER PASSWORD:"},
 			},
+			timeout: time.Second,
 			wantErr: "version: the management interface requires a password, which Netdata does not support",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, tc.server)
+			if tc.timeout > 0 {
+				c.Timeout = confopt.Duration(tc.timeout)
+			}
 			err := c.Check(t.Context())
 			if tc.wantErr == "" {
 				assert.NoError(t, err)

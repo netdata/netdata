@@ -95,6 +95,7 @@ func (c *managementClient) query(cmd string, processLine func(line string) (more
 			// The greeting, or another real-time message. They are not part of the reply.
 			return true, nil
 		case strings.HasPrefix(line, "ENTER PASSWORD:"):
+			// The prompt has no line end, so it gets here only when the read times out.
 			return false, errors.New("the management interface requires a password, which Netdata does not support")
 		case strings.HasPrefix(line, "ERROR: "):
 			return false, unexpectedReply(line)
