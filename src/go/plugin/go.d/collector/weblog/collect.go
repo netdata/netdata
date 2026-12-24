@@ -152,9 +152,7 @@ func (c *Collector) countCustomField(field customValue) {
 	}
 	if m, ok := c.metrics.customTimeFields[field.name]; ok {
 		if isTimeValid(value) {
-			// The summary takes the time as logged. Only the histogram knows that a time with a dot is in seconds.
-			m.summary.add(value)
-			m.histogram.add(value * timeMultiplier(field.value) / 1e6)
+			m.add(value * timeMultiplier(field.value))
 		}
 	} else if m, ok := c.metrics.customNumericFields[field.name]; ok {
 		m.summary.add(value * m.multiplier)

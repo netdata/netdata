@@ -154,7 +154,7 @@
       },
       "custom_time_fields": {
         "title": "Custom time fields",
-        "description": "Show the minimum, maximum and average of a time field that is logged in microseconds.",
+        "description": "Show the minimum, maximum and average of a time field.",
         "type": [
           "array",
           "null"
@@ -523,7 +523,7 @@
     },
     "custom_time_fields": {
       "ui:listFlavour": "list",
-      "ui:help": "A time in seconds, such as `0.150`, shows as 0 in the chart. The heatmap takes seconds too.",
+      "ui:help": "A time with a dot, such as `0.150`, is in seconds. A whole number, such as `150000`, is in microseconds. For a time in milliseconds, use a custom numeric field.",
       "items": {
         "name": {
           "ui:placeholder": "backend_time"

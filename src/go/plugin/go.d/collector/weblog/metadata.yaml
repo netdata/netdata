@@ -361,12 +361,12 @@ modules:
               detailed_description: |
                 It has the same [pattern syntax](#option-url-patterns-url-patterns-match) as the URL patterns.
             - name: custom_time_fields
-              description: "Show the minimum, maximum and average of a time field that is logged in microseconds."
+              description: "Show the minimum, maximum and average of a time field."
               default_value: ""
               required: false
               group: Custom fields
               detailed_description: |
-                A time in seconds, such as `0.150`, shows as 0 in the chart, because the chart drops the decimals of the logged value. The heatmap reads both seconds with a dot and whole microseconds.
+                A time with a dot, such as `0.150`, is in seconds. A whole number, such as `150000`, is in microseconds. For a time in milliseconds, use `custom_numeric_fields`.
             - name: custom_time_fields[].name
               description: "Name of the field in the log, without `$` or `%`."
               default_value: ""

@@ -527,6 +527,24 @@ func TestCollector_Collect_histogram(t *testing.T) {
 	}
 }
 
+func TestCollector_Collect_customTimeUnits(t *testing.T) {
+	const line = `{"time":"0.150"}` + "\n"
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	collr.CustomTimeFields = []customTimeField{{Name: "time", Histogram: []float64{0.1, 0.5}}}
+	startLog(t, collr, line)
+	appendLog(t, collr, line+`{"time":"50000"}`+"\n"+`{"time":"1.000"}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"custom_time_field_0_time_min":                    50000,
+		"custom_time_field_0_time_max":                    1000000,
+		"custom_time_field_0_time_avg":                    400000,
+		`custom_time_field_0_time_hist_bucket{le="0.1"}`:  1,
+		`custom_time_field_0_time_hist_bucket{le="0.5"}`:  1,
+		`custom_time_field_0_time_hist_bucket{le="+Inf"}`: 1,
+	}, "a time with a dot is in seconds, a whole number is in microseconds")
+}
+
 func TestCollector_Collect_upgradedConnectionHasNoRequestTime(t *testing.T) {
 	collr := New()
 	collr.LogType = logs.TypeJSON
@@ -561,11 +579,12 @@ func TestCollector_Collect_valuesThatAreNotFinite(t *testing.T) {
 	appendLog(t, collr, line+
 		`{"time":"inf","size":"inf"}`+"\n"+
 		`{"time":"nan","size":"nan"}`+"\n"+
+		`{"time":"1.7e308"}`+"\n"+
 		`{"size":"1.7e308"}`+"\n"+
 		`{"size":"1.7e308"}`+"\n")
 
 	assert.Subset(t, collectSeries(t, collr), map[string]float64{
-		"requests":                          5,
+		"requests":                          6,
 		"custom_time_field_0_time_max":      100,
 		"custom_time_field_0_time_hist_sum": 0.0001,
 		"custom_numeric_field_0_value_min":  5,
