@@ -561,7 +561,7 @@ The user approved both.
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
 | `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases; one form of `info()` can differ (see below) |
-| `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size`. The samples of the series of the answer count, as in Prometheus; a scalar and a string do not | no: the engine owns its samples in its own way |
+| `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size`. The samples of the series of the answer count, as in Prometheus, and each counts once: the evaluator hands it over (`ValueParts::hand_over`). A scalar and a string do not count | no: the engine owns its samples in its own way |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting.rs`. The harness
   rules are in [the harness guide](README.md#sample-statistics); `known_differences.json` (`statistics`) records a
@@ -607,6 +607,10 @@ The user approved both.
   API does and adds to both totals (`api/mod.rs`). The observations are taken before the output commits. Pinned by
   `primary_logical_windows_exclude_output_replay_and_compose_subqueries` (the committed statistics equal the reported
   ones).
+- **The peak and Prometheus.** A plain selector has the peak of Prometheus. A function over a window often has a smaller
+  one, because the engine reads the window in pages and does not hold it. Pinned by
+  `a_sample_of_the_answer_counts_once_in_the_peak` (`eval/execution/tests/statistics.rs`), with figures of Prometheus' own
+  test.
 - **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
   `weights_use_admitted_slice_lengths_and_conversion_fields`.
 - **Float predecessors.** A float that replaces a float takes over the predecessor's sample units instead of adding

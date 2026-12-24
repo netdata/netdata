@@ -415,7 +415,7 @@ fn cancelled_statistics_preserve_reached_invariant_copies() {
 }
 
 #[test]
-fn raw_matrix_output_statistics_charge_only_the_current_owned_point() {
+fn a_raw_matrix_gives_its_samples_to_the_sink_and_holds_none() {
     for page in [1, 17, 1024] {
         for count in [8, 8192] {
             for failure in 0..3 {
@@ -446,7 +446,7 @@ fn raw_matrix_output_statistics_charge_only_the_current_owned_point() {
                     2 => assert!(matches!(report.result, Err(ExecutionError::Internal))),
                     _ => unreachable!(),
                 }
-                assert_eq!(report.observations.statistics.samples.peak_samples, 1);
+                assert_eq!(report.observations.statistics.samples.peak_samples, 0);
                 if failure == 0 {
                     assert_eq!(report.observations.output_samples, count as u64);
                 }
@@ -1100,6 +1100,57 @@ fn the_cost_of_a_query_does_not_grow_with_the_square_of_the_steps() {
             });
             // Eight times the steps. A scan of the rows or the notes at each step takes 64 times the work.
             assert!(cost[1] < 14 * cost[0], "{expression}: work {cost:?}");
+        }
+    }
+}
+
+/// The queries and the peaks are those of `TestQueryStatistics` in Prometheus (`promql/engine_test.go`), where `one` has the
+/// name `metricWith1SampleEvery10Seconds`, and `three` the name `metricWith3SampleEvery10Seconds`.
+#[test]
+fn a_sample_of_the_answer_counts_once_in_the_peak() {
+    let control = Control::default();
+    for (source, start, end, expected) in [
+        ("one", 21, 21, 1),
+        ("one offset 10s", 21, 21, 1),
+        ("one @ 15", 21, 21, 1),
+        ("three", 21, 21, 3),
+        ("timestamp(one)", 21, 21, 2),
+        ("one[60s]", 201, 201, 6),
+        ("one[60s] @ 30", 201, 201, 4),
+        ("three[60s]", 201, 201, 18),
+        ("one", 201, 220, 4),
+        ("one offset 10s", 201, 220, 4),
+        ("timestamp(one)", 201, 220, 5),
+    ] {
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
+        let request = if start == end {
+            QueryRequest::Instant {
+                time_ms: start * 1000,
+            }
+        } else {
+            QueryRequest::Range {
+                start_ms: start * 1000,
+                end_ms: end * 1000,
+                step_ms: 5000,
+            }
+        };
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(101, page, 4);
+            provider.filter_selectors = true;
+            for (index, series) in provider.series.iter_mut().enumerate() {
+                let name = if index == 0 { "one" } else { "three" };
+                series.labels[0].1 = name.into();
+                series.source.sample = |index| crate::testing::samples::Sample {
+                    time_ms: index as i64 * 10_000,
+                    ..crate::testing::test_storage::counter(index)
+                };
+            }
+            let report = query.collect_reported(&provider, request, &control);
+            assert!(report.result.is_ok(), "{source}");
+            let samples = report.observations.statistics.samples;
+            assert_eq!(samples.peak_samples, expected, "{source}, page {page}");
+            provider.assert_closed();
         }
     }
 }

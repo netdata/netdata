@@ -762,8 +762,7 @@ fn statistics_come_on_request() {
     let (_, body) = get(&store, &url("true"));
     for part in [
         r#","stats":{"timings":{"evalTotalTime":"#,
-        // One in the selector, one in the answer.
-        r#","samples":{"totalQueryableSamples":1,"peakSamples":2}}}}"#,
+        r#","samples":{"totalQueryableSamples":1,"peakSamples":1}}}}"#,
     ] {
         assert!(body.contains(part), "{body}");
     }

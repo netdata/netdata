@@ -82,6 +82,17 @@ impl TickValue {
     pub(super) fn as_ref(&self) -> SampleValueRef<'_> {
         self.owned().as_ref()
     }
+
+    /// As [`ValueParts::hand_over`]. A selector that uses the sample again does not count it, as in Go.
+    pub(super) fn hand_over(&mut self) {
+        match self {
+            Self::Selected { point, .. } => {
+                let point = point.as_mut().expect("selected tick value");
+                point.value_mut().hand_over();
+            }
+            Self::Computed { parts, .. } => parts.hand_over(),
+        }
+    }
 }
 
 pub(super) struct TickSample {

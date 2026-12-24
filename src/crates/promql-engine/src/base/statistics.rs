@@ -272,6 +272,14 @@ impl ValueParts {
             value,
         }
     }
+
+    /// From here on the sample counts for the answer, which gets it next. In both, it would count twice.
+    pub(crate) fn hand_over(&mut self) {
+        self.float_samples = None;
+        if let crate::model::result::OwnedValue::Histogram(histogram) = &mut self.value {
+            histogram.hand_over();
+        }
+    }
 }
 
 #[cfg(test)]

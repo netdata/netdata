@@ -77,6 +77,10 @@ impl<T> ResumePoint<T> {
         (self.time_ms, 0, &self.value)
     }
 
+    pub(crate) fn value_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+
     pub(crate) fn into_value(self) -> T {
         self.value
     }

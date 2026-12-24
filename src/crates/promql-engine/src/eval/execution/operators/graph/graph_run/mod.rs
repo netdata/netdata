@@ -2076,6 +2076,7 @@ where
                         } else {
                             Vec::new()
                         };
+                        sample.value.hand_over();
                         emit_series_point(
                             sink,
                             id,
@@ -2128,10 +2129,11 @@ where
         }
         if let Some(owner) = ordinal_owner {
             let (plan, control, account) = (self.run.plan, self.run.control, self.run.account);
-            let vector = self.states[owner].take_output();
+            let mut vector = self.states[owner].take_output();
             let publish = (|| {
-                for sample in &vector.samples {
+                for sample in &mut vector.samples {
                     let labels = self.labels(runs, sample.ordinal, account)?;
+                    sample.value.hand_over();
                     let mut time = plan.first;
                     while time <= plan.last {
                         emit_series_point(

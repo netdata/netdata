@@ -317,6 +317,11 @@ impl OwnedHistogram {
         self.payload.value.as_ref()
     }
 
+    /// As [`ValueParts::hand_over`](crate::base::statistics::ValueParts::hand_over).
+    pub(crate) fn hand_over(&mut self) {
+        self.payload.samples.resize(0);
+    }
+
     fn mutation(&mut self) -> HistogramMutation<'_> {
         HistogramMutation(&mut self.payload)
     }
