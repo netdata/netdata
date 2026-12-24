@@ -116,18 +116,23 @@ func (r *planHistoryReader) readDatabase(
 // plan per interval (1 hour by default). A run belongs to the interval in which it ended. A plan with fewer runs than
 // the other can be the new one: it may run less often because it is slow.
 //
-// Two runs per plan and interval have a known start: the run that ended last, and the run that ended first, which took
-// at most max_duration. A plan came back when a run with it started after a run with another plan had ended, and that
-// one ended after the previous known start of this plan. It is not enough that a run ended later: when a plan changes,
-// some runs with the old plan are still under way, and can end in a later interval. Such a run belongs to the use in
-// which it started.
+// The statement divides the runs of a query into uses. A use of a plan lasts until the query runs with another plan. A
+// plan came back when a run with it started after a run with another plan had ended, and that one ended after the
+// previous known start of this plan. It is not enough that a run ended later: when a plan changes, some runs with the
+// old plan are still under way, and can end in a later interval. They still belong to the old use.
 //
-// So other_ends, the number of runs with other plans that had ended before a start, is the same until a use can have
-// ended. The end of a run that was under way raises it as well. Then no use of the other plan lies in between, and both
-// parts are one use.
+// Query Store tells about the start of two runs per plan and interval. They are the points in the statement:
+//   - Point 1 is the run that ended first. It took at most max_duration, which gives its earliest possible start.
+//   - Point 2 is the run that ended last. Its start is exact.
 //
-// Nothing tells how many runs of an interval started before and after another plan's. When its first and last run
-// belong to different uses, the runs of the plan in that interval count for neither.
+// other_ends counts the recorded ends of other plans before such a start. When it is higher than at all earlier points
+// of the plan, another plan's run ended in between, and a new use begins. If no use of another plan turns out to lie
+// between two uses of a plan, they are one.
+//
+// Query Store does not tell everything:
+//   - When the two points of an interval belong to different uses, nothing tells how many of its runs belong to which.
+//     They count for neither.
+//   - A run that ends after its plan came back counts for the new use, also when it started in the old one.
 //
 // The statistics of a change cover the whole uninterrupted use of both plans, not only the part inside the timeframe.
 func planHistorySQL(db queryStoreDatabase, sortColumn string, limit int) string {
@@ -172,7 +177,8 @@ WITH plan_shapes AS (%[5]s), timed_runs AS (
 ), settled_usage AS (
   -- Most intervals have runs with one plan only, the same as in the interval before. When these runs also started after
   -- a run of that interval had ended, no other plan's run ended in between, and the plan was in use all the time. Such
-  -- intervals count as one, which saves most of the work below.
+  -- intervals count as one, which saves most of the work below. The interval before them stays on its own, because it
+  -- can still have runs of an older use.
   SELECT neighbors.*,
          CASE WHEN plans = 1 AND LAG(plans) OVER (PARTITION BY query_id ORDER BY interval_id, shape) = 1
                 AND shape = LAG(shape) OVER (PARTITION BY query_id ORDER BY interval_id, shape)
@@ -186,6 +192,8 @@ WITH plan_shapes AS (%[5]s), timed_runs AS (
 ), plan_usage AS (
   SELECT query_id, shape, MIN(interval_id) AS interval_id, MAX(plan_id) AS plan_id,
          MIN(first_start) AS first_start, MIN(first_end) AS first_end,
+         -- The earliest possible start can be too early. The plan was surely in use when that run ended.
+         MIN(CASE WHEN first_end < last_start THEN first_end ELSE last_start END) AS surely_used,
          MAX(last_start) AS last_start, MAX(last_end) AS last_end,
          SUM(runs) AS runs, SUM(duration) AS duration, SUM(cpu) AS cpu, SUM(reads) AS reads,
          SUM(row_count) AS row_count
@@ -202,14 +210,14 @@ WITH plan_shapes AS (%[5]s), timed_runs AS (
   ) AS e(point, at, ends)
 ), starts AS (
   SELECT events.*, CASE WHEN point = 1 THEN first_end ELSE last_end END AS completed,
-         CASE WHEN point = 1 AND first_end < last_start THEN first_end ELSE last_start END AS at,
+         CASE WHEN point = 1 THEN surely_used ELSE last_start END AS at,
          MAX(other_ends) OVER (
            PARTITION BY query_id, shape ORDER BY interval_id, point ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
          ) AS known_ends
   FROM events
   WHERE ends = 0
 ), points AS (
-  -- All points of a use are ordered by its first known start.
+  -- All points of a use are ordered by the time of its first point.
   SELECT starts.*,
          MAX(CASE WHEN known_ends >= other_ends THEN NULL ELSE at END) OVER (
            PARTITION BY query_id, shape ORDER BY interval_id, point ROWS UNBOUNDED PRECEDING

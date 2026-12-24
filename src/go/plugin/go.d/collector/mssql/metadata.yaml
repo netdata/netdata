@@ -2021,7 +2021,7 @@ modules:
               - name: Runs Before
                 type: integer
                 unit: ""
-                description: "Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. See Note for runs that are not counted."
+                description: "Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted."
               - name: Runs After
                 type: integer
                 unit: ""
