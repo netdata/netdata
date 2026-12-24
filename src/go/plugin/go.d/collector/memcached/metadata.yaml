@@ -139,7 +139,7 @@ modules:
               unit: "MiB"
               chart_type: stacked
               dimensions:
-                - name: available
+                - name: avail
                 - name: used
             - name: memcached.net
               description: Network
@@ -175,7 +175,7 @@ modules:
               unit: "requests"
               chart_type: stacked
               dimensions:
-                - name: hints
+                - name: hits
                 - name: misses
             - name: memcached.get_rate
               description: Get Request Rate
@@ -226,7 +226,7 @@ modules:
                 - name: hits
                 - name: misses
             - name: memcached.touch_rate
-              description: Touch Request Rate
+              description: Touch Requests Rate
               unit: "requests/s"
               chart_type: line
               dimensions:

@@ -1,0 +1,268 @@
+version: v1
+context_namespace: memcached
+
+# Keep the original chart IDs and priorities. A missing stat leaves a gap in its static chart.
+groups:
+  - family: cache
+    metrics:
+      - avail
+      - bytes
+    charts:
+      - id: cache
+        context: cache
+        title: Cache Size
+        units: MiB
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: avail
+            name: avail
+            options:
+              divisor: 1048576
+          - selector: bytes
+            name: used
+            options:
+              divisor: 1048576
+
+  - family: network
+    metrics:
+      - bytes_read
+      - bytes_written
+    charts:
+      - id: net
+        context: net
+        title: Network
+        units: kilobits/s
+        type: area
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: bytes_read
+            name: in
+            options:
+              multiplier: 8
+              divisor: 1000
+          - selector: bytes_written
+            name: out
+            options:
+              multiplier: -8
+              divisor: 1000
+
+  - family: connections
+    metrics:
+      - curr_connections
+      - rejected_connections
+      - total_connections
+    charts:
+      - id: connections
+        context: connections
+        title: Connections
+        units: connections/s
+        priority: 70002
+        # Keep the original rate algorithm even for the current connection count.
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: curr_connections
+            name: current
+          - selector: rejected_connections
+            name: rejected
+          - selector: total_connections
+            name: total
+
+  - family: items
+    metrics:
+      - curr_items
+      - total_items
+      - reclaimed
+      - evictions
+    charts:
+      - id: items
+        context: items
+        title: Items
+        units: items
+        priority: 70003
+        algorithm: absolute
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: curr_items
+            name: current
+          - selector: total_items
+            name: total
+      - id: evicted_reclaimed
+        context: evicted_reclaimed
+        title: Evicted and Reclaimed Items
+        units: items
+        priority: 70004
+        algorithm: absolute
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: reclaimed
+            name: reclaimed
+          - selector: evictions
+            name: evicted
+
+  - family: get ops
+    metrics:
+      - get_hits
+      - get_misses
+      - cmd_get
+    charts:
+      - id: get
+        context: get
+        title: Get Requests
+        units: requests
+        type: stacked
+        priority: 70005
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: get_hits
+            name: hits
+          - selector: get_misses
+            name: misses
+      - id: get_rate
+        context: get_rate
+        title: Get Request Rate
+        units: requests/s
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cmd_get
+            name: rate
+
+  - family: set ops
+    metrics:
+      - cmd_set
+    charts:
+      - id: set_rate
+        context: set_rate
+        title: Set Request Rate
+        units: requests/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cmd_set
+            name: rate
+
+  - family: delete ops
+    metrics:
+      - delete_hits
+      - delete_misses
+    charts:
+      - id: delete
+        context: delete
+        title: Delete Requests
+        units: requests
+        type: stacked
+        priority: 70008
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: delete_hits
+            name: hits
+          - selector: delete_misses
+            name: misses
+
+  - family: check and set ops
+    metrics:
+      - cas_hits
+      - cas_misses
+      - cas_badval
+    charts:
+      - id: cas
+        context: cas
+        title: Check and Set Requests
+        units: requests
+        type: stacked
+        priority: 70009
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cas_hits
+            name: hits
+          - selector: cas_misses
+            name: misses
+          - selector: cas_badval
+            name: bad value
+
+  - family: increment ops
+    metrics:
+      - incr_hits
+      - incr_misses
+    charts:
+      - id: increment
+        context: increment
+        title: Increment Requests
+        units: requests
+        type: stacked
+        priority: 70010
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: incr_hits
+            name: hits
+          - selector: incr_misses
+            name: misses
+
+  - family: decrement ops
+    metrics:
+      - decr_hits
+      - decr_misses
+    charts:
+      - id: decrement
+        context: decrement
+        title: Decrement Requests
+        units: requests
+        type: stacked
+        priority: 70011
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: decr_hits
+            name: hits
+          - selector: decr_misses
+            name: misses
+
+  - family: touch ops
+    metrics:
+      - touch_hits
+      - touch_misses
+      - cmd_touch
+    charts:
+      - id: touch
+        context: touch
+        title: Touch Requests
+        units: requests
+        type: stacked
+        priority: 70012
+        algorithm: percentage-of-absolute-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: touch_hits
+            name: hits
+          - selector: touch_misses
+            name: misses
+      - id: touch_rate
+        context: touch_rate
+        title: Touch Requests Rate
+        units: requests/s
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cmd_touch
+            name: rate

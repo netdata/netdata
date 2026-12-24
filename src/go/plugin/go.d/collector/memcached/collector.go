@@ -6,97 +6,77 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("memcached", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Address: "127.0.0.1:11211",
-			Timeout: confopt.Duration(time.Second * 1),
-		},
-		newMemcachedConn: newMemcachedConn,
-		charts:           charts.Copy(),
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newCollectorMetrics(store),
+		newConn: newMemcachedConn,
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 
-	newMemcachedConn func(Config) memcachedConn
-	conn             memcachedConn
+	newConn func(Config) socket.Client
+	conn    socket.Client
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
+}
+
 func (c *Collector) Init(context.Context) error {
 	if c.Address == "" {
 		return errors.New("config: 'address' not set")
 	}
-
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
-		return err
-	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
-	return nil
+func (c *Collector) Check(ctx context.Context) error {
+	return c.collect(ctx, false)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx, true)
 }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.conn != nil {
-		c.conn.disconnect()
+		_ = c.conn.Disconnect()
 		c.conn = nil
 	}
 }
