@@ -6,27 +6,27 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "path": {
         "title": "Log file",
-        "description": "The file path to the Squid server log file.",
+        "description": "Path to the Squid access log file.",
         "type": "string",
         "default": "/var/log/squid/access.log",
         "pattern": "^$|^/"
       },
       "exclude_path": {
         "title": "Exclude path",
-        "description": "Pattern to exclude log files.",
+        "description": "Glob pattern matched against the full absolute path of each log file to exclude.",
         "type": "string",
         "default": "*.gz"
       },
       "log_type": {
         "title": "Log parser",
-        "description": "Type of parser to use for parsing the Squid server log file.",
+        "description": "Parser for the access log. Choose CSV for the native Squid format.",
         "type": "string",
         "enum": [
           "csv",
@@ -51,7 +51,7 @@
               },
               "csv_config": {
                 "title": "CSV parser configuration",
-                "description": "Settings of the CSV log parser, used when the log type is `csv`.",
+                "description": "Settings for the CSV parser.",
                 "type": [
                   "object",
                   "null"
@@ -59,13 +59,13 @@
                 "properties": {
                   "format": {
                     "title": "Format",
-                    "description": "Log format.",
+                    "description": "Field names in log order. Use a dash to ignore a column.",
                     "type": "string",
                     "default": "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type"
                   },
                   "delimiter": {
                     "title": "Delimiter",
-                    "description": "Delimiter used to separate fields in the log file. Default: space (' ').",
+                    "description": "Character separating CSV fields. Defaults to a space.",
                     "type": "string",
                     "default": " "
                   }
@@ -87,7 +87,7 @@
               },
               "regexp_config": {
                 "title": "Regular expression parser configuration",
-                "description": "Settings of the regular expression log parser, used when the log type is `regexp`.",
+                "description": "Settings for the regular expression parser.",
                 "type": [
                   "object",
                   "null"
@@ -95,7 +95,7 @@
                 "properties": {
                   "pattern": {
                     "title": "Pattern with named groups",
-                    "description": "Regular expression pattern with named groups. Use named groups for known fields.",
+                    "description": "Regular expression with named groups for the fields to collect.",
                     "type": "string",
                     "default": ""
                   }
@@ -116,7 +116,7 @@
               },
               "json_config": {
                 "title": "JSON parser configuration",
-                "description": "Settings of the JSON log parser, used when the log type is `json`.",
+                "description": "Settings for the JSON parser.",
                 "type": [
                   "object",
                   "null"
@@ -124,7 +124,7 @@
                 "properties": {
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Map JSON keys to known field names.",
                     "type": [
                       "object",
                       "null"
@@ -144,7 +144,7 @@
               },
               "ltsv_config": {
                 "title": "LTSV parser configuration",
-                "description": "Settings of the LTSV log parser, used when the log type is `ltsv`.",
+                "description": "Settings for the LTSV parser.",
                 "type": [
                   "object",
                   "null"
@@ -152,19 +152,19 @@
                 "properties": {
                   "field_delimiter": {
                     "title": "Field delimiter",
-                    "description": "Delimiter used to separate fields in LTSV logs. Default: tab ('\\t').",
+                    "description": "Character separating LTSV fields. Defaults to a tab.",
                     "type": "string",
                     "default": "\t"
                   },
                   "value_delimiter": {
                     "title": "Value delimiter",
-                    "description": "Delimiter used to separate label-value pairs in LTSV logs.",
+                    "description": "Character separating each LTSV label from its value.",
                     "type": "string",
                     "default": ":"
                   },
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Map LTSV labels to known field names.",
                     "type": [
                       "object",
                       "null"

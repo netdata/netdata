@@ -34,3 +34,13 @@ func TestCSVFormDefault(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
 }
+
+func TestArtifacts(t *testing.T) {
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml", collecttest.ConfigSchemaCheck{
+		Defaults: true,
+	})
+	collector := New()
+	tpl := collector.ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, tpl)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), tpl, nil)
+}

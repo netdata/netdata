@@ -21,9 +21,9 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          his collector monitors Squid servers by parsing their access log files.
+          Monitor requests, cache results and response times from Squid access logs.
         method_description: |
-          It automatically detects log files of Squid severs running on localhost.
+          The collector samples the log to identify available fields, then reads new records as Squid appends them.
       supported_platforms:
         include: []
         exclude: []
@@ -32,9 +32,12 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock jobs look for `/var/log/squid/access.log` and `/var/log/squid3/access.log` on the local host.
         limits:
-          description: ""
+          description: |
+            Each distinct server address creates a dimension that remains for the life of the job.
+            If the server list grows continuously, omit the server address from the parsed fields.
         performance_impact:
           description: ""
     setup:
@@ -45,9 +48,17 @@ modules:
           name: go.d/squidlog.conf
         options:
           description: |
-            Squid [log format codes](https://www.squid-cache.org/Doc/config/logformat/).
+            Put `log_type` and the matching parser settings directly under the job. Parser requirements apply
+            only to the selected type. A file-based job using the native Squid format can omit all parser settings.
 
-            Squidlog is aware how to parse and interpret the following codes:
+            If a saved job contains a web server format starting with `$remote_addr`, replace it with the Squid
+            format shown for `csv_config.format` below.
+
+            For file-based jobs, `autodetection_retry` sets the number of seconds between failed startup checks.
+            The default of zero disables retries. For CSV files, `csv_config.trim_leading_space` defaults to
+            `yes` and `csv_config.fields_per_record` defaults to `-1` to allow records of different lengths.
+
+            The collector recognizes the following [Squid log fields](https://www.squid-cache.org/Doc/config/logformat/).
 
             | field          | squid format code | description                                                   |
             |----------------|-------------------|---------------------------------------------------------------|
@@ -63,7 +74,7 @@ modules:
             | server_address | %<A               | Server FQDN or peer name.                                     |
             | mime_type      | %mt               | MIME content type.                                            |
 
-            In addition, to make `Squid` [native log format](https://wiki.squid-cache.org/Features/LogFormat#squid-native-accesslog-format-in-detail) csv parsable, squidlog understands these groups of codes:
+            In the [native Squid format](https://wiki.squid-cache.org/Features/LogFormat#squid-native-accesslog-format-in-detail), two columns combine multiple fields.
 
             | field       | squid format code | description                        |
             |-------------|-------------------|------------------------------------|
@@ -74,83 +85,82 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
+              group: Base
             - name: path
               description: Path to the Squid access log file.
-              default_value: /var/log/squid/access.log
+              default_value: "/var/log/squid/access.log"
               required: true
-              group: Target
+              group: Base
             - name: exclude_path
-              description: File path patterns to exclude.
+              description: Glob pattern matched against the full absolute path of each log file to exclude.
               default_value: "*.gz"
               required: false
-              group: Target
-
-            - name: parser
-              description: Log parser configuration block.
+              group: Base
+              detailed_description: |
+                Include the directory in the pattern. For example, use `/var/log/squid/*.gz` to skip compressed logs
+                in that directory. The wildcard in `*.gz` does not match directory separators.
+            - name: log_type
+              description: Parser for the access log. Choose CSV for the native Squid format.
+              default_value: "csv"
+              required: true
+              group: Parser
+            - name: csv_config
+              description: Settings for the CSV parser.
               default_value: ""
-              required: false
+              required: true
               group: Parser
-            - name: parser.log_type
-              description: Log parser type (`csv`, `ltsv`, `regexp`, or `auto`).
-              default_value: auto
-              required: false
-              group: Parser
-            - name: parser.csv_config
-              description: CSV log parser configuration block.
-              default_value: ""
-              required: false
-              group: Parser
-            - name: parser.csv_config.delimiter
-              description: CSV field delimiter.
-              default_value: space
-              required: false
-              group: Parser
-            - name: parser.csv_config.format
-              description: CSV log format string.
+            - name: csv_config.format
+              description: Field names in log order. Use a dash to ignore a column.
               default_value: "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type"
               required: true
               group: Parser
-
-            - name: parser.ltsv_config
-              description: LTSV log parser configuration block.
+            - name: csv_config.delimiter
+              description: Character separating CSV fields. Defaults to a space.
+              default_value: " "
+              required: true
+              group: Parser
+            - name: regexp_config
+              description: Settings for the regular expression parser.
+              default_value: ""
+              required: true
+              group: Parser
+            - name: regexp_config.pattern
+              description: Regular expression with named groups for the fields to collect.
+              default_value: ""
+              required: true
+              group: Parser
+            - name: json_config
+              description: Settings for the JSON parser.
               default_value: ""
               required: false
               group: Parser
-            - name: parser.ltsv_config.field_delimiter
-              description: LTSV field delimiter.
-              default_value: "\\t"
+            - name: json_config.mapping
+              description: Map JSON keys to known field names.
+              default_value: ""
               required: false
               group: Parser
-            - name: parser.ltsv_config.value_delimiter
-              description: LTSV value delimiter.
+            - name: ltsv_config
+              description: Settings for the LTSV parser.
+              default_value: ""
+              required: false
+              group: Parser
+            - name: ltsv_config.field_delimiter
+              description: Character separating LTSV fields. Defaults to a tab.
+              default_value: "\t"
+              required: false
+              group: Parser
+            - name: ltsv_config.value_delimiter
+              description: Character separating each LTSV label from its value.
               default_value: ":"
               required: false
               group: Parser
-            - name: parser.ltsv_config.mapping
-              description: LTSV fields mapping to known fields.
-              default_value: ""
-              required: true
-              group: Parser
-
-            - name: parser.regexp_config
-              description: RegExp log parser configuration block.
+            - name: ltsv_config.mapping
+              description: Map LTSV labels to known field names.
               default_value: ""
               required: false
-              group: Parser
-            - name: parser.regexp_config.pattern
-              description: RegExp pattern with named groups mapped to known fields.
-              default_value: ""
-              required: true
               group: Parser
         examples:
           folding:
@@ -164,7 +174,10 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Unique clients are estimated separately for each collection interval, even though the chart uses
+        the unit `clients/s`. Response times also cover one interval. Both charts show zero when no matching
+        records arrive. Server address and MIME type dimensions appear with the first matching records.
       availability: []
       scopes:
         - name: global
@@ -197,11 +210,13 @@ modules:
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: 1xx
                 - name: 2xx
+                - name: 5xx
                 - name: 3xx
                 - name: 4xx
-                - name: 5xx
+                - name: 1xx
+                - name: 0xx
+                - name: 6xx
             - name: squidlog.http_status_code_responses
               description: Responses By HTTP Status Code
               unit: responses/s
@@ -224,7 +239,7 @@ modules:
                 - name: avg
             - name: squidlog.uniq_clients
               description: Unique Clients
-              unit: clients
+              unit: clients/s
               chart_type: line
               dimensions:
                 - name: clients
