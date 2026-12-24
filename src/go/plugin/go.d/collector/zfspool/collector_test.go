@@ -272,24 +272,34 @@ func TestCollector_PoolLifecycle(t *testing.T) {
 	assert.ElementsMatch(t, first.Actions, poll().Actions)
 }
 
-func TestCollector_ConflictingNames(t *testing.T) {
+func TestCollector_SpecialNames(t *testing.T) {
 	c := newTestCollector(t, newMockZpool(
 		testPool{"tank.one", "ONLINE", "disk.1  ONLINE\n  disk_1  OFFLINE"},
 		testPool{"tank_one", "DEGRADED", "disk.1  FAULTED\n  disk_1  REMOVED"},
+		testPool{"my pool", "ONLINE", "sda  ONLINE"},
 	))
 	charts := createdCharts(newPoller(t, c)())
 
-	want := map[string]string{
+	assert.Equal(t, map[string]string{
 		"tank.one":        "online",
 		"tank.one/disk.1": "online",
 		"tank.one/disk_1": "offline",
 		"tank_one":        "degraded",
 		"tank_one/disk.1": "faulted",
 		"tank_one/disk_1": "removed",
-	}
-	assert.Equal(t, want, healthByName(t, c))
-	// Charts that share an ID would leave one of the names without charts.
-	assert.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(charts)))
+		"my pool":         "online",
+		"my pool/sda":     "online",
+	}, healthByName(t, c))
+	assert.Equal(t, map[string][]string{
+		"tank.one":        {"zfspool_tank.one_health_state"},
+		"tank.one/disk.1": {"vdev_tank.one/disk.1_health_state"},
+		"tank.one/disk_1": {"vdev_tank.one/disk_1_health_state"},
+		"tank_one":        {"zfspool_tank_one_health_state"},
+		"tank_one/disk.1": {"vdev_tank_one/disk.1_health_state"},
+		"tank_one/disk_1": {"vdev_tank_one/disk_1_health_state"},
+		"my pool":         {"zfspool_my%20pool_health_state"},
+		"my pool/sda":     {"vdev_my%20pool/sda_health_state"},
+	}, charts)
 }
 
 func TestCollector_Cancellation(t *testing.T) {

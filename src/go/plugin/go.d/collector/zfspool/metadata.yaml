@@ -31,7 +31,7 @@ modules:
           - **Pools**: the state of each imported pool, its used and free space, and the fragmentation of its free space.
           - **Devices**: the state of each virtual device (vdev) of a pool: the mirrors and RAID-Z groups, the disks in them, and the log, cache, special, dedup and spare devices. A failed disk shows up here, even if its pool still works.
 
-          Netdata alerts when a pool runs out of space, and when a pool or a device is degraded or faulted.
+          Netdata alerts when a pool is almost full, and when a pool or a device is degraded or faulted.
         method_description: |
           At every collection the collector runs [`zpool list`](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-list.8.html):
 
@@ -55,8 +55,9 @@ modules:
             If no pool is imported when Netdata starts, the job does not start. Restart Netdata after you create or import the first pool, or set `autodetection_retry` to have Netdata try again on its own.
         limits:
           description: |
-            - A pool that ZFS cannot open reports only its state, `faulted`. Its space and fragmentation charts have gaps.
+            - A pool that ZFS cannot open reports only its state, `faulted`. Its space and fragmentation charts have gaps, or do not appear until ZFS can open the pool.
             - Hot spares report the states `AVAIL` and `INUSE`, which have no dimension: all dimensions of their state chart are 0.
+            - OpenZFS before 2.1.3 gives all mirrors of a pool the same name, `mirror`, and does the same for RAID-Z groups. Groups with the same name share one state chart. If one of them is not `online`, the chart shows its state. Every disk still has its own chart.
             - OpenZFS before 0.8 does not report the state of devices, so only the pools have charts.
             - The Netdata Docker image does not include `zpool`, so a Netdata container does not monitor the pools of its host. Install Netdata on the host instead.
         performance_impact:

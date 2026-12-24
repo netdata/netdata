@@ -148,6 +148,22 @@ func TestParseVdevs(t *testing.T) {
 			output: "NAME  HEALTH\nmy pool  ONLINE\n  sda  ONLINE\n",
 			want:   map[string]string{"my pool/sda": "online"},
 		},
+		// OpenZFS before 2.1.3 prints the groups of a pool without a number.
+		"groups with the same name": {
+			output: "NAME  HEALTH\ntank  DEGRADED\n" +
+				"  mirror  ONLINE\n    sda  ONLINE\n    sdb  ONLINE\n" +
+				"  mirror  DEGRADED\n    sdc  ONLINE\n    sdd  OFFLINE\n" +
+				"  mirror  ONLINE\n    sde  ONLINE\n    sdf  ONLINE\n",
+			want: map[string]string{
+				"tank/mirror":     "degraded",
+				"tank/mirror/sda": "online",
+				"tank/mirror/sdb": "online",
+				"tank/mirror/sdc": "online",
+				"tank/mirror/sdd": "offline",
+				"tank/mirror/sde": "online",
+				"tank/mirror/sdf": "online",
+			},
+		},
 		// OpenZFS before 0.8 lists the vdevs without a health column.
 		"no vdev health": {
 			output: "NAME  SIZE  HEALTH\ntank  10  ONLINE\n  sda  10\n",

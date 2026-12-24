@@ -88,8 +88,14 @@ func parseVdevs(output []byte) (map[string]string, error) {
 			path:   path,
 		})
 
-		if health := table.cell(row, "HEALTH"); health != "" && health != "-" {
-			vdevs[path] = strings.ToLower(health)
+		health := strings.ToLower(table.cell(row, "HEALTH"))
+		if health == "" || health == "-" {
+			continue
+		}
+		// OpenZFS before 2.1.3 does not number groups, so every mirror of a pool is tank/mirror. They share the path,
+		// and a state other than online wins: a healthy mirror must not hide a degraded one.
+		if other, ok := vdevs[path]; !ok || other == "online" {
+			vdevs[path] = health
 		}
 	}
 	return vdevs, nil
