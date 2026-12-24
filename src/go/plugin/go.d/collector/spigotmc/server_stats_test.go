@@ -30,6 +30,50 @@ func TestParseServerStats(t *testing.T) {
 	}, stats)
 }
 
+func TestParseServerStats_TPS(t *testing.T) {
+	const memoryLine = "§6Current Memory Usage: §a332/392 mb (Max: 6008 mb)\n"
+
+	for name, tc := range map[string]struct {
+		tpsReply string
+		want     [3]float64
+	}{
+		"Spigot": {
+			tpsReply: "§6TPS from last 1m, 5m, 15m: §a*20.0, §a19.98, §e17.5\n" + memoryLine,
+			want:     [3]float64{20, 19.98, 17.5},
+		},
+		"Paper 1.16": {
+			tpsReply: "§6TPS from last 1m, 5m, 15m: §a*20.0, §a19.98, §e17.5\n" + memoryLine +
+				"§cWarning: §6 Memory usage on modern garbage collectors is not a stable value and it is perfectly " +
+				"normal to see it reach max. Please do not pay it much attention.\n",
+			want: [3]float64{20, 19.98, 17.5},
+		},
+		"Paper 1.19, the mark is after the number": {
+			tpsReply: "§6TPS from last 1m, 5m, 15m: §a20.0*, §a19.98, §a20.0*\n" + memoryLine,
+			want:     [3]float64{20, 19.98, 20},
+		},
+		"Paper 26, one decimal and no limit": {
+			tpsReply: "§6TPS from last 1m, 5m, 15m: §a20.1, §a20.0, §e17.5\n" + memoryLine,
+			want:     [3]float64{20.1, 20, 17.5},
+		},
+		"Purpur, 5 second average": {
+			tpsReply: "§6TPS from last 5s, 1m, 5m, 15m: §c9.87, §a18.76, §a19.98, §a20.0\n" + memoryLine,
+			want:     [3]float64{18.76, 19.98, 20},
+		},
+		"Purpur, 5 second average and marks": {
+			tpsReply: "§6TPS from last 5s, 1m, 5m, 15m: §c9.87*, §a18.76*, §a19.98*, §a20.0*\n" + memoryLine,
+			want:     [3]float64{18.76, 19.98, 20},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stats, err := parseServerStats(tc.tpsReply, listReply)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, [3]float64{stats.tps1min, stats.tps5min, stats.tps15min})
+			assert.EqualValues(t, 332*1024*1024, stats.memoryUsed)
+			assert.EqualValues(t, 392*1024*1024, stats.memoryAllocated)
+		})
+	}
+}
+
 func TestParseServerStats_Players(t *testing.T) {
 	for name, tc := range map[string]struct {
 		listReply string
@@ -78,17 +122,17 @@ func TestParseServerStats_UnexpectedReply(t *testing.T) {
 	}{
 		"tps, empty": {
 			listReply: listReply,
-			wantErr:   "the reply to 'tps' has no averages",
+			wantErr:   "the reply to 'tps mem' has no averages",
 		},
 		"tps, unknown command": {
 			tpsReply:  unknownCommand,
 			listReply: listReply,
-			wantErr:   "the reply to 'tps' has no averages",
+			wantErr:   "the reply to 'tps mem' has no averages",
 		},
 		"tps, no memory usage": {
 			tpsReply:  "§6TPS from last 1m, 5m, 15m: §a20.0, §a20.0, §a20.0\n",
 			listReply: listReply,
-			wantErr:   "the reply to 'tps' has no memory usage",
+			wantErr:   "the reply to 'tps mem' has no memory usage",
 		},
 		"list, empty": {
 			tpsReply: tpsReply,

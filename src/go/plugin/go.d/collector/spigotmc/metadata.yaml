@@ -20,17 +20,20 @@ modules:
         - minecraft server
         - spigotmc
         - spigot
+        - paper
+        - papermc
+        - purpur
         - bukkit
         - rcon
         - tps
     overview:
       data_collection:
         metrics_description: |
-          Monitor the speed, memory and players of a Minecraft server that runs Spigot.
+          Monitor the speed, memory and players of a Minecraft server that runs Spigot or Paper.
 
           The charts show how many ticks the server completes per second, how much memory it uses, and how many players are online.
         method_description: |
-          Netdata connects to the RCON port of the server, by default `127.0.0.1:25575`, and logs in with the RCON password. It keeps the connection open, and on every collection sends the commands `tps` and `list`. Netdata only reads: it sends no command that changes the server.
+          Netdata connects to the RCON port of the server, by default `127.0.0.1:25575`, and logs in with the RCON password. It keeps the connection open, and on every collection sends the commands `tps mem` and `list`. Netdata only reads: it sends no command that changes the server.
 
           The server writes `Thread RCON Client /127.0.0.1 started` to its log each time Netdata connects, with the address of the Netdata host.
       supported_platforms:
@@ -45,10 +48,12 @@ modules:
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) finds a server on the same host: the `net_listeners` discoverer matches a process that listens on port 25575 and has `spigot` in its command line, for example in the name of the `.jar` file, and creates a job named `local`. The rule is in `go.d/sd/net_listeners.conf`.
 
             This job always fails, because it has no password. Add a job with the RCON password, as the examples show. A job named `local` in `go.d/spigotmc.conf` replaces the discovered one.
+
+            A server without `spigot` in its command line, such as most Paper servers, is not discovered. Add a job for it in the same way.
         limits:
           description: |
-            - The server must run Spigot 1.16.1 or later. Older versions do not report memory in the reply to `tps`.
-            - Paper is not supported, and neither are the servers that use its `tps` command: the reply has no memory. CraftBukkit and the original server of Minecraft have no `tps` command.
+            - The server must run Spigot or Paper 1.16.1 or later, or a server based on Paper that keeps its `tps` command, such as Purpur. Older versions do not report memory in the reply to `tps mem`.
+            - Folia, CraftBukkit and the original server of Minecraft are not supported: they do not have this `tps` command.
             - The EssentialsX plugin replaces the `list` command and translates its reply. In Korean, the chart shows the maximum number of players, because the reply starts with it. In Estonian, Japanese and Traditional Chinese (`zh_HK`), the chart leaves out hidden players. For the right number, set another `locale` in the configuration of EssentialsX.
             - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
@@ -65,7 +70,7 @@ modules:
 
               :::caution
 
-              RCON gives full control of the server, not only read access: a client can run every command that the server console can. The connection is not encrypted, and Netdata sends the password as plain text. The port accepts connections on all addresses of the host, unless `server-ip` is set. Set a strong password, and do not open the port to the internet.
+              RCON gives full control of the server, not only read access: a client can run every command that the server console can. The connection is not encrypted, and Netdata sends the password as plain text. The port accepts connections on all addresses of the host, unless `server-ip` is set. On Paper, `rcon.ip` sets the address for RCON alone. Set a strong password, and do not open the port to the internet.
 
               :::
 
@@ -193,12 +198,12 @@ modules:
               - `connection reset by peer` or `EOF`: the server runs in a container that publishes the port, but RCON is not enabled or the server is still starting.
               - `i/o timeout` or another reason: the port belongs to another service.
             fix: Enable RCON as Prerequisites shows, and set `address` to the RCON port, not to the port that players use.
-          - error: "the reply to 'tps' has no memory usage"
-            cause: The server is Paper, or Spigot older than 1.16.1.
-            fix: Upgrade Spigot. Netdata does not support Paper.
-          - error: "the reply to 'tps' has no averages"
-            cause: The server is not Spigot, or a plugin replaces or blocks the `tps` command.
-            fix: Send `tps` from the server console. The reply must start with `TPS from last 1m, 5m, 15m`.
+          - error: "the reply to 'tps mem' has no memory usage"
+            cause: The server is Spigot or Paper older than 1.16.1, or a plugin replaces the `tps` command.
+            fix: Upgrade the server. If the version is right, send `tps mem` from the server console. The reply must have a line that starts with `Current Memory Usage`.
+          - error: "the reply to 'tps mem' has no averages"
+            cause: The server is not one of those listed in Limits, or a plugin replaces or blocks the `tps` command.
+            fix: Send `tps mem` from the server console. The reply must start with `TPS from last`.
           - error: "the reply to 'list' has no number of players"
             cause: A plugin replaces or blocks the `list` command.
             fix: Send `list` from the server console. The reply must have the number of players and the maximum on one line.
@@ -219,13 +224,13 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - A server at full speed completes 20 ticks per second. With fewer, the server is overloaded and the game runs slower. Spigot never reports more than 20, and its averages start from 20 after a restart.
+        - A server at full speed completes 20 ticks per second. With fewer, the server is overloaded and the game runs slower. Spigot never reports more than 20, and Paper can report slightly more. The averages start from 20 after a restart.
         - Memory is the heap of the Java process: `used` is in use, and `alloc` is what Java has reserved so far. `used` rises until Java frees memory, so regular drops are normal. The limit set with `-Xmx` is not in the chart.
         - Players include the hidden ones that EssentialsX reports, except in the languages listed in Limits.
       availability: []
       scopes:
         - name: global
-          description: The SpigotMC server.
+          description: The Minecraft server.
           labels: []
           metrics:
             - name: spigotmc.players

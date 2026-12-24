@@ -126,7 +126,7 @@ func TestCollector_FailedQuery(t *testing.T) {
 	}{
 		"connection closed before the reply to tps": {
 			replies: map[string]string{cmdList: listReply},
-			wantErr: "command 'tps': ",
+			wantErr: "command 'tps mem': ",
 		},
 		"connection closed before the reply to list": {
 			replies: map[string]string{cmdTPS: tpsReply},
@@ -134,7 +134,7 @@ func TestCollector_FailedQuery(t *testing.T) {
 		},
 		"unexpected reply": {
 			replies: map[string]string{cmdTPS: "Unknown command.", cmdList: listReply},
-			wantErr: "the reply to 'tps' has no averages",
+			wantErr: "the reply to 'tps mem' has no averages",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

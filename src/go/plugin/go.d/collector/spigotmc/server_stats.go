@@ -15,7 +15,10 @@ const (
 	//
 	//	TPS from last 1m, 5m, 15m: *20.0, 19.98, 19.5
 	//	Current Memory Usage: 332/392 mb (Max: 6008 mb)
-	cmdTPS = "tps"
+	//
+	// Paper reports the memory only with the argument, and Spigot ignores it. Some versions of Paper write the mark
+	// after the number: "20.0*". Purpur, which is based on Paper, puts an average of 5 seconds before the others.
+	cmdTPS = "tps mem"
 
 	// cmdList returns the number of players and their names:
 	//
@@ -28,9 +31,9 @@ const (
 )
 
 var (
-	reColorCode = regexp.MustCompile(`§.`)
+	reDecoration = regexp.MustCompile(`§.|\*`) // color codes, and the mark of averages above 20
 
-	reTPS     = regexp.MustCompile(`(\d+\.\d+), \D*(\d+\.\d+), \D*(\d+\.\d+)`)
+	reTPS     = regexp.MustCompile(`(?m)(\d+\.\d+), (\d+\.\d+), (\d+\.\d+)$`) // the last three averages of the line
 	reMemory  = regexp.MustCompile(`(\d+)/(\d+) mb`)
 	rePlayers = regexp.MustCompile(`(\d+)(?:/(\d+))?[^\d\n]+\d`) // ends in the maximum: "12/50" has no hidden players
 )
@@ -49,16 +52,16 @@ type serverStats struct {
 func parseServerStats(tpsReply, listReply string) (*serverStats, error) {
 	const mib = 1024 * 1024
 
-	tpsReply = reColorCode.ReplaceAllString(tpsReply, "")
-	listReply = reColorCode.ReplaceAllString(listReply, "")
+	tpsReply = reDecoration.ReplaceAllString(tpsReply, "")
+	listReply = reDecoration.ReplaceAllString(listReply, "")
 
 	tps, ok := matchNumbers(reTPS, tpsReply)
 	if !ok {
-		return nil, publicError("the reply to 'tps' has no averages")
+		return nil, publicError("the reply to 'tps mem' has no averages")
 	}
 	memory, ok := matchNumbers(reMemory, tpsReply)
 	if !ok {
-		return nil, publicError("the reply to 'tps' has no memory usage")
+		return nil, publicError("the reply to 'tps mem' has no memory usage")
 	}
 	players, ok := matchNumbers(rePlayers, listReply)
 	if !ok {
