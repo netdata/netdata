@@ -72,8 +72,12 @@ func expectAllMetrics(mock sqlmock.Sqlmock) {
 func expectRequired(mock sqlmock.Sqlmock) { expectRequiredOn(mock, "16.0") }
 
 func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
-	expectInstance(mock, version)
-	expectDatabases(mock)
+	expectRequiredSnapshot(mock, version, serverStart, true)
+}
+
+func expectRequiredSnapshot(mock sqlmock.Sqlmock, version string, started time.Time, visible bool) {
+	expectInstanceStarted(mock, version, started)
+	expectDatabaseCatalog(mock, visible)
 	mock.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12))
 	expectLocks(mock)
 	expectWaits(mock)
@@ -124,6 +128,10 @@ func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Ti
 }
 
 func expectDatabases(mock sqlmock.Sqlmock) {
+	expectDatabaseCatalog(mock, true)
+}
+
+func expectDatabaseCatalog(mock sqlmock.Sqlmock, visible bool) {
 	mock.ExpectQuery(queryDatabaseCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).
 		AddRow("AppDB", "Active Transactions", 13).
 		AddRow("AppDB", "Transactions/sec", 241).
@@ -133,9 +141,11 @@ func expectDatabases(mock sqlmock.Sqlmock) {
 		AddRow("AppDB", "Log Flushes/sec", 7))
 	mock.ExpectQuery(queryDatabaseSize).
 		WillReturnRows(sqlmock.NewRows([]string{"database", "size"}).AddRow("AppDB", 9000))
-	mock.ExpectQuery(queryDatabaseStatus).WillReturnRows(sqlmock.NewRows([]string{"database", "state", "read_only"}).
-		AddRow("AppDB", 0, false).
-		AddRow("model_hidden", 1, true))
+	status := sqlmock.NewRows([]string{"id", "database", "state", "read_only"})
+	if visible {
+		status.AddRow(5, "AppDB", 0, false)
+	}
+	mock.ExpectQuery(queryDatabaseStatus).WillReturnRows(status.AddRow(6, "model_hidden", 1, true))
 	mock.ExpectQuery(queryDatabaseLogGrowths).
 		WillReturnRows(sqlmock.NewRows([]string{"database", "growths"}).AddRow("AppDB", 94))
 	mock.ExpectQuery(queryDatabaseLogCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).

@@ -220,14 +220,21 @@ func TestCollector_BackupChartGaps(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
-	for i, mode := range []string{"open", "closed", "open", "locked", "open", "closed", "closed", "open"} {
-		expectRequired(m)
+	started := serverStart
+	for i, mode := range []string{
+		"open", "closed", "open", "locked", "open", "closed", "closed", "open",
+		"hidden", "locked", "open", "restart", "open",
+	} {
+		if mode == "restart" {
+			started = started.Add(time.Hour)
+		}
+		expectRequiredSnapshot(m, "16.0", started, mode != "hidden")
 		if mode == "open" {
 			expectOptional(m)
 		} else {
 			expectLoad(m)
 			expectTempdb(m)
-			if mode == "closed" {
+			if mode == "closed" || mode == "hidden" {
 				m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
 			} else {
 				m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))

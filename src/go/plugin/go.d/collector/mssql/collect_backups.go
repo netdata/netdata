@@ -21,9 +21,7 @@ const (
 // The cursor covers only the databases visible during a successful read. READPAST,
 // permissions or AUTO_CLOSE can hide a database for longer than the overlap.
 type backupHistory struct {
-	byID map[int64]databaseBackups
-	// Previously charted names, marked true by the current database inventory.
-	charts  map[string]bool
+	byID    map[int64]databaseBackups
 	lastID  int64
 	retryAt time.Time
 }
@@ -78,14 +76,16 @@ func (c *Collector) collectBackups(ctx context.Context) {
 
 	if c.backups.byID == nil {
 		c.backups.byID = make(map[int64]databaseBackups)
-		c.backups.charts = make(map[string]bool)
+	}
+	if c.backupCharts == nil {
+		c.backupCharts = make(map[string]bool)
 	}
 	c.writeBackupGaps(dbs)
 	for i := range dbs {
 		db := &dbs[i]
 		c.backups.lastID = db.backups.through
 		c.backups.byID[db.id] = db.backups
-		c.backups.charts[db.backups.identity.name] = false
+		c.backupCharts[db.backups.identity.name] = false
 		c.writeTimeWithoutBackup(db)
 	}
 }
@@ -93,7 +93,7 @@ func (c *Collector) collectBackups(ctx context.Context) {
 // The Agent can interpolate across a missing update. Send an explicit gap while a
 // charted database is in the catalog and once more when it disappears.
 func (c *Collector) writeBackupGaps(dbs []backupDatabase) {
-	charts := c.backups.charts
+	charts := c.backupCharts
 	for i := range dbs {
 		delete(charts, dbs[i].backups.identity.name)
 	}

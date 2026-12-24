@@ -83,6 +83,9 @@ type Collector struct {
 	databaseIO  map[string]*databaseIO
 	backups     backupHistory
 
+	// Charts outlive server restarts. The inventory marks names still present this cycle.
+	backupCharts map[string]bool
+
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob
 

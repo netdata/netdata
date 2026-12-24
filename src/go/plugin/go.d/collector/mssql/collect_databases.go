@@ -68,17 +68,18 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 	m := &c.metrics.database
 	return c.queryRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) error {
 		var database string
-		var state int64
+		var id, state int64
 		var readOnly bool
-		if err := rows.Scan(&database, &state, &readOnly); err != nil {
+		if err := rows.Scan(&id, &database, &state, &readOnly); err != nil {
 			return err
 		}
 		if !isWorkloadDatabase(database) {
 			return nil
 		}
 
-		if _, charted := c.backups.charts[database]; charted {
-			c.backups.charts[database] = true
+		// A database can reappear before its backup history is readable again.
+		if _, charted := c.backupCharts[database]; charted || c.backups.byID[id].identity.name == database {
+			c.backupCharts[database] = true
 		}
 		accessMode := "read_write"
 		if readOnly {
