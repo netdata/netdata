@@ -99,9 +99,30 @@ func TestCollector_Check_canBeRepeated(t *testing.T) {
 
 func TestCollector_Cleanup(t *testing.T) {
 	collr := New()
+	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
+	startLog(t, collr, string(readFile(t, "testdata/access.log")))
+	require.NotEmpty(t, collr.file.CurrentFilename())
 
-	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
-	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
+	collr.Cleanup(t.Context())
+	collr.Cleanup(t.Context())
+
+	assert.Empty(t, collr.file.CurrentFilename(), "the log must be closed")
+}
+
+func TestCollector_Collect_chartsStartWithoutNewLines(t *testing.T) {
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, `{"resp_size":100,"resp_time":3}`+"\n")
+
+	want := map[string]float64{
+		"requests":      0,
+		"unmatched":     0,
+		"bytes_sent":    0,
+		"resp_time_min": 0,
+		"resp_time_max": 0,
+		"resp_time_avg": 0,
+	}
+	assert.Equal(t, want, collectSeries(t, collr))
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -256,6 +277,18 @@ func TestCollector_Collect_unusualRequests(t *testing.T) {
 			line: "1798130194.480      1 192.0.2.1 TCP_MISS/999 201 GET http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
 			want: map[string]float64{`req_method{method="GET"}`: 1},
 		},
+		"HTTP code that asks the client to wait": {
+			line: "1798130194.480      1 192.0.2.1 TCP_MISS/429 201 GET http://example.com/ - HIER_DIRECT/192.0.2.30 text/html",
+			want: map[string]float64{`req_type{type="success"}`: 1},
+		},
+		"quote in the URL": {
+			line: `1798130194.480      1 192.0.2.1 TCP_MISS/200 201 GET http://example.com/?q="a - HIER_DIRECT/192.0.2.30 text/html`,
+			want: map[string]float64{`mime_type{type="text"}`: 1},
+		},
+		"quote in the MIME type": {
+			line: `1798132347.020     13 192.0.2.1 TCP_MISS/200 275 GET http://example.com/ - HIER_DIRECT/192.0.2.30 "text/html`,
+			want: map[string]float64{`mime_type{type="text"}`: 1},
+		},
 		"bad MIME type": {
 			line: "1798130194.480      1 192.0.2.1 TCP_MISS/200 201 GET http://example.com/ - HIER_DIRECT/192.0.2.30 jpg",
 			want: map[string]float64{`http_resp_code{code="200"}`: 1},
@@ -276,6 +309,21 @@ func TestCollector_Collect_unusualRequests(t *testing.T) {
 				assert.Equalf(t, want, got[name], "%s", name)
 			}
 		})
+	}
+}
+
+// A user name with a space moves the hierarchy to another field. The name must not become a dimension.
+func TestCollector_Collect_userNameWithSpace(t *testing.T) {
+	collr := New()
+	startLog(t, collr, string(readFile(t, "testdata/access.log")))
+	appendLog(t, collr, "1798132347.079 0 192.0.2.1 TCP_DENIED/407 4032 GET http://example.com/ a ZZZZ/example HIER_NONE/- text/html\n")
+
+	got := collectSeries(t, collr)
+
+	assert.Equal(t, 1.0, got["unmatched"])
+	for name := range got {
+		assert.NotContains(t, name, "example")
+		assert.NotContains(t, name, "ZZZZ")
 	}
 }
 

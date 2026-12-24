@@ -56,7 +56,7 @@ func TestLogLine_Assign(t *testing.T) {
 		},
 		"unknown methods": {
 			field:  fieldReqMethod,
-			values: []string{"FOO", "get", "M-SEARCH", "X1"},
+			values: []string{"FOO", "get", "M-SEARCH", "X1", "1GET", "_X", "a.b"},
 			want:   ignore,
 		},
 		"MIME type with a subtype": {
@@ -84,6 +84,11 @@ func TestLogLine_Assign(t *testing.T) {
 			values: []string{"HIER_NONE/-"},
 			want:   keep(func(line *logLine, _ string) { line.hierCode = "HIER_NONE" }),
 		},
+		"more than 32 bits": {
+			field:  fieldRespSize,
+			values: []string{"5000000000"},
+			want:   keep(func(line *logLine, _ string) { line.respSize = 5_000_000_000 }),
+		},
 		"zeros": {
 			field:  fieldHTTPCode,
 			values: []string{"0", "000"},
@@ -91,7 +96,7 @@ func TestLogLine_Assign(t *testing.T) {
 		},
 		"unknown HTTP codes": {
 			field:  fieldHTTPCode,
-			values: []string{"604", "999"},
+			values: []string{"042", "604", "999"},
 			want:   ignore,
 		},
 		"unknown field": {
@@ -148,7 +153,7 @@ func TestLogLine_Assign_formatDoesNotFit(t *testing.T) {
 		},
 		"HTTP code": {
 			field:   fieldHTTPCode,
-			values:  []string{"1", "99", "1000", "TCP_MISS"},
+			values:  []string{"1", "99", "1000", "-12", "TCP_MISS"},
 			wantErr: errBadHTTPCode,
 		},
 		"cache code": {
@@ -158,7 +163,7 @@ func TestLogLine_Assign_formatDoesNotFit(t *testing.T) {
 		},
 		"hierarchy code": {
 			field:   fieldHierCode,
-			values:  []string{"200", "hier_none", "text/html"},
+			values:  []string{"200", "hier_none", "text/html", "ZZZZ", "HIER_ZZZZ", "TIMEOUT_"},
 			wantErr: errBadHierCode,
 		},
 		"method": {

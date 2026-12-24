@@ -52,11 +52,11 @@ var (
 
 // logLine has the values of one line. A missing value is an empty string or noNumber.
 type logLine struct {
-	respTime   int // milliseconds
+	respTime   int64 // milliseconds
 	clientAddr string
 	cacheCode  string
 	httpCode   int    // only a known code
-	respSize   int    // bytes
+	respSize   int64  // bytes
 	reqMethod  string // only a known method
 	hierCode   string
 	serverAddr string
@@ -136,8 +136,8 @@ func (l *logLine) assignPair(field1, field2, value string, errBad error) error {
 	return l.Assign(field2, value2)
 }
 
-func assignNumber(number *int, value string, errBad error) error {
-	n, err := strconv.Atoi(value)
+func assignNumber(number *int64, value string, errBad error) error {
+	n, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || n < 0 {
 		return errBad
 	}
@@ -145,15 +145,15 @@ func assignNumber(number *int, value string, errBad error) error {
 	return nil
 }
 
-// assignHTTPCode keeps the codes that only Squid has too: 0 for no response, and 600 to 603. Squid 4 also logs other
-// numbers with three digits that a server sends, such as 999.
+// assignHTTPCode also keeps the codes that the Squid documentation adds to those of HTTP: 0 for no response, and 600 to
+// 603. Squid 4 logs any other number with three digits that a server sends, such as 042 or 999.
 func (l *logLine) assignHTTPCode(value string) error {
-	code, err := strconv.Atoi(value)
-	if err != nil || code != 0 && (code < 100 || code > 999) {
+	code, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || len(value) != 3 && code != 0 {
 		return errBadHTTPCode
 	}
-	if code <= 603 {
-		l.httpCode = code
+	if code == 0 || code >= 100 && code <= 603 {
+		l.httpCode = int(code)
 	}
 	return nil
 }
@@ -171,34 +171,43 @@ func (l *logLine) assignCacheCode(value string) error {
 	default:
 		return errBadCacheCode
 	}
-	if !isSquidCode(value) {
-		return errBadCacheCode
+	for i := range len(tags) {
+		if c := tags[i]; c != '_' && (c < 'A' || c > 'Z') {
+			return errBadCacheCode
+		}
 	}
 	l.cacheCode = value
 	return nil
 }
 
-// assignHierCode accepts every code, because Squid adds and removes them. Only `HIER_NONE` and `HIER_DIRECT` have the
-// prefix. `TIMEOUT_` comes before any of them when other caches do not answer in time.
+// assignHierCode does not accept unknown codes, because a user name with a space moves its second word to this field.
+// `TIMEOUT_` comes before any code when other caches do not answer in time.
 func (l *logLine) assignHierCode(value string) error {
-	if !isSquidCode(value) {
+	code := strings.TrimPrefix(value, "TIMEOUT_")
+	if !isKnownHierCode(strings.TrimPrefix(code, "HIER_")) {
 		return errBadHierCode
 	}
 	l.hierCode = value
 	return nil
 }
 
-func isSquidCode(value string) bool {
-	for i := range len(value) {
-		if c := value[i]; c != '_' && (c < 'A' || c > 'Z') {
-			return false
-		}
+// The codes of Squid 3.5 to 7 (src/hier_code.h), and three of Squid 2. In the log, only NONE and DIRECT have the prefix
+// `HIER_`.
+func isKnownHierCode(code string) bool {
+	switch code {
+	case "NONE", "DIRECT", "SIBLING_HIT", "PARENT_HIT", "DEFAULT_PARENT", "SINGLE_PARENT", "FIRSTUP_PARENT",
+		"FIRST_PARENT_MISS", "CLOSEST_PARENT_MISS", "CLOSEST_PARENT", "CLOSEST_DIRECT", "NO_DIRECT_FAIL",
+		"SOURCE_FASTEST", "ROUNDROBIN_PARENT", "CD_PARENT_HIT", "CD_SIBLING_HIT", "CARP", "ANY_OLD_PARENT",
+		"USERHASH_PARENT", "SOURCEHASH_PARENT", "PINNED", "ORIGINAL_DST", "STANDBY_POOL",
+		"NO_PARENT_DIRECT", "CACHE_DIGEST_HIT", "NO_CACHE_DIGEST_DIRECT":
+		return true
 	}
-	return true
+	return false
 }
 
-// A client can send any word as the method. Only the known ones are kept, so that clients cannot add dimensions.
-var reReqMethod = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+// reReqMethod matches the methods that HTTP allows, except for plain numbers. A client can send any of them. Only the
+// known ones are kept, so that clients cannot add dimensions.
+var reReqMethod = regexp.MustCompile("^[0-9!#$%&'*+.^_`|~-]*[A-Za-z][0-9A-Za-z!#$%&'*+.^_`|~-]*$")
 
 func (l *logLine) assignReqMethod(value string) error {
 	if isKnownReqMethod(value) {
