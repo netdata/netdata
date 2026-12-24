@@ -1,0 +1,226 @@
+version: v1
+context_namespace: zookeeper
+
+# Keep the existing chart IDs and priorities. Cumulative mntr fields use incremental charts.
+groups:
+  - family: requests
+    metrics:
+      - zk_outstanding_requests
+      - zk_min_latency
+      - zk_avg_latency
+      - zk_max_latency
+      - zk_stale_requests
+      - zk_stale_requests_dropped
+    charts:
+      - id: requests
+        context: requests
+        title: Outstanding Requests
+        units: requests
+        dimensions:
+          - selector: zk_outstanding_requests
+            name: outstanding
+      - id: requests_latency
+        context: requests_latency
+        title: Requests Latency
+        units: ms
+        priority: 70001
+        dimensions:
+          - selector: zk_min_latency
+            name: min
+            options:
+              divisor: 1000
+          - selector: zk_avg_latency
+            name: avg
+            options:
+              divisor: 1000
+          - selector: zk_max_latency
+            name: max
+            options:
+              divisor: 1000
+      - id: stale_requests
+        context: stale_requests
+        title: Stale Requests
+        units: requests/s
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: zk_stale_requests
+            name: stale
+      - id: stale_requests_dropped
+        context: stale_requests_dropped
+        title: Stale Requests Dropped
+        units: requests/s
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: zk_stale_requests_dropped
+            name: dropped
+
+  - family: connections
+    metrics:
+      - zk_num_alive_connections
+      - zk_connection_drop_count
+      - zk_connection_rejected
+      - zk_auth_failed_count
+      - zk_global_sessions
+    charts:
+      - id: connections
+        context: connections
+        title: Alive Connections
+        units: connections
+        priority: 70004
+        dimensions:
+          - selector: zk_num_alive_connections
+            name: alive
+      - id: connections_dropped
+        context: connections_dropped
+        title: Dropped Connections
+        units: connections/s
+        priority: 70005
+        algorithm: incremental
+        dimensions:
+          - selector: zk_connection_drop_count
+            name: dropped
+      - id: connections_rejected
+        context: connections_rejected
+        title: Rejected Connections
+        units: connections/s
+        priority: 70006
+        algorithm: incremental
+        dimensions:
+          - selector: zk_connection_rejected
+            name: rejected
+      - id: auth_failed_count
+        context: auth_fails
+        title: Auth Fails
+        units: fails/s
+        priority: 70007
+        algorithm: incremental
+        dimensions:
+          - selector: zk_auth_failed_count
+            name: auth
+      - id: global_sessions
+        context: global_sessions
+        title: Global Sessions
+        units: sessions
+        priority: 70008
+        dimensions:
+          - selector: zk_global_sessions
+            name: global
+
+  - family: server state
+    metrics:
+      - zk_server_state_leader
+      - zk_server_state_follower
+      - zk_server_state_observer
+      - zk_server_state_standalone
+      - zk_throttled_ops
+    charts:
+      - id: server_state
+        context: server_state
+        title: Server State
+        units: state
+        priority: 70009
+        dimensions:
+          - selector: zk_server_state_leader
+            name: leader
+          - selector: zk_server_state_follower
+            name: follower
+          - selector: zk_server_state_observer
+            name: observer
+          - selector: zk_server_state_standalone
+            name: standalone
+      - id: throttled_ops
+        context: throttled_ops
+        title: Throttled Operations
+        units: ops/s
+        priority: 70010
+        algorithm: incremental
+        dimensions:
+          - selector: zk_throttled_ops
+            name: throttled
+
+  - family: net
+    metrics:
+      - zk_packets_received
+      - zk_packets_sent
+    charts:
+      - id: packets
+        context: packets
+        title: Packets
+        units: pps
+        priority: 70011
+        algorithm: incremental
+        dimensions:
+          - selector: zk_packets_received
+            name: received
+          - selector: zk_packets_sent
+            name: sent
+            options:
+              multiplier: -1
+
+  - family: file descriptors
+    metrics:
+      - zk_open_file_descriptor_count
+      - zk_max_file_descriptor_count
+    charts:
+      - id: file_descriptor
+        context: file_descriptor
+        title: Open File Descriptors
+        units: file descriptors
+        priority: 70012
+        dimensions:
+          - selector: zk_open_file_descriptor_count
+            name: open
+        variables:
+          - name: max_file_descriptor_count
+            selector: zk_max_file_descriptor_count
+
+  - family: data tree
+    metrics:
+      - zk_znode_count
+      - zk_ephemerals_count
+      - zk_watch_count
+      - zk_approximate_data_size
+    charts:
+      - id: nodes
+        context: nodes
+        title: Number of Nodes
+        units: nodes
+        priority: 70013
+        dimensions:
+          - selector: zk_znode_count
+            name: znode
+          - selector: zk_ephemerals_count
+            name: ephemerals
+      - id: watches
+        context: watches
+        title: Number of Watches
+        units: watches
+        priority: 70014
+        dimensions:
+          - selector: zk_watch_count
+            name: watches
+      - id: approximate_data_size
+        context: approximate_data_size
+        title: Approximate Data Tree Size
+        units: KiB
+        priority: 70015
+        dimensions:
+          - selector: zk_approximate_data_size
+            name: size
+            options:
+              divisor: 1024
+
+  - family: uptime
+    metrics:
+      - zk_uptime
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70016
+        dimensions:
+          - selector: zk_uptime
+            name: uptime

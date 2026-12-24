@@ -3,116 +3,109 @@
 package zookeeper
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"unicode"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	return c.collectMntr()
+type mntrStats struct {
+	readings           map[string]float64
+	serverState        string
+	maxFileDescriptors float64
 }
 
-func (c *Collector) collectMntr() (map[string]int64, error) {
-	const command = "mntr"
-
-	lines, err := c.fetch("mntr")
-	if err != nil {
+func (c *Collector) readMntr(ctx context.Context) (*mntrStats, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
+	lines, err := c.fetch("mntr")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("fetch mntr: %w", err)
+	}
 	switch len(lines) {
 	case 0:
-		return nil, fmt.Errorf("'%s' command returned empty response", command)
+		return nil, errors.New("'mntr' command returned empty response")
 	case 1:
-		// mntr is not executed because it is not in the whitelist.
-		return nil, fmt.Errorf("'%s' command returned bad response: %s", command, lines[0])
+		// A server that disallows mntr returns a single line explaining the refusal.
+		return nil, fmt.Errorf("'mntr' command returned bad response: %s", lines[0])
 	}
 
-	mx := make(map[string]int64)
+	stats := &mntrStats{
+		readings:           make(map[string]float64, len(readingFields)),
+		maxFileDescriptors: math.NaN(),
+	}
+	for _, field := range readingFields {
+		stats.readings[field] = math.NaN()
+	}
 
+	var found bool
 	for _, line := range lines {
-		parts := strings.Fields(line)
-		if len(parts) != 2 || !strings.HasPrefix(parts[0], "zk_") {
-			continue
-		}
-
-		key, value := parts[0], parts[1]
-		if !zkMetrics[key] {
-			continue
-		}
-		key = strings.TrimPrefix(key, "zk_")
-
-		switch key {
-		case "server_state":
-			for _, v := range zkServerStates {
-				mx[key+"_"+v] = oldmetrix.Bool(v == value)
-			}
-		case "min_latency", "avg_latency", "max_latency":
-			writeMetric(mx, key, value, 1000, 1)
-		case "uptime":
-			writeMetric(mx, key, value, 1, 1000) // ms->seconds
-		default:
-			writeMetric(mx, key, value, 1, 1)
+		if stats.parseLine(line) {
+			found = true
 		}
 	}
-
-	if len(mx) == 0 {
-		return nil, fmt.Errorf("'%s' command: failed to parse response", command)
+	if !found {
+		return nil, errors.New("'mntr' command: failed to parse response")
 	}
-
-	return mx, nil
+	return stats, ctx.Err()
 }
 
-func writeMetric(mx map[string]int64, metric, value string, mul, div float64) {
-	v, err := strconv.ParseFloat(value, 64)
+// mntr uses a tab between the key and value. Also accept other whitespace
+// separators, but reject lines with more than two fields.
+func mntrPair(line string) (string, string, bool) {
+	if name, raw, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok {
+		raw = strings.TrimSpace(raw)
+		return strings.TrimSpace(name), raw, !strings.ContainsFunc(raw, unicode.IsSpace)
+	}
+	parts := strings.Fields(line)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+func (s *mntrStats) parseLine(line string) bool {
+	name, raw, ok := mntrPair(line)
+	if !ok {
+		return false
+	}
+	key, ok := strings.CutPrefix(name, "zk_")
+	if !ok {
+		return false
+	}
+	if key == "server_state" {
+		s.serverState = raw
+		return true
+	}
+	if _, known := s.readings[key]; !known && key != "max_file_descriptor_count" {
+		return false
+	}
+
+	value, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
-		return
+		return false
 	}
-	if mul != 0 {
-		v *= mul
+	switch key {
+	case "min_latency", "avg_latency", "max_latency":
+		value *= 1000 // Preserve thousandths of a millisecond on the integer chart.
+	case "uptime":
+		value /= 1000 // Milliseconds to whole seconds.
 	}
-	if div != 0 {
-		v /= div
+	if math.IsNaN(value) || value >= 1<<63 || value < -1<<63 {
+		return false
 	}
-	mx[metric] = int64(v)
-
-}
-
-var zkServerStates = []string{
-	"leader",
-	"follower",
-	"observer",
-	"standalone",
-}
-
-var zkMetrics = map[string]bool{
-	"zk_server_state": true,
-
-	"zk_outstanding_requests":   true,
-	"zk_min_latency":            true,
-	"zk_avg_latency":            true,
-	"zk_max_latency":            true,
-	"zk_stale_requests":         true,
-	"zk_stale_requests_dropped": true,
-
-	"zk_num_alive_connections": true,
-	"zk_auth_failed_count":     true,
-	"zk_connection_drop_count": true,
-	"zk_connection_rejected":   true,
-	"zk_global_sessions":       true,
-
-	"zk_packets_received": true,
-	"zk_packets_sent":     true,
-
-	"zk_open_file_descriptor_count": true,
-	"zk_max_file_descriptor_count":  true,
-	"zk_znode_count":                true,
-	"zk_ephemerals_count":           true,
-	"zk_watch_count":                true,
-	"zk_approximate_data_size":      true,
-
-	"zk_uptime":        true,
-	"zk_throttled_ops": true,
+	value = math.Trunc(value)
+	if key == "max_file_descriptor_count" {
+		s.maxFileDescriptors = value
+	} else {
+		s.readings[key] = value
+	}
+	return true
 }
