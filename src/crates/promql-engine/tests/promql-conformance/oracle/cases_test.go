@@ -179,23 +179,17 @@ func TestCasesApplyStorageFaults(t *testing.T) {
 	d := fixture("m", floatPoint(0, 1), floatPoint(60000, 2))
 	q := instant("m", 60000)
 	records := askCases(t, []queryCase{
-		{q, d, map[string]caseFault{"m": {Warning: "provider warning"}}},
 		{q, d, map[string]caseFault{"m": {SetError: "set failed"}}},
 		{q, d, map[string]caseFault{"m/": {NextTimes: []int64{60000}, Message: "read failed"}}},
 		{q, d, map[string]caseFault{"other": {SetError: "not this selector"}}},
 	})
-	warned := records[0].Result
-	if warned.Kind != "vector" || len(warned.Warnings) != 1 ||
-		!strings.Contains(string(warned.Warnings[0]), "provider warning") {
-		t.Fatalf("warning fault: %+v", warned)
-	}
 	for i, want := range []string{"set failed", "read failed"} {
-		r := records[i+1].Result
+		r := records[i].Result
 		if r.Kind != "error" || r.Error == nil || !strings.Contains(string(r.Error.Message), want) {
 			t.Fatalf("fault %q: %+v", want, r)
 		}
 	}
-	if plain := records[3].Result; plain.Kind != "vector" || len(plain.Rows) != 1 {
+	if plain := records[2].Result; plain.Kind != "vector" || len(plain.Rows) != 1 {
 		t.Fatalf("a fault on another selector changed the answer: %+v", plain)
 	}
 }

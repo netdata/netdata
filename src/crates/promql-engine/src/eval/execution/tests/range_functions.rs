@@ -185,10 +185,7 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
                             info.kind,
                             crate::model::annotations::AnnotationKind::HistogramIgnoredInMixedRange
                         );
-                        assert_eq!(
-                            info.span.expect("generated source position").start,
-                            name.len() + 1
-                        );
+                        assert_eq!(info.span.start, name.len() + 1);
                         assert_eq!(info.message, format!("PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"m\" (1:{})", name.len()+2).as_bytes());
                     }
                 }
@@ -399,10 +396,7 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
                             notes[0].kind,
                             crate::model::annotations::AnnotationKind::MixedFloatsHistograms
                         );
-                        assert_eq!(
-                            notes[0].span.expect("generated source position").start,
-                            name.len() + 1
-                        );
+                        assert_eq!(notes[0].span.start, name.len() + 1);
                     } else {
                         assert_eq!(result.series.len(), 1);
                         let actual = f64::from_bits(float_bits(&result.series[0].points[0]));
@@ -566,7 +560,7 @@ fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() 
             assert_eq!(result.annotations.len(), 1);
             let info = result.annotations.iter().next().unwrap();
             assert_eq!(info.kind, AnnotationKind::PossibleNonCounter);
-            assert_eq!(info.span.expect("generated source position").start, 35);
+            assert_eq!(info.span.start, 35);
             assert!(info.message.ends_with(b"\"m\" (1:36)"));
         }
         provider.series[0].source.sample = overlap;

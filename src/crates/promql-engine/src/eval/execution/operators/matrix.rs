@@ -100,7 +100,6 @@ impl MatrixPlan {
         control: &Control,
         account: &QueryAccounting,
         sink: &mut S,
-        annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let prepared = scope.prepared;
         if prepared
@@ -110,13 +109,7 @@ impl MatrixPlan {
             return Ok(());
         }
         let _inner = account.phase(crate::base::statistics::Phase::Inner);
-        let notes = match catalog.expand(self.selector, control, account) {
-            Ok(notes) => notes,
-            Err(error) => {
-                *annotations = error.annotations.finish();
-                return Err(error.error.into());
-            }
-        };
+        catalog.expand(self.selector, control, account)?;
         let progress = PrimaryProgress::new(account, 0, true);
         let mut source_row = crate::eval::series::Row::new(control, account);
         source_row.begin()?;
@@ -186,7 +179,6 @@ impl MatrixPlan {
             check_statistics()?;
         }
         source_row.end();
-        *annotations = notes.finish();
         Ok(())
     }
 }

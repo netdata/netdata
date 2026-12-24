@@ -38,27 +38,6 @@ def cases():
     return dataset, requests
 
 
-def provider_cases():
-    dataset, requests = cases()
-    requests = [dict(row, id=row["id"].replace("histogram-call", "histogram-provider"))
-                for row in requests if row["query"] == "histogram_quantile(0.1,m)"]
-    return dataset, requests
-
-
-def provider_messages():
-    raw = ("PromQL info: input to histogram_quantile needed to be fixed for monotonicity "
-           "(see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile)")
-    return {"server-default": raw, "upstream-tests": raw + ' for metric name "m"'}
-
-
-def provider_fault_cases():
-    """The provider requests, each with a storage warning whose text equals the info its profile adds."""
-    dataset, requests = provider_cases()
-    messages = provider_messages()
-    return [{"request": request, "dataset": dataset, "faults": {"m": {"warning": messages[request["profile"]]}}}
-            for request in requests]
-
-
 def fixed_window_cases():
     """Histogram calls with a moving parameter over a bucket rate fixed with @, under and over sorts.
 

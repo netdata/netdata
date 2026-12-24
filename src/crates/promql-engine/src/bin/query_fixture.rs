@@ -19,8 +19,8 @@ use netdata_promql_engine::{
     plan::rules::EvaluationError,
     plan::time::{QueryTime, Timestamp},
     storage::{
-        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider, Row,
-        SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds, VectorCursor,
+        Control, CursorNext, LabelRef, Provider, QueryProvider, Row, SelectionRequest, Series,
+        SeriesSelection, StorageError, TimeBounds, VectorCursor,
     },
 };
 use serde_json::{Value, json};
@@ -46,7 +46,6 @@ struct Fault {
     series: Option<Vec<u8>>,
     set_error: Option<Vec<u8>>,
     iterator_error: Option<Vec<u8>>,
-    warning: Option<Vec<u8>>,
     fail_at: i64,
     phase: Option<CursorFault>,
 }
@@ -146,7 +145,6 @@ impl FixtureProvider {
                     series,
                     set_error: bytes("set_error")?,
                     iterator_error: bytes("iterator_error")?,
-                    warning: bytes("warning")?,
                     fail_at: value.get("fail_at").map_or(Ok(0), |input| {
                         input.as_i64().ok_or("invalid fixture fail timestamp")
                     })?,
@@ -368,30 +366,6 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
             page_size: self.provider.page_size,
             fault,
         }))
-    }
-
-    fn diagnostic_count(&self) -> usize {
-        usize::from(
-            self.fault
-                .and_then(|fault| fault.warning.as_ref())
-                .is_some(),
-        )
-    }
-
-    fn diagnostic<R>(
-        &self,
-        index: usize,
-        visit: impl for<'b> FnOnce(ProviderDiagnosticRef<'b>) -> R,
-    ) -> R {
-        assert_eq!(index, 0);
-        visit(ProviderDiagnosticRef {
-            message: self
-                .fault
-                .and_then(|fault| fault.warning.as_deref())
-                .expect("synthetic warning"),
-            severity: Severity::Warning,
-            position: None,
-        })
     }
 }
 

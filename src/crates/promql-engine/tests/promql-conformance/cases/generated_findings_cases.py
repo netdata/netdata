@@ -238,8 +238,9 @@ UPSTREAM = [
     ("equal-labels-after-info-fail-before-a-histogram-function",
      'histogram_quantile(1, info(sum_over_time({__name__=~"h|target_info"}[1s])))', HISTOGRAM_WITH_INFO,
      RANGE | REMOVE_NAMES_AT_ONCE),
-    ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES,
-     RANGE, {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
+    ("warning-of-an-argument-beside-a-selection-error",
+     "double_exponential_smoothing(m[4s], scalar(quantile(2, n)), 0.5)", TWO_NAMES, RANGE,
+     {"m": {"set_error": "m is gone"}}),
 ]
 
 

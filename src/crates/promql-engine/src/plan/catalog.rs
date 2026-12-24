@@ -3,7 +3,6 @@
 use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::{Expr, Matcher, NodeId, ParsedExpression},
-    model::annotations::AnnotationBuilder,
     plan::bounds,
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
@@ -59,11 +58,6 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
 enum ExpansionMode {
     Ordinary,
     Info,
-}
-
-pub(crate) struct ExpansionFailure {
-    pub(crate) error: EvaluationError,
-    pub(crate) annotations: AnnotationBuilder,
 }
 
 impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
@@ -125,7 +119,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         node: NodeId,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AnnotationBuilder, ExpansionFailure> {
+    ) -> Result<(), EvaluationError> {
         let site = self.sites[node.0].as_ref().expect("upfront selector site");
         let Expr::Selector(selector) = &self.expression.arena[node].expression else {
             unreachable!("upfront selector site")
@@ -133,7 +127,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         self.expand_site(
             site,
             ExpansionMode::Ordinary,
-            Some(&selector.matchers),
+            &selector.matchers,
             control,
             account,
         )
@@ -144,18 +138,16 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         request: SelectionRequest<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(Site<'q, Q>, AnnotationBuilder), EvaluationError> {
+    ) -> Result<Site<'q, Q>, EvaluationError> {
         let site = Site::new(self.info_selection(request, control, account)?);
-        let annotations = self
-            .expand_site(
-                &site,
-                ExpansionMode::Info,
-                Some(request.matchers),
-                control,
-                account,
-            )
-            .map_err(|failure| failure.error)?;
-        Ok((site, annotations))
+        self.expand_site(
+            &site,
+            ExpansionMode::Info,
+            request.matchers,
+            control,
+            account,
+        )?;
+        Ok(site)
     }
 
     fn info_selection(
@@ -176,102 +168,58 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         request: SelectionRequest<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(&[SelectedSeries<'q, Q>], AnnotationBuilder), EvaluationError> {
+    ) -> Result<&[SelectedSeries<'q, Q>], EvaluationError> {
         let site = self.sites[node.0].as_ref().expect("range info site");
         if matches!(*site.selection.borrow(), SiteSelection::Unopened) {
             let selection = self.info_selection(request, control, account)?;
             *site.selection.borrow_mut() = selection;
         }
-        let notes = self
-            .expand_site(
-                site,
-                ExpansionMode::Info,
-                Some(request.matchers),
-                control,
-                account,
-            )
-            .map_err(|failure| failure.error)?;
-        Ok((site.rows(), notes))
+        self.expand_site(
+            site,
+            ExpansionMode::Info,
+            request.matchers,
+            control,
+            account,
+        )?;
+        Ok(site.rows())
     }
 
     fn expand_site(
         &self,
         site: &Site<'q, Q>,
         mode: ExpansionMode,
-        matchers: Option<&[Option<Matcher>]>,
+        matchers: &[Option<Matcher>],
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AnnotationBuilder, ExpansionFailure> {
-        let mut annotations = AnnotationBuilder::new();
+    ) -> Result<(), EvaluationError> {
         if site.series.get().is_some() {
-            return Ok(annotations);
+            return Ok(());
         }
         let mut selection = site.selection.borrow_mut();
         let selection = match &mut *selection {
             SiteSelection::Unopened => unreachable!("selection must be open before expansion"),
             SiteSelection::Open(selection) => selection,
             SiteSelection::Failed(message) => {
-                return Err(ExpansionFailure {
-                    error: expansion_error(
-                        message.take().expect("live selector site"),
-                        mode,
-                        account,
-                    ),
-                    annotations,
-                });
+                let message = message.take().expect("live selector site");
+                return Err(expansion_error(message, mode, account));
             }
         };
         let mut series = Vec::new();
-        let mut failure = None;
         loop {
             account.provider_call();
-            let result = selection.next(control);
-            match result {
+            match selection.next(control) {
                 Ok(Some(value)) => {
-                    let result = value
-                        .accept_labels(account)
-                        .map_err(EvaluationError::from)
-                        .map(|labels| {
-                            if let Some(matchers) = matchers {
-                                matches_checked(&labels, matchers, Some(account))
-                            } else {
-                                true
-                            }
-                        });
-                    match result {
-                        Ok(false) => continue,
-                        Ok(true) => (),
-                        Err(error) => return Err(ExpansionFailure { error, annotations }),
+                    let labels = value.accept_labels(account)?;
+                    if matches_checked(&labels, matchers, Some(account)) {
+                        series.push(value);
                     }
-                    series.push(value);
                 }
                 Ok(None) => break,
-                Err(StorageError::Provider(bytes)) => {
-                    failure = Some(bytes);
-                    break;
+                Err(StorageError::Provider(message)) => {
+                    return Err(expansion_error(message, mode, account));
                 }
-                Err(error) => {
-                    return Err(ExpansionFailure {
-                        error: error.into(),
-                        annotations,
-                    });
-                }
+                Err(error) => return Err(error.into()),
             }
-        }
-        account.provider_call();
-        let count = selection.diagnostic_count();
-        for index in 0..count {
-            account.work(1);
-            account.provider_call();
-            selection.diagnostic(index, |diagnostic| {
-                annotations.add_provider(diagnostic, &self.expression.source, account)
-            });
-        }
-        if let Some(message) = failure {
-            return Err(ExpansionFailure {
-                error: expansion_error(message, mode, account),
-                annotations,
-            });
         }
         // An empty selection can be reached again. Borrowers of its empty slice
         // do not hold the iterator or prevent an independent operand expanding.
@@ -283,7 +231,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 "first productive expansion"
             );
         }
-        Ok(annotations)
+        Ok(())
     }
 
     /// Backing factories do not borrow selector tables across a nested replay.

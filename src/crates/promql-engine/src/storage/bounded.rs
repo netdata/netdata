@@ -51,18 +51,6 @@ impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
             range: self.range,
         }))
     }
-
-    fn diagnostic_count(&self) -> usize {
-        self.value.diagnostic_count()
-    }
-
-    fn diagnostic<R>(
-        &self,
-        index: usize,
-        visit: impl for<'b> FnOnce(ProviderDiagnosticRef<'b>) -> R,
-    ) -> R {
-        self.value.diagnostic(index, visit)
-    }
 }
 
 impl<S: Series> BoundedSeries<S> {

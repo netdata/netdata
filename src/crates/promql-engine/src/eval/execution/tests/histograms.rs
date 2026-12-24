@@ -294,10 +294,7 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
                                 HistogramOperation::Aggregation
                             )
                         );
-                        assert_eq!(
-                            notes[0].span.expect("generated source position").start,
-                            outer.len() + name.len() + 2
-                        );
+                        assert_eq!(notes[0].span.start, outer.len() + name.len() + 2);
                     }
                     provider.assert_closed();
                 }
@@ -803,10 +800,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
                         *expected
                     );
                     for note in notes {
-                        assert_eq!(
-                            note.span.expect("generated source position").start,
-                            name.len() + 2
-                        );
+                        assert_eq!(note.span.start, name.len() + 2);
                         assert_eq!(note.occurrences, 1);
                         assert!(
                             note.message

@@ -12,7 +12,6 @@ pub(super) struct State<C: VectorCursor> {
     range: Option<Box<Range<C>>>,
     pub(super) output: Option<TickVector>,
     pub(super) fixed_done: bool,
-    instant_notes: Option<Box<AnnotationBuilder>>,
     pub(super) units: u64,
 }
 
@@ -23,7 +22,6 @@ impl<C: VectorCursor> State<C> {
             range: None,
             output: None,
             fixed_done: false,
-            instant_notes: None,
             units: 0,
         }
     }
@@ -35,16 +33,7 @@ impl<C: VectorCursor> State<C> {
     pub(super) fn finish(&mut self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
         if let Some(mut range) = self.range.take() {
             let row = Row::new(run.control, run.account);
-            let result = range.finish(&mut self.units, &row)?;
-            if result {
-                let notes = std::mem::replace(&mut range.notes, AnnotationBuilder::new());
-                run.notes
-                    .merge(notes, &run.compiled.expression.source, run.account);
-            }
-        }
-        if let Some(notes) = self.instant_notes.take() {
-            run.notes
-                .merge(*notes, &run.compiled.expression.source, run.account);
+            range.finish(&mut self.units, &row)?;
         }
         Ok(())
     }
@@ -75,12 +64,8 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
         Ok(())
     };
     if prepared.header.step_ms == 0 && Grid::from(header).steps() == Ok(1) {
-        let (keys, notes) = instant(node, base, catalog, time, run, row, base_labels)?;
-        for key in keys {
+        for key in instant(node, base, catalog, time, run, row, base_labels)? {
             emit(key)?;
-        }
-        if !notes.is_empty() {
-            state.instant_notes = Some(Box::new(notes));
         }
     } else {
         if state.range.is_none() {
@@ -126,7 +111,7 @@ fn instant<Q: QueryProvider>(
     run: &mut FoldRun<'_>,
     row: &mut Row<'_>,
     mut base_labels: impl FnMut(usize, &QueryAccounting) -> Result<OwnedLabels, ExecutionError>,
-) -> Result<(Vec<Option<(OwnedLabels, u64)>>, AnnotationBuilder), ExecutionError> {
+) -> Result<Vec<Option<(OwnedLabels, u64)>>, ExecutionError> {
     let (control, account) = (run.control, run.account);
     let mut descriptors = Vec::new();
     for sample in &base.samples {
@@ -150,7 +135,7 @@ fn instant<Q: QueryProvider>(
         prepared,
     );
     let mut timestamps = Vec::new();
-    let (plan, notes) = crate::functions::info::Plan::prepare_with(
+    let plan = crate::functions::info::Plan::prepare_with(
         descriptors,
         (node, &run.compiled.expression, prepared),
         catalog,
@@ -176,7 +161,7 @@ fn instant<Q: QueryProvider>(
             Ok(point.map(|(timestamp, _, histogram)| (timestamp, histogram)))
         },
     )?;
-    Ok((plan.instant_labels(&timestamps, account)?, notes))
+    Ok(plan.instant_labels(&timestamps, account)?)
 }
 
 pub(super) fn apply(

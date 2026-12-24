@@ -691,10 +691,7 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
                         .windows(2)
                         .position(|bytes| bytes == b"m[")
                         .unwrap();
-                    assert_eq!(
-                        warning.span.expect("generated source position").start,
-                        position
-                    );
+                    assert_eq!(warning.span.start, position);
                     assert!(
                         warning
                             .message

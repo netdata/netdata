@@ -2,11 +2,10 @@
 //! Storage phase witnesses grounded in pinned populateSeries/checkAndExpandSeriesSet.
 use crate::{
     eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
-    model::annotations::Severity,
     plan::rules::EvaluationError,
     storage::{
-        Control, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider, SelectionRequest,
-        Series, SeriesSelection, StorageError, TimeBounds,
+        Control, LabelRef, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection,
+        StorageError, TimeBounds,
     },
     testing::test_storage::{FixtureHandle, FixtureProvider, FixtureQuery, FixtureSelection},
 };
@@ -43,7 +42,6 @@ struct Source {
     fail_metadata: Option<(usize, usize)>,
     fail_cursor: Option<(usize, usize)>,
     cancel_metadata: Option<(usize, usize)>,
-    notes: Vec<(usize, Severity, Vec<u8>)>,
 }
 
 impl Source {
@@ -60,7 +58,6 @@ impl Source {
             fail_metadata: None,
             fail_cursor: None,
             cancel_metadata: None,
-            notes: Vec::new(),
         }
     }
 
@@ -201,33 +198,6 @@ impl<'a> SeriesSelection for Selection<'a> {
             index,
         }))
     }
-
-    fn diagnostic_count(&self) -> usize {
-        self.source
-            .notes
-            .iter()
-            .filter(|(site, _, _)| *site == self.site)
-            .count()
-    }
-
-    fn diagnostic<R>(
-        &self,
-        index: usize,
-        visit: impl for<'b> FnOnce(ProviderDiagnosticRef<'b>) -> R,
-    ) -> R {
-        let (_, severity, message) = self
-            .source
-            .notes
-            .iter()
-            .filter(|(site, _, _)| *site == self.site)
-            .nth(index)
-            .unwrap();
-        visit(ProviderDiagnosticRef {
-            message,
-            severity: *severity,
-            position: None,
-        })
-    }
 }
 
 impl Series for Handle<'_> {
@@ -357,51 +327,9 @@ fn info_keeps_upfront_selector_syntax_without_expanding_it() {
 }
 
 #[test]
-fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
-    let control = Control::default();
-    let raw = br#"PromQL info: incompatible sample types encountered for binary operator "+": histogram + float"#;
-    for delayed in [false, true] {
-        let options = EngineOptions {
-            delayed_name_removal: delayed,
-            ..info_options()
-        };
-        for (expr, qualifying_base) in [("info(m + 1)", true), ("info(missing)", false)] {
-            let mut source = Source::new();
-            source.data.series[1].labels[0].1 = b"m".to_vec();
-            source.data.series[1].source.sample = |index| crate::testing::samples::Sample {
-                time_ms: (index as i64 + 1) * 1000,
-                start_time_ms: 0,
-                value: crate::testing::samples::SampleValue::FloatHistogram(Default::default()),
-            };
-            source.notes.push((1, Severity::Warning, raw.to_vec()));
-            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
-            let report = query.collect_reported(&source, request(), &control);
-            assert!(report.result.is_ok(), "{:?}", report.result);
-            let notes: Vec<_> = report
-                .annotations
-                .iter()
-                .map(|note| (note.severity, note.message))
-                .collect();
-            // evalInfo evaluates the child, then merges the reached info selection's warning.
-            // Go keys by raw text, so the provider supplies its severity and position.
-            if qualifying_base {
-                assert_eq!(notes, [(Severity::Warning, &raw[..])]);
-            } else {
-                assert!(notes.is_empty());
-            }
-            source.assert_closed();
-        }
-    }
-}
-
-#[test]
-fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
+fn info_implicit_failures_are_bare() {
     for failure in 0..3 {
         let mut source = info_source();
-        source.notes = vec![
-            (0, Severity::Warning, b"base-warning".to_vec()),
-            (1, Severity::Info, b"info-note".to_vec()),
-        ];
         let expected = match failure {
             0 => {
                 source.fail_select = Some(1);
@@ -422,7 +350,6 @@ fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
         assert!(
             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &bytes[..] == expected)
         );
-        assert!(report.annotations.is_empty());
         source.assert_closed();
     }
 }
@@ -431,7 +358,6 @@ fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
 fn info_metadata_cancellation_closes_the_provider() {
     let mut source = info_source();
     source.cancel_metadata = Some((1, 1));
-    source.notes = vec![(0, Severity::Warning, b"base-warning".to_vec())];
     let control = Control::default();
     let query = CompiledQuery::compile(b"info(m)", info_options(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
@@ -442,7 +368,6 @@ fn info_metadata_cancellation_closes_the_provider() {
                 | EvaluationError::Storage(StorageError::Interrupted(_))
         ))
     ));
-    assert!(report.annotations.is_empty());
     assert!(
         !source
             .events
@@ -464,7 +389,6 @@ fn label_runtime_validation_precedes_child_expansion_but_follows_all_selects() {
     for (expression, left_expanded) in cases {
         let mut source = Source::new();
         source.fail_select = Some(1);
-        source.notes = vec![(0, Severity::Warning, b"unfinished-left".to_vec())];
         let control = Control::default();
         let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let report = query.collect_reported(&source, request(), &control);
@@ -492,7 +416,6 @@ fn label_runtime_validation_precedes_child_expansion_but_follows_all_selects() {
                 .iter()
                 .any(|event| matches!(event, Event::Metadata { site: 1, .. }))
         );
-        assert!(report.annotations.is_empty());
         source.assert_closed();
     }
 }
@@ -502,7 +425,6 @@ fn label_projection_waits_for_late_child_failure_and_drops_pending_regex_on_canc
     for cancelled in [false, true] {
         let mut source = Source::new();
         source.data.series[1].labels[0].1 = b"m".to_vec();
-        source.notes = vec![(0, Severity::Warning, b"unfinished-child".to_vec())];
         if cancelled {
             source.cancel_metadata = Some((0, 1));
         } else {
@@ -537,7 +459,6 @@ fn label_projection_waits_for_late_child_failure_and_drops_pending_regex_on_canc
                 }
             )));
         }
-        assert!(report.annotations.is_empty());
         source.assert_closed();
     }
 }
@@ -701,110 +622,38 @@ fn original_query_bounds_reach_open_before_adjusted_lookup_clocks() {
 }
 
 #[test]
-fn opaque_terminal_annotations_keep_bytes_and_explicit_severity_after_scope_release() {
-    let mut source = Source::new();
-    source.notes = vec![
-        (0, Severity::Warning, b"bytes\0\xff\n".to_vec()),
-        (0, Severity::Warning, b"bytes\0\xff\n".to_vec()),
-        (0, Severity::Info, b"provider-information".to_vec()),
-    ];
-    let control = Control::default();
-    let query = CompiledQuery::compile(b"m", EngineOptions::default(), &control).unwrap();
-    let report = query.collect_reported(&source, request(), &control);
-    assert!(report.result.is_ok());
-    source.assert_closed();
-    drop(query);
-    drop(source);
-    let notes: Vec<_> = report.annotations.iter().collect();
-    assert_eq!(notes.len(), 2);
-    assert_eq!(notes[0].message, b"bytes\0\xff\n");
-    assert_eq!(notes[0].severity, Severity::Warning);
-    assert_eq!(notes[0].span, None);
-    assert_eq!(notes[1].severity, Severity::Info);
-}
-
-#[test]
-fn expansion_failure_notes_are_local_and_plain_raw_failure_discards_unfinished_notes() {
-    for (expression, fail_site, expected) in [
-        ("m", 0, vec![b"own".to_vec()]),
-        ("m[1s]", 0, vec![b"own".to_vec()]),
-        ("timestamp(m)", 0, vec![b"own".to_vec()]),
-        ("scalar(m)+scalar(n)", 1, vec![b"later".to_vec()]),
-        (
-            "predict_linear(n[1s], scalar(m))",
-            0,
-            vec![b"later".to_vec(), b"own".to_vec()],
-        ),
-        ("quantile(scalar(m), n)", 0, vec![b"own".to_vec()]),
+fn a_failed_selection_keeps_only_the_warnings_of_earlier_arguments_of_its_call() {
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let smoothing = "double_exponential_smoothing(n[2s], scalar(quantile(2, m)), 0.5)";
+    for (expression, site, fail_cursor, kept) in [
+        ("scalar(quantile(2, m)) + scalar(n)", 1, false, 0),
+        (smoothing, 0, false, 1),
+        (smoothing, 0, true, 0),
     ] {
         let mut source = Source::new();
-        source.fail_metadata = Some((fail_site, 0));
-        source.notes = vec![
-            (0, Severity::Warning, b"own".to_vec()),
-            (1, Severity::Warning, b"later".to_vec()),
-        ];
+        if fail_cursor {
+            source.fail_cursor = Some((site, 0));
+        } else {
+            source.fail_metadata = Some((site, 0));
+        }
         let control = Control::default();
-        let query =
-            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let report =
             query.collect_reported(&source, QueryRequest::Instant { time_ms: 1000 }, &control);
-        assert!(
-            matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Expansion(message))) if &**message == b"expanding series: metadata-failed"),
-            "{expression}: {:?}",
-            report.result
-        );
-        let actual: Vec<_> = report
-            .annotations
-            .iter()
-            .map(|note| note.message.to_vec())
-            .collect();
-        assert_eq!(actual, expected, "{expression}");
-        source.assert_closed();
-    }
-    let mut source = Source::new();
-    source.notes = vec![(0, Severity::Warning, b"unfinished".to_vec())];
-    source.fail_cursor = Some((0, 0));
-    let control = Control::default();
-    let query = CompiledQuery::compile(b"m", EngineOptions::default(), &control).unwrap();
-    let report = query.collect_reported(&source, request(), &control);
-    assert!(report.result.is_err());
-    assert!(report.annotations.is_empty());
-    source.assert_closed();
-}
-
-#[test]
-fn opaque_and_generated_notes_use_the_same_key_with_the_incoming_owner() {
-    let raw = b"PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"m\"";
-    for (expression, incoming_opaque) in [
-        ("scalar(rate(m[2s]))+scalar(n)", true),
-        ("scalar(n)+scalar(rate(m[2s]))", false),
-    ] {
-        let mut source = Source::new();
-        source.notes = vec![(
-            usize::from(incoming_opaque),
-            Severity::Warning,
-            raw.to_vec(),
-        )];
-        let control = Control::default();
-        let query =
-            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
-        let report =
-            query.collect_reported(&source, QueryRequest::Instant { time_ms: 2000 }, &control);
-        assert!(report.result.is_ok(), "{expression}: {:?}", report.result);
-        let notes: Vec<_> = report.annotations.iter().collect();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].raw_message, raw);
-        assert_eq!(
-            notes[0].severity,
-            if incoming_opaque {
-                Severity::Warning
-            } else {
-                Severity::Info
-            }
-        );
-        assert_eq!(notes[0].span.is_none(), incoming_opaque);
+        let expected = if fail_cursor {
+            &b"raw-failed"[..]
+        } else {
+            b"expanding series: metadata-failed"
+        };
+        match &report.result {
+            Err(ExecutionError::Evaluation(
+                EvaluationError::Expansion(message)
+                | EvaluationError::Storage(StorageError::Provider(message)),
+            )) => assert_eq!(message, expected, "{expression}"),
+            other => panic!("{expression}: {other:?}"),
+        }
+        assert_eq!(report.annotations.len(), kept, "{expression}");
         source.assert_closed();
     }
 }
@@ -823,7 +672,6 @@ fn deferred_errors_and_a_cancelled_partial_catalog_close_the_provider() {
 
     let mut source = Source::new();
     source.cancel_metadata = Some((0, 1));
-    source.notes = vec![(0, Severity::Warning, b"unfinished".to_vec())];
     let control = Control::default();
     let query =
         CompiledQuery::compile(b"{__name__=~\"m|n\"}", EngineOptions::default(), &control).unwrap();
@@ -835,6 +683,5 @@ fn deferred_errors_and_a_cancelled_partial_catalog_close_the_provider() {
                 | EvaluationError::Storage(StorageError::Interrupted(_))
         ))
     ));
-    assert!(report.annotations.is_empty());
     source.assert_closed();
 }

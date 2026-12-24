@@ -4,7 +4,6 @@ use crate::{
     base::accounting::QueryAccounting,
     eval::instant_select,
     frontend::ast::{Expr, MatchType, Matcher, NodeId, ParsedExpression},
-    model::annotations::AnnotationBuilder,
     model::label_hash,
     model::label_sets,
     model::result::{OwnedLabels, append_bytes_checked},
@@ -238,11 +237,10 @@ impl Plan {
             &crate::plan::catalog::SelectedSeries<'q, Q>,
             instant_select::InstantWindow,
         ) -> Result<Option<(i64, bool)>, E>,
-    ) -> Result<(Self, AnnotationBuilder), E>
+    ) -> Result<Self, E>
     where
         E: From<EvaluationError> + From<StorageError>,
     {
-        let (_, expression, _) = call;
         let (scope, data_bounds, progress) = scope;
         let (mut result, name_matchers) = Self::setup(rows, call, account)?;
         let reference = result.reference;
@@ -251,19 +249,16 @@ impl Plan {
             result.bind_base(position, &name_matchers, |_| true, account);
         }
         let mut sites = Vec::new();
-        let mut notes = AnnotationBuilder::new();
         for presence in 1..=3 {
             let Some(mut matchers) = result.identifying_matchers(presence, account)? else {
                 continue;
             };
             result.append_matchers(&name_matchers, &mut matchers, account);
-            let (site, warnings) = catalog.select_info(
+            sites.push(catalog.select_info(
                 selection_request(reference, scope, &matchers),
                 control,
                 account,
-            )?;
-            sites.push(site);
-            notes.merge(warnings, &expression.source, account);
+            )?);
         }
         // All selections expand before the source's series-major raw evaluation starts.
         for series in sites.iter().flat_map(|site| site.rows()) {
@@ -319,7 +314,7 @@ impl Plan {
         for (position, id) in ids.into_iter().enumerate() {
             result.bind_signature(position, owners[id], account)?;
         }
-        Ok((result, notes))
+        Ok(result)
     }
 
     /// Bind the next base row to its hash. `replaces`: whether the row takes the place of the owner

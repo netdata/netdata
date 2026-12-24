@@ -194,10 +194,7 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                         AnnotationKind::HistogramIgnoredInAggregation(_)
                     ));
                     assert_eq!(annotation.severity, Severity::Info);
-                    assert_eq!(
-                        annotation.span.expect("generated source position").start,
-                        source.find('(').unwrap() + 1
-                    );
+                    assert_eq!(annotation.span.start, source.find('(').unwrap() + 1);
                 } else {
                     let series = &result.series[0];
                     assert!(series.labels.0.is_empty());

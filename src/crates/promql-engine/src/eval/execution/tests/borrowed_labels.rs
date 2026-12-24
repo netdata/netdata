@@ -732,7 +732,7 @@ fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
                             annotation.kind,
                             AnnotationKind::HistogramIgnoredInMixedRange
                         );
-                        let span = annotation.span.unwrap();
+                        let span = annotation.span;
                         assert_eq!(&source[span.start..span.end], "counter_total[3s]");
                         let message = r#"PromQL info: ignored histograms in a range containing both floats and histograms for metric name "counter_total""#;
                         assert_eq!(annotation.raw_message, message.as_bytes());
@@ -1862,7 +1862,7 @@ fn selector_group_labels_keep_mixed_inputs_and_complete_annotations() {
                             format!("PromQL info: ignored histogram in {operator} aggregation")
                         };
                         assert_eq!(annotation.raw_message, expected.as_bytes());
-                        let span = annotation.span.unwrap();
+                        let span = annotation.span;
                         let start = source.find(child).unwrap();
                         assert_eq!((span.start, span.end), (start, start + child.len()));
                         assert_eq!(

@@ -58,9 +58,6 @@ ENTRY = "netdata_promql_respond"  # the one function that the Agent calls
 
 EXAMPLE = "in_memory"  # the other user of the engine: a Rust program with a storage of its own
 
-# Neither user has a storage with warnings of its own, but another one can have some.
-FOR_OTHER_STORAGE = "::AnnotationBuilder>::add_provider"
-
 
 def archive_crates():
     """The crates of this repository whose code gets into the Agent's archive, as Rust names them in symbols."""
@@ -129,8 +126,7 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     every, used = functions(archive, crates), functions(linked, crates)
     for crate, names in functions(target / "debug/examples" / EXAMPLE, crates).items():
         used[crate] |= names
-    unused = sorted(name for crate in crates for name in every[crate] - used[crate]
-                    if not name.endswith(FOR_OTHER_STORAGE))
+    unused = sorted(name for crate in crates for name in every[crate] - used[crate])
     assert not unused, "public functions without a user:\n" + "\n".join(unused)
     idle = sorted(crate for crate in crates if not every[crate])
     assert not idle, "crates that the archive depends on, but does not use"

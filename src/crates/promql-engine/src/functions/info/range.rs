@@ -62,7 +62,6 @@ pub(crate) struct Range<C: VectorCursor> {
     data_bounds: TimeBounds,
     previous_lookup: Option<i64>,
     join_error: Option<(i64, EvaluationError)>,
-    pub(crate) notes: AnnotationBuilder,
     selection_error: Option<Box<EvaluationError>>,
 }
 
@@ -78,15 +77,13 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     let mut matchers = Vec::new();
     plan.append_matchers(&name_matchers, &mut matchers, account);
     let request = selection_request(plan.reference, scope, &matchers);
-    let (roster, notes, selection_error) = match catalog
-        .range_info(call.0, request, control, account)
-    {
-        Ok((roster, notes)) => (roster, notes, None),
+    let (roster, selection_error) = match catalog.range_info(call.0, request, control, account) {
+        Ok(roster) => (roster, None),
         Err(
             error @ EvaluationError::Storage(
                 StorageError::Provider(_) | StorageError::Invalid(_) | StorageError::Runtime { .. },
             ),
-        ) => (&[][..], AnnotationBuilder::new(), Some(Box::new(error))),
+        ) => (&[][..], Some(Box::new(error))),
         Err(error) => return Err(error.into()),
     };
     let mut members = Vec::new();
@@ -144,7 +141,6 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
         data_bounds,
         previous_lookup: None,
         join_error: None,
-        notes,
         selection_error,
     })
 }
@@ -287,11 +283,7 @@ impl<C: VectorCursor> Range<C> {
 
     /// Candidate type errors precede all joins. Only a selected candidate contributes
     /// its float prefix to Go's series-major count on a failure.
-    pub(crate) fn finish(
-        &mut self,
-        units: &mut u64,
-        row: &Row<'_>,
-    ) -> Result<bool, ExecutionError> {
+    pub(crate) fn finish(&mut self, units: &mut u64, row: &Row<'_>) -> Result<(), ExecutionError> {
         let account = row.account;
         let mut earliest: Option<(i64, usize, Tie)> = None;
         let mut any_reached = false;
@@ -356,6 +348,6 @@ impl<C: VectorCursor> Range<C> {
         if let Some((_, error)) = self.join_error.take() {
             return Err(error.into());
         }
-        Ok(any_reached)
+        Ok(())
     }
 }

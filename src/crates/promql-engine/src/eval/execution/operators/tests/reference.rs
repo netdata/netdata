@@ -77,7 +77,7 @@ pub(super) fn check(
         .collect();
     let notes: Vec<_> = answer.annotations.iter().map(|note| json!({
         "kind": format!("{:?}", note.kind), "severity": format!("{:?}", note.severity),
-        "span": note.span.map(|s| [s.start, s.end]),
+        "span": [note.span.start, note.span.end],
         "raw": std::str::from_utf8(note.raw_message).unwrap(),
         "message": std::str::from_utf8(note.message).unwrap(), "occurrences": note.occurrences,
     })).collect();

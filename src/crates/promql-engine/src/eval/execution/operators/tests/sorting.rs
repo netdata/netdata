@@ -209,7 +209,7 @@ fn empty_range_sort_warns_at_each_call_site() {
             let expected = matches!(request, QueryRequest::Range { .. }).then_some((
                 AnnotationKind::SortInRangeQuery,
                 crate::model::annotations::Severity::Warning,
-                Some(span),
+                span,
             ));
             let first = answer
                 .annotations

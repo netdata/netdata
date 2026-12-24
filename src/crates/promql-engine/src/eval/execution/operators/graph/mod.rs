@@ -5223,17 +5223,9 @@ impl<'q> Graph<'q> {
             }
             labels.calls = labels::prepare_calls(&labels.maps, compiled, prepared, account)?;
         }
-        match catalog.expand(plan.selector, control, account) {
-            Ok(notes) => {
-                resource.notes = notes;
-                Ok(())
-            }
-            Err(failure) => {
-                resource.expansion_failed = true;
-                resource.notes = failure.annotations;
-                Err(failure.error.into())
-            }
-        }
+        let expanded = catalog.expand(plan.selector, control, account);
+        resource.expansion_failed = expanded.is_err();
+        Ok(expanded?)
     }
 
     fn finish_annotations(
@@ -5257,7 +5249,7 @@ impl<'q> Graph<'q> {
             .iter()
             .position(|resource| resource.expansion_failed)
         {
-            // Expansion carries its own warnings and those of the matrix call's earlier arguments.
+            // A failed expansion carries the warnings of the matrix call's earlier arguments.
             let chain = &chains[resources[failed].operand];
             if let Some(arguments) = &chain.arguments {
                 for arg in arguments

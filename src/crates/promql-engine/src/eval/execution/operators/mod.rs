@@ -132,7 +132,7 @@ impl<'q> PreparedQuery<'q> {
                 graph::Graph::run(plan, query, catalog, scope, control, account, sink, notes)
             }
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
-            Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink),
             Self::InactiveGrid => {
                 scope
                     .prepared

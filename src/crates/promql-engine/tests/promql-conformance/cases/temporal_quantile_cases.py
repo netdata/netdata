@@ -99,6 +99,5 @@ def cases():
     add("fault-parameter-warning",
         [record(["7ff8000000000042", 7.0, 11.0]), series({"__name__": "q"}, [(0, 0.5, "float")])],
         ("quantile_over_time(scalar(quantile(2,q)),m[1h])", "quantile_over_time(scalar(q),m[1h])"),
-        WINDOWS, {"m": {"set_error": "temporal quantile selection fault",
-                        "warning": "temporal quantile storage warning"}})
+        WINDOWS, {"m": {"set_error": "temporal quantile selection fault"}})
     return output

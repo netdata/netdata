@@ -114,9 +114,7 @@ def load(task):
             raw = bytes.fromhex(note["raw"])
             bytes.fromhex(note["message"])
             keys.append(raw)
-            if note["span"] is not None and (
-                set(note["span"]) != {"start", "end"} or any(type(n) is not int for n in note["span"].values())
-            ):
+            if set(note["span"]) != {"start", "end"} or any(type(n) is not int for n in note["span"].values()):
                 raise ValueError("malformed original position")
         if keys != sorted(set(keys)):
             raise ValueError("source raw-key order or uniqueness changed")

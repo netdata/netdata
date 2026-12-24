@@ -455,10 +455,7 @@ fn parenthesized_range_arguments_keep_values_and_source_positions() {
                             note.kind,
                             crate::model::annotations::AnnotationKind::PossibleNonCounter
                         );
-                        assert_eq!(
-                            note.span.expect("generated source position").start,
-                            name.len() + 1 + depth
-                        );
+                        assert_eq!(note.span.start, name.len() + 1 + depth);
                         assert_eq!(note.occurrences, 1);
                     }
                     drop(query);

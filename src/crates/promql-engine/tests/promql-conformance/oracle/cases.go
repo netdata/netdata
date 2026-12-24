@@ -18,7 +18,6 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
-	"github.com/prometheus/prometheus/util/annotations"
 )
 
 // A storage fault for one selector ("name") or one of its series ("name/z-label value").
@@ -29,8 +28,6 @@ type caseFault struct {
 	SeekEOF     bool    `json:"seek_eof,omitempty"`
 	Message     string  `json:"message,omitempty"`
 	SetError    string  `json:"set_error,omitempty"`
-	// A storage warning on the selector's series set, as a provider would attach one.
-	Warning string `json:"warning,omitempty"`
 }
 
 type faultSource struct {
@@ -83,17 +80,6 @@ func (s *faultSet) Err() error {
 		err = errors.New(msg)
 	}
 	return err
-}
-
-func (s *faultSet) Warnings() annotations.Annotations {
-	warnings := s.SeriesSet.Warnings()
-	if msg := s.faults[s.name].Warning; msg != "" {
-		var out annotations.Annotations
-		out.Merge(warnings)
-		out.Add(errors.New(msg))
-		return out
-	}
-	return warnings
 }
 
 type faultSeries struct {

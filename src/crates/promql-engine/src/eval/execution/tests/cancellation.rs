@@ -3,13 +3,11 @@
 use super::*;
 
 #[test]
-fn failed_selection_positions_count_work_without_replacing_provider_error() {
-    use crate::storage::{ProviderDiagnosticRef, SelectionRequest, SeriesSelection};
+fn an_error_of_the_storage_comes_before_a_cancellation_in_the_same_call() {
+    use crate::storage::{SelectionRequest, SeriesSelection};
 
     #[derive(Clone, Copy)]
-    struct FailedSelection {
-        position: usize,
-    }
+    struct FailedSelection;
 
     impl Provider for FailedSelection {
         type Query<'a> = Self;
@@ -34,64 +32,21 @@ fn failed_selection_positions_count_work_without_replacing_provider_error() {
             control.cancellation.cancel();
             Err(StorageError::Provider(b"selection failure".to_vec()))
         }
-
-        fn diagnostic_count(&self) -> usize {
-            1
-        }
-
-        fn diagnostic<R>(
-            &self,
-            _: usize,
-            visit: impl for<'a> FnOnce(ProviderDiagnosticRef<'a>) -> R,
-        ) -> R {
-            visit(ProviderDiagnosticRef {
-                message: b"",
-                severity: crate::model::annotations::Severity::Info,
-                position: Some(crate::frontend::Span {
-                    start: self.position,
-                    end: self.position,
-                }),
-            })
-        }
     }
 
-    let source = format!("{}counter_total", " ".repeat(32_768));
-    let query = CompiledQuery::compile(
-        source.as_bytes(),
-        EngineOptions::default(),
-        &Control::default(),
-    )
-    .unwrap();
-    let mut work = Vec::new();
-    for position in [0, 32_768] {
-        let control = Control::default();
-        let account = QueryAccounting::default();
-        let report = query.collect_in(
-            &FailedSelection { position },
-            QueryRequest::Instant { time_ms: 0 },
-            &control,
-            &account,
-        );
-        assert!(control.cancellation.cancelled());
-        let Err(ExecutionError::Evaluation(EvaluationError::Expansion(error))) = &report.result
-        else {
-            panic!("the completed selection error must precede cancellation")
-        };
-        assert_eq!(&**error, b"expanding series: selection failure");
-        let note = report
-            .annotations
-            .iter()
-            .next()
-            .expect("positioned diagnostic");
-        assert!(note.raw_message.is_empty());
-        assert_eq!(note.message, format!(" (1:{})", position + 1).as_bytes());
-        assert_eq!(note.span.unwrap().start, position);
-        work.push(report.observations.work);
-    }
-    assert!(
-        work[1] - work[0] >= 32_768,
-        "visited prefix bytes must be charged after a completed error: {work:?}"
+    let control = Control::default();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
+    let report = query.collect_reported(
+        &FailedSelection,
+        QueryRequest::Instant { time_ms: 0 },
+        &control,
     );
+    assert!(control.cancellation.cancelled());
+    let Err(ExecutionError::Evaluation(EvaluationError::Expansion(error))) = &report.result else {
+        panic!("{:?}", report.result)
+    };
+    assert_eq!(&**error, b"expanding series: selection failure");
 }
 
 #[test]

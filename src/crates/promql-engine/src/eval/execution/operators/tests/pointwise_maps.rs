@@ -45,9 +45,7 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
         )
         .unwrap();
         let expand = |node| {
-            catalog
-                .expand(node, &control, &account)
-                .unwrap_or_else(|failure| panic!("{:?}", failure.error));
+            catalog.expand(node, &control, &account).unwrap();
         };
         expand(left);
         let held = catalog.roster_view(left);
@@ -55,10 +53,10 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
         let empty = catalog.roster_view(right);
         let calls = account.snapshot().provider_calls;
         expand(right);
-        // The exhausted iterator still supplies its terminal status and diagnostics.
-        assert_eq!(account.snapshot().provider_calls, calls + 2);
+        // The exhausted iterator still supplies its terminal status.
+        assert_eq!(account.snapshot().provider_calls, calls + 1);
         expand(left);
-        assert_eq!(account.snapshot().provider_calls, calls + 2);
+        assert_eq!(account.snapshot().provider_calls, calls + 1);
         assert!(empty.is_empty());
         assert_eq!(held.len(), 2);
         assert!(std::ptr::eq(
@@ -415,7 +413,7 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
             .annotations
             .iter()
             .filter_map(|note| {
-                let span = note.span?;
+                let span = note.span;
                 match note.kind {
                     AnnotationKind::IncompatibleBinaryTypes {
                         left_histogram: false,
@@ -472,7 +470,7 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
             .annotations
             .iter()
             .map(|note| {
-                let span = note.span.unwrap();
+                let span = note.span;
                 (span.start, span.end, note.kind)
             })
             .collect();

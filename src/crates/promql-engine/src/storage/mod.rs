@@ -300,29 +300,6 @@ pub trait SeriesSelection {
     /// The next series, none after the last one. The engine checks the matchers again, so a selection may have more series
     /// than the request asks for. Series of one query with the same data must keep their order.
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError>;
-
-    /// The number of warnings about the selection. The engine asks after the last series or after an error.
-    fn diagnostic_count(&self) -> usize {
-        0
-    }
-
-    /// Calls `visit` with one of the warnings.
-    fn diagnostic<R>(
-        &self,
-        _index: usize,
-        _visit: impl for<'a> FnOnce(ProviderDiagnosticRef<'a>) -> R,
-    ) -> R {
-        panic!("selection has no diagnostics")
-    }
-}
-
-/// A warning or an info that a data source adds to the answer.
-#[derive(Clone, Copy, Debug)]
-pub struct ProviderDiagnosticRef<'a> {
-    pub message: &'a [u8],
-    pub severity: Severity,
-    /// The part of the expression that it is about.
-    pub position: Option<Span>,
 }
 
 /// One series: its labels, and its samples through cursors.

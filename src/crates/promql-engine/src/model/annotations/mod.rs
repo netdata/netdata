@@ -36,7 +36,6 @@ impl HistogramOperation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnnotationKind {
-    Provider(Severity),
     PossibleNonCounter,
     NativeHistogramNotCounter,
     NativeHistogramNotGauge,
@@ -76,7 +75,6 @@ impl AnnotationKind {
 
     fn severity(self) -> Severity {
         match self {
-            Self::Provider(severity) => severity,
             Self::PossibleNonCounter
             | Self::HistogramIgnoredInMixedRange
             | Self::HistogramIgnoredInAggregation(_)
@@ -104,7 +102,6 @@ impl AnnotationKind {
 
     fn prefix(self) -> &'static str {
         match self {
-            Self::Provider(_) => "",
             Self::PossibleNonCounter => {
                 "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: "
             }
@@ -247,7 +244,7 @@ pub struct AnnotationRef<'a> {
             reason = "read by tests and helpers; the answer has the message"
         )
     )]
-    pub span: Option<Span>,
+    pub span: Span,
     #[cfg_attr(
         not(any(test, feature = "fixtures")),
         expect(
@@ -265,7 +262,7 @@ struct Annotation {
     /// Of `raw_message`: equal texts are one annotation.
     hash: u64,
     message: Vec<u8>,
-    span: Option<Span>,
+    span: Span,
     occurrences: i64,
     monotonicity: Option<Box<Monotonicity>>,
 }
@@ -274,9 +271,7 @@ impl Annotation {
     /// Whether the part of the query that raised this holds the part that raised `other`. A window over a subquery
     /// has the default span. In a graph it is the innermost part: `one_graph` tells that both are from one.
     fn contains(&self, other: &Self, one_graph: bool) -> bool {
-        let (Some(outer), Some(inner)) = (self.span, other.span) else {
-            return false;
-        };
+        let (outer, inner) = (self.span, other.span);
         if outer == inner || outer == Span::default() {
             false
         } else if inner == Span::default() {
@@ -313,9 +308,7 @@ impl Annotation {
             }
             Ok(())
         });
-        if let Some(span) = self.span {
-            write_position_suffix_with(query, span.start as isize, &mut message, account);
-        }
+        write_position_suffix_with(query, self.span.start as isize, &mut message, account);
         self.message = message;
     }
 
@@ -451,10 +444,7 @@ impl CallbackAnnotations {
         for mut entry in values.entries {
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 let count = counts.next().expect("count for each special warning");
-                let inherited = outer
-                    .position(&entry, account)
-                    .is_some_and(|position| outer.entries[position].kind == entry.kind);
-                entry.occurrences = if inherited {
+                entry.occurrences = if outer.position(&entry, account).is_some() {
                     count.unshared_sum
                 } else {
                     entry.occurrences.wrapping_add(count.shared_excess)
@@ -467,10 +457,6 @@ impl CallbackAnnotations {
 }
 
 impl AnnotationBuilder {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -478,7 +464,7 @@ impl AnnotationBuilder {
         }
     }
 
-    /// The entry with the text of `other`.
+    /// The entry with the text of `other`, which is of the same kind: each kind has a text of its own.
     fn position(&self, other: &Annotation, account: &QueryAccounting) -> Option<usize> {
         self.lookup.as_ref()?.index.find(
             other.hash,
@@ -649,7 +635,7 @@ impl AnnotationBuilder {
             kind,
             hash: label_hash::bytes(&raw_message, account),
             raw_message,
-            span: Some(span),
+            span,
             occurrences: 1,
             message: Vec::new(),
             monotonicity: details.map(Box::new),
@@ -658,43 +644,12 @@ impl AnnotationBuilder {
         // A series raises the same text at each step: do not format it again.
         if let Some(position) = found
             && !kind.counts_occurrences()
-            && self.entries[position].kind == kind
             && self.entries[position].span == entry.span
         {
             return;
         }
         entry.format(query, account);
         self.merge_at(found, entry, query, account, true)
-    }
-
-    pub(crate) fn add_provider(
-        &mut self,
-        diagnostic: crate::storage::ProviderDiagnosticRef<'_>,
-        query: &[u8],
-        account: &QueryAccounting,
-    ) {
-        let mut raw_message = Vec::new();
-        let mut message = Vec::new();
-        append(&mut raw_message, diagnostic.message, account);
-        append(&mut message, diagnostic.message, account);
-        if let Some(position) = diagnostic.position {
-            write_position_suffix_with(query, position.start as isize, &mut message, account);
-        }
-        let hash = label_hash::bytes(&raw_message, account);
-        self.merge_one(
-            Annotation {
-                kind: AnnotationKind::Provider(diagnostic.severity),
-                hash,
-                raw_message,
-                message,
-                span: diagnostic.position,
-                occurrences: 1,
-                monotonicity: None,
-            },
-            query,
-            account,
-            false,
-        )
     }
 
     fn merge_one(
@@ -722,7 +677,7 @@ impl AnnotationBuilder {
         let lookup = self.lookup.get_or_insert_with(Lookup::new);
         lookup.last = None;
         if let Some(index) = found {
-            if incoming.kind == self.entries[index].kind && incoming.kind.counts_occurrences() {
+            if incoming.kind.counts_occurrences() {
                 // Special merges retain the previous object's first position.
                 let previous = &mut self.entries[index];
                 if let Some(details) = &incoming.monotonicity {
@@ -881,7 +836,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .all(|note| note.span == Some(Span { start: 2, end: 3 }))
+                .all(|note| note.span == Span { start: 2, end: 3 })
         );
         assert!(notes.iter().any(|note| note.message
             == b"PromQL warning: quantile value should be between 0 and 1, got -Inf (1:3)"));
@@ -920,7 +875,7 @@ mod tests {
             &**entry.monotonicity.as_ref().unwrap() as *const Monotonicity,
             original
         );
-        assert_eq!(entry.span, Some(Span { start: 0, end: 1 }));
+        assert_eq!(entry.span, Span { start: 0, end: 1 });
         assert_eq!(entry.occurrences, 3);
         assert!(entry.message.ends_with(b", from buckets 1 to 6, with a max diff of 5, over 3 samples from 1969-12-31T23:59:59Z to 1970-01-01T00:00:03Z (1:1)"));
         assert_eq!(size_of::<Option<Box<Monotonicity>>>(), size_of::<usize>());
@@ -944,71 +899,6 @@ mod tests {
         assert_eq!(details.max_diff.to_bits(), (-0.0_f64).to_bits());
         assert_eq!(entry.occurrences, 2);
         assert_eq!(&*entry.message, &*entry.raw_message);
-    }
-
-    #[test]
-    fn opaque_replacement_restarts_the_monotonicity_payload() {
-        let account = QueryAccounting::default();
-        let mut builder = AnnotationBuilder::new();
-        let query = b"a+b+c";
-        builder.add_monotonicity(
-            b"m",
-            Span { start: 0, end: 1 },
-            Monotonicity::new(0, 1.0, 2.0, 1.0),
-            query,
-            &account,
-        );
-        let raw = builder.entries[0].raw_message.to_vec();
-        builder.add_provider(
-            crate::storage::ProviderDiagnosticRef {
-                message: &raw,
-                severity: Severity::Warning,
-                position: None,
-            },
-            query,
-            &account,
-        );
-        assert!(builder.entries[0].monotonicity.is_none());
-        builder.add_monotonicity(
-            b"m",
-            Span { start: 4, end: 5 },
-            Monotonicity::new(3000, 2.0, 4.0, 2.0),
-            query,
-            &account,
-        );
-        assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
-        assert_eq!(builder.entries[0].occurrences, 1);
-    }
-
-    #[test]
-    fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
-        let account = QueryAccounting::default();
-        let mut builder = AnnotationBuilder::new();
-        let (kind, span) = (
-            AnnotationKind::PossibleNonCounter,
-            Span { start: 0, end: 1 },
-        );
-        let add = |builder: &mut AnnotationBuilder| {
-            builder.add(kind, b"m", span, b"m", &account);
-        };
-        add(&mut builder);
-        let raw = builder.entries[0].raw_message.to_vec();
-        builder.add_provider(
-            crate::storage::ProviderDiagnosticRef {
-                message: &raw,
-                severity: Severity::Warning,
-                position: Some(span),
-            },
-            b"m",
-            &account,
-        );
-        assert_eq!(
-            builder.entries[0].kind,
-            AnnotationKind::Provider(Severity::Warning)
-        );
-        add(&mut builder);
-        assert_eq!(builder.entries.len(), 1);
-        assert_eq!(builder.entries[0].kind, kind);
     }
 
     #[test]
@@ -1046,74 +936,16 @@ mod tests {
         let mut builder = AnnotationBuilder::new();
         for span in [left, left, right, right, left, right, left] {
             builder.add(kind, b"m", span, query, &account);
-            assert_eq!(builder.entries[0].span, Some(span));
+            assert_eq!(builder.entries[0].span, span);
         }
         let mut other = AnnotationBuilder::new();
         other.add(kind, b"m", right, query, &account);
         builder.merge(other, query, &account);
-        assert_eq!(builder.entries[0].span, Some(right));
+        assert_eq!(builder.entries[0].span, right);
         builder.add(kind, b"m", left, query, &account);
-        assert_eq!(builder.entries[0].span, Some(left));
+        assert_eq!(builder.entries[0].span, left);
         assert!(builder.entries[0].message.ends_with(b" (1:1)"));
         assert_eq!(builder.entries.len(), 1);
-    }
-
-    #[test]
-    fn opaque_overlap_text_is_replaced_by_a_new_generated_overlap() {
-        let account = QueryAccounting::default();
-        let mut builder = AnnotationBuilder::new();
-        let query = b"a+b+c";
-        for start in [0, 2] {
-            builder.add(
-                AnnotationKind::StartTimeOverlap,
-                b"m",
-                Span {
-                    start,
-                    end: start + 1,
-                },
-                query,
-                &account,
-            );
-        }
-        let raw = b"PromQL warning: sample has start time that overlaps with previous sample timestamp for metric \"m\"";
-        builder.add_provider(
-            crate::storage::ProviderDiagnosticRef {
-                message: raw,
-                severity: Severity::Info,
-                position: None,
-            },
-            query,
-            &account,
-        );
-        assert_eq!(
-            builder.entries[0].kind,
-            AnnotationKind::Provider(Severity::Info)
-        );
-        assert_eq!(builder.entries[0].occurrences, 1);
-        assert_eq!(&*builder.entries[0].message, raw);
-        builder.add(
-            AnnotationKind::StartTimeOverlap,
-            b"m",
-            Span { start: 4, end: 5 },
-            query,
-            &account,
-        );
-        assert_eq!(builder.entries[0].kind, AnnotationKind::StartTimeOverlap);
-        assert_eq!(builder.entries[0].occurrences, 1);
-        assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
-        builder.add(
-            AnnotationKind::StartTimeOverlap,
-            b"m",
-            Span { start: 0, end: 1 },
-            query,
-            &account,
-        );
-        assert_eq!(builder.entries[0].occurrences, 2);
-        assert!(
-            builder.entries[0]
-                .message
-                .ends_with(b" (2 occurrences) (1:5)")
-        );
     }
 
     #[test]

@@ -3,9 +3,6 @@ import datetime
 import random
 import struct
 
-MONOTONIC = (b"PromQL info: input to histogram_quantile needed to be fixed for monotonicity "
-             b"(see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile)")
-
 
 def bits(value):
     return struct.pack(">d", value).hex()
@@ -98,17 +95,10 @@ def generate():
                 {"op": "add", "kind": "invalid_quantile", "q": value, "start": 2, "end": 3},
             ],
         )
-    raw = MONOTONIC + b' for metric name "m"'
-    provider = {"op": "add", "kind": "opaque", "raw": raw.hex(), "severity": "warning",
-                "no_position": True}
-    add("opaque-replaces-monotonic", [mono(), mono(start=2), provider])
-    add("generated-replaces-opaque", [mono(), provider, mono(start=4)])
-    add("generated-restarts-count", [mono(), provider, mono(start=4), mono(start=2)])
     add(
         "child-merge-first-position",
         [mono(1000), mono(-1000, start=2, op="child_add"), mono(2000, start=4, op="child_add"), {"op": "merge"}],
     )
-    add("child-merge-replacement", [mono(), dict(provider, op="child_add"), {"op": "merge"}, mono(start=4)])
     add("unmerged-child", [mono(op="child_add")])
     add("empty-merge", [{"op": "merge"}])
     add("all-callers", [mono()] + [{"op": "add", "kind": kind, "metric": b"m".hex(), "start": 2, "end": 3}

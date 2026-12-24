@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixtures-only observations of generated and opaque annotation owners.
 use super::{AnnotationBuilder, AnnotationKind, Monotonicity, Severity};
-use crate::{base::accounting::QueryAccounting, frontend::Span, storage::ProviderDiagnosticRef};
+use crate::{base::accounting::QueryAccounting, frontend::Span};
 use serde_json::{Value, json};
 
 fn bytes(value: &Value, key: &str) -> Result<Vec<u8>, String> {
@@ -84,24 +84,6 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
             Some("bad_bucket") => {
                 builder.add_bad_bucket(&metric, &bytes(event, "label")?, span, &query, &account);
             }
-            Some("opaque") => {
-                let raw = bytes(event, "raw")?;
-                let severity = match event.get("severity").and_then(Value::as_str) {
-                    Some("info") => Severity::Info,
-                    Some("warning") => Severity::Warning,
-                    _ => return Err("invalid opaque severity".into()),
-                };
-                builder.add_provider(
-                    ProviderDiagnosticRef {
-                        severity,
-                        message: &raw,
-                        position: (event.get("no_position").and_then(Value::as_bool) != Some(true))
-                            .then_some(span),
-                    },
-                    &query,
-                    &account,
-                );
-            }
             other => {
                 let kind = match other {
                     Some("mixed_classic_native") => AnnotationKind::MixedClassicNativeHistograms,
@@ -122,7 +104,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
             json!({
                 "raw": hex(note.raw_message), "message": hex(note.message),
                 "severity": if note.severity == Severity::Info { "info" } else { "warning" },
-                "span": note.span.map(|span| json!({"start": span.start as isize, "end": span.end as isize})),
+                "span": {"start": note.span.start as isize, "end": note.span.end as isize},
                 "occurrences": note.occurrences,
             })
         })

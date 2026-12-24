@@ -51,7 +51,7 @@ def empty_grid_cases():
                 for profile in ("server-default", "upstream-tests"):
                     _case("empty", output, owner.format(text), profile, clock, records)
         _case("empty", output, f"({text}){EMPTY}", "upstream-tests", clocks[0], records)
-    faults = [{"set_error": "selection fault"}, {"warning": "selection warning"},
+    faults = [{"set_error": "selection fault"},
               # The only step of the last clock's grid reads the point at 5s.
               {"message": "iterator fault", "next_times": [5000]}]
     for text in ("h", "rate(h[2s])", "sum(h)"):

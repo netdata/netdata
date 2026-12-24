@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -19,20 +18,17 @@ import (
 )
 
 type event struct {
-	Op         string `json:"op"`
-	Kind       string `json:"kind"`
-	Metric     string `json:"metric"`
-	Label      string `json:"label"`
-	Raw        string `json:"raw"`
-	Severity   string `json:"severity"`
-	Start      int64  `json:"start"`
-	End        int64  `json:"end"`
-	NoPosition bool   `json:"no_position"`
-	Time       int64  `json:"time_ms"`
-	Min        string `json:"min"`
-	Max        string `json:"max"`
-	Diff       string `json:"diff"`
-	Q          string `json:"q"`
+	Op     string `json:"op"`
+	Kind   string `json:"kind"`
+	Metric string `json:"metric"`
+	Label  string `json:"label"`
+	Start  int64  `json:"start"`
+	End    int64  `json:"end"`
+	Time   int64  `json:"time_ms"`
+	Min    string `json:"min"`
+	Max    string `json:"max"`
+	Diff   string `json:"diff"`
+	Q      string `json:"q"`
 }
 
 type request struct {
@@ -75,33 +71,6 @@ func float(text string) float64 {
 	return math.Float64frombits(bits)
 }
 
-type opaque struct {
-	Raw      string
-	Severity string
-	Position *posrange.PositionRange
-	Query    string
-}
-
-func (e *opaque) Error() string {
-	if e.Query == "" || e.Position == nil {
-		return e.Raw
-	}
-	return fmt.Sprintf("%s (%s)", e.Raw, e.Position.StartPosInput(e.Query, 0))
-}
-
-func (e *opaque) Unwrap() error {
-	if e.Severity == "info" {
-		return annotations.PromQLInfo
-	}
-	if e.Severity == "warning" {
-		return annotations.PromQLWarning
-	}
-	panic("invalid opaque severity")
-}
-
-func (e *opaque) SetQuery(query string) { e.Query = query }
-func (e *opaque) Merge(_ error) error   { return e }
-
 func makeNote(e event) error {
 	pos := posrange.PositionRange{Start: posrange.Pos(e.Start), End: posrange.Pos(e.End)}
 	metric := decode(e.Metric)
@@ -120,12 +89,6 @@ func makeNote(e event) error {
 		return annotations.NewNativeHistogramQuantileNaNSkewInfo(metric, pos)
 	case "fraction_nans":
 		return annotations.NewNativeHistogramFractionNaNsInfo(metric, pos)
-	case "opaque":
-		var position *posrange.PositionRange
-		if !e.NoPosition {
-			position = &pos
-		}
-		return &opaque{Raw: decode(e.Raw), Severity: e.Severity, Position: position}
 	default:
 		panic("unknown annotation kind")
 	}
@@ -162,25 +125,18 @@ func capture(req request) result {
 			severity = "info"
 		}
 		count := int64(1)
-		var position *span
-		if e, ok := err.(*opaque); ok {
-			if e.Position != nil {
-				position = &span{int64(e.Position.Start), int64(e.Position.End)}
-			}
-		} else {
-			value := reflect.ValueOf(err).Elem()
-			field := value.FieldByName("PositionRange")
+		value := reflect.ValueOf(err).Elem()
+		field := value.FieldByName("PositionRange")
+		if !field.IsValid() {
+			panic("original annotation position owner changed")
+		}
+		position := span{field.FieldByName("Start").Int(), field.FieldByName("End").Int()}
+		if value.Type().Name() == "histogramQuantileForcedMonotonicityErr" {
+			field = value.FieldByName("count")
 			if !field.IsValid() {
-				panic("original annotation position owner changed")
+				panic("original monotonic count owner changed")
 			}
-			position = &span{field.FieldByName("Start").Int(), field.FieldByName("End").Int()}
-			if value.Type().Name() == "histogramQuantileForcedMonotonicityErr" {
-				field = value.FieldByName("count")
-				if !field.IsValid() {
-					panic("original monotonic count owner changed")
-				}
-				count = field.Int() + 1
-			}
+			count = field.Int() + 1
 		}
 		out.Notes = append(out.Notes, note{hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(err.Error())), severity, position, count})
 	}

@@ -94,7 +94,7 @@ GROUPS = [
           check=lambda run: module("float_text").check(run.captured(), run.helper("frontend"), output=run.output),
           capture=lambda run: module("float_text").capture(run.modcache, output=run.output)),
     kernel("regex_cases", "regex_capture", helper="frontend", cases=21320),
-    Group("histogram_annotations", cases=1583,
+    Group("histogram_annotations", cases=1579,
           check=lambda run: module("histogram_annotations").check(run.captured(), run.helper("frontend"),
                                                                   output=run.output),
           capture=lambda run: module("histogram_annotations").capture(run.modcache, output=run.output)),
