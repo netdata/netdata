@@ -3,6 +3,9 @@
 #include "netdata-conf-global.h"
 #include "daemon/common.h"
 
+// the most CPUs "cpu cores" accepts: what Linux supports on x86-64 (NR_CPUS with MAXSMP)
+#define NETDATA_CONF_CPUS_MAX 8192
+
 size_t netdata_conf_cpus(void) {
     static size_t processors = 0;
     static SPINLOCK spinlock = SPINLOCK_INITIALIZER;
@@ -27,7 +30,10 @@ size_t netdata_conf_cpus(void) {
     if(!p)
         p = os_get_system_cpus_uncached();
 
-    p = inicfg_get_number(&netdata_config, CONFIG_SECTION_GLOBAL, "cpu cores", p);
+    // bounded while it is still signed: a negative value would wrap around in size_t,
+    // and a huge one would size the per-CPU allocations and loops of the callers
+    p = (size_t)inicfg_get_number_range(
+        &netdata_config, CONFIG_SECTION_GLOBAL, "cpu cores", (long long)p, 1, NETDATA_CONF_CPUS_MAX);
     if(p < 1)
         p = 1;
 
