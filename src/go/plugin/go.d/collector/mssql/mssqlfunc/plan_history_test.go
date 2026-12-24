@@ -90,6 +90,22 @@ func TestQueryPlanAndPlanHistory_MetadataDocumentsFunctions(t *testing.T) {
 	assert.NoError(t, collecttest.CheckMetadataFunctionsMatch(documented, functions, true))
 }
 
+// Count attempts too. An unexpected optional read can fail without failing the Function.
+type planHistoryDB struct {
+	*sql.DB
+	reads int
+}
+
+func (db *planHistoryDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	db.reads++
+	return db.DB.QueryContext(ctx, query, args...)
+}
+
+func (db *planHistoryDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	db.reads++
+	return db.DB.QueryRowContext(ctx, query, args...)
+}
+
 func TestPlanHistory(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
@@ -97,7 +113,7 @@ func TestPlanHistory(t *testing.T) {
 
 	expectQueryHistoryDatabases(mock, "sales", "secret", "shop")
 	args := []any{sql.Named("after", time.Unix(1_749_990_000, 0)), sql.Named("before", time.Unix(1_749_993_600, 0))}
-	mock.ExpectQuery(`SELECT TOP 2 .+FROM \[sales\].+ORDER BY extra DESC`).
+	mock.ExpectQuery(`FROM \[sales\].+SELECT TOP 2 .+ORDER BY extra DESC`).
 		WithArgs(args[0], args[1]).
 		WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
 			AddRow(1, "0xAA", "SELECT 1", "", 1, 1000, 5.0, false, "0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0).
@@ -110,11 +126,10 @@ func TestPlanHistory(t *testing.T) {
 				70, "0xAC", testPlanQuery, "dbo.find_customer", 2, 2000, 90.0, false,
 				"0x03", 4, 100, 1.5, 1.0, 10.0, 3.0, "0x04", 5, 10, 10.5, 9.0, 800.0, 30.0,
 			))
-	mock.ExpectQuery(`query_plan.+FROM \[shop\].+IN \(@p1,@p2\)`).WithArgs(4, 5).
-		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(4, "").AddRow(5, testPlanXML(t)))
-	mock.ExpectQuery(`query_plan.+FROM \[sales\].+IN \(@p1,@p2\)`).WithArgs(2, 3).WillReturnError(errReplica)
-
-	response := callPlanHistory(t.Context(), db, FunctionsConfig{
+	counted := &planHistoryDB{
+		DB: db,
+	}
+	response := callPlanHistory(t.Context(), counted, FunctionsConfig{
 		PlanHistory: PlanHistoryConfig{
 			Limit: 2,
 		},
@@ -122,6 +137,7 @@ func TestPlanHistory(t *testing.T) {
 
 	rows := planHistoryRows(t, response)
 	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, 5, counted.reads, "support, database list and one statistics read per database")
 	require.Len(t, rows, 3)
 	assert.Equal(t, missingPermission+": secret", rows[0]["Query"])
 	assert.Equal(t, map[string]any{"severity": "warning"}, rows[0][rowOptionsColumn])
@@ -150,19 +166,25 @@ func TestPlanHistory(t *testing.T) {
 		"Plan Hash":               "0x04",
 		"Previous Plan ID":        int64(4),
 		"Plan ID":                 int64(5),
-		"Previous Plan":           nil,
-		"Plan":                    rows[1]["Plan"],
 		rowOptionsColumn:          map[string]any{"severity": "normal"},
 		rowIDColumn:               "change:shop:70:0x03:0x04",
 		statementIDColumn:         statementID("shop", 70),
 		planIDColumn:              "5",
 		planHistoryPreviousPlanID: "4",
 	}, rows[1])
-	assert.Contains(t, rows[1]["Plan"], "Index Scan on dbo.customers (ix_customers_email)")
 	assert.Equal(t, "SELECT 1", rows[2]["Query"])
-	assert.Nil(t, rows[2]["Plan"], "the plans of this database could not be read")
-	assert.Equal(t, "Previous Plan", response.Columns["Plan"].(map[string]any)["compare_with"])
-	assert.Len(t, response.RowLinks, 2)
+	assert.NotContains(t, response.Columns, "Plan")
+	assert.NotContains(t, response.Columns, "Previous Plan")
+	require.Len(t, response.RowLinks, 2)
+	for i, column := range []string{planIDColumn, planHistoryPreviousPlanID} {
+		link := response.RowLinks[i]
+		assert.Equal(t, queryPlanFunction, link.Function)
+		assert.Equal(t, []funcapi.RowLinkSelection{
+			{Param: funcapi.JobParamID, Selection: funcapi.JobParamID},
+			{Param: paramStatement, Column: statementIDColumn},
+			{Param: paramPlan, Column: column},
+		}, link.Selections)
+	}
 }
 
 // The runs of a plan that came back within an interval are not counted. Without them there is nothing to rank by.
@@ -179,8 +201,6 @@ func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
 		1, "0xAA", "faster", "", 1, 1000, -5.0, false,
 		"0x01", 2, 1, 3.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
 	))
-	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
-	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
 
 	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
 
@@ -194,135 +214,6 @@ func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
 		assert.Nil(t, rows[1][column], column)
 	}
 	assert.Equal(t, 2.0, rows[1]["Avg Duration After"])
-}
-
-// A database that fails loses only its own comparisons, also when the changes do not fit into one batch.
-func TestPlanHistoryReader_AddTexts_ContinuesWithoutAFailedDatabase(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-	sales, shop := queryStoreDatabase{
-		name:   "sales",
-		prefix: "[sales].",
-	}, queryStoreDatabase{
-		name:   "shop",
-		prefix: "[shop].",
-	}
-	var changes []planChange
-	for i := range int64(planHistoryTextBatch) + 2 {
-		c := planChange{
-			database: shop,
-		}
-		if i%planHistoryTextBatch == 0 {
-			c.database = sales
-		}
-		c.old.planID, c.new.planID = 2*i+1, 2*i+2
-		changes = append(changes, c)
-	}
-	mock.ExpectQuery(`FROM \[sales\]`).WillReturnError(errReplica)
-	for _, batch := range [][]planChange{changes[1:planHistoryTextBatch], changes[planHistoryTextBatch+1:]} {
-		plans := sqlmock.NewRows([]string{"plan_id", "query_plan"})
-		for _, c := range batch {
-			plans.AddRow(c.old.planID, testPlanXML(t)).AddRow(c.new.planID, testPlanXML(t))
-		}
-		mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(plans)
-	}
-	reader := planHistoryReader{
-		queryStoreReader: &queryStoreReader{
-			store: &queryStore{
-				deps: &testDeps{
-					db: db,
-				},
-			},
-			databases: []queryStoreDatabase{sales, shop},
-		},
-	}
-
-	err = reader.addTexts(t.Context(), changes)
-
-	require.ErrorContains(t, err, "database sales")
-	require.NoError(t, mock.ExpectationsWereMet())
-	for i, c := range changes {
-		assert.Equal(t, c.database == shop, c.old.text != "" && c.new.text != "", "change %d", i)
-	}
-}
-
-// When the size is used up, the changes that rank first have their comparison, whatever database they are from.
-func TestPlanHistoryReader_AddTexts_KeepsTheRanking(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-	first, second := queryStoreDatabase{
-		name:   "sales",
-		prefix: "[sales].",
-	}, queryStoreDatabase{
-		name:   "shop",
-		prefix: "[shop].",
-	}
-	scan := `<RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan"><TableScan><Object Table="[` + strings.Repeat(
-		"t",
-		4000,
-	) + `]"/>`
-	large := `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT"><QueryPlan>` +
-		`<RelOp PhysicalOp="Concatenation" LogicalOp="Concatenation"><Concat>` +
-		strings.Repeat(scan+`</TableScan></RelOp>`, 200) +
-		`</Concat></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
-	changes := make([]planChange, 2) // Each has two plans with 0.8 MB of text, and 2 MB is the limit.
-	changes[0].database, changes[0].old.planID, changes[0].new.planID = second, 1, 2
-	changes[1].database, changes[1].old.planID, changes[1].new.planID = first, 3, 4
-	mock.ExpectQuery(`FROM \[shop\]`).
-		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(1, large).AddRow(2, large))
-	mock.ExpectQuery(`FROM \[sales\]`).
-		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(3, large).AddRow(4, large))
-	reader := planHistoryReader{
-		queryStoreReader: &queryStoreReader{
-			store: &queryStore{
-				deps: &testDeps{
-					db: db,
-				},
-			},
-			databases: []queryStoreDatabase{first, second},
-		},
-	}
-
-	require.ErrorContains(t, reader.addTexts(t.Context(), changes), "too large")
-	require.NoError(t, mock.ExpectationsWereMet())
-
-	assert.NotEmpty(t, changes[0].new.text)
-	assert.Empty(t, changes[1].new.text)
-}
-
-// Query Plan and the comparison in Plan History must make the same conservative decision on stored constants.
-func TestPlanValuesInBothFunctions(t *testing.T) {
-	const query = "SELECT a - 7 FROM t WHERE b = -8 AND c = 'pending' AND d = @p OPTION (RECOMPILE)"
-	const xml = `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT"><QueryPlan>
-<RelOp PhysicalOp="Filter"><Filter><Predicate>
-<ScalarOperator ScalarString="[a]=(-7) OR [b]=(8) OR [c]=N'pending 00:00:00' OR [d]=(-8)">
-<Const ConstValue="(-7)"/><Const ConstValue="(8)"/><Const ConstValue="N'pending 00:00:00'"/><Const ConstValue="(-8)"/>
-</ScalarOperator></Predicate></Filter></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
-	const masked = "a = ? OR b = ? OR c = ? OR d = -8"
-	f := funcQueryPlan{router: &router{}}
-	plan, _ := f.parse(&plannedStatement{text: query}, xml)
-	assert.Contains(t, plan.Text(100), masked)
-	f.router.cfg.QueryPlan.ShowValues = true
-	plan, _ = f.parse(&plannedStatement{text: query}, xml)
-	assert.Contains(t, plan.Text(100), "a = -7 OR b = 8 OR c = N'pending 00:00:00' OR d = -8")
-
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
-	mock.ExpectQuery("query_store_plan").WithArgs(1, 2).WillReturnRows(
-		sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(1, xml).AddRow(2, xml))
-	shop := queryStoreDatabase{name: "shop", prefix: "[shop]."}
-	changes := []planChange{{database: shop, query: query, old: planUse{planID: 1}, new: planUse{planID: 2}}}
-	reader := planHistoryReader{&queryStoreReader{
-		store:     &queryStore{deps: &testDeps{db: db}},
-		databases: []queryStoreDatabase{shop},
-	}}
-	require.NoError(t, reader.addTexts(t.Context(), changes))
-	require.NoError(t, mock.ExpectationsWereMet())
-	assert.Contains(t, changes[0].old.text, masked)
-	assert.Contains(t, changes[0].new.text, masked)
 }
 
 func TestPlanFunctions_TruncatedQuery(t *testing.T) {
@@ -367,51 +258,12 @@ func TestPlanFunctions_TruncatedQuery(t *testing.T) {
 			mock.ExpectQuery("ORDER BY extra DESC").WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
 				AddRow(70, "0xAA", query, "", 1, 1000, 5.0, false,
 					"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0))
-			mock.ExpectQuery("query_plan").WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).
-				AddRow(2, xml).AddRow(3, xml))
 			rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
 			require.NoError(t, mock.ExpectationsWereMet())
 			require.Len(t, rows, 1)
 			assert.Equal(t, visible, rows[0]["Query"])
-			for _, column := range []string{"Previous Plan", "Plan"} {
-				assert.Contains(t, rows[0][column], "customers.email,0) = "+tc.want)
-			}
 		})
 	}
-}
-
-func TestPlanHistoryReader_AddTexts_PreservesCompletedComparisons(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
-	sales := queryStoreDatabase{name: "sales", prefix: "[sales]."}
-	shop := queryStoreDatabase{name: "shop", prefix: "[shop]."}
-	changes := []planChange{
-		{database: shop, old: planUse{planID: 9}, new: planUse{planID: 8}},
-		{database: shop, old: planUse{planID: 8}, new: planUse{planID: 1}},
-		{database: shop, old: planUse{planID: 8}, new: planUse{planID: 9}},
-		{database: sales, old: planUse{planID: 2}, new: planUse{planID: 3}},
-	}
-	xml := testPlanXML(t)
-	mock.ExpectQuery(`FROM \[shop\].+ORDER BY`).WithArgs(9, 8, 1).
-		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).
-			AddRow(9, xml).AddRow(8, xml).AddRow(1, xml).RowError(2, errReplica))
-	mock.ExpectQuery(`FROM \[sales\]`).WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).
-		AddRow(2, xml).AddRow(3, xml))
-	reader := planHistoryReader{&queryStoreReader{
-		store:     &queryStore{deps: &testDeps{db: db}},
-		databases: []queryStoreDatabase{sales, shop},
-	}}
-
-	require.ErrorContains(t, reader.addTexts(t.Context(), changes), errReplica.Error())
-	require.NoError(t, mock.ExpectationsWereMet())
-	assert.NotEmpty(t, changes[0].old.text)
-	assert.NotEmpty(t, changes[0].new.text)
-	assert.Empty(t, changes[1].old.text)
-	assert.Empty(t, changes[1].new.text)
-	assert.NotEmpty(t, changes[2].old.text)
-	assert.NotEmpty(t, changes[2].new.text)
-	assert.NotEmpty(t, changes[3].new.text)
 }
 
 func TestPlanHistory_SortByLastChange(t *testing.T) {
@@ -426,8 +278,6 @@ func TestPlanHistory_SortByLastChange(t *testing.T) {
 				"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
 			))
 	}
-	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
-	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
 
 	response := callPlanHistory(t.Context(), db, FunctionsConfig{
 		QueryPlan: QueryPlanConfig{

@@ -30,11 +30,11 @@ func TestParse(t *testing.T) {
 		"GROUP BY o.id, o.created ORDER BY o.created DESC"
 
 	tests := map[string]struct {
-		file       string
-		literals   Literals
-		want       []string // lines of operators
-		index      string
-		parameters []Parameter
+		file           string
+		literals       Literals
+		want           []string // lines of operators
+		index          string
+		compiledValues []string
 	}{
 		"joins, a scan and a missing index": {
 			file:     "customer_orders.xml",
@@ -48,27 +48,17 @@ func TestParse(t *testing.T) {
 				"          Index Scan [16.2%, 200000 rows] dbo.order_items ix_items_order",
 				"      Clustered Index Scan [51.6%, 14147 rows] dbo.orders pk_orders | Filter: o.customer_id = @customer AND o.status = 1",
 			},
-			parameters: []Parameter{
-				{
-					Name: "@customer",
-				},
-			},
 		},
 		"the value of the first compile": {
 			file:     "find_customer.xml",
 			literals: AllLiterals(),
 			want: []string{
-				"SELECT ! Type conversion can prevent an index seek: CONVERT_IMPLICIT(nvarchar(100),customers.email,0)",
+				"SELECT ! Type conversion can prevent an index seek",
 				"  Nested Loops (Inner Join) [11.3%, 1 rows]",
 				"    Index Scan [85.6%, 1 rows] dbo.customers ix_customers_email | Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
 				"    Key Lookup [3.2%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Seek: customers.id = customers.id",
 			},
-			parameters: []Parameter{
-				{
-					Name:  "@email",
-					Value: "N'user99@example.com'",
-				},
-			},
+			compiledValues: []string{"@email = N'user99@example.com'"},
 		},
 		"a parameter value in a condition": {
 			file: "recompile.xml",
@@ -88,7 +78,7 @@ func TestParse(t *testing.T) {
 					"OR node = @node OR paid < @paid OR code = @nothing) AND CONVERT(varchar(30), paid, 120) <> code + @code",
 			),
 			want: []string{
-				"SELECT ! Type conversion can skew row estimates: CONVERT(varchar(30),payments.paid,120)",
+				"SELECT ! Type conversion can skew row estimates",
 				"  Compute Scalar [0.0%, 1 rows]",
 				"    Stream Aggregate (Aggregate) [5.3%, 1 rows]",
 				"      Filter [26.4%, 4500 rows] | Filter: payments.amount = ? OR payments.amount > $7.5000 OR payments.account = ? OR payments.note = ? OR payments.node = ? OR payments.paid < ? OR ?",
@@ -177,7 +167,7 @@ func TestParse(t *testing.T) {
 				got[i] = line
 			}
 			assert.Equal(t, tc.want, got)
-			assert.Equal(t, tc.parameters, plan.Parameters)
+			assert.Equal(t, tc.compiledValues, plan.CompiledValues)
 			assert.Equal(t, tc.file == "cursor.xml", plan.Cursor)
 		})
 	}
@@ -195,6 +185,45 @@ func TestParse_Details(t *testing.T) {
 		"Estimated CPU cost: 0.895418",
 		"Output: o.id, o.created, Expr1002",
 	}, plan.Operators[1].Details)
+}
+
+func TestParse_CompiledValues(t *testing.T) {
+	const xml = `<ShowPlanXML><Statements><StmtSimple><QueryPlan><ParameterList>
+        <ColumnReference Column="@missing" />
+        <ColumnReference Column="@empty" ParameterCompiledValue="" />
+        <ColumnReference Column="@id" ParameterCompiledValue="(42)" />
+        <ColumnReference Column="@name" ParameterCompiledValue="N'test'" />
+    </ParameterList></QueryPlan></StmtSimple></Statements></ShowPlanXML>`
+	plan, err := Parse(xml, Options{
+		Literals: LiteralsOf("SELECT 42"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, plan.CompiledValues)
+
+	plan, err = Parse(xml, Options{
+		Literals: AllLiterals(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@id = 42", "@name = N'test'"}, plan.CompiledValues)
+}
+
+func TestParse_ConversionWarnings(t *testing.T) {
+	const xml = `<ShowPlanXML><Statements><StmtSimple><QueryPlan><Warnings>
+        <PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT(int,[secret],0)" />
+        <PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT(int,[other],0)" />
+        <PlanAffectingConvert ConvertIssue="Cardinality Estimate" Expression="CONVERT(int,[secret],0)" />
+    </Warnings></QueryPlan></StmtSimple></Statements></ShowPlanXML>`
+	for _, literals := range []Literals{{}, AllLiterals()} {
+		plan, err := Parse(xml, Options{
+			Literals: literals,
+		})
+		require.NoError(t, err)
+		require.Len(t, plan.Operators, 1)
+		assert.Equal(t, []string{
+			"Type conversion can prevent an index seek",
+			"Type conversion can skew row estimates",
+		}, plan.Operators[0].Warnings)
+	}
 }
 
 func TestParse_OtherDatabase(t *testing.T) {
@@ -240,28 +269,4 @@ func TestPlan_MostExpensive(t *testing.T) {
 	}
 	assert.Equal(t, []int{1, 2, 4, 6}, ids)
 	assert.Equal(t, 2, omitted)
-}
-
-func TestPlan_Text(t *testing.T) {
-	plan := parseTestPlan(t, "recompile.xml", Options{})
-
-	assert.Equal(t, "SELECT\n"+
-		"  Stream Aggregate (Aggregate)\n"+
-		"    Clustered Index Scan on dbo.customers (PK__customer__3213E83F0DAC3A3E) | Filter: customers.region < ? AND customers.name = ?",
-		strings.ReplaceAll(plan.Text(10), "shop.dbo.", "dbo."))
-	assert.Equal(t, "SELECT\n... and 2 more operators", plan.Text(1))
-}
-
-// A list of thousands of values must not fill the comparison of two plans.
-func TestPlan_Text_CutsLongConditions(t *testing.T) {
-	plan := Plan{
-		Operators: []Operator{
-			{
-				Name:       "Table Scan",
-				Conditions: []string{strings.Repeat("a = 1 OR ", 2000)},
-			},
-		},
-	}
-
-	assert.Len(t, plan.Text(10), maxLineLength)
 }

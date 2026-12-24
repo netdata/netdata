@@ -191,12 +191,8 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 		}
 		slower := row["Avg Duration After"].(float64) - row["Avg Duration Before"].(float64)
 		assert.InDelta(t, float64(row["Runs After"].(int64))*slower, row["Extra Time"], 0.01)
-		assert.Contains(
-			t,
-			row["Previous Plan"],
-			"Index Seek on dbo.orders (ix_customer) | Seek: orders.customer = @customer",
-		)
-		assert.Contains(t, row["Plan"], "Clustered Index Scan on dbo.orders")
+		assert.NotContains(t, row, "Previous Plan")
+		assert.NotContains(t, row, "Plan")
 	})
 
 	t.Run("rows open their query and plan", func(t *testing.T) {

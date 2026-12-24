@@ -30,10 +30,8 @@ const (
 	// planHistoryDefaultRange applies to a request without `after`.
 	planHistoryDefaultRange = 24 * time.Hour
 
-	planHistoryExtraTime    = "Extra Time"
-	planHistoryLastChange   = "Last Change"
-	planHistoryPlan         = "Plan"
-	planHistoryPreviousPlan = "Previous Plan"
+	planHistoryExtraTime  = "Extra Time"
+	planHistoryLastChange = "Last Change"
 
 	planHistoryPreviousPlanID = "previousPlanId" // like planIDColumn
 )
@@ -123,28 +121,11 @@ var planHistoryColumns = func() []planHistoryColumn {
 	extra.Summary = funcapi.FieldSummarySum
 
 	const before, after = " per run with the previous plan", " per run with the new plan"
-	plan := text(
-		planHistoryPlan,
-		"Operators of the new plan",
-		false,
-		func(c planChange) any { return emptyAsNil(c.new.text) },
-	)
-	previous := text(
-		planHistoryPreviousPlan,
-		"Operators of the previous plan",
-		false,
-		func(c planChange) any { return emptyAsNil(c.old.text) },
-	)
-	for _, col := range []*planHistoryColumn{&plan, &previous} {
-		col.Filter = funcapi.FieldFilterNone
-		col.Sortable = false
-		col.FullWidth = true
-	}
 
 	return []planHistoryColumn{
 		last,
 		query,
-		text("Database", "Database of the query", true, func(c planChange) any { return c.database.name }),
+		text("Database", "Database of the query", true, func(c planChange) any { return c.database }),
 		text(
 			"Procedure",
 			"Procedure, function or trigger that contains the query",
@@ -230,8 +211,6 @@ var planHistoryColumns = func() []planHistoryColumn {
 			false,
 			func(c planChange) any { return c.new.planID },
 		),
-		previous,
-		plan,
 	}
 }()
 
@@ -320,9 +299,6 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 		if err != nil {
 			return r.queryStoreErrorResponse(queryCtx, planHistoryMethodID, timeout, err)
 		}
-		if err := reader.addTexts(queryCtx, changes); err != nil {
-			r.log.Debugf("plan-history: some plans cannot be compared: %v", err)
-		}
 		return f.response(store, changes, sortParam)
 	})
 }
@@ -359,7 +335,6 @@ func (f *funcPlanHistory) response(
 ) *funcapi.FunctionResponse {
 	cs := funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 	columns := cs.BuildColumns()
-	columns[planHistoryPlan].(map[string]any)["compare_with"] = planHistoryPreviousPlan
 	addRowColumns(columns, cs.Len())
 	columns[statementIDColumn] = linkColumn(cs.Len()+2, "Statement ID")
 	columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
@@ -381,10 +356,10 @@ func (f *funcPlanHistory) response(
 			row = append(row, col.value(c))
 		}
 		statement := queryStoreStatement{
-			database: c.database.name,
+			database: c.database,
 			queryID:  c.queryID,
 		}
-		id := fmt.Sprintf("change:%s:%d:%s:%s", c.database.name, c.queryID, c.old.shape, c.new.shape)
+		id := fmt.Sprintf("change:%s:%d:%s:%s", c.database, c.queryID, c.old.shape, c.new.shape)
 		data = append(data, append(
 			row,
 			rowSeverity("normal"),

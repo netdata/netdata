@@ -272,16 +272,10 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 	if plan.Cursor {
 		notes = append(notes, "This is a cursor. SQL Server counts its OPEN and FETCH statements as separate runs.")
 	}
-	var values []string
-	for _, parameter := range plan.Parameters {
-		if parameter.Value != "" {
-			values = append(values, parameter.Name+" = "+parameter.Value)
-		}
-	}
 	switch {
-	case len(values) > 0:
+	case len(plan.CompiledValues) > 0:
 		// Query Store keeps the values of the first compile, also when the same plan is compiled again.
-		notes = append(notes, "SQL Server first compiled this plan for "+strings.Join(values, ", ")+".")
+		notes = append(notes, "SQL Server first compiled this plan for "+strings.Join(plan.CompiledValues, ", ")+".")
 	case !f.router.cfg.QueryPlan.ShowValues:
 		notes = append(notes, "A question mark (?) hides a value that Netdata cannot match to the query text. "+
 			"To see all values, turn on functions.query_plan.show_values.")

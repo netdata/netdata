@@ -12,16 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // Plan is the estimated plan of one statement.
 type Plan struct {
 	Operators      []Operator // depth first; the first one stands for the statement
-	MissingIndexes []MissingIndex
-	Parameters     []Parameter
-	Cursor         bool // has one tree to open the cursor and one to fetch from it
+	CompiledValues []string   // name = value for each available first-compile value when requested
+	Cursor         bool       // has one tree to open the cursor and one to fetch from it
 }
 
 // Operator is one step of a plan. SQL Server estimates its numbers when it compiles the plan.
@@ -40,28 +37,6 @@ type Operator struct {
 	Warnings   []string
 	Details    []string
 	Estimated  bool // false for the statement and the parts of a cursor, which only group operators
-}
-
-// MissingIndex is an index that SQL Server suggests for the query.
-type MissingIndex struct {
-	Table       string
-	Keys        []string
-	Include     []string
-	Improvement float64 // estimated share of the query cost, in percent
-}
-
-func (m MissingIndex) String() string {
-	text := fmt.Sprintf("%s (%s)", m.Table, strings.Join(m.Keys, ", "))
-	if len(m.Include) > 0 {
-		text += fmt.Sprintf(" INCLUDE (%s)", strings.Join(m.Include, ", "))
-	}
-	return text
-}
-
-// Parameter is a parameter of the query and the value SQL Server first compiled the plan for.
-type Parameter struct {
-	Name  string
-	Value string // empty when it is not known or must not be shown
 }
 
 // Options say how to show a plan.
@@ -86,8 +61,7 @@ func Parse(text string, options Options) (*Plan, error) {
 		return nil, errNoStatement
 	}
 	r := planReader{
-		options:  options,
-		unquoted: unquotedOf(root.appendConstants(nil)),
+		options: options,
 	}
 	r.statement(statements.children[0])
 	r.setSelfCosts()
@@ -95,9 +69,8 @@ func Parse(text string, options Options) (*Plan, error) {
 }
 
 type planReader struct {
-	options  Options
-	unquoted unquotedValues // of the whole plan
-	plan     Plan
+	options Options
+	plan    Plan
 }
 
 func (r *planReader) statement(e *element) {
@@ -161,12 +134,7 @@ func (r *planReader) queryPlan(e *element, parent int) {
 	if groups := e.child("MissingIndexes"); groups != nil {
 		for _, group := range groups.named("MissingIndexGroup") {
 			for _, missing := range group.named("MissingIndex") {
-				index := r.missingIndex(missing, group.number("Impact"))
-				r.plan.MissingIndexes = append(r.plan.MissingIndexes, index)
-				owner.Warnings = append(
-					owner.Warnings,
-					fmt.Sprintf("Missing index, estimated improvement %.0f%%: %s", index.Improvement, index),
-				)
+				owner.Warnings = append(owner.Warnings, r.missingIndex(missing, group.number("Impact")))
 			}
 		}
 	}
@@ -174,15 +142,15 @@ func (r *planReader) queryPlan(e *element, parent int) {
 	if reason := e.attr("NonParallelPlanReason"); reason != "" {
 		owner.Details = append(owner.Details, "Not parallel: "+reason)
 	}
-	if parameters := e.child("ParameterList"); parameters != nil {
+	if parameters := e.child("ParameterList"); r.options.Literals.all && parameters != nil {
 		for _, column := range parameters.named("ColumnReference") {
-			parameter := Parameter{
-				Name: column.attr("Column"),
+			value := column.attr("ParameterCompiledValue")
+			if value == "" {
+				continue
 			}
-			if value := column.attr("ParameterCompiledValue"); r.options.Literals.all {
-				parameter.Value = readableExpression(value, []string{value}, r.options.Literals)
+			if text := readableExpression(value, []string{value}, r.options.Literals); text != "" {
+				r.plan.CompiledValues = append(r.plan.CompiledValues, column.attr("Column")+" = "+text)
 			}
-			r.plan.Parameters = append(r.plan.Parameters, parameter)
 		}
 	}
 	depth := owner.Depth + 1 // owner is not valid after the first new operator
@@ -191,22 +159,28 @@ func (r *planReader) queryPlan(e *element, parent int) {
 	}
 }
 
-func (r *planReader) missingIndex(e *element, improvement float64) MissingIndex {
-	index := MissingIndex{
-		Table:       r.objectName(e),
-		Improvement: improvement,
-	}
-	// The columns with equality conditions come first, also in the index to create.
+func (r *planReader) missingIndex(e *element, improvement float64) string {
+	var keys, include []string
+	// SQL Server lists equality columns before inequality columns.
 	for _, group := range e.named("ColumnGroup") {
-		columns := &index.Keys
+		columns := &keys
 		if group.attr("Usage") == "INCLUDE" {
-			columns = &index.Include
+			columns = &include
 		}
 		for _, column := range group.named("Column") {
 			*columns = append(*columns, plainName(column.attr("Name")))
 		}
 	}
-	return index
+	warning := fmt.Sprintf(
+		"Missing index, estimated improvement %.0f%%: %s (%s)",
+		improvement,
+		r.objectName(e),
+		strings.Join(keys, ", "),
+	)
+	if len(include) > 0 {
+		warning += " INCLUDE (" + strings.Join(include, ", ") + ")"
+	}
+	return warning
 }
 
 // operator reads a RelOp element and the operators below it.
@@ -514,28 +488,11 @@ func (r *planReader) warnings(e *element) []string {
 			if part.attr("ConvertIssue") == "Seek Plan" {
 				effect = "can prevent an index seek"
 			}
-			warning := "Type conversion " + effect
-			if conversion := r.conversion(part.attr("Expression")); conversion != "" {
-				warning += ": " + conversion
-			}
-			warnings = appendNew(warnings, warning)
+			// A warning expression has no list of constants to distinguish values from names.
+			warnings = appendNew(warnings, "Type conversion "+effect)
 		}
 	}
 	return warnings
-}
-
-// conversion returns only the conversion of an expression that has one, such as CONVERT_IMPLICIT(int,t.code,0) of
-// CONVERT_IMPLICIT(int,[t].[code],0)=(5). A warning has no list of the constants in its expression, so the conversion is
-// left out when it has a value of the plan that looks like a name.
-func (r *planReader) conversion(expression string) string {
-	conversion := firstConversion(expression)
-	if r.unquoted.mayContain(conversion) {
-		return ""
-	}
-	if text := readableExpression(conversion, nil, r.options.Literals); text != hiddenValue {
-		return text
-	}
-	return ""
 }
 
 // setSelfCosts subtracts the cost of the operators below from the cost of each operator.
@@ -591,32 +548,6 @@ func (p *Plan) MostExpensive(limit int) ([]Operator, int) {
 		}
 	}
 	return kept, len(p.Operators) - len(kept)
-}
-
-// maxLineLength cuts the line of an operator with a very long condition, such as a list of thousands of values.
-const maxLineLength = 4096
-
-// Text returns the plan as indented lines without estimates, so that two plans can be compared line by line.
-func (p *Plan) Text(limit int) string {
-	var text strings.Builder
-	for i, operator := range p.Operators {
-		if i == limit {
-			fmt.Fprintf(&text, "... and %d more operators\n", len(p.Operators)-limit)
-			break
-		}
-		line := strings.Repeat("  ", operator.Depth) + operator.Name
-		if operator.Object != "" {
-			line += " on " + operator.Object
-		}
-		if operator.Index != "" {
-			line += " (" + operator.Index + ")"
-		}
-		if len(operator.Conditions) > 0 {
-			line += " | " + strings.Join(operator.Conditions, " | ")
-		}
-		text.WriteString(strmutil.TruncateText(line, maxLineLength) + "\n")
-	}
-	return strings.TrimSuffix(text.String(), "\n")
 }
 
 // element is an XML element without its text, which plans do not use.

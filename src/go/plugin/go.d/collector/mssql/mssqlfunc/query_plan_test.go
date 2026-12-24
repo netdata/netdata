@@ -82,9 +82,9 @@ func expectStatementText(mock sqlmock.Sqlmock, queryID int64, query string) {
 			"query_id", "plan_id", "shape", "forced", "failures", "reason", "compiled",
 			"runs", "duration", "cpu", "reads", "row_count", "first_run", "last_run",
 		}).
-			AddRow(70, 4, "0x01", 1, 2, "NO_PLAN", at, 3, 60.0, 30.0, 300.0, 3.0, at, at.Add(time.Hour)).
+			AddRow(71, 9, "0x01", 0, 0, "", at.Add(2*time.Hour), 0, 0.0, 0.0, 0.0, 0.0, nil, nil).
 			AddRow(71, 5, "0x02", 1, 1, "NO_INDEX", at, 1, 20.0, 10.0, 50.0, 1.0, at, at).
-			AddRow(71, 9, "0x01", 0, 0, "", at.Add(2*time.Hour), 0, 0.0, 0.0, 0.0, 0.0, nil, nil))
+			AddRow(70, 4, "0x01", 1, 2, "NO_PLAN", at, 3, 60.0, 30.0, 300.0, 3.0, at, at.Add(time.Hour)))
 }
 
 func expectPlanText(mock sqlmock.Sqlmock, planID int64, text any) {
@@ -101,6 +101,74 @@ func planOptionNames(param funcapi.ParamConfig) (ids []string, selected string) 
 		}
 	}
 	return ids, selected
+}
+
+func TestQueryPlanReader_GroupsPlans(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	at := func(minute int) time.Time { return time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC) }
+
+	// The highest ID in a shape has no runs. Other shapes tie on duration.
+	mock.ExpectQuery("FROM .*query_store_plan").WithArgs(sql.Named("query", int64(70))).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"query_id", "plan_id", "shape", "forced", "failures", "reason", "compiled",
+			"runs", "duration", "cpu", "reads", "row_count", "first_run", "last_run",
+		}).
+			AddRow(72, 9, "0x01", 1, 2, "NO_INDEX", at(5), 0, 0, 0, 0, 0, nil, nil).
+			AddRow(70, 3, "0x02", 0, 0, "", at(1), 1, 50, 0, 0, 0, at(2), at(2)).
+			AddRow(71, 4, "0x01", 0, 0, "", at(2), 2, 30, 20, 8, 6, at(3), at(4)).
+			AddRow(70, 5, "0x03", 0, 0, "", at(3), 1, 50, 0, 0, 0, at(4), at(4)).
+			AddRow(70, 7, "0x01", 0, 0, "", at(4), 1, 40, 10, 1, 1, at(1), at(9)).
+			AddRow(71, 6, "0x04", 0, 0, "", at(4), 0, 0, 0, 0, 0, nil, nil))
+
+	reader := queryPlanReader{&queryStoreReader{
+		store: &queryStore{
+			deps: &testDeps{
+				db: db,
+			},
+		},
+	}}
+	stmt := plannedStatement{
+		queryStoreStatement: queryStoreStatement{
+			database: "shop",
+			queryID:  70,
+		},
+	}
+	require.NoError(t, reader.readPlans(t.Context(), queryStoreDatabase{
+		name:   "shop",
+		prefix: "[shop].",
+	}, &stmt))
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, []int64{70, 71, 72}, stmt.queryIDs)
+	require.Len(t, stmt.plans, 4)
+	shape := stmt.plans[0]
+	assert.Equal(t, "0x01", shape.hash)
+	assert.Equal(t, []storedPlan{
+		{id: 4, queryID: 71, compiled: at(2)},
+		{id: 7, queryID: 70, compiled: at(4)},
+		{id: 9, queryID: 72, compiled: at(5), forced: true, forceFailures: 2, forceReason: "NO_INDEX"},
+	}, shape.plans)
+	assert.Equal(t, planRuntime{
+		runs:     3,
+		duration: 70,
+		cpu:      30,
+		reads:    9,
+		rows:     7,
+		first:    at(1),
+		last:     at(9),
+	}, shape.planRuntime)
+	options := planOptions(stmt.plans, 0)
+	ids, _ := planOptionNames(funcapi.ParamConfig{
+		Options: options,
+	})
+	assert.Equal(t, []string{"auto", "9", "5", "3", "6"}, ids)
+	assert.Equal(
+		t,
+		"41% of time · 23.33 ms mean · 3 runs · 2026-01-01 10:01 to 10:09 UTC · plan 9 · forced",
+		options[1].Name,
+	)
+	assert.Equal(t, "no recorded runs · plan 6", options[4].Name)
 }
 
 func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
@@ -152,7 +220,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 	}, columns)
 	rows := response.Data.([][]any)
 	require.Len(t, rows, 4)
-	assert.Equal(t, []any{1, "SELECT", nil, nil, "", "", ""}, rows[0][:7])
+	assert.Equal(t, []any{1, "SELECT", nil, nil, "", "", "", "Type conversion can prevent an index seek"}, rows[0][:8])
 	assert.Equal(t, []any{0, nil}, rows[0][12:])
 	assert.Equal(t, []any{3, "Index Scan"}, rows[2][:2])
 	assert.InDelta(t, 85.6, rows[2][2], 0.1)
@@ -255,6 +323,34 @@ func TestQueryPlan_ShowsValuesOnlyWhenTurnedOn(t *testing.T) {
 				strings.Contains(response.Help, "SQL Server first compiled this plan for @email = N'"+value+"'."),
 			)
 		})
+	}
+}
+
+func TestQueryPlan_MasksStoredConstants(t *testing.T) {
+	const query = "SELECT a - 7 FROM t WHERE b = -8 AND c = 'pending' AND d = @p OPTION (RECOMPILE)"
+	const xml = `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT"><QueryPlan>
+<RelOp PhysicalOp="Filter"><Filter><Predicate>
+<ScalarOperator ScalarString="[a]=(-7) OR [b]=(8) OR [c]=N'pending 00:00:00' OR [d]=(-8)">
+<Const ConstValue="(-7)"/><Const ConstValue="(8)"/><Const ConstValue="N'pending 00:00:00'"/><Const ConstValue="(-8)"/>
+</ScalarOperator></Predicate></Filter></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	for show, want := range map[bool]string{
+		false: "Filter: a = ? OR b = ? OR c = ? OR d = -8",
+		true:  "Filter: a = -7 OR b = 8 OR c = N'pending 00:00:00' OR d = -8",
+	} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		expectQueryHistoryDatabases(mock, "shop")
+		expectStatementText(mock, 70, query)
+		expectPlanText(mock, 9, xml)
+		expectListedStatements(mock, "shop")
+		response := callQueryPlan(t.Context(), db, QueryPlanConfig{
+			ShowValues: show,
+		}, statementID("shop", 70), "")
+		rows := planHistoryRows(t, response)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, rows, 2)
+		assert.Equal(t, want, rows[1]["Conditions"])
 	}
 }
 

@@ -287,7 +287,8 @@ Run totals in `help` combine plans with the same operators. Compile time and for
 per run before and after. Sort by `Extra Time` or `Last Change` with `{"selections":{"__sort":["Last Change"]}}`.
 `Last Change` uses the recorded completion that shows a change. Query Store can miss an earlier return within
 one interval. Check `Note` for excluded runs and compare `Avg Rows Before` with `Avg Rows After` to assess
-changes in workload. Pass `planId` or `previousPlanId` as `plan` to `mssql:query-plan` to inspect either plan.
+changes in workload. To inspect either plan in `mssql:query-plan`, keep the same `__job`, pass the row's
+`statementId` as `statement`, and pass `planId` or `previousPlanId` as `plan`.
 Leading rows with `rowOptions` severity `warning` name unreadable databases.
 
 `mssql:running-queries` lists the running requests, and the idle sessions

@@ -41,43 +41,6 @@ func TestParseQueryStoreStatement_Invalid(t *testing.T) {
 	}
 }
 
-func TestGroupPlans(t *testing.T) {
-	at := func(minute int) time.Time { return time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC) }
-
-	older := storedPlan{id: 4, compiled: at(2)}
-	middle := storedPlan{id: 7, compiled: at(4)}
-	latest := storedPlan{id: 9, compiled: at(5), forced: true, forceFailures: 2, forceReason: "NO_INDEX"}
-	second := queryPlanShape{hash: "0x02", plans: []storedPlan{{id: 3, compiled: at(1)}}, runs: 1, duration: 50, first: at(2), last: at(2)}
-	third := queryPlanShape{hash: "0x03", plans: []storedPlan{{id: 5, compiled: at(3)}}}
-	shapes := groupPlans([]queryPlanShape{
-		{hash: "0x01", plans: []storedPlan{latest}},
-		second,
-		{
-			hash: "0x01", plans: []storedPlan{older},
-			runs: 2, duration: 30, cpu: 20, reads: 8, rows: 6, first: at(3), last: at(4),
-		},
-		third,
-		{
-			hash: "0x01", plans: []storedPlan{middle},
-			runs: 1, duration: 40, cpu: 10, reads: 1, rows: 1, first: at(1), last: at(9),
-		},
-	})
-
-	assert.Equal(t, []queryPlanShape{
-		{
-			hash: "0x01", plans: []storedPlan{older, middle, latest},
-			runs: 3, duration: 70, cpu: 30, reads: 9, rows: 7, first: at(1), last: at(9),
-		},
-		second, third,
-	}, shapes)
-	assert.Equal(
-		t,
-		"58% of time · 23.33 ms mean · 3 runs · 2026-01-01 10:01 to 10:09 UTC · plan 9 · forced",
-		shapes[0].label(120, latest),
-	)
-	assert.Equal(t, "no recorded runs · plan 5", shapes[2].label(120, third.latestPlan()))
-}
-
 func TestFormatPeriod(t *testing.T) {
 	start := time.Date(2026, 1, 1, 23, 30, 10, 0, time.UTC)
 

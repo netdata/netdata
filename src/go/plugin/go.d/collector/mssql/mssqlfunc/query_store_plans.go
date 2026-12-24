@@ -3,11 +3,9 @@
 package mssqlfunc
 
 import (
-	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -220,8 +218,12 @@ type storedPlan struct {
 
 // queryPlanShape aggregates runtime statistics across plans with the same operators.
 type queryPlanShape struct {
-	hash        string
-	plans       []storedPlan // ascending by plan ID
+	hash  string
+	plans []storedPlan // ascending by plan ID
+	planRuntime
+}
+
+type planRuntime struct {
 	runs        int64
 	duration    float64 // of all runs together, in milliseconds
 	cpu         float64
@@ -268,38 +270,20 @@ func (s queryPlanShape) displayPlan(id int64) (storedPlan, bool) {
 	return s.latestPlan(), false
 }
 
-// groupPlans adds up plans with the same shape. The shape with the most total time comes first.
-func groupPlans(plans []queryPlanShape) []queryPlanShape {
-	var shapes []queryPlanShape
-	index := make(map[string]int)
-	for _, plan := range plans {
-		i, ok := index[plan.hash]
-		if !ok {
-			index[plan.hash] = len(shapes)
-			shapes = append(shapes, plan)
-			continue
-		}
-		s := &shapes[i]
-		s.plans = append(s.plans, plan.plans...)
-		if plan.runs > 0 {
-			if s.runs == 0 || plan.first.Before(s.first) {
-				s.first = plan.first
-			}
-			if plan.last.After(s.last) {
-				s.last = plan.last
-			}
-		}
-		s.runs += plan.runs
-		s.duration += plan.duration
-		s.cpu += plan.cpu
-		s.reads += plan.reads
-		s.rows += plan.rows
+func (s *queryPlanShape) add(plan storedPlan, usage planRuntime) {
+	s.plans = append(s.plans, plan)
+	if usage.runs == 0 {
+		return
 	}
-	for i := range shapes {
-		slices.SortFunc(shapes[i].plans, func(a, b storedPlan) int { return cmp.Compare(a.id, b.id) })
+	if s.runs == 0 || usage.first.Before(s.first) {
+		s.first = usage.first
 	}
-	slices.SortStableFunc(shapes, func(a, b queryPlanShape) int {
-		return cmp.Or(cmp.Compare(b.duration, a.duration), cmp.Compare(b.latestPlan().id, a.latestPlan().id))
-	})
-	return shapes
+	if usage.last.After(s.last) {
+		s.last = usage.last
+	}
+	s.runs += usage.runs
+	s.duration += usage.duration
+	s.cpu += usage.cpu
+	s.reads += usage.reads
+	s.rows += usage.rows
 }

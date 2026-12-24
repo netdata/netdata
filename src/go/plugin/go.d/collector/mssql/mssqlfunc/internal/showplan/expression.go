@@ -405,7 +405,7 @@ func isLiteral(constant string) bool {
 
 // first finds the longest matching constant. One extra pass over the input allows lookahead for shared
 // prefixes. Overlapping near matches that would require repeated rescans make the expression ambiguous.
-func (u unquotedValues) first(s string, lookahead *int, wholeWord bool) (value string, id int) {
+func (u unquotedValues) first(s string, lookahead *int) (value string, id int) {
 	prefix := 0
 	for i := 0; i < len(s); i++ {
 		prefix = u.next[prefixByte{prefix, s[i]}]
@@ -419,30 +419,14 @@ func (u unquotedValues) first(s string, lookahead *int, wholeWord bool) (value s
 		if _, ok := u.counts[prefix]; !ok {
 			continue
 		}
-		if wholeWord {
-			last, _ := utf8.DecodeLastRuneInString(s[:i+1])
-			next, _ := utf8.DecodeRuneInString(s[i+1:])
-			if isWordRune(last) && isWordRune(next) {
-				continue
-			}
+		last, _ := utf8.DecodeLastRuneInString(s[:i+1])
+		next, _ := utf8.DecodeRuneInString(s[i+1:])
+		if isWordRune(last) && isWordRune(next) {
+			continue
 		}
 		value, id = s[:i+1], prefix
 	}
 	return value, id
-}
-
-// mayContain also checks inside names and words. Conversion warnings have no list of their own constants.
-func (u unquotedValues) mayContain(s string) bool {
-	if len(u.next) == 0 {
-		return false
-	}
-	lookahead := len(s)
-	for i := 0; i < len(s); i++ {
-		if _, id := u.first(s[i:], &lookahead, false); id != 0 || lookahead < 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // readableExpression shortens an expression of a plan. SQL Server writes every name in full and in brackets, such as
@@ -481,7 +465,7 @@ func (r *expressionReader) read(expression string) (text string, ok bool) {
 	lookahead := 2 * len(expression)
 	afterOperand := false // Something must be between two names or values.
 	for rest := expression; rest != ""; {
-		value, id := r.unquoted.first(rest, &lookahead, true)
+		value, id := r.unquoted.first(rest, &lookahead)
 		if lookahead < 0 {
 			return expression, false
 		}
@@ -532,7 +516,7 @@ func (r *expressionReader) read(expression string) (text string, ok bool) {
 			r.previous = previous
 			beforeCompare := rest != "" && strings.IndexByte("=<>!", rest[0]) >= 0
 			if beforeCompare {
-				_, id := r.unquoted.first(rest, &lookahead, true)
+				_, id := r.unquoted.first(rest, &lookahead)
 				beforeCompare = id == 0
 			}
 			if !beforeCompare && previous.kind != tokenCompare { // which brings its own spaces
@@ -641,30 +625,6 @@ func (r *expressionReader) sign(text, function, rest string) string {
 	}
 	r.out.WriteString(text)
 	return rest
-}
-
-// firstConversion returns the first conversion in an expression, with its arguments.
-func firstConversion(expression string) string {
-	start, end, open := -1, 0, 0
-	for rest := expression; rest != ""; {
-		var t token
-		t, rest = nextToken(rest)
-		begin := end
-		end += len(t.text)
-		switch {
-		case start < 0:
-			if slices.Contains(conversions, strings.ToLower(t.text)) && strings.HasPrefix(rest, "(") {
-				start = begin
-			}
-		case t.text == "(":
-			open++
-		case t.text == ")":
-			if open--; open == 0 {
-				return expression[start:end]
-			}
-		}
-	}
-	return ""
 }
 
 // parenthesizedNumber splits rest, which follows an opening parenthesis, into a number with its sign and what follows

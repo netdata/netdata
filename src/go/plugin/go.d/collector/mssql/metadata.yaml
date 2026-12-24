@@ -427,12 +427,12 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                A plan can hold values that are not in the query text: the parameter values that SQL Server first compiled
-                it for, and constants that it replaced with parameters. They can be personal or business data. By default
-                `query-plan` shows `?` for each of them.
+                SQL Server can store the parameter values it first compiled the plan for. They can explain why a
+                query runs slowly for some values and quickly for others. They can also contain personal or business data.
 
-                The values help when a plan is good for some parameter values and slow for others. Constants in the query
-                text are always shown. `plan-history` never shows the hidden values.
+                By default, Query Plan shows a constant only when Netdata can match it to the query text. It hides
+                unmatched values with `?`. If the query exceeds 4,096 bytes, it hides all plan values. If a value
+                could be a name, it hides the whole condition. This setting applies only to Query Plan.
             - name: functions.plan_history.disabled
               description: Turns off the `plan-history` Function.
               default_value: false
@@ -1860,7 +1860,7 @@ modules:
               - name: Warnings
                 type: string
                 unit: ""
-                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that prevents an index seek. The first row also lists the indexes that SQL Server suggests."
+                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. The first row also lists the indexes that SQL Server suggests."
               - name: Est. Executions
                 type: float
                 unit: ""
@@ -1929,8 +1929,8 @@ modules:
               change.
             - The first rows name any databases that could not be read and explain why.
 
-            The Query Plan and Previous Query Plan actions of a row open both plans in [Query Plan](#query-plan). To see the
-            difference between their operators, compare the columns `Plan` and `Previous Plan`.
+            To inspect the operators, open **Query Plan** or **Previous Query Plan** from the row.
+            Both actions require [Query Plan](#query-plan) to be enabled.
           parameters:
             - id: __job
               name: Instance
@@ -2064,20 +2064,10 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "ID of the new plan in Query Store."
-              - name: Previous Plan
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "Operators of the previous plan as text, one per line, with their conditions, but without estimates. Empty when it was not read."
-              - name: Plan
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "Operators of the new plan, like Previous Plan. The dashboard can show the difference between both."
           performance: |
-            One query per request in each database with Query Store on. It reads the runtime statistics of every query that has more than one plan, for all the time that Query Store keeps, so a shorter timeframe does not make it cheaper. Netdata then reads the plans for comparison in rank order, for at most 5 seconds or half the remaining time. Limited by `functions.plan_history.timeout`.
+            One query per database with Query Store on. It reads all retained runtime statistics for queries with multiple plans, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values. The compared plans hide values that Netdata cannot match to the query text. When the query exceeds 4,096 bytes, they hide all plan values. Restrict access to authorized people, or turn the Function off with `functions.plan_history.disabled`.
+            Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
           prerequisites:
             list:
               - title: Turn on Query Store for plan changes

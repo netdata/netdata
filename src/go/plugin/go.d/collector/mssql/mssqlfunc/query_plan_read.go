@@ -189,8 +189,7 @@ OUTER APPLY (
          MAX(rs.last_execution_time) AS last_run
   FROM %[1]ssys.query_store_runtime_stats rs
   WHERE rs.plan_id = p.plan_id
-) AS rs
-ORDER BY p.plan_id;`, db.prefix, queryStoreShapesSQL(db, fmt.Sprintf(`query_id IN (
+) AS rs;`, db.prefix, queryStoreShapesSQL(db, fmt.Sprintf(`query_id IN (
     SELECT q.query_id
     FROM %[1]ssys.query_store_query one
     JOIN %[1]ssys.query_store_query_text one_text ON one_text.query_text_id = one.query_text_id
@@ -204,27 +203,42 @@ ORDER BY p.plan_id;`, db.prefix, queryStoreShapesSQL(db, fmt.Sprintf(`query_id I
 	}
 	defer rows.Close()
 
-	var plans []queryPlanShape
+	byHash := make(map[string]int)
 	for rows.Next() {
 		var plan storedPlan
-		var shape queryPlanShape
+		var hash string
+		var usage planRuntime
 		var first, last sql.NullTime
 		if err := rows.Scan(
-			&plan.queryID, &plan.id, &shape.hash, &plan.forced, &plan.forceFailures, &plan.forceReason, &plan.compiled,
-			&shape.runs, &shape.duration, &shape.cpu, &shape.reads, &shape.rows, &first, &last,
+			&plan.queryID, &plan.id, &hash, &plan.forced, &plan.forceFailures, &plan.forceReason, &plan.compiled,
+			&usage.runs, &usage.duration, &usage.cpu, &usage.reads, &usage.rows, &first, &last,
 		); err != nil {
 			return err
 		}
-		shape.plans = []storedPlan{plan}
-		shape.first, shape.last = first.Time, last.Time
-		plans = append(plans, shape)
-		if !slices.Contains(statement.queryIDs, plan.queryID) {
-			statement.queryIDs = append(statement.queryIDs, plan.queryID)
+		usage.first, usage.last = first.Time, last.Time
+		i, ok := byHash[hash]
+		if !ok {
+			i = len(statement.plans)
+			byHash[hash] = i
+			statement.plans = append(statement.plans, queryPlanShape{
+				hash: hash,
+			})
 		}
+		statement.plans[i].add(plan, usage)
+		statement.queryIDs = append(statement.queryIDs, plan.queryID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	slices.Sort(statement.queryIDs)
-	statement.plans = groupPlans(plans)
-	return rows.Err()
+	statement.queryIDs = slices.Compact(statement.queryIDs)
+	for _, shape := range statement.plans {
+		slices.SortFunc(shape.plans, func(a, b storedPlan) int { return cmp.Compare(a.id, b.id) })
+	}
+	slices.SortFunc(statement.plans, func(a, b queryPlanShape) int {
+		return cmp.Or(cmp.Compare(b.duration, a.duration), cmp.Compare(b.latestPlan().id, a.latestPlan().id))
+	})
+	return nil
 }
 
 // planText returns the Showplan XML of a plan. It is empty when Query Store has the plan without its text.
