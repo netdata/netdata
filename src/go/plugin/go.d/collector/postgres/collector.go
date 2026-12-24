@@ -24,7 +24,7 @@ var configSchema string
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-// Creator registers the postgres collector. Every job writes plan history to history, and the Plan History Function
+// Creator registers the postgres collector. Every job writes plan history to history, and the Plan Changes Function
 // reads it.
 func Creator(history *PlanHistory) collectorapi.Creator {
 	if history == nil {
@@ -40,11 +40,11 @@ func Creator(history *PlanHistory) collectorapi.Creator {
 		Config:          func() any { return &Config{} },
 		SharedFunctions: pgfunc.Methods,
 		AgentFunctions: func() []funcapi.FunctionConfig {
-			return []funcapi.FunctionConfig{pgfunc.PlanHistoryFunctionConfig(history.Available)}
+			return []funcapi.FunctionConfig{pgfunc.PlanChangesFunctionConfig(history.Available)}
 		},
 		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 			if job == nil { // Agent Functions run without a job.
-				return pgfunc.NewPlanHistoryHandler(history.root)
+				return pgfunc.NewPlanChangesHandler(history.root)
 			}
 			return functionHandler(job)
 		},

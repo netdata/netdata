@@ -97,7 +97,7 @@ func TestOwnStatementMarkerPostgreSQL(t *testing.T) {
 	assert.NotEmpty(t, own, "the collector's statements")
 }
 
-// The per-statement charts, and with them Plan History capture, leave Netdata's own statements out; Top Queries keeps
+// The per-statement charts, and with them Plan Changes capture, leave Netdata's own statements out; Top Queries keeps
 // them; Query Plan's automatic choice skips them for an application's statement under the same role.
 func TestOwnStatementsLeftOutPostgreSQL(t *testing.T) {
 	o := newOwnStatementsTest(t)

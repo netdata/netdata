@@ -256,7 +256,7 @@ func TestPostgresRegistrationUsesTheRegistryPlanHistory(t *testing.T) {
 		assert.NotNil(t, creator.SharedFunctions)
 		require.NotNil(t, creator.AgentFunctions)
 		require.Len(t, creator.AgentFunctions(), 1)
-		assert.Equal(t, "postgres:plan-history", creator.AgentFunctions()[0].FunctionName)
+		assert.Equal(t, "postgres:plan-changes", creator.AgentFunctions()[0].FunctionName)
 
 		collr, ok := creator.CreateV2().(*postgres.Collector)
 		require.True(t, ok)
