@@ -55,7 +55,13 @@ func (dcjc *DynCfgJobController) prepareAdd(
 	if failure.valid {
 		return rejectAdd(failure.failure)
 	}
-	if _, err := dcjc.runConfigOperation(ctx, config, configOperationValidate, true); err != nil {
+	validation := configOperationValidate
+	if dcjc.templates != nil && dcjc.candidates.view(scope.ID).hiddenStock() {
+		// Admission validates the same settings without interrupting an
+		// in-flight stock check. Only adoption may revoke its authority.
+		validation = configOperationAdmit
+	}
+	if _, err := dcjc.runConfigOperation(ctx, config, validation, true); err != nil {
 		if ctx.Err() != nil || lifecycle.OwnershipRetained(err) {
 			return nil, err
 		}

@@ -27,6 +27,7 @@ struct dyncfg_registration {
     uint64_t delivery;
     uint64_t health;
     uint64_t edit_revision;
+    uint64_t stock_add;
     usec_t deadline;
     usec_t edit_deadline;
     enum dyncfg_phase phase;
@@ -59,7 +60,7 @@ typedef struct dyncfg {
         usec_t modified_ut;
     } current;
 
-    struct {
+    struct dyncfg_saved_state {
         uint32_t saves;
         bool restart_required;
         bool plugin_rejected;
@@ -125,6 +126,8 @@ void dyncfg_unlock(DYNCFG_GUARD *guard);
 
 struct dyncfg_delivery;
 uint64_t dyncfg_revision(void);
+void dyncfg_begin_add(DYNCFG *df, uint64_t parent, uint64_t revision, usec_t deadline);
+bool dyncfg_retire_private_child(const char *id, DYNCFG *df, uint64_t parent);
 bool dyncfg_registration_matches(DYNCFG *df, struct nrpc_transport *transport, const char *generation);
 bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old);
 struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *s, DYNCFG *df);

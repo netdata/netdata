@@ -66,6 +66,14 @@ static bool has_replacement(DYNCFG *df) {
     return df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG || df->dyncfg.invalid_payload;
 }
 
+void dyncfg_begin_add(DYNCFG *df, uint64_t parent, uint64_t revision, usec_t deadline) {
+    df->registration = (struct dyncfg_registration){
+        .phase = DYNCFG_ADDING, .parent = parent, .binding = dyncfg_revision(),
+        .revision = revision, .deadline = deadline,
+    };
+    snprintfz(df->registration.generation, DYNCFG_GENERATION_SIZE, "a%" PRIu64, revision);
+}
+
 bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old) {
     if(!s->generation)
         return !old || !s->transport || old->transport != s->transport || !old->registration.phase;
@@ -88,8 +96,14 @@ bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old) {
     }
 
     bool same = r && !strcmp(r->generation, s->generation);
-    if(!strcmp(s->restore_role, "added"))
-        return same && r->phase == DYNCFG_ADDING;
+    if(!strcmp(s->restore_role, "added")) {
+        if(r && r->stock_add) {
+            char generation[DYNCFG_GENERATION_SIZE];
+            snprintfz(generation, sizeof(generation), "a%" PRIu64, r->stock_add);
+            return !strcmp(generation, s->generation);
+        }
+        return same && !r->published && r->phase == DYNCFG_ADDING;
+    }
     if(!strcmp(s->restore_role, "publish")) {
         // Reserved child generations cannot create nodes after removal.
         if(*s->generation == 's' || *s->generation == 'a')
@@ -128,7 +142,9 @@ bool dyncfg_registration_busy(DYNCFG *df) {
         r->edit_deadline = 0;
     if(r->deadline && now >= r->deadline) {
         if(r->phase == DYNCFG_PENDING || r->phase == DYNCFG_ADDING || (r->via_template && !r->published)) {
-            r->phase = DYNCFG_UNCERTAIN;
+            // Until Add is saved and published there is no decision to retry.
+            if(r->phase != DYNCFG_ADDING)
+                r->phase = DYNCFG_UNCERTAIN;
             df->current.status = DYNCFG_STATUS_INCOMPLETE;
         }
         r->deadline = 0;
@@ -197,6 +213,8 @@ struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *
 
     DYNCFG *parent = dyncfg_parent(df);
     if(!strcmp(s->restore_role, "added")) {
+        if(r->stock_add)
+            dyncfg_begin_add(df, parent->registration.binding, r->stock_add, r->edit_deadline);
         r->published = true;
         return r->add_saved ? dyncfg_restore_begin(s->id, df, parent, false) : NULL;
     }
@@ -229,8 +247,12 @@ struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *
        r->phase == DYNCFG_ADDING || r->phase == DYNCFG_LEGACY)
         return NULL;
 
-    if(r->phase == DYNCFG_PENDING || r->phase == DYNCFG_UNCERTAIN || r->phase == DYNCFG_BLOCKED ||
-       !r->published || r->hidden) {
+    bool disabled = df->dyncfg.user_disabled || parent->dyncfg.user_disabled || r->mutation == DYNCFG_CMD_DISABLE;
+    // A corrective Update can commit in the plugin before we get its reply.
+    // A wrapped Disable applies to both the rejected and the corrected binding.
+    bool stop_repair = disabled && r->mutation == DYNCFG_CMD_UPDATE && r->published && !r->hidden;
+    if(!stop_repair && (r->phase == DYNCFG_PENDING || r->phase == DYNCFG_UNCERTAIN || r->phase == DYNCFG_BLOCKED ||
+                        !r->published || r->hidden)) {
         if(cmd == DYNCFG_CMD_RESTART)
             return NULL;
         if(r->published)
@@ -240,10 +262,8 @@ struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *
 
     if(cmd == DYNCFG_CMD_RESTART && (r->policy_pending || parent->dyncfg.user_disabled || df->dyncfg.user_disabled))
         return NULL;
-    if(cmd != DYNCFG_CMD_RESTART) {
-        bool disabled = df->dyncfg.user_disabled || parent->dyncfg.user_disabled || r->mutation == DYNCFG_CMD_DISABLE;
+    if(cmd != DYNCFG_CMD_RESTART)
         cmd = disabled ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE;
-    }
     struct dyncfg_delivery *d = delivery_new(id, df, df, false);
     r->policy_pending = true;
     d->policy_only = true;
@@ -282,6 +302,8 @@ void dyncfg_restore_children(const char *id, uint64_t binding, DYNCFG_CMDS cmd) 
 
         struct dyncfg_delivery *delivery;
         if(cmd == DYNCFG_CMD_ADD) {
+            if(dyncfg_retire_private_child(child, node, binding))
+                continue;
             if(!has_replacement(node) || node->registration.parent == binding)
                 continue;
             node->registration = (struct dyncfg_registration){

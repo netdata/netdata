@@ -8,6 +8,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
@@ -47,6 +48,11 @@ func (r candidateRestore) blocked() bool { return r.disposition == restoreBlocke
 
 func (r *candidateRecord) unlisted() bool {
 	return r != nil && r.Restore.generation != "" && r.Binding != nil && !r.Binding.Listed
+}
+
+func (v *candidateView) hiddenStock() bool {
+	return v != nil && v.Restore.disposition == restoreAdopted && v.Restore.generation != "" &&
+		v.Binding != nil && !v.Binding.Listed && v.Binding.Config.SourceType() == confgroup.TypeStock
 }
 
 func restoreTemplates(config DynCfgJobControllerConfig) map[string]string {
@@ -167,7 +173,7 @@ func (dcjc *DynCfgJobController) checkRegistration(target dynCfgTarget) dynCfgFa
 	if target.command == dyncfg.CommandGet {
 		return dynCfgFailure{}
 	}
-	if state != nil && state.Binding != nil && !state.Binding.Listed && wire.selection != "current" {
+	if state != nil && state.Binding != nil && !state.Binding.Listed && wire.selection != "current" && target.command != dyncfg.CommandAdd {
 		return stale
 	}
 	if wire.revision < r.revision {
@@ -197,7 +203,11 @@ func (dcjc *DynCfgJobController) checkRegistration(target dynCfgTarget) dynCfgFa
 		return stale
 	}
 	if target.command == dyncfg.CommandAdd {
-		if (r.generation != "" || state != nil && state.Binding != nil) && !r.pendingFile() {
+		// The Agent can reserve a new job over unsaved, unlisted stock.
+		if r.pendingFile() || state.hiddenStock() {
+			return dynCfgFailure{}
+		}
+		if r.generation != "" || state != nil && state.Binding != nil {
 			return newDynCfgFailure(failureBadRequest, "collector job already exists.")
 		}
 		return dynCfgFailure{}

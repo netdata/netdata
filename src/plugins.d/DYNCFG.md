@@ -44,7 +44,9 @@ checks the sending connection and generation before applying those frames.
 A named stock job can disappear from the tree while its controller still owns retries.
 `CONFIG <id> delete restore-v1 <generation> unlist` keeps a private route for template policy.
 A later DELETE ends that ownership. An authorized relist publishes a new generation and the
-Agent reconciles any outstanding policy against it.
+Agent reconciles any outstanding policy against it. Add can replace an unsaved hidden stock
+job with the same identity. A rejected Add preserves its retries. Replacing the template
+retires private routes owned by the previous registration.
 
 If a saved child had to wait for another job to release its output name, the plugin sends
 `CONFIG <id> restore-v1 <template-generation> <previous-revision>` when that child becomes
@@ -78,6 +80,10 @@ If a saved replacement is rejected, the Agent retains it. Correct it with Update
 removable job. GET can return an inactive reference if one exists. It never returns the malformed
 saved bytes. If files are ambiguous or unreadable, correct the affected local files and restart
 the Agent to reload them. Restarting only the plugin uses the same in-memory inventory.
+
+If saving an Add fails, the new binding stays passive. Correct the storage problem and restart
+the plugin before retrying the Add. A failed write after a live Update can leave the plugin
+using different settings from the last successful save. Check the error and retry the Update.
 
 Both sides must support this extension for ordered startup. Existing plugins that do not opt in,
 including non-collector configurations, use the original protocol below. With an older Agent the

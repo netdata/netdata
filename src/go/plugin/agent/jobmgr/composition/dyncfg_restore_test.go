@@ -443,6 +443,87 @@ func TestCollectorRestoreStockHiddenDisable(t *testing.T) {
 	}
 }
 
+func TestCollectorRestoreAddOverHiddenStock(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	for name, tc := range map[string]struct {
+		inFlight bool
+		sibling  bool
+	}{
+		"scheduled retry":   {},
+		"in-flight retry":   {inFlight: true},
+		"in-flight sibling": {inFlight: true, sibling: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				configs := continuationConfigs(true)
+				if !tc.sibling {
+					configs = configs[:1]
+				}
+				for _, cfg := range configs {
+					cfg.SetSourceType(confgroup.TypeStock)
+					cfg["autodetection_retry"] = 6
+				}
+				canceled := make(chan struct{})
+				state := &continuationCollectorState{}
+				state.check = func(ctx context.Context, option string) error {
+					if option == "saved" {
+						return nil
+					}
+					if tc.inFlight && state.inits.Load() == 2 {
+						<-ctx.Done()
+						close(canceled)
+						return ctx.Err()
+					}
+					return errors.New("unavailable")
+				}
+				f := newCandidateProcessFixture(t, "v2", false, state, configs, false, false)
+				parent := f.registration(t, restoreTemplate, "template", 1)
+				gen := f.registration(t, restoreJob, "request", 1)
+				f.send(t, "start", restoreJob+" restore "+gen+" 1 enabled file", "", 202)
+				f.output.waitContains(t, "CONFIG "+restoreJob+" delete restore-v1 "+gen+" unlist\n")
+				add := restoreTemplate + " add local2 restore-v1 "
+				f.send(t, "wrong-template", add+gen+" 2", savedPayload, 503)
+				f.send(t, "stale", add+parent+" 1", savedPayload, 503)
+				f.send(t, "invalid", add+parent+" 2", `{"option_str":[]}`, 400)
+				if !tc.sibling {
+					time.Sleep(7 * time.Second)
+				}
+				synctest.Wait()
+				require.Equal(t, int32(2), state.inits.Load(), "rejected Add must preserve retry authority")
+				trials := state.checked()
+				require.Len(t, trials, 2)
+				select {
+				case <-canceled:
+					t.Fatal("rejected Add interrupted a stock check")
+				default:
+				}
+				require.Equal(t, 1, strings.Count(f.output.String(), "CONFIG "+restoreJob+" create "))
+				f.send(t, "valid", add+parent+" 3", savedPayload, 202)
+				require.Equal(t, "a3", f.registration(t, restoreJob, "added", 1))
+				synctest.Wait()
+				if tc.inFlight {
+					select {
+					case <-canceled:
+					default:
+						t.Error("stock check survived accepted Add")
+					}
+				}
+				f.send(t, "late", restoreJob+" restore "+gen+" 4 disabled current", "", 503)
+				f.send(t, "duplicate", add+parent+" 4", savedPayload, 400)
+				time.Sleep(12 * time.Second)
+				synctest.Wait()
+				require.Equal(t, int32(2), state.inits.Load(), "Add must wait for policy and cancel stock retries")
+				require.Zero(t, state.maxActive.Load())
+				f.send(t, "policy", restoreJob+" restore a3 5 enabled current", "", 202)
+				f.output.waitContains(t, "CONFIG "+restoreJob+" status running restore-v1 a3")
+				require.Equal(t, int32(3), state.inits.Load())
+				require.Equal(t, append(trials, "saved"), state.checked())
+				f.assertOption(t, "inspect", restoreJob, "a3", "saved")
+			})
+		})
+	}
+}
+
 func TestCollectorRestoreStockHiddenWithdrawal(t *testing.T) {
 	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
 	synctest.Test(t, func(t *testing.T) {

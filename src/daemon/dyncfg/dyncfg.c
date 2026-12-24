@@ -310,6 +310,8 @@ static void dyncfg_send_updates(const struct dyncfg_add_spec *s, const DICTIONAR
         CLEAN_DYNCFG_GUARD guard = dyncfg_lock(job_dfe.name);
         if(dyncfg_lookup(s->id) != df || df->transport != s->transport || df->registration.phase != DYNCFG_LEGACY)
             break;
+        if(dyncfg_lookup(job_dfe.name) != job || dyncfg_retire_private_child(job_dfe.name, job, 0))
+            continue;
         if(job->type == DYNCFG_TYPE_JOB && job->template == template &&
            job->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG) {
             // A plugin-only downgrade still owes this child a legacy Add.
@@ -492,6 +494,23 @@ void dyncfg_del_low_level(RRDHOST *host, const char *id) {
     dyncfg_plugin_delete(host, id, NULL, NULL);
 }
 
+// A replaced template cannot own retries or an unfinished Add. Drop its
+// private method as for DELETE, preserving any actual saved record.
+bool dyncfg_retire_private_child(const char *id, DYNCFG *df, uint64_t parent) {
+    struct dyncfg_registration *r = &df->registration;
+    if(r->parent == parent || (!r->hidden && r->phase != DYNCFG_ADDING))
+        return false;
+    RRDHOST *host = dyncfg_rrdhost(df);
+    if(host)
+        nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
+    if(df->dyncfg.saves || dyncfg_file_present(id)) {
+        *r = (struct dyncfg_registration){.phase = DYNCFG_WITHDRAWN};
+        return false;
+    }
+    dictionary_del(dyncfg_globals.nodes, id);
+    return true;
+}
+
 void dyncfg_plugin_unlist(const char *id, struct nrpc_transport *transport, const char *generation) {
     CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
     DYNCFG *df = dyncfg_lookup(id);
@@ -522,6 +541,10 @@ void dyncfg_plugin_delete(RRDHOST *host, const char *id, struct nrpc_transport *
     if(!dyncfg_registration_matches(df, transport, generation))
         return;
     nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
+    if(df->registration.stock_add) {
+        dyncfg_begin_add(df, df->registration.parent, df->registration.stock_add, df->registration.edit_deadline);
+        return;
+    }
     if(df->registration.mutation == DYNCFG_CMD_REMOVE) {
         df->registration.published = false;
         return; // the accepted Remove owns deletion
