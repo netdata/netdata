@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,54 +23,66 @@ func TestCollector_DatabaseIOLatency(t *testing.T) {
 	}
 	first := func() *sqlmock.Rows {
 		return databaseIORows().
-			AddRow(5, appDB, serverStart, 100, 1000, 200, 400, 0, 0, 50, 100).
-			AddRow(tempdbID, tempdb, serverStart, 10, 20, 30, 40, 0, 0, 0, 0)
+			AddRow(5, appDB, 100, 1000, 200, 400, 0, 0, 50, 100).
+			AddRow(tempdbID, tempdb, 10, 20, 30, 40, 0, 0, 0, 0)
 	}
 
 	tests := map[string]struct {
+		restarted    bool
 		second       *sqlmock.Rows
 		wantDataRead map[string]float64 // by database
 	}{
 		"average of the operations since the last read": {
 			second: databaseIORows().
-				AddRow(5, appDB, serverStart, 104, 1050, 200, 400, 0, 0, 50, 100).
-				AddRow(tempdbID, tempdb, serverStart, 12, 25, 30, 40, 0, 0, 0, 0),
+				AddRow(5, appDB, 104, 1050, 200, 400, 0, 0, 50, 100).
+				AddRow(tempdbID, tempdb, 12, 25, 30, 40, 0, 0, 0, 0),
 			wantDataRead: map[string]float64{
 				appDB:  12.5,
 				tempdb: 2.5,
 			},
 		},
 		"fast operations": {
-			second: databaseIORows().AddRow(5, appDB, serverStart, 110, 1000, 200, 400, 0, 0, 50, 100),
+			second: databaseIORows().AddRow(5, appDB, 110, 1000, 200, 400, 0, 0, 50, 100),
 			wantDataRead: map[string]float64{
 				appDB: 0,
 			},
 		},
 		"no reads": {
-			second: databaseIORows().AddRow(5, appDB, serverStart, 100, 1000, 300, 500, 0, 0, 50, 100),
+			second: databaseIORows().AddRow(5, appDB, 100, 1000, 300, 500, 0, 0, 50, 100),
 		},
 		"database closed and opened again": {
-			second: databaseIORows().AddRow(5, appDB, serverStart, 3, 30, 4, 40, 0, 0, 5, 50),
+			second: databaseIORows().AddRow(5, appDB, 3, 30, 4, 40, 0, 0, 5, 50),
 		},
 		"server restarted": {
+			restarted: true,
 			second: databaseIORows().
-				AddRow(5, appDB, serverStart.Add(time.Minute), 900, 9000, 900, 9000, 0, 0, 900, 9000),
+				AddRow(5, appDB, 900, 9000, 900, 9000, 0, 0, 900, 9000),
 		},
 		"new database": {
-			second: databaseIORows().AddRow(6, "NewDB", serverStart, 104, 1050, 200, 400, 0, 0, 50, 100),
+			second: databaseIORows().AddRow(6, "NewDB", 104, 1050, 200, 400, 0, 0, 50, 100),
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			m.ExpectQuery(queryDatabaseIO).WillReturnRows(first())
-			require.NoError(t, runCycle(t, c, t.Context(), c.collectDatabaseIO))
+			collect := func(start time.Time, rows *sqlmock.Rows) {
+				m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(start, 15, 26, "16.0", 3))
+				m.ExpectQuery(queryDatabaseIO).WillReturnRows(rows)
+				require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+					return runInOrder(ctx, c.collectSessions, c.collectDatabaseIO)
+				}))
+			}
+
+			collect(serverStart, first())
 			_, ok := latency(c, appDB, "data_read")
 			assert.False(t, ok, "the first read has no earlier one")
 
-			m.ExpectQuery(queryDatabaseIO).WillReturnRows(test.second)
-			require.NoError(t, runCycle(t, c, t.Context(), c.collectDatabaseIO))
+			start := serverStart
+			if test.restarted {
+				start = start.Add(time.Minute)
+			}
+			collect(start, test.second)
 			for _, database := range []string{appDB, tempdb, "NewDB"} {
 				got, ok := latency(c, database, "data_read")
 				want, wantOK := test.wantDataRead[database]
@@ -84,8 +97,8 @@ func TestCollector_DatabaseIOLatency(t *testing.T) {
 func TestCollector_DatabaseIOStallHasOnlyUserDatabases(t *testing.T) {
 	c, m := mockCollector(t)
 	m.ExpectQuery(queryDatabaseIO).WillReturnRows(databaseIORows().
-		AddRow(tempdbID, "tempdb", serverStart, 1, 2, 3, 4, 5, 6, 7, 8).
-		AddRow(5, "AppDB", serverStart, 1, 2, 3, 4, 5, 6, 7, 8))
+		AddRow(tempdbID, "tempdb", 1, 2, 3, 4, 5, 6, 7, 8).
+		AddRow(5, "AppDB", 1, 2, 3, 4, 5, 6, 7, 8))
 	require.NoError(t, runCycle(t, c, t.Context(), c.collectDatabaseIO))
 
 	var stalls []string

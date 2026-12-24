@@ -23,19 +23,19 @@ var (
 )
 
 type testBackup struct {
-	databaseID any
+	databaseID int64
 	kind       string
 	age        time.Duration
 }
 
 // expectBackups adds a read of the history after an ID. Without a backup, the row has only the ID.
-func expectBackups(m sqlmock.Sqlmock, after int64, start time.Time, lastID int64, backups ...testBackup) {
+func expectBackups(m sqlmock.Sqlmock, after, lastID int64, backups ...testBackup) {
 	rows := backupRows()
 	if len(backups) == 0 {
-		rows.AddRow(start, lastID, nil, nil, nil, nil)
+		rows.AddRow(lastID, nil, nil, nil, nil)
 	}
 	for _, b := range backups {
-		rows.AddRow(start, lastID, b.databaseID, b.kind, backupNowLocal.Add(-b.age), backupNowUTC.Add(-b.age))
+		rows.AddRow(lastID, b.databaseID, b.kind, backupNowLocal.Add(-b.age), backupNowUTC.Add(-b.age))
 	}
 	m.ExpectQuery(queryBackups).WithArgs(sql.Named("after", after)).WillReturnRows(rows)
 }
@@ -122,15 +122,6 @@ func TestCollector_TimeWithoutBackup(t *testing.T) {
 				"app full": 60 * time.Second,
 			},
 		},
-		"backup of a database that is gone": {
-			backups: []testBackup{
-				{nil, "D", day},
-			},
-			databases: databases(false),
-			want: map[string]time.Duration{
-				"app full": 10 * day,
-			},
-		},
 		"internal database": {
 			databases: backupDatabaseRows().
 				AddRow(6, "model_msdb", backupNowLocal.Add(-day), true, backupNowLocal, backupNowUTC),
@@ -141,7 +132,7 @@ func TestCollector_TimeWithoutBackup(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectBackups(m, 0, serverStart, 900, test.backups...)
+			expectBackups(m, 0, 900, test.backups...)
 			m.ExpectQuery(queryBackupDatabases).WillReturnRows(test.databases)
 
 			assert.Equal(t, test.want, timesWithoutBackup(t, c))
@@ -153,7 +144,7 @@ func TestCollector_TimeWithoutBackup(t *testing.T) {
 func TestCollector_TimeWithoutBackupAcrossClockChange(t *testing.T) {
 	c, m := mockCollector(t)
 	m.ExpectQuery(queryBackups).WillReturnRows(backupRows().
-		AddRow(serverStart, 900, 5, "D", backupNowLocal.Add(-7*time.Hour), backupNowUTC.Add(-6*time.Hour)))
+		AddRow(900, 5, "D", backupNowLocal.Add(-7*time.Hour), backupNowUTC.Add(-6*time.Hour)))
 	m.ExpectQuery(queryBackupDatabases).WillReturnRows(backupDatabaseRows().
 		AddRow(5, "app", backupNowLocal.Add(-24*time.Hour), false, backupNowLocal, backupNowUTC))
 
@@ -172,29 +163,42 @@ func TestCollector_BackupHistoryIsReadInParts(t *testing.T) {
 		return timesWithoutBackup(t, c)["app full"]
 	}
 
-	expectBackups(m, 0, serverStart, 900, testBackup{5, "D", 30 * time.Hour})
+	expectBackups(m, 0, 900, testBackup{5, "D", 30 * time.Hour})
 	assert.Equal(t, 30*time.Hour, full(), "whole history")
 
-	expectBackups(m, 800, serverStart, 900)
+	expectBackups(m, 800, 900)
 	assert.Equal(t, 30*time.Hour, full(), "nothing new")
 
-	expectBackups(m, 800, serverStart, 902, testBackup{5, "D", time.Hour})
+	expectBackups(m, 800, 902, testBackup{5, "D", time.Hour})
 	assert.Equal(t, time.Hour, full(), "new backup")
 
-	expectBackups(m, 802, serverStart, 902, testBackup{5, "D", 2 * time.Hour})
+	expectBackups(m, 802, 902, testBackup{5, "D", 2 * time.Hour})
 	assert.Equal(t, time.Hour, full(), "a row that is read again does not replace a later backup")
 
-	expectBackups(m, 802, serverStart, 40)
-	expectBackups(m, 0, serverStart, 40, testBackup{5, "D", 50 * time.Hour})
+	expectBackups(m, 802, 40)
+	expectBackups(m, 0, 40, testBackup{5, "D", 50 * time.Hour})
 	assert.Equal(t, time.Hour, full(), "deleted history")
 
-	otherServer := serverStart.Add(time.Hour)
-	expectBackups(m, 0, otherServer, 5000, testBackup{5, "D", 70 * time.Hour})
+	// The next answer comes from another server, or from this one after a restart.
+	c.forgetOtherServer(serverStart.Add(time.Hour))
+	expectBackups(m, 0, 5000, testBackup{5, "D", 70 * time.Hour})
 	assert.Equal(t, 70*time.Hour, full(), "another server")
+}
 
-	expectBackups(m, 4900, serverStart, 6000, testBackup{5, "D", time.Minute})
-	expectBackups(m, 0, serverStart, 6000, testBackup{5, "D", 3 * time.Hour})
-	assert.Equal(t, 3*time.Hour, full(), "another server with a longer history")
+// A history that cannot be read within the timeout would otherwise keep the server busy.
+func TestCollector_BackupHistoryTooLarge(t *testing.T) {
+	c, m := mockCollector(t)
+	m.ExpectQuery(queryBackups).WillReturnError(context.DeadlineExceeded)
+	assert.Empty(t, timesWithoutBackup(t, c))
+
+	assert.Empty(t, timesWithoutBackup(t, c), "no further query") // the mock fails on an unexpected one
+	assert.NoError(t, m.ExpectationsWereMet())
+
+	c.forgetOtherServer(serverStart)
+	expectBackups(m, 0, 900)
+	m.ExpectQuery(queryBackupDatabases).WillReturnRows(backupDatabaseRows())
+	timesWithoutBackup(t, c)
+	assert.NoError(t, m.ExpectationsWereMet(), "another server is asked at once")
 }
 
 // The time since the creation of a database would be wrong when its backups are unknown.

@@ -20,9 +20,12 @@ import (
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
 	// The latency of I/O needs an earlier read of the counters.
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, "16.0", 3))
 	m.ExpectQuery(queryDatabaseIO).
-		WillReturnRows(databaseIORows().AddRow(5, "AppDB", serverStart, 90, 10, 180, 13, 6, 9, 32, 10))
-	require.NoError(t, runCycle(t, c, t.Context(), c.collectDatabaseIO))
+		WillReturnRows(databaseIORows().AddRow(5, "AppDB", 90, 10, 180, 13, 6, 9, 32, 10))
+	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		return runInOrder(ctx, c.collectSessions, c.collectDatabaseIO)
+	}))
 	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
@@ -202,14 +205,14 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
 	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).

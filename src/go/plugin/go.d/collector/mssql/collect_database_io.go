@@ -5,7 +5,6 @@ package mssql
 import (
 	"context"
 	"database/sql"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
@@ -25,24 +24,15 @@ type databaseIO struct {
 	logRead, logWrite   ioTotals
 }
 
-// databaseIOHistory keeps the totals of the previous collection. The latency of the I/O in between
-// is a ratio of two differences, which a chart cannot calculate from the totals.
-type databaseIOHistory struct {
-	serverStart time.Time
-	databases   map[string]databaseIO
-}
-
+// collectDatabaseIO keeps the totals for the next collection. The latency of the I/O in between is a
+// ratio of two differences, which a chart cannot calculate from the totals.
 func (c *Collector) collectDatabaseIO(ctx context.Context) error {
-	previous := c.databaseIO
-	current := databaseIOHistory{
-		databases: make(map[string]databaseIO),
-	}
+	totals := make(map[string]databaseIO)
 	err := c.queryRows(ctx, queryDatabaseIO, "database IO", func(rows *sql.Rows) error {
 		var id int64
 		var database string
-		var start time.Time
 		var io databaseIO
-		err := rows.Scan(&id, &database, &start,
+		err := rows.Scan(&id, &database,
 			&io.dataRead.operations, &io.dataRead.stallMS,
 			&io.dataWrite.operations, &io.dataWrite.stallMS,
 			&io.logRead.operations, &io.logRead.stallMS,
@@ -54,8 +44,7 @@ func (c *Collector) collectDatabaseIO(ctx context.Context) error {
 		if !isWorkloadDatabase(database) {
 			return nil
 		}
-		current.serverStart = start
-		current.databases[database] = io
+		totals[database] = io
 
 		labels := c.metrics.databaseLabels(database)
 		if id != tempdbID { // the stall chart has only user databases
@@ -63,41 +52,38 @@ func (c *Collector) collectDatabaseIO(ctx context.Context) error {
 			m.ioStallRead.ObserveTotal(float64(io.dataRead.stallMS+io.logRead.stallMS), labels)
 			m.ioStallWrite.ObserveTotal(float64(io.dataWrite.stallMS+io.logWrite.stallMS), labels)
 		}
-		var before *databaseIO
-		if start.Equal(previous.serverStart) {
-			if io, ok := previous.databases[database]; ok {
-				before = &io
-			}
+		c.writeIOOperations(labels, io)
+		if before, ok := c.databaseIO[database]; ok {
+			c.writeIOLatency(labels, before, io)
 		}
-		c.writeDatabaseIO(labels, before, io)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
-	c.databaseIO = current
+	c.databaseIO = totals
 	return nil
 }
 
-func (c *Collector) writeDatabaseIO(labels metrix.LabelSet, before *databaseIO, now databaseIO) {
-	m := &c.metrics.database
-	m.ioOperations.dataRead.ObserveTotal(float64(now.dataRead.operations), labels)
-	m.ioOperations.dataWrite.ObserveTotal(float64(now.dataWrite.operations), labels)
-	m.ioOperations.logRead.ObserveTotal(float64(now.logRead.operations), labels)
-	m.ioOperations.logWrite.ObserveTotal(float64(now.logWrite.operations), labels)
+func (c *Collector) writeIOOperations(labels metrix.LabelSet, io databaseIO) {
+	m := &c.metrics.database.ioOperations
+	m.dataRead.ObserveTotal(float64(io.dataRead.operations), labels)
+	m.dataWrite.ObserveTotal(float64(io.dataWrite.operations), labels)
+	m.logRead.ObserveTotal(float64(io.logRead.operations), labels)
+	m.logWrite.ObserveTotal(float64(io.logWrite.operations), labels)
+}
 
-	if before == nil {
-		return
-	}
+func (c *Collector) writeIOLatency(labels metrix.LabelSet, before, now databaseIO) {
+	m := &c.metrics.database.ioLatency
 	for _, latency := range []struct {
 		metric      metrix.SnapshotGauge
 		before, now ioTotals
 	}{
-		{m.ioLatency.dataRead, before.dataRead, now.dataRead},
-		{m.ioLatency.dataWrite, before.dataWrite, now.dataWrite},
-		{m.ioLatency.logRead, before.logRead, now.logRead},
-		{m.ioLatency.logWrite, before.logWrite, now.logWrite},
+		{m.dataRead, before.dataRead, now.dataRead},
+		{m.dataWrite, before.dataWrite, now.dataWrite},
+		{m.logRead, before.logRead, now.logRead},
+		{m.logWrite, before.logWrite, now.logWrite},
 	} {
 		if ms, ok := averageLatency(latency.before, latency.now); ok {
 			latency.metric.Observe(ms, labels)

@@ -28,6 +28,7 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 	db := openAdmin(t)
 	existing := createTestDatabase(t, db, "existing")
 	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
+	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL'")
 	created, running := holdCreateDatabase(t, db)
 
 	newCollector := func(t *testing.T) *Collector {
@@ -52,6 +53,10 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 			"database": existing,
 		})
 		assert.True(t, ok, "log size of the existing database")
+		_, ok = c.MetricStore().Read().Value("database_time_without_backup_full", metrix.Labels{
+			"database": existing,
+		})
+		assert.True(t, ok, "time without a backup of the existing database")
 	})
 	t.Run("top-queries", func(t *testing.T) {
 		response := newCollector(t).funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
@@ -115,12 +120,17 @@ func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
 func holdCreateDatabase(t *testing.T, db *sql.DB) (name string, running func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// The backup history knows the name from an earlier database.
+	name = fmt.Sprintf("nd_created_%d", time.Now().UnixNano())
+	mustExec(t, db, "CREATE DATABASE "+name)
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
+	mustExec(t, db, "DROP DATABASE "+name)
+
 	model, err := db.Conn(ctx)
 	require.NoError(t, err)
 	_, err = model.ExecContext(ctx, "USE model")
 	require.NoError(t, err)
 
-	name = fmt.Sprintf("nd_created_%d", time.Now().UnixNano())
 	done := make(chan error, 1)
 	go func() {
 		_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)

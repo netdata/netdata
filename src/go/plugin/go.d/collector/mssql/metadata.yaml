@@ -48,7 +48,7 @@ modules:
           |:-----|:--------------|
           | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
           | Database: transactions, transaction log usage and growth, data and log file sizes, I/O latency, operations and stall time, state | For every database; data file sizes and the I/O charts need `VIEW ANY DEFINITION` |
-          | Database: time without a backup | For every online user database whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots |
+          | Database: time without a backup | For every online user database whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots. SQL Server 2012 and later, not Azure SQL Managed Instance |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
@@ -131,10 +131,12 @@ modules:
               created. `differential` starts with the first differential backup, and `log` is left out in the simple
               recovery model. Copy-only and snapshot backups count as full backups. The chart does not tell whether a
               backup can be restored or still exists.
-            - After a restart of the job, only backups that are still in the history count, under the current name of the
-              database. Keep the history longer than the longest pause between two backups.
+            - A new name for a database counts as its creation, so the time without a backup starts again from 0 although
+              no backup was taken. After a restart of the job, only backups that are still in the history count. Keep the
+              history longer than the longest pause between two backups.
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
+              The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
             - The worker thread alert is raised when more than 90% of the worker threads are in use for a minute. Every
               query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
               the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
@@ -175,6 +177,10 @@ modules:
             queries on one connection against in-memory counters and system views; the per-database and Always On
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
+
+            The first collection also reads the whole backup history in `msdb`, about 0.15 seconds for 300,000 backups.
+            If that takes longer than `timeout`, the collector tries again after an hour. Later collections read only new
+            backups.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold

@@ -29,6 +29,7 @@ SELECT TOP (0) 1 FROM sys.master_files;
 
 const querySessions = `
 SELECT
+  (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
   SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
 FROM sys.dm_exec_sessions;
@@ -205,7 +206,6 @@ const queryDatabaseIO = `
 SELECT
   io.database_id,
   DB_NAME(io.database_id) AS database_name,
-  MAX(i.sqlserver_start_time) AS server_start,
   SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_reads END) AS data_reads,
   SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.io_stall_read_ms END) AS data_read_ms,
   SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_writes END) AS data_writes,
@@ -216,7 +216,6 @@ SELECT
   SUM(CASE WHEN f.type = 1 THEN io.io_stall_write_ms ELSE 0 END) AS log_write_ms
 FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
 INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
-CROSS JOIN sys.dm_os_sys_info AS i
 WHERE io.database_id > 4 OR io.database_id = 2 -- user databases and tempdb
 GROUP BY io.database_id;
 `
@@ -340,7 +339,7 @@ SELECT
   GETDATE() AS local_time,
   GETUTCDATE() AS utc_time
 FROM sys.databases AS d WITH (READPAST)
-LEFT JOIN sys.database_mirroring AS m ON m.database_id = d.database_id
+LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
 WHERE d.database_id > 4
   AND d.state = 0 -- online
   AND d.is_in_standby = 0
@@ -352,48 +351,47 @@ WHERE d.database_id > 4
 // queryBackups returns the latest backup of each database and type in the part of the history after
 // @after, and always at least one row with the last ID of the history.
 //
-// The history has the name of the database as the backup command spelled it, and local times with the
-// offset from UTC in quarters of an hour (127 when unknown). A restore adds the backup it reads to the
-// history, also one that another server took: such a backup is left out. The name of the server alone
-// does not tell, because it changes when a server is renamed or its container is created again. NOLOCK
-// avoids waiting for a job that deletes old history.
+// The history has the name of the database as the backup command spelled it, so SQL Server compares the
+// names. DB_ID would wait for a CREATE DATABASE with the same name. Times are local, with the offset
+// from UTC in quarters of an hour (127 when unknown).
+//
+// A restore adds the backup it reads to the history, also one that another server took: such a backup
+// is left out. The name of the server alone does not tell, because it changes when a server is renamed
+// or its container is created again. NOLOCK avoids waiting for a job that deletes old history.
 const queryBackups = `
-SELECT
-  s.server_start,
-  s.last_id,
-  DB_ID(b.database_name) AS database_id,
-  b.type,
-  b.finished_local,
-  b.finished_utc
+SELECT s.last_id, b.database_id, b.type, b.finished_local, b.finished_utc
 FROM (
-  SELECT
-    (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
-    (SELECT COALESCE(MAX(backup_set_id), 0) FROM msdb.dbo.backupset WITH (NOLOCK)) AS last_id
+  SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
+  FROM msdb.dbo.backupset WITH (NOLOCK)
 ) AS s
 LEFT JOIN (
-  SELECT
-    h.database_name,
-    h.type,
-    MAX(h.backup_finish_date) AS finished_local,
-    MAX(DATEADD(
-      minute,
-      CASE
-        WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
-        ELSE DATEDIFF(minute, GETDATE(), GETUTCDATE())
-      END,
-      h.backup_finish_date
-    )) AS finished_utc
-  FROM msdb.dbo.backupset AS h WITH (NOLOCK)
-  WHERE h.backup_set_id > @after
-    AND h.type IN ('D', 'I', 'L')
-    AND h.backup_finish_date IS NOT NULL
-    AND (
-      h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
-      OR NOT EXISTS (
-        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
+  SELECT d.database_id, l.type, l.finished_local, l.finished_utc
+  FROM (
+    SELECT
+      h.database_name,
+      h.type,
+      MAX(h.backup_finish_date) AS finished_local,
+      MAX(DATEADD(
+        minute,
+        CASE
+          WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+          ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
+        END,
+        h.backup_finish_date
+      )) AS finished_utc
+    FROM msdb.dbo.backupset AS h WITH (NOLOCK)
+    WHERE h.backup_set_id > @after
+      AND h.type IN ('D', 'I', 'L')
+      AND h.backup_finish_date IS NOT NULL
+      AND (
+        h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
+        OR NOT EXISTS (
+          SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
+        )
       )
-    )
-  GROUP BY h.database_name, h.type
+    GROUP BY h.database_name, h.type
+  ) AS l
+  INNER JOIN master.sys.databases AS d WITH (READPAST) ON d.name = l.database_name
 ) AS b ON 1 = 1;
 `
 

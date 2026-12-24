@@ -55,7 +55,7 @@ func expectHadrEnabled(mock sqlmock.Sqlmock, hadr int) {
 }
 
 func sessionRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"user", "system", "version", "edition"})
+	return sqlmock.NewRows([]string{"server_start", "user", "system", "version", "edition"})
 }
 
 func expectAllMetrics(mock sqlmock.Sqlmock) {
@@ -80,7 +80,7 @@ func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
 
 func expectInstance(mock sqlmock.Sqlmock, version string) {
 	server := serverInfo{majorVersion: parseMajorVersion(version)}.forDiagnostics()
-	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(15, 26, version, 3))
+	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, version, 3))
 	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
 	mock.ExpectQuery(server.OldestTransactionQuery()).
@@ -130,7 +130,7 @@ func expectDatabases(mock sqlmock.Sqlmock) {
 		AddRow("AppDB", 0, false).
 		AddRow("model_hidden", 1, true))
 	mock.ExpectQuery(queryDatabaseIO).
-		WillReturnRows(databaseIORows().AddRow(5, "AppDB", serverStart, 100, 15, 200, 18, 10, 10, 40, 12))
+		WillReturnRows(databaseIORows().AddRow(5, "AppDB", 100, 15, 200, 18, 10, 10, 40, 12))
 	mock.ExpectQuery(queryDatabaseLogGrowths).
 		WillReturnRows(sqlmock.NewRows([]string{"database", "growths"}).AddRow("AppDB", 94))
 	mock.ExpectQuery(queryDatabaseLogCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).
@@ -145,7 +145,7 @@ var serverStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 // databaseIORows has the reads and writes, each with its milliseconds, of the data files and then the log.
 func databaseIORows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
-		"id", "database", "server_start",
+		"id", "database",
 		"data_reads", "data_read_ms", "data_writes", "data_write_ms",
 		"log_reads", "log_read_ms", "log_writes", "log_write_ms",
 	})
@@ -175,15 +175,15 @@ func expectOptional(mock sqlmock.Sqlmock) {
 			AddRow(8192, 16384, 24576, 32768, 40960))
 	now := serverStart.Add(100 * time.Hour)
 	mock.ExpectQuery(queryBackups).WillReturnRows(backupRows().
-		AddRow(serverStart, 7, 5, "D", now.Add(-70*time.Second), now.Add(-70*time.Second)).
-		AddRow(serverStart, 7, 5, "I", now.Add(-50*time.Second), now.Add(-50*time.Second)).
-		AddRow(serverStart, 7, 5, "L", now.Add(-30*time.Second), now.Add(-30*time.Second)))
+		AddRow(7, 5, "D", now.Add(-70*time.Second), now.Add(-70*time.Second)).
+		AddRow(7, 5, "I", now.Add(-50*time.Second), now.Add(-50*time.Second)).
+		AddRow(7, 5, "L", now.Add(-30*time.Second), now.Add(-30*time.Second)))
 	mock.ExpectQuery(queryBackupDatabases).
 		WillReturnRows(backupDatabaseRows().AddRow(5, "AppDB", serverStart, true, now, now))
 }
 
 func backupRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"server_start", "last_id", "database_id", "type", "finished_local", "finished_utc"})
+	return sqlmock.NewRows([]string{"last_id", "database_id", "type", "finished_local", "finished_utc"})
 }
 
 func backupDatabaseRows() *sqlmock.Rows {

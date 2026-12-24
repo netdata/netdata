@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -18,16 +19,22 @@ const (
 	backupLog          = "L"
 )
 
-// Backups that end at the same time can appear out of order, so a collection reads the last rows of
-// the previous one again.
-const backupHistoryOverlap = 100
+const (
+	// Backups that end at the same time can appear out of order, so a collection reads the last rows of
+	// the previous one again.
+	backupHistoryOverlap = 100
+
+	// A history that nobody cleans up can be too large to read within the timeout. Trying it in every
+	// collection would keep the server busy.
+	backupHistoryRetryDelay = time.Hour
+)
 
 // backupHistory has the latest backups that this server took. The history in msdb can have hundreds of
 // thousands of rows, so a collection reads only the new ones.
 type backupHistory struct {
-	serverStart time.Time
-	lastID      int64
-	latest      map[backupKey]backupTime
+	lastID  int64
+	latest  map[backupKey]backupTime // nil before the first read
+	retryAt time.Time
 }
 
 type backupKey struct {
@@ -36,36 +43,42 @@ type backupKey struct {
 }
 
 // backupTime is the end of a backup. The creation of a database is recorded only in local time, so the
-// local time tells which of the two came first.
+// local time tells which of the two came first. Giving a database a new name counts as its creation.
 type backupTime struct{ local, utc time.Time }
 
-// collectBackups leaves a gap when the history cannot be read.
+// collectBackups leaves a gap when the history cannot be read. In Azure SQL Managed Instance, Azure
+// takes the backups, and Microsoft does not document that the history has all of them.
 func (c *Collector) collectBackups(ctx context.Context) {
-	if err := runInOrder(ctx, c.readBackups, c.collectTimeWithoutBackup); err != nil && ctx.Err() == nil {
-		c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
+	if c.currentServerInfo().engineEdition == engineEditionAzureSQLManagedInstance ||
+		time.Now().Before(c.backups.retryAt) {
+		return
 	}
+
+	err := runInOrder(ctx, c.readBackups, c.collectTimeWithoutBackup)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	if c.backups.latest == nil && errors.Is(err, context.DeadlineExceeded) {
+		c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
+	}
+	c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
 }
 
-// readBackups adds the new part of the history. It reads all of it when the server is another one or
-// was restarted, and when the last rows are gone. Backups that were deleted from the history still count.
+// readBackups adds the new part of the history. It reads all of it again when the last rows are gone.
+// Backups that were deleted from the history still count.
 func (c *Collector) readBackups(ctx context.Context) error {
 	known := c.backups
 	after := max(0, known.lastID-backupHistoryOverlap)
 	added, err := c.queryBackupsAfter(ctx, after)
+	if err == nil && after > 0 && added.lastID < known.lastID {
+		added, err = c.queryBackupsAfter(ctx, 0)
+	}
 	if err != nil {
 		return err
 	}
 
-	sameServer := added.serverStart.Equal(known.serverStart)
-	if after > 0 && (!sameServer || added.lastID < known.lastID) {
-		if added, err = c.queryBackupsAfter(ctx, 0); err != nil {
-			return err
-		}
-	}
-	if sameServer {
-		for key, backup := range known.latest {
-			added.add(key, backup)
-		}
+	for key, backup := range known.latest {
+		added.add(key, backup)
 	}
 	c.backups = added
 	return nil
@@ -76,14 +89,14 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, id int64) (backupHist
 		latest: make(map[backupKey]backupTime),
 	}
 	err := c.queryRows(ctx, queryBackups, "backup history", func(rows *sql.Rows) error {
-		var databaseID sql.NullInt64 // null for a database that is gone
+		// The columns of the backup are null when there is no new one.
+		var databaseID sql.NullInt64
 		var kind sql.NullString
 		var local, utc sql.NullTime
-		err := rows.Scan(&history.serverStart, &history.lastID, &databaseID, &kind, &local, &utc)
-		if err != nil {
+		if err := rows.Scan(&history.lastID, &databaseID, &kind, &local, &utc); err != nil {
 			return err
 		}
-		if databaseID.Valid && kind.Valid && local.Valid && utc.Valid {
+		if databaseID.Valid {
 			key := backupKey{
 				databaseID: databaseID.Int64,
 				kind:       strings.TrimSpace(kind.String),

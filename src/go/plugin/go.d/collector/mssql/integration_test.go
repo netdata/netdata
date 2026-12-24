@@ -43,11 +43,14 @@ func TestIntegration_FullCollection(t *testing.T) {
 		for _, metric := range []string{
 			"batch_requests", "sql_compilations", "sql_recompilations",
 			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
+			// One of each optional read. A failure of these reads leaves a gap and no error.
+			"active_sessions_cpu", "worker_threads_limit", "tempdb_space_free",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
-			if metric == "user_connections" || metric == "memory_total" {
+			switch metric {
+			case "user_connections", "memory_total", "worker_threads_limit", "tempdb_space_free":
 				assert.Positive(t, value, metric)
 			}
 		}
@@ -64,6 +67,11 @@ func TestIntegration_FullCollection(t *testing.T) {
 			})
 			assert.True(t, ok, name)
 		}
+		reads, ok := reader.Value("database_io_operations_data_read", metrix.Labels{
+			"database": "tempdb",
+		})
+		assert.True(t, ok, "I/O of tempdb")
+		assert.Positive(t, reads)
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")
