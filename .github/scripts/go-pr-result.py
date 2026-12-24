@@ -32,6 +32,8 @@ def expected_steps():
     steps = {"Go ebpf libbpf-tagged tests": {"Go test (libbpf tag)"}, "Go Windows tests (src/go)": {"Go test"}}
     for entry in json.loads(matrices["matrix"]):
         checks = {"Compile", "Go fmt", "Go vet", "Go test"}
+        if entry["module"] == "src/go":
+            checks.add("Go vet (integration tests)")
         if entry["module"] == "src/go/otel-collector":
             checks.add("Test OpenTelemetry worker lifecycle")
         steps[f"Go toolchain tests ({entry['module']})"] = checks

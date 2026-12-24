@@ -46,3 +46,11 @@ cache is saved, so test outputs are not cached. To check a target locally, run f
 ```bash
 GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go list -export -test ./... > /dev/null
 ```
+
+CI does not run the tests with the `integration` build tag, because they need a server. The `Go toolchain tests (src/go)`
+job type-checks them: it runs `go vet -tags=integration` for every package of the module that has a file with this tag.
+The step does not cover other build tags. To check a package locally, run from `src/go`:
+
+```bash
+go vet -tags=integration ./plugin/go.d/collector/mssql/...
+```
