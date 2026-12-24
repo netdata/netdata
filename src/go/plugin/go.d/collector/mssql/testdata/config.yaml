@@ -25,6 +25,10 @@ functions:
     retention:
       max_size: 1GB
       max_duration: 7d
+  deadlock_info:
+    disabled: no
+    session_name: "netdata_deadlocks"
+    use_ring_buffer: no
   error_info:
     disabled: no
     session_name: "netdata_errors"

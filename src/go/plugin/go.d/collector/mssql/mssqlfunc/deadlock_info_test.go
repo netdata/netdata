@@ -4,960 +4,870 @@ package mssqlfunc
 
 import (
 	"context"
-	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-func TestParseDeadlockGraph_WithDeadlock(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 123456000, time.UTC)
-	res := parseDeadlockGraph(sampleDeadlockGraph, now)
-
-	require.True(t, res.found)
-	require.NoError(t, res.parseErr)
-	require.Equal(t, now.UTC(), res.deadlockTime)
-	require.Equal(t, "process1", res.victimProcessID)
-	require.Len(t, res.transactions, 2)
-
-	txn1 := findTxn(res.transactions, "process1")
-	txn2 := findTxn(res.transactions, "process2")
-
-	require.NotNil(t, txn1)
-	require.NotNil(t, txn2)
-
-	assert.Equal(t, "WAITING", txn1.lockStatus)
-	assert.Equal(t, "X", txn1.lockMode)
-	assert.Contains(t, txn1.queryText, "deadlock_a")
-
-	assert.Equal(t, "WAITING", txn2.lockStatus)
-	assert.Equal(t, "X", txn2.lockMode)
-	assert.Contains(t, txn2.queryText, "deadlock_b")
+// deadlockServer is what SQL Server answers. Times are relative to the request.
+type deadlockServer struct {
+	health, extra eventSessionState
+	heartbeats    []time.Duration // nil when nobody asks for them
+	heartbeatErr  error
+	ring          any // the text of the ring buffer, nil when nobody asks for it
 }
 
-func TestParseDeadlockGraph_ThreeWayDeadlock(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 222000000, time.UTC)
-	res := parseDeadlockGraph(sampleDeadlockGraphThreeWay, now)
+// eventSessionState is an event session. The zero value is a server without it.
+type eventSessionState struct {
+	exists        bool
+	noFile        bool
+	noEvent       bool
+	filtered      bool
+	stopped       bool
+	started       time.Duration
+	dropped       int
+	files         []time.Duration // when each was created, the oldest first
+	deadlocks     []deadlockEvent // in the last file
+	err, filesErr error
+}
 
-	require.True(t, res.found)
-	require.NoError(t, res.parseErr)
-	require.Equal(t, "process2", res.victimProcessID)
-	require.Len(t, res.transactions, 3)
+type deadlockEvent struct {
+	at   time.Duration
+	text string // empty for one outside of the timeframe
+}
 
-	deadlockID := generateDeadlockID(now)
-	rows := buildDeadlockRows(res, deadlockID, map[int]string{5: "netdata"})
-	require.Len(t, rows, 3)
+func runningSession(age time.Duration, deadlocks ...deadlockEvent) eventSessionState {
+	return eventSessionState{
+		exists:    true,
+		started:   -age,
+		files:     []time.Duration{-age},
+		deadlocks: deadlocks,
+	}
+}
 
-	victimCount := 0
-	for _, row := range rows {
-		assert.Equal(t, deadlockID, row.deadlockID)
-		assert.True(t, strings.HasPrefix(row.rowID, deadlockID+":"))
-		if row.isVictim == "true" {
-			victimCount++
+var deadlockTestNow = time.Now().Truncate(time.Second)
+
+func deadlockTime(at time.Duration) time.Time { return deadlockTestNow.Add(at) }
+
+func eventText(t *testing.T, at time.Duration, graph string) string {
+	t.Helper()
+	text, err := os.ReadFile("internal/deadlock/testdata/" + graph + ".xml")
+	require.NoError(t, err)
+	return `<event name="xml_deadlock_report" package="sqlserver" timestamp="` +
+		deadlockTime(at).UTC().Format(eventTimeLayout) + `"><data name="xml_report"><value>` + string(text) +
+		`</value></data></event>`
+}
+
+func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(5, "shop"))
+	if s.health.expect(mock, "system_health", useRingBuffer) && s.ring != nil {
+		rows := sqlmock.NewRows([]string{"target_data"})
+		if s.ring != "" {
+			rows.AddRow(s.ring)
+		}
+		mock.ExpectQuery("t.target_name = N'ring_buffer'").WillReturnRows(rows)
+	}
+	if s.health.err == nil {
+		s.extra.expect(mock, "netdata_deadlocks", false)
+	}
+	if s.heartbeats != nil || s.heartbeatErr != nil {
+		rows := sqlmock.NewRows([]string{"at"})
+		for _, at := range s.heartbeats {
+			rows.AddRow(deadlockTime(at).UTC().Format(eventTimeLayout))
+		}
+		query := mock.ExpectQuery("scheduler_monitor_system_health_ring_buffer_recorded").WithArgs("/log/system_health_0_*.xel")
+		if s.heartbeatErr != nil {
+			query.WillReturnError(s.heartbeatErr)
+		} else {
+			query.WillReturnRows(rows)
 		}
 	}
-	assert.Equal(t, 1, victimCount)
 }
 
-func TestParseDeadlockGraph_WaitingWinsOverOwner(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 0, time.UTC)
-	res := parseDeadlockGraph(sampleDeadlockOwnerAfterWaiter, now)
+// expect returns whether the event session has no readable files.
+func (s eventSessionState) expect(mock sqlmock.Sqlmock, name string, useRingBuffer bool) bool {
+	fileName := func(created time.Duration) string {
+		return fmt.Sprintf("/log/%s_0_%d.xel", name, deadlockTime(created).UnixNano()/100+116_444_736_000_000_000)
+	}
+	query := mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs(name, "xml_deadlock_report")
+	if s.err != nil {
+		query.WillReturnError(s.err)
+		return false
+	}
+	rows := sqlmock.NewRows(make([]string, 8))
+	if s.exists {
+		file, started, target := any("/log/"+name+".xel"), any(nil), any(nil)
+		if s.noFile {
+			file = nil
+		}
+		if !s.stopped {
+			started = deadlockTime(s.started)
+			if len(s.files) > 0 {
+				target = `<EventFileTarget><File name="` + fileName(s.files[len(s.files)-1]) + `"/></EventFileTarget>`
+			}
+		}
+		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target)
+	}
+	query.WillReturnRows(rows)
+	if !s.exists {
+		return false
+	}
+	if s.noFile || useRingBuffer {
+		return true
+	}
 
-	require.True(t, res.found)
-	require.NoError(t, res.parseErr)
+	query = mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+	if s.filesErr != nil {
+		query.WillReturnError(s.filesErr)
+		return true
+	}
+	rows = sqlmock.NewRows([]string{"file_name"})
+	if len(s.files) > 0 {
+		rows.AddRow(fileName(s.files[0]))
+	}
+	query.WillReturnRows(rows)
 
-	txn := findTxn(res.transactions, "process1")
-	require.NotNil(t, txn)
-	assert.Equal(t, "WAITING", txn.lockStatus)
-	assert.Equal(t, "X", txn.lockMode)
+	rows = sqlmock.NewRows([]string{"file_name", "at", "event_data"}).
+		AddRow("/log/"+name+"_0_other_0_134000000000000000.xel", "2020-01-01T00:00:00.000Z", "another event session")
+	for _, event := range s.deadlocks {
+		text := any(nil)
+		if event.text != "" {
+			text = event.text
+		}
+		rows.AddRow(fileName(s.files[len(s.files)-1]), deadlockTime(event.at).UTC().Format(eventTimeLayout), text)
+	}
+	mock.ExpectQuery("WHERE f.object_name = N'xml_deadlock_report'").
+		WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(rows)
+	return false
 }
 
-func TestParseDeadlockGraph_NoDeadlock(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 0, time.UTC)
-	res := parseDeadlockGraph("", now)
-
-	assert.False(t, res.found)
-	assert.NoError(t, res.parseErr)
-	assert.Len(t, res.transactions, 0)
+func deadlockRequest(view string, timeframe ...time.Duration) funcapi.RawMethodRequest {
+	args := []string{}
+	if view != "" {
+		args = append(args, "view:"+view)
+	}
+	for i, name := range []string{"after", "before"}[:len(timeframe)] {
+		args = append(args, fmt.Sprintf("%s:%d", name, deadlockTime(timeframe[i]).Unix()))
+	}
+	return funcapi.RawMethodRequest{
+		Method: deadlockInfoMethodID,
+		Args:   args,
+	}
 }
 
-func TestParseDeadlockGraph_Malformed(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 0, time.UTC)
-	res := parseDeadlockGraph("<deadlock><broken>", now)
-
-	assert.True(t, res.found)
-	assert.Error(t, res.parseErr)
-}
-
-func TestQuerySystemHealthLatestDeadlockEventFile_SQLServer2014Compatible(t *testing.T) {
-	query := strings.ToLower(querySystemHealthLatestDeadlockEventFile)
-
-	assert.NotContains(t, query, "timestamp_utc")
-	assert.Contains(t, query, "cast(event_data as xml) as event_xml")
-	assert.Contains(t, query, "event_xml.value('(/event/@timestamp)[1]', 'datetime2(7)') as deadlock_time")
-	assert.Contains(t, query, "order by deadlock_time desc")
-}
-
-func TestQueryLatestDeadlock_FallsBackToRingBufferOnFileError(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 0, time.UTC)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").WillReturnError(mssqlDriver.Error{
-		Number:  25718,
-		Message: "event file is unavailable",
-	})
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("dm_xe_session_targets").WillReturnRows(
-		sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}).AddRow(now, sampleDeadlockGraph),
-	)
-
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-	deadlockTime, deadlockXML, source, err := handler.queryLatestDeadlock(context.Background())
-
-	require.NoError(t, err)
-	assert.Equal(t, now, deadlockTime)
-	assert.Equal(t, sampleDeadlockGraph, deadlockXML)
-	assert.Equal(t, deadlockSourceRingBuffer, source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestDeadlockInfo_ConfiguredEventFile(t *testing.T) {
+func (s deadlockServer) request(
+	t *testing.T,
+	req funcapi.RawMethodRequest,
+	change func(*router),
+) *funcapi.FunctionResponse {
+	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Custom\health.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs(`C:\Custom\health_0_*.xel`, "health_0_", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}))
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     16,
-		AzureSQLDatabase: false,
+		MajorVersion: 16,
 	}
-	response := router.Handle(context.Background(), deadlockInfoMethodID, funcapi.ResolvedParams{})
-	assert.Equal(t, 200, response.Status, response.Message)
-	assert.Contains(t, response.Message, "no deadlock found")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestDeadlockInfo_TargetResolution(t *testing.T) {
-	for name, tc := range map[string]struct {
-		lookupErr  error
-		missing    bool
-		wantStatus int
-		wantSource string
-	}{
-		"missing file target falls back":       {missing: true, wantStatus: 200, wantSource: deadlockSourceRingBuffer},
-		"empty file target does not fall back": {wantStatus: 200, wantSource: deadlockSourceEventFile},
-		"lookup permission denied": {lookupErr: mssqlDriver.Error{
-			Number:  297,
-			Message: "VIEW SERVER STATE permission was denied",
-		}, wantStatus: 403},
-		"lookup timed out": {lookupErr: context.DeadlineExceeded, wantStatus: 504},
-		"lookup canceled":  {lookupErr: context.Canceled, wantStatus: 499},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
-			lookup := mock.ExpectQuery("server_event_session_fields").WithArgs("system_health")
-			if tc.lookupErr != nil {
-				lookup.WillReturnError(tc.lookupErr)
-			} else if tc.missing {
-				lookup.WillReturnRows(sqlmock.NewRows([]string{"file_path"}))
-				mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-				mock.ExpectQuery("WITH xevents").WillReturnRows(sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}))
-			} else {
-				lookup.WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-				mock.ExpectQuery("fn_xe_file_target_read_file").
-					WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-					WillReturnRows(sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}))
-			}
-			router := newTestRouter(db)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     16,
-				AzureSQLDatabase: false,
-			}
-			response := router.Handle(context.Background(), deadlockInfoMethodID, funcapi.ResolvedParams{})
-			assert.Equal(t, tc.wantStatus, response.Status, response.Message)
-			if tc.wantSource != "" {
-				assert.Contains(t, response.Message, tc.wantSource)
-			}
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
+	if change != nil {
+		change(router)
 	}
+	s.expect(mock, router.cfg.DeadlockInfo.UseRingBuffer)
+	response := router.HandleRaw(t.Context(), req)
+	assert.NoError(t, mock.ExpectationsWereMet())
+	return response
 }
 
-func TestQueryLatestDeadlock_DoesNotFallbackOnContextOrPermissionError(t *testing.T) {
-	assert.False(t, shouldFallbackDeadlockEventFile(sql.ErrNoRows))
-	assert.False(t, shouldFallbackDeadlockEventFile(context.Canceled))
-	assert.False(t, shouldFallbackDeadlockEventFile(context.DeadlineExceeded))
-	assert.False(t, shouldFallbackDeadlockEventFile(errors.New("VIEW SERVER STATE permission was denied")))
-	assert.True(t, shouldFallbackDeadlockEventFile(mssqlDriver.Error{
-		Number:  25718,
-		Message: "event file is unavailable",
-	}))
-	assert.False(t, shouldFallbackDeadlockEventFile(errors.New("event file scan failed")))
-}
-
-func TestDeadlockInfo_RingBufferAvailability(t *testing.T) {
-	for name, tc := range map[string]struct {
-		useRingBuffer      bool
-		target, wantStatus int
-	}{
-		"fallback missing target": {wantStatus: 500},
-		"fallback empty target":   {target: 1, wantStatus: 200},
-		"explicit missing target": {useRingBuffer: true, wantStatus: 500},
-		"explicit empty target":   {useRingBuffer: true, target: 1, wantStatus: 200},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
-			if !tc.useRingBuffer {
-				mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-					WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-				mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-					WillReturnError(mssqlDriver.Error{
-						Number:  25718,
-						Message: "event file is unavailable",
-					})
-			}
-			mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tc.target))
-			if tc.target > 0 {
-				mock.ExpectQuery("WITH xevents").
-					WillReturnRows(sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}))
-			}
-			router := newTestRouter(db)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     16,
-				AzureSQLDatabase: false,
-			}
-			router.cfg.DeadlockInfo.UseRingBuffer = tc.useRingBuffer
-			r := router.Handle(context.Background(), deadlockInfoMethodID, funcapi.ResolvedParams{})
-			assert.Equal(t, tc.wantStatus, r.Status, r.Message)
-			if tc.wantStatus == 500 {
-				assert.Contains(t, r.Message, "ring_buffer target unavailable")
-			}
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestFetchMSSQLErrorRows_AzureSQLDatabaseUsesDatabaseRingBufferQuery(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("dm_xe_database_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_database_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}))
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
-	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Empty(t, rows)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestMSSQLQueryHashToHex(t *testing.T) {
-	tests := map[string]struct {
-		raw  string
-		want string
-	}{
-		"decimal uint64 becomes padded hex": {
-			raw:  "5088882792278653941",
-			want: "0x469F57F0015DFBF5",
-		},
-		"value above int64 range still converts": {
-			raw:  "13087066542645627366",
-			want: "0xB59E99AEAA4AC9E6",
-		},
-		"zero converts": {
-			raw:  "0",
-			want: "0x0000000000000000",
-		},
-		"already hex is passed through": {
-			raw:  "0x469F57F0015DFBF5",
-			want: "0x469F57F0015DFBF5",
-		},
-		"empty stays empty": {
-			raw:  "",
-			want: "",
-		},
-		"non numeric is dropped": {
-			raw:  "not-a-hash",
-			want: "",
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, mssqlQueryHashToHex(tc.raw))
-		})
-	}
-}
-
-func TestQueryMSSQLErrorInfoEventFile_ReadsResolvedPathAndRawHash(t *testing.T) {
-	query := strings.ToLower(queryMSSQLErrorInfoEventFile)
-
-	// The path must come from the resolver, never be rebuilt from the session name.
-	assert.Contains(t, query, "sys.fn_xe_file_target_read_file(@filepath, null, null, null)")
-	assert.Contains(t, query, "replace(file_name, '\\', '/')")
-	assert.Contains(t, query, "left(file_basename, len(@fileprefix)) = @fileprefix")
-	assert.Contains(t, query, "right(file_basename, 4) = '.xel'")
-	assert.Contains(t, query, "not like '%[^0123456789]%'")
-	assert.NotContains(t, query, "@sessionname")
-	// query_hash must stay raw: it exceeds bigint range, so SQL-side conversion overflows.
-	assert.NotContains(t, query, "varbinary(8)")
-	assert.Contains(t, query, `'nvarchar(32)') as query_hash`)
-}
-
-func TestQueryMSSQLErrorInfoEventFile_SQLServer2014Compatible(t *testing.T) {
-	query := strings.ToLower(queryMSSQLErrorInfoEventFile)
-
-	assert.NotContains(t, query, "timestamp_utc")
-	assert.NotContains(t, query, "try_convert")
-	assert.Contains(t, query, "cast(event_data as xml) as event_xml")
-	assert.Contains(t, query, "event_xml.value('(/event/@timestamp)[1]', 'datetime2(7)') as event_time")
-	assert.Contains(t, query, "order by event_time desc")
-}
-
-func TestFetchMSSQLErrorRows_BindsExactGeneratedFilePrefix(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").
-		WithArgs("netdata_errors").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Logs\nd_err.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").
-		WithArgs(`C:\Logs\nd_err_0_*.xel`, `nd_err_0_`, "error_reported", 500).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Empty(t, rows)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_FallsBackToSystemHealthEventFile(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\MSSQL\Log\system_health.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, source, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, source)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_RetriesSystemHealthRingBufferAfterEventFileError(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\MSSQL\Log\system_health.xel`))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WillReturnError(errors.New("event file unavailable"))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_UsesSystemHealthRingBufferWhenFileLookupFails(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnError(errors.New("system health catalog unavailable"))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLErrorRows_PreservesSystemHealthResolverErrors(t *testing.T) {
-	tests := map[string]struct {
-		err   error
-		check func(*testing.T, error)
-	}{
-		"cancellation": {
-			err:   context.Canceled,
-			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, context.Canceled) },
-		},
-		"timeout": {
-			err:   context.DeadlineExceeded,
-			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, context.DeadlineExceeded) },
-		},
-		"permission": {
-			err: mssqlDriver.Error{
-				Number:  297,
-				Message: "VIEW SERVER STATE permission was denied",
-			},
-			check: func(t *testing.T, err error) { assert.True(t, isPermissionError(err)) },
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
-
-			mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-			mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").WillReturnError(tc.err)
-
-			router := newTestRouter(db)
-
-			status, source, rows, gotErr := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-			assert.Equal(t, mssqlErrorAttrNotSupported, status)
-			assert.Equal(t, mssqlErrorSourceSystemHealth, source)
-			assert.Nil(t, rows)
-			tc.check(t, gotErr)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestFetchMSSQLErrorRows_FallsBackToSystemHealthRingBuffer(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("dm_xe_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.dm_xe_session_targets").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-		}).AddRow(time.Now(), 208, 1, "system health error", "SELECT 1", nil))
-
-	router := newTestRouter(db)
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	status, _, rows, err := router.fetchMSSQLErrorRows(context.Background(), "netdata_errors", 500)
-	require.NoError(t, err)
-	assert.Equal(t, mssqlErrorAttrEnabled, status)
-	require.Len(t, rows, 1)
-	assert.Equal(t, mssqlErrorSourceSystemHealth, rows[0].Source)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectErrorInfo_SystemHealthRingBufferAvailability(t *testing.T) {
-	for name, tc := range map[string]struct {
-		target     int
-		wantStatus int
-	}{
-		"missing target":         {target: 0, wantStatus: 503},
-		"empty available target": {target: 1, wantStatus: 200},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
-			mock.ExpectQuery("dm_xe_session_targets").WithArgs("netdata_errors").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-			mock.ExpectQuery("dm_xe_session_targets").WithArgs("system_health").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tc.target))
-			if tc.target > 0 {
-				mock.ExpectQuery("WITH xevents").WithArgs("system_health", 500).
-					WillReturnRows(sqlmock.NewRows([]string{"event_time", "error_number", "error_state", "message", "sql_text", "query_hash"}))
-			}
-			router := newTestRouter(db)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     16,
-				AzureSQLDatabase: false,
-			}
-			router.cfg.ErrorInfo.UseRingBuffer = true
-			r := router.Handle(context.Background(), errorInfoMethodID, funcapi.ResolvedParams{})
-			assert.Equal(t, tc.wantStatus, r.Status, r.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestErrorInfoSystemHealthFallbackIsIdentified(t *testing.T) {
-	assert.Contains(t, errorInfoHelp(mssqlErrorSourceSystemHealth), "does not capture every")
-	found := false
-	for _, col := range errorInfoColumns {
-		if col.Name == "source" {
-			found = true
-			assert.True(t, col.Visible)
+// tableRows returns the visible values of each row by column name.
+func tableRows(t *testing.T, response *funcapi.FunctionResponse, columns ...string) [][]any {
+	t.Helper()
+	require.Equal(t, 200, response.Status, response.Message)
+	data := response.Data.([][]any)
+	rows := make([][]any, len(data))
+	for i := range data {
+		for _, name := range columns {
+			require.Contains(t, response.Columns, name)
+			rows[i] = append(rows[i], data[i][response.Columns[name].(map[string]any)["index"].(int)])
 		}
 	}
-	assert.True(t, found, "source column must be exposed")
+	return rows
 }
 
-func TestCollectErrorInfo_ResolverTimeout(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {
+	server := deadlockServer{
+		health: runningSession(
+			10*time.Hour,
+			deadlockEvent{at: -3 * time.Hour},
+			deadlockEvent{at: -40 * time.Minute, text: eventText(t, -40*time.Minute, "procedures")},
+			deadlockEvent{at: -20 * time.Minute, text: eventText(t, -20*time.Minute, "three_sessions")},
+		),
+	}
+
+	response := server.request(t, deadlockRequest("", -time.Hour), nil)
+
+	at := func(minutes time.Duration) int64 { return deadlockTime(-minutes * time.Minute).UnixMilli() }
+	assert.Equal(
+		t,
+		[][]any{
+			{"3 sessions, 1 victim", at(20), nil, nil, nil, nil, nil, 1},
+			{"Session 94", at(20), "Victim", "report-tool", "X key lock on shop.dbo.stock (pk_stock)", "S key lock on shop.dbo.orders (pk_orders)", "70", 1},
+			{"Session 93", at(20), "Survivor", "billing-job", "X key lock on shop.dbo.customers (pk_customers)", "X key lock on shop.dbo.stock (pk_stock)", "94", 1},
+			{"Session 70", at(20), "Survivor", "shop-web", "X key lock on shop.dbo.orders (pk_orders)", "X key lock on shop.dbo.customers (pk_customers)", "93", 1},
+			{"2 sessions, 1 victim", at(40), nil, nil, nil, nil, nil, 1},
+			{"Session 93", at(40), "Victim", "billing-job", "X key lock on shop.dbo.customers (pk_customers)", "X key lock on shop.dbo.orders (pk_orders)", "70", 1},
+			{"Session 70", at(40), "Survivor", "shop-web", "X key lock on shop.dbo.orders (pk_orders)", "X key lock on shop.dbo.customers (pk_customers)", "93", 1},
+		},
+		tableRows(t, response, "Deadlock", "Time", "Role", "Application", "Held", "Waited For", "Blocked By", "Same Pattern"),
+	)
+}
+
+func TestDeadlockInfo_SessionsBelongToTheirDeadlock(t *testing.T) {
+	server := deadlockServer{
+		health: runningSession(
+			10*time.Hour,
+			deadlockEvent{at: -20 * time.Minute, text: eventText(t, -20*time.Minute, "procedures")},
+			deadlockEvent{at: -10 * time.Minute, text: eventText(t, -10*time.Minute, "parallel_query")},
+		),
+	}
+
+	response := server.request(t, deadlockRequest("", -time.Hour), nil)
+
+	require.NoError(t, funcapi.ValidateTreeParent(response.Columns))
+	rows := tableRows(t, response, deadlockColRowID, deadlockColParent)
+	require.Len(t, rows, 6)
+	ids := make(map[any]bool)
+	for i, row := range rows {
+		assert.False(t, ids[row[0]], "duplicate row ID %v", row[0])
+		ids[row[0]] = true
+		if i%3 == 0 {
+			assert.Nil(t, row[1])
+		} else {
+			assert.Equal(t, rows[i/3*3][0], row[1])
+		}
+	}
+}
+
+func TestDeadlockInfo_TwoEventSessionsRecordTheSameDeadlock(t *testing.T) {
+	const at = -20 * time.Minute
+	server := deadlockServer{
+		health: runningSession(10*time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")}),
+		extra: runningSession(
+			10*time.Hour,
+			deadlockEvent{at: at + time.Millisecond, text: eventText(t, at+time.Millisecond, "procedures")},
+			deadlockEvent{at: at + time.Minute, text: eventText(t, at+time.Minute, "three_sessions")},
+		),
+	}
+
+	response := server.request(t, deadlockRequest("", -time.Hour), nil)
+
+	rows := tableRows(t, response, "Deadlock", "Role")
+	var deadlocks []any
+	for _, row := range rows {
+		if row[1] == nil {
+			deadlocks = append(deadlocks, row[0])
+		}
+	}
+	assert.Equal(t, []any{"3 sessions, 1 victim", "2 sessions, 1 victim"}, deadlocks)
+}
+
+func TestDeadlockInfo_CountsRepeatedDeadlocks(t *testing.T) {
+	server := deadlockServer{
+		health: runningSession(
+			10*time.Hour,
+			deadlockEvent{at: -50 * time.Minute, text: eventText(t, -50*time.Minute, "several_victims")},
+			// The same graph at another time would be the same deadlock.
+			deadlockEvent{at: -40 * time.Minute, text: strings.ReplaceAll(eventText(t, -40*time.Minute, "procedures"), "7891", "7001")},
+			deadlockEvent{at: -20 * time.Minute, text: eventText(t, -20*time.Minute, "procedures")},
+		),
+	}
+
+	response := server.request(t, deadlockRequest("patterns", -time.Hour), nil)
+
+	at := func(minutes time.Duration) int64 { return deadlockTime(-minutes * time.Minute).UnixMilli() }
+	assert.Equal(
+		t,
+		[][]any{
+			{2, 2, at(40), at(20), "shop.dbo.customers, shop.dbo.orders", "billing-job, shop-web", "billing-job"},
+			{1, 3, at(50), at(50), "shop.dbo.stock", "billing-job, report-tool, shop-web", "billing-job, report-tool"},
+		},
+		tableRows(t, response, "Deadlocks", "Victims", "First", "Last", "Objects", "Applications", "Victim Applications"),
+	)
+	assert.Equal(
+		t,
+		"1. shop.dbo.close_order, line 5: UPDATE dbo.customers SET balance = balance - ? WHERE id = @custome… "+
+			"waited for X key lock on shop.dbo.customers (pk_customers)\n"+
+			"2. shop.dbo.touch_order, line 1: UPDATE dbo.orders SET note = ? WHERE id = @orde… "+
+			"waited for X key lock on shop.dbo.orders (pk_orders)",
+		tableRows(t, response, "Queries")[0][0],
+	)
+}
+
+func TestDeadlockInfo_Notices(t *testing.T) {
+	const day = 24 * time.Hour
+	beats := func(from, to time.Duration) []time.Duration {
+		var beats []time.Duration
+		for at := from; at <= to; at += time.Minute {
+			beats = append(beats, at)
+		}
+		return beats
+	}
+	stopped := func(files ...time.Duration) eventSessionState {
+		return eventSessionState{
+			exists:  true,
+			stopped: true,
+			files:   files,
+		}
+	}
+	type notice struct {
+		name string
+		at   any // a time.Duration, or nil
+		text string
+	}
+
+	tests := map[string]struct {
+		server deadlockServer
+		change func(*router)
+		after  time.Duration
+		before time.Duration
+		want   []notice
+	}{
+		"complete": {
+			server: deadlockServer{
+				health: runningSession(10 * day),
+			},
+			after: -day,
+		},
+		"complete because of the other event session": {
+			server: deadlockServer{
+				health: runningSession(time.Hour),
+				extra:  runningSession(10 * day),
+			},
+			after: -day,
+		},
+		"SQL Server deleted older files": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+					files:   []time.Duration{-3 * time.Hour, -time.Hour},
+				},
+			},
+			after: -5 * time.Hour,
+			want: []notice{
+				{"Not recorded", -5 * time.Hour, "For 2h 0m from this time: SQL Server has no older records."},
+			},
+		},
+		"SQL Server was down for a time": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -2 * time.Hour,
+					files:   []time.Duration{-30 * time.Hour, -2 * time.Hour},
+				},
+				heartbeats: beats(-30*time.Hour, -3*time.Hour),
+			},
+			after: -day,
+			want: []notice{
+				{"Not recorded", -3 * time.Hour, "For 1h 0m from this time: SQL Server or its event session was stopped for all or a part of this time."},
+			},
+		},
+		"nobody can tell whether an earlier run was complete": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -2 * time.Hour,
+					files:   []time.Duration{-30 * time.Hour, -2 * time.Hour},
+				},
+				heartbeatErr: errors.New("too slow"),
+			},
+			after: -day,
+			want: []notice{
+				{
+					"May be incomplete",
+					-day,
+					`For 22h 0m from this time: Netdata cannot tell whether the event session "system_health" ran all the time.`,
+				},
+			},
+		},
+		"only an earlier run of the other event session has records": {
+			server: deadlockServer{
+				health: runningSession(time.Hour),
+				extra: eventSessionState{
+					exists:  true,
+					started: -2 * time.Hour,
+					files:   []time.Duration{-3 * day, -2 * time.Hour},
+				},
+			},
+			after: -day,
+			want: []notice{
+				{
+					"May be incomplete",
+					-day,
+					`For 22h 0m from this time: Netdata cannot tell whether the event session "netdata_deadlocks" ran all the time.`,
+				},
+			},
+		},
+		"SQL Server lost events": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+					files:   []time.Duration{-10 * day},
+					dropped: 3,
+				},
+			},
+			after: -day,
+			want: []notice{
+				{
+					"May be incomplete",
+					-day,
+					`For 1d 0h from this time: SQL Server lost 3 events of the event session "system_health" since its start. ` +
+						"Deadlocks can be among them.",
+				},
+			},
+		},
+		"SQL Server lost events that the other event session has": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+					files:   []time.Duration{-10 * day},
+					dropped: 3,
+				},
+				extra: runningSession(2 * day),
+			},
+			after: -day,
+		},
+		"the event session does not run": {
+			server: deadlockServer{
+				health:     stopped(-3 * day),
+				heartbeats: beats(-3*day, -2*time.Hour),
+			},
+			after: -day,
+			want: []notice{
+				{"Not recorded", -2 * time.Hour, "For 2h 0m from this time: SQL Server or its event session was stopped for all or a part of this time."},
+			},
+		},
+		"the other event session writes no file": {
+			server: deadlockServer{
+				health: runningSession(10 * day),
+				extra: eventSessionState{
+					exists: true,
+					noFile: true,
+				},
+			},
+			after: -day,
+			want: []notice{
+				{"May be incomplete", nil, `The event session "netdata_deadlocks" writes no event file.`},
+			},
+		},
+		"the files of the other event session are not readable": {
+			server: deadlockServer{
+				health: runningSession(10 * day),
+				extra: eventSessionState{
+					exists:   true,
+					filesErr: mssqlDriver.Error{Number: 25718},
+				},
+			},
+			after: -day,
+			want: []notice{
+				{"May be incomplete", nil, `Cannot read the files of the event session "netdata_deadlocks".`},
+			},
+		},
+		"a record that is no deadlock graph": {
+			server: deadlockServer{
+				health: runningSession(10*day, deadlockEvent{at: -time.Hour, text: "<event/>"}),
+			},
+			after: -day,
+			want: []notice{
+				{"May be incomplete", nil, "Netdata could not read 1 deadlock record."},
+				{
+					"No deadlocks",
+					-time.Hour,
+					"The selected timeframe has no deadlocks. This is the time of the latest one on record.",
+				},
+			},
+		},
+		"the latest deadlock is older": {
+			server: deadlockServer{
+				health: runningSession(10*day, deadlockEvent{at: -5 * day}, deadlockEvent{at: -3 * day}),
+			},
+			after: -day,
+			want: []notice{
+				{
+					"No deadlocks",
+					-3 * day,
+					"The selected timeframe has no deadlocks. This is the time of the latest one on record.",
+				},
+			},
+		},
+		"the ring buffer has room for a short time": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+				},
+				ring: `<RingBufferTarget truncated="0" eventCount="1"><event name="wait_info" timestamp="` +
+					deadlockTime(-4*time.Hour).UTC().Format(eventTimeLayout) + `"></event></RingBufferTarget>`,
+			},
+			change: func(r *router) { r.cfg.DeadlockInfo.UseRingBuffer = true },
+			after:  -5 * time.Hour,
+			want: []notice{
+				{"Not recorded", -5 * time.Hour, "For 1h 0m from this time: SQL Server has no older records."},
+			},
+		},
+		"SQL Server cut the ring buffer": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+				},
+				ring: `<RingBufferTarget truncated="1" eventCount="1"><event name="wait_info" timestamp="` +
+					deadlockTime(-10*time.Hour).UTC().Format(eventTimeLayout) + `"></event><event name="xml_dea`,
+			},
+			change: func(r *router) { r.cfg.DeadlockInfo.UseRingBuffer = true },
+			after:  -5 * time.Hour,
+			want: []notice{
+				{
+					"May be incomplete",
+					-5 * time.Hour,
+					"For 5h 0m from this time: SQL Server returned only a part of the ring buffer of its event session.",
+				},
+			},
+		},
+		"a timeframe in the past": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:  true,
+					started: -10 * day,
+					files:   []time.Duration{-3 * time.Hour},
+				},
+			},
+			after:  -8 * time.Hour,
+			before: -6 * time.Hour,
+			want: []notice{
+				{"Not recorded", -8 * time.Hour, "For 2h 0m from this time: SQL Server has no older records."},
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := test.server.request(t, deadlockRequest("", test.after, test.before), test.change)
+
+			var want [][]any
+			for _, n := range test.want {
+				var at any
+				if n.at != nil {
+					at = deadlockTime(n.at.(time.Duration)).UnixMilli()
+				}
+				want = append(want, []any{n.name, at, n.text})
+			}
+			got := tableRows(t, response, "Deadlock", "Time", "Query")
+			for _, row := range got { // a timeframe up to now is some milliseconds longer
+				row[2] = strings.Replace(row[2].(string), " 1s from this time", " 0s from this time", 1)
+			}
+			assert.ElementsMatch(t, want, got)
+		})
+	}
+}
+
+func TestDeadlockInfo_ReadsHeartbeatsOncePerServerStart(t *testing.T) {
+	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(context.DeadlineExceeded)
-
 	router := newTestRouter(db)
-	handler := newFuncErrorInfo(router)
+	server := deadlockServer{
+		health: eventSessionState{
+			exists:  true,
+			started: -time.Hour + time.Millisecond,
+			files:   []time.Duration{-10 * time.Hour, -time.Hour},
+		},
+	}
+	for at := -10 * time.Hour; at <= -time.Hour; at += time.Minute {
+		server.heartbeats = append(server.heartbeats, at)
+	}
+	server.expect(mock, false)
+	first := router.HandleRaw(t.Context(), deadlockRequest("", -5*time.Hour))
+	server.heartbeats = nil
+	server.health.started += 4 * time.Millisecond // SQL Server calculates it for each read
+	server.expect(mock, false)
+	second := router.HandleRaw(t.Context(), deadlockRequest("", -5*time.Hour))
+	server.health.files[0] = -3 * time.Hour // SQL Server deleted the older file
+	server.expect(mock, false)
+	third := router.HandleRaw(t.Context(), deadlockRequest("", -5*time.Hour))
 
-	response := handler.collectData(context.Background())
-	assert.Equal(t, 504, response.Status)
-	assert.Contains(t, response.Message, "timed out")
-	require.NoError(t, mock.ExpectationsWereMet())
+	assert.NoError(t, mock.ExpectationsWereMet())
+	assert.Empty(t, first.Data)
+	assert.Empty(t, second.Data)
+	assert.Equal(t, [][]any{
+		{"Not recorded", "For 2h 0m from this time: SQL Server has no older records."},
+	}, tableRows(t, third, "Deadlock", "Query"))
 }
 
-func TestCollectErrorInfo_ResolverCancellation(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+func TestDeadlockInfo_RingBuffer(t *testing.T) {
+	event := eventText(t, -20*time.Minute, "procedures")
+	ring := `<RingBufferTarget truncated="0" eventCount="2"><event name="wait_info" timestamp="` +
+		deadlockTime(-9*time.Hour).UTC().Format(eventTimeLayout) + `"><data name="x"></data></event>` + event +
+		eventText(t, -3*time.Hour, "three_sessions") + `</RingBufferTarget>`
+	tests := map[string]struct {
+		health eventSessionState
+		change func(*router)
+	}{
+		"configured": {
+			health: eventSessionState{
+				exists:  true,
+				started: -10 * time.Hour,
+			},
+			change: func(r *router) { r.cfg.DeadlockInfo.UseRingBuffer = true },
+		},
+		"no event file": {
+			health: eventSessionState{
+				exists:  true,
+				started: -10 * time.Hour,
+				noFile:  true,
+			},
+		},
+		"SQL Server cannot open its files": {
+			health: eventSessionState{
+				exists:   true,
+				started:  -10 * time.Hour,
+				filesErr: mssqlDriver.Error{Number: 25718},
+			},
+		},
+	}
 
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(context.Canceled)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := deadlockServer{
+				health: test.health,
+				ring:   ring,
+			}.request(t, deadlockRequest("", -time.Hour), test.change)
 
-	router := newTestRouter(db)
-	handler := newFuncErrorInfo(router)
-
-	response := handler.collectData(context.Background())
-	assert.Equal(t, 499, response.Status)
-	assert.Contains(t, response.Message, "canceled")
-	require.NoError(t, mock.ExpectationsWereMet())
+			assert.Equal(
+				t,
+				[][]any{{"2 sessions, 1 victim"}, {"Session 93"}, {"Session 70"}},
+				tableRows(t, response, "Deadlock"),
+			)
+		})
+	}
 }
 
-func TestCollectDeadlockInfo_ParseError(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+func TestDeadlockInfo_LimitsTheList(t *testing.T) {
+	history := &deadlockHistory{
+		patterns: make(map[string]*deadlockPattern),
+		seen:     make(map[[32]byte]bool),
+		limit:    10, // three deadlocks of two sessions
+	}
+	for minute := range 20 {
+		at := time.Duration(-60+minute) * time.Minute
+		text := strings.ReplaceAll(eventText(t, at, "procedures"), "7891", fmt.Sprint(8000+minute))
+		history.add(deadlockTime(at).UTC().Format(eventTimeLayout), text, true)
+	}
+	history.trim()
 
-	deadlockTime := time.Date(2026, time.January, 25, 12, 34, 56, 0, time.UTC)
-	deadlockRows := sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}).
-		AddRow(deadlockTime, "<deadlock><broken>")
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").WillReturnRows(deadlockRows)
-
-	dbNameRows := sqlmock.NewRows([]string{"database_id", "name"})
-	mock.ExpectQuery("SELECT\\s+database_id").WillReturnRows(dbNameRows)
-
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, deadlockParseErrorStatus, resp.Status)
-	assert.Contains(t, strings.ToLower(resp.Message), "could not be parsed")
-	require.NoError(t, mock.ExpectationsWereMet())
+	rows := history.deadlockRows()
+	require.Len(t, rows, 1+3*3)
+	assert.Equal(t, "More deadlocks", rows[0].name)
+	assert.Contains(t, rows[0].notice, "17 deadlocks before this time")
+	assert.True(t, rows[0].at.Equal(deadlockTime(-43*time.Minute)))
+	assert.True(t, rows[1].at.Equal(deadlockTime(-41*time.Minute)))
+	assert.Equal(t, 20, rows[1].repeats)
+	patterns := history.patternRows()
+	require.Len(t, patterns, 1)
+	assert.Equal(t, 20, patterns[0].pattern.deadlocks)
 }
 
-func TestCollectDeadlockInfo_QueryError(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+func TestDeadlockInfo_JoinsShortGaps(t *testing.T) {
+	var gaps []recordingGap
+	for i := range 13 {
+		from := deadlockTime(time.Duration(i) * time.Hour)
+		gaps = append(gaps, recordingGap{
+			timeRange: timeRange{from: from, to: from.Add(time.Duration(13-i) * time.Minute)},
+		})
+	}
 
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-		WillReturnError(errors.New("boom"))
+	limited := limitGaps(gaps)
 
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 500, resp.Status)
-	assert.Contains(t, strings.ToLower(resp.Message), "deadlock query failed")
-	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, limited, recordingGapLimit+1)
+	assert.True(t, limited[0].from.Equal(deadlockTime(0)))
+	assert.Equal(t, "There are 3 shorter times like these, 6m0s in total.", limited[recordingGapLimit].text)
 }
 
-func TestBuildDeadlockRows(t *testing.T) {
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 654321000, time.UTC)
-	res := parseDeadlockGraph(sampleDeadlockGraph, now)
-	require.NoError(t, res.parseErr)
-
-	deadlockID := generateDeadlockID(now)
-	dbNames := map[int]string{5: "netdata"}
-	rows := buildDeadlockRows(res, deadlockID, dbNames)
-
-	require.Len(t, rows, 2)
-
-	row := rows[0]
-	assert.Equal(t, deadlockID, row.deadlockID)
-	assert.Equal(t, deadlockID+":"+row.processID, row.rowID)
-	assert.Equal(t, "netdata", row.database)
-}
-
-func TestDeadlockPermissionErrorDetection(t *testing.T) {
-	err := mssqlDriver.Error{
+func TestDeadlockInfo_Errors(t *testing.T) {
+	denied := mssqlDriver.Error{
 		Number:  297,
 		Message: "VIEW SERVER STATE permission was denied",
 	}
-	assert.True(t, isPermissionError(err))
-}
-
-func TestCollectDeadlockInfo_PermissionDenied(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-		WillReturnError(mssqlDriver.Error{
-			Number:  297,
-			Message: "VIEW SERVER STATE permission was denied",
-		})
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     16,
-		AzureSQLDatabase: false,
-	}
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 403, resp.Status)
-	assert.Contains(t, resp.Message, "VIEW SERVER PERFORMANCE STATE")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectErrorInfo_PermissionDenied(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").
-		WillReturnError(mssqlDriver.Error{
-			Number:  297,
-			Message: "VIEW SERVER PERFORMANCE STATE permission was denied",
-		})
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     16,
-		AzureSQLDatabase: false,
-	}
-	handler := newFuncErrorInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 403, resp.Status)
-	assert.Contains(t, resp.Message, "VIEW SERVER PERFORMANCE STATE")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
+	failed := func(health eventSessionState) deadlockServer { return deadlockServer{health: health} }
 	tests := map[string]struct {
-		majorVersion  int
-		engineEdition int
-		want          string
+		server  deadlockServer
+		change  func(*router)
+		status  int
+		message string
 	}{
-		"SQL Server 2022": {
-			majorVersion:  16,
-			engineEdition: 3,
-			want:          "VIEW SERVER PERFORMANCE STATE",
+		"no permission": {
+			server:  failed(eventSessionState{err: denied}),
+			status:  403,
+			message: "GRANT VIEW SERVER PERFORMANCE STATE",
 		},
-		"SQL Server 2019": {
-			majorVersion:  15,
-			engineEdition: 3,
-			want:          "VIEW SERVER STATE",
+		"no permission for the files": {
+			server:  failed(eventSessionState{exists: true, filesErr: denied}),
+			status:  403,
+			message: "GRANT VIEW SERVER PERFORMANCE STATE",
+		},
+		"timeout": {
+			server:  failed(eventSessionState{err: context.DeadlineExceeded}),
+			status:  504,
+			message: "functions.deadlock_info.timeout",
+		},
+		"canceled": {
+			server:  failed(eventSessionState{exists: true, filesErr: context.Canceled}),
+			status:  499,
+			message: "canceled",
+		},
+		"another error": {
+			server:  failed(eventSessionState{exists: true, filesErr: errors.New("boom")}),
+			status:  500,
+			message: "boom",
+		},
+		"no event session": {
+			status:  503,
+			message: "no event session that records deadlocks",
+		},
+		"neither files nor a ring buffer": {
+			server: deadlockServer{
+				health: eventSessionState{
+					exists:   true,
+					filesErr: mssqlDriver.Error{Number: 25718, Message: "no such file"},
+				},
+				ring: "",
+			},
+			status:  500,
+			message: "no such file",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			router := newTestRouter(db)
+			router.deps.(*testDeps).info = ServerInfo{
+				MajorVersion: 16,
+			}
+			mock.MatchExpectationsInOrder(true)
+			test.server.expect(mock, false)
+
+			response := router.HandleRaw(t.Context(), deadlockRequest("", -time.Hour))
+
+			assert.Equal(t, test.status, response.Status)
+			assert.Contains(t, response.Message, test.message)
+		})
+	}
+}
+
+func TestDeadlockInfo_WithoutQueries(t *testing.T) {
+	tests := map[string]struct {
+		req     funcapi.RawMethodRequest
+		change  func(*router)
+		status  int
+		message string
+	}{
+		"info": {
+			req: funcapi.RawMethodRequest{
+				Method: deadlockInfoMethodID,
+				Info:   true,
+			},
+			status: 200,
+		},
+		"disabled": {
+			req:     deadlockRequest(""),
+			change:  func(r *router) { r.cfg.DeadlockInfo.Disabled = true },
+			status:  503,
+			message: "disabled",
 		},
 		"Azure SQL Database": {
-			majorVersion:  12,
-			engineEdition: engineEditionAzureSQLDatabase,
-			want:          "VIEW DATABASE PERFORMANCE STATE",
+			req:     deadlockRequest(""),
+			change:  func(r *router) { r.deps.(*testDeps).info = ServerInfo{AzureSQLDatabase: true} },
+			status:  503,
+			message: "Azure SQL Database",
+		},
+		"unknown view": {
+			req:     deadlockRequest("graph"),
+			status:  400,
+			message: `unknown view "graph"`,
 		},
 	}
 
-	for name, tc := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			router := newTestRouter(nil)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     tc.majorVersion,
-				AzureSQLDatabase: tc.engineEdition == engineEditionAzureSQLDatabase,
+			db, _, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			router := newTestRouter(db)
+			if test.change != nil {
+				test.change(router)
 			}
-			assert.Contains(t, router.errorInfoPermissionMessage(), tc.want)
-			assert.Contains(t, router.deadlockPermissionMessage(), tc.want)
-			assert.Contains(t, router.topQueriesPermissionMessage(), tc.want)
+
+			response := router.HandleRaw(t.Context(), test.req)
+
+			assert.Equal(t, test.status, response.Status)
+			assert.Contains(t, response.Message, test.message)
 		})
 	}
 }
 
-func TestErrorInfoPermissionMessage_AzureSQLDatabaseRingBuffer(t *testing.T) {
-	router := newTestRouter(nil)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
+func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
+	text := func(at time.Duration) string { return deadlockTime(at).UTC().Format(eventTimeLayout) }
+	tests := map[string]struct {
+		timeframe []time.Duration
+		from, to  string
+	}{
+		"up to now": {
+			timeframe: []time.Duration{-time.Hour},
+			from:      text(-time.Hour),
+			to:        "~",
+		},
+		"in the past": {
+			timeframe: []time.Duration{-2 * time.Hour, -time.Hour},
+			from:      text(-2 * time.Hour),
+			to:        text(-time.Hour),
+		},
+		"all": {
+			to: "~",
+		},
 	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
 
-	assert.Contains(t, router.errorInfoPermissionMessage(), "VIEW DATABASE STATE")
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			mock.MatchExpectationsInOrder(false)
+			mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
+			mock.ExpectQuery("sys.server_event_sessions").WithArgs("system_health", driver.Value("xml_deadlock_report")).
+				WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil))
+			mock.ExpectQuery("TOP \\(1\\) file_name").WillReturnRows(sqlmock.NewRows([]string{"file_name"}))
+			mock.ExpectQuery("WHERE f.object_name").WithArgs("health_0_*.xel", test.from, test.to).
+				WillReturnError(errors.New("done"))
 
-func TestCollectDeadlockInfo_UnavailableOnAzureSQLDatabase(t *testing.T) {
-	router := newTestRouter(nil)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
+			response := newTestRouter(db).HandleRaw(t.Context(), deadlockRequest("", test.timeframe...))
+
+			assert.Equal(t, 500, response.Status)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 503, resp.Status)
-	assert.Contains(t, resp.Message, "Azure SQL Database")
 }
-
-func TestCollectDeadlockInfo_Disabled(t *testing.T) {
-	router := newTestRouter(nil)
-	router.cfg.DeadlockInfo.Disabled = true
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 503, resp.Status)
-	assert.Contains(t, strings.ToLower(resp.Message), "disabled")
-}
-
-func TestCollectDeadlockInfo_Timeout(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-		WillReturnError(context.DeadlineExceeded)
-
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 504, resp.Status)
-	assert.Contains(t, strings.ToLower(resp.Message), "timed out")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectDeadlockInfo_Cancellation(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-		WillReturnError(context.Canceled)
-
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 499, resp.Status)
-	assert.Contains(t, strings.ToLower(resp.Message), "canceled")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCollectDeadlockInfo_Success(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	now := time.Date(2026, time.January, 25, 12, 0, 0, 0, time.UTC)
-
-	mock.ExpectQuery("server_event_session_fields").WithArgs("system_health").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("system_health.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("system_health_0_*.xel", "system_health_0_", "xml_deadlock_report").
-		WillReturnRows(
-			sqlmock.NewRows([]string{"deadlock_time", "deadlock_xml"}).
-				AddRow(now, sampleDeadlockGraph),
-		)
-
-	mock.ExpectQuery("SELECT database_id, name").
-		WillReturnRows(
-			sqlmock.NewRows([]string{"database_id", "name"}).
-				AddRow(5, "netdata"),
-		)
-
-	router := newTestRouter(db)
-	handler := newFuncDeadlockInfo(router)
-
-	resp := handler.collectData(context.Background())
-	require.Equal(t, 200, resp.Status)
-	require.NotEmpty(t, resp.Data)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func findTxn(txns []*mssqlDeadlockTxn, id string) *mssqlDeadlockTxn {
-	for _, txn := range txns {
-		if txn.processID == id {
-			return txn
-		}
-	}
-	return nil
-}
-
-const sampleDeadlockGraph = `
-<deadlock>
-  <victim-list>
-    <victimProcess id="process1" />
-  </victim-list>
-  <process-list>
-    <process id="process1" spid="62" ecid="0" dbid="5" lockMode="S" waitresource="KEY: 5:111">
-      <inputbuf>UPDATE dbo.deadlock_a SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-    <process id="process2" spid="63" ecid="0" dbid="5" lockMode="X" waitresource="KEY: 5:222">
-      <inputbuf>UPDATE dbo.deadlock_b SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-  </process-list>
-  <resource-list>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process1" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process2" mode="X" />
-      </waiter-list>
-    </keylock>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process2" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process1" mode="X" />
-      </waiter-list>
-    </keylock>
-  </resource-list>
-</deadlock>
-`
-
-const sampleDeadlockOwnerAfterWaiter = `
-<deadlock>
-  <victim-list>
-    <victimProcess id="process1" />
-  </victim-list>
-  <process-list>
-    <process id="process1" spid="62" ecid="0" dbid="5" lockMode="S" waitresource="KEY: 5:111">
-      <inputbuf>UPDATE dbo.deadlock_a SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-  </process-list>
-  <resource-list>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process2" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process1" mode="X" />
-      </waiter-list>
-    </keylock>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process1" mode="S" />
-      </owner-list>
-    </keylock>
-  </resource-list>
-</deadlock>
-`
-
-const sampleDeadlockGraphThreeWay = `
-<deadlock>
-  <victim-list>
-    <victimProcess id="process2" />
-  </victim-list>
-  <process-list>
-    <process id="process1" spid="62" ecid="0" dbid="5" lockMode="S" waitresource="KEY: 5:111">
-      <inputbuf>UPDATE dbo.deadlock_a SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-    <process id="process2" spid="63" ecid="0" dbid="5" lockMode="X" waitresource="KEY: 5:222">
-      <inputbuf>UPDATE dbo.deadlock_b SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-    <process id="process3" spid="64" ecid="0" dbid="5" lockMode="X" waitresource="KEY: 5:333">
-      <inputbuf>UPDATE dbo.deadlock_c SET value = value + 1 WHERE id = 1</inputbuf>
-    </process>
-  </process-list>
-  <resource-list>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process1" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process2" mode="X" />
-      </waiter-list>
-    </keylock>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process2" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process3" mode="X" />
-      </waiter-list>
-    </keylock>
-    <keylock dbid="5">
-      <owner-list>
-        <owner id="process3" mode="S" />
-      </owner-list>
-      <waiter-list>
-        <waiter id="process1" mode="X" />
-      </waiter-list>
-    </keylock>
-  </resource-list>
-</deadlock>
-`

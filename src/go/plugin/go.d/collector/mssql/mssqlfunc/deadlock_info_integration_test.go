@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build integration
+
+package mssqlfunc
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+// Causes a deadlock and reads it from every place where SQL Server records it. Leaves an event file of some kilobytes in
+// the log folder of the server. Run with MSSQL_DSN of a sysadmin login and
+// go test -tags=integration -run TestIntegration_DeadlockInfo.
+func TestIntegration_DeadlockInfo(t *testing.T) {
+	lab := newSessionLab(t)
+	login := lab.newLogin(t)
+	permission := newRouter(&testDeps{info: lab.info}, logger.New(), FunctionsConfig{}).serverStatePermission()
+	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, login.name))
+
+	eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
+	lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
+ADD EVENT sqlserver.xml_deadlock_report
+ADD TARGET package0.event_file (SET filename = N'%[1]s', max_file_size = (10), max_rollover_files = (20))
+WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
+ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
+		assert.NoError(t, err)
+	})
+
+	call := func(t *testing.T, cfg DeadlockInfoConfig, args ...string) *funcapi.FunctionResponse {
+		t.Helper()
+		response := newRouter(&testDeps{
+			db:   login.db,
+			info: lab.info,
+		}, logger.New(), FunctionsConfig{
+			DeadlockInfo: cfg,
+		}).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method: deadlockInfoMethodID,
+			Args:   args,
+		})
+		require.Equal(t, 200, response.Status, response.Message)
+		return response
+	}
+
+	start := lab.now(t)
+	lab.exec(t, "CREATE TABLE dbo.first (id int CONSTRAINT pk_first PRIMARY KEY, v int); INSERT dbo.first VALUES (1, 0)")
+	lab.exec(t, "CREATE TABLE dbo.second (id int CONSTRAINT pk_second PRIMARY KEY, v int); INSERT dbo.second VALUES (1, 0)")
+	lab.exec(t, "CREATE PROCEDURE dbo.change_first @id int AS UPDATE dbo.first SET v = v + 1 WHERE id = @id")
+	survivor, victim := lab.open(t, "survivor"), lab.open(t, "victim")
+	survivor.exec("BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
+	victim.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
+	survivor.start("UPDATE dbo.second SET v = 2 WHERE id = 1")
+	lab.waitBlocked(t, survivor)
+	_, err := victim.conn.ExecContext(victim.ctx, "EXEC dbo.change_first @id = 1")
+	require.ErrorContains(t, err, "deadlock")
+
+	object := func(table string) string { return lab.database + ".dbo." + table }
+	want := [][]any{
+		{
+			"2 sessions, 1 victim", nil, nil, nil, nil, nil, nil, nil,
+		},
+		{
+			fmt.Sprintf("Session %d", victim.id),
+			"Victim",
+			"victim",
+			lab.database,
+			object("change_first") + ", line 1",
+			fmt.Sprintf("X key lock on %s (pk_second)", object("second")),
+			fmt.Sprintf("X key lock on %s (pk_first)", object("first")),
+			fmt.Sprint(survivor.id),
+		},
+		{
+			fmt.Sprintf("Session %d", survivor.id),
+			"Survivor",
+			"survivor",
+			lab.database,
+			nil,
+			fmt.Sprintf("X key lock on %s (pk_first)", object("first")),
+			fmt.Sprintf("X key lock on %s (pk_second)", object("second")),
+			fmt.Sprint(victim.id),
+		},
+	}
+	// Other tests and the start of the server can add deadlocks and notices.
+	deadlocks := func(t *testing.T, response *funcapi.FunctionResponse) [][]any {
+		t.Helper()
+		rows := tableRows(
+			t, response,
+			"Deadlock", "Role", "Application", "Database", "Procedure", "Held", "Waited For", "Blocked By",
+		)
+		var found [][]any
+		for i, row := range rows {
+			if row[1] == "Victim" && row[3] == lab.database {
+				found = append(found, rows[i-1:i+2]...)
+			}
+		}
+		return found
+	}
+	after := fmt.Sprintf("after:%d", start.Unix())
+
+	// SQL Server keeps events in memory for up to two minutes. The first read must find the deadlock.
+	t.Run("the files of system_health", func(t *testing.T) {
+		assert.Equal(t, want, deadlocks(t, call(t, DeadlockInfoConfig{SessionName: "none"}, after)))
+	})
+	t.Run("both event sessions", func(t *testing.T) {
+		response := call(t, DeadlockInfoConfig{SessionName: eventSession}, after)
+		assert.Equal(t, want, deadlocks(t, response))
+		// The event session for deadlocks runs since before the timeframe.
+		for _, row := range tableRows(t, response, "Deadlock", "Query") {
+			assert.NotContains(t, []any{"Not recorded", "May be incomplete"}, row[0], row[1])
+		}
+	})
+	t.Run("the ring buffer and files", func(t *testing.T) {
+		cfg := DeadlockInfoConfig{
+			SessionName:   eventSession,
+			UseRingBuffer: true,
+		}
+		assert.Equal(t, want, deadlocks(t, call(t, cfg, after)))
+	})
+	t.Run("the ring buffer", func(t *testing.T) {
+		cfg := DeadlockInfoConfig{
+			SessionName:   "none",
+			UseRingBuffer: true,
+		}
+		response := call(t, cfg, after)
+		for _, row := range tableRows(t, response, "Query") {
+			if text, _ := row[0].(string); strings.Contains(text, "only a part of the ring buffer") {
+				t.Skip("the ring buffer of this server is too large to read")
+			}
+		}
+		assert.Equal(t, want, deadlocks(t, response))
+	})
+	t.Run("statement of the client", func(t *testing.T) {
+		var texts []any
+		for _, row := range tableRows(t, call(t, DeadlockInfoConfig{}, after), "Application", "Query") {
+			if row[0] == "survivor" {
+				texts = append(texts, row[1])
+			}
+		}
+		assert.Contains(t, texts, "UPDATE dbo.second SET v = 2 WHERE id = 1")
+	})
+	t.Run("a timeframe before the deadlock", func(t *testing.T) {
+		response := call(
+			t,
+			DeadlockInfoConfig{SessionName: eventSession},
+			fmt.Sprintf("after:%d", start.AddDate(-1, 0, 0).Unix()),
+			fmt.Sprintf("before:%d", start.AddDate(-1, 0, 1).Unix()),
+		)
+		rows := tableRows(t, response, "Deadlock", "Time")
+		last := rows[len(rows)-1]
+		assert.Equal(t, "No deadlocks", last[0])
+		assert.GreaterOrEqual(t, last[1], start.UnixMilli())
+	})
+	t.Run("repeated deadlocks", func(t *testing.T) {
+		rows := tableRows(t, call(t, DeadlockInfoConfig{}, after, "view:patterns"), "Objects", "Deadlocks", "Victim Applications")
+		assert.Contains(t, rows, []any{object("first") + ", " + object("second"), 1, "victim"})
+	})
+}

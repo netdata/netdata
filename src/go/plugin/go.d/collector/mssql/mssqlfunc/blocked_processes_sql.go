@@ -9,9 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -48,16 +46,8 @@ func (f *reportReader) readDatabaseNames(ctx context.Context) (map[int]string, e
 
 // reportSource is the event session and the evidence available about its coverage.
 type reportSource struct {
-	server      sampledServer
-	serverStart time.Time
-	target      mssqlXEventReadTarget
-
-	latency     time.Duration
-	filtered    bool // the event has a predicate
-	flushesLate bool // events can stay in memory until its buffer is full
-	started     time.Time
-	dropped     int64  // events since it was started
-	currentFile string // empty when the event session does not run
+	server sampledServer
+	*eventSession
 }
 
 // readSource returns the event session, or the reason why there are no reports to read.
@@ -70,83 +60,21 @@ func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*r
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	source := &reportSource{
-		server: server,
-	}
-	var latencyMs, dropped sql.NullInt64
-	var file, target sql.NullString
-	var hasEvent bool
-	var started sql.NullTime
-	err := f.db.QueryRowContext(
-		ctx,
-		server.info.sessionQueries().blockedProcessSession,
-		sql.Named("sessionName", f.eventSession),
-	).Scan(&source.serverStart, &latencyMs, &file, &hasEvent, &source.filtered, &started, &dropped, &target)
+	session, err := readEventSession(ctx, f.db, server.info, f.eventSession, "blocked_process_report")
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, fmt.Sprintf("there is no event session %q", f.eventSession), nil
 	case err != nil:
 		return nil, "", err
-	case !hasEvent:
+	case session == nil:
+		return nil, fmt.Sprintf("there is no event session %q", f.eventSession), nil
+	case !session.hasEvent:
 		return nil, fmt.Sprintf("the event session %q has no event blocked_process_report", f.eventSession), nil
-	}
-	source.target = eventFileReadTarget(file.String)
-	if source.target.filePath == "" {
+	case session.target.filePath == "":
 		return nil, fmt.Sprintf("the event session %q writes no event file", f.eventSession), nil
 	}
-	source.latency = milliseconds(latencyMs.Int64)
-	source.flushesLate = latencyMs.Int64 == 0
-	source.started, source.dropped = started.Time.UTC(), dropped.Int64
-	if started.Valid {
-		source.currentFile = eventFileName.FindString(target.String)
-	}
-	return source, "", nil
-}
-
-const queryBlockedProcessSession = `
-SELECT
-  %s,
-  ses.max_dispatch_latency,
-  (SELECT TOP (1) CONVERT(nvarchar(2048), fld.value)
-    FROM sys.server_event_session_targets AS tgt
-    INNER JOIN sys.server_event_session_fields AS fld
-      ON fld.event_session_id = tgt.event_session_id AND fld.object_id = tgt.target_id
-    WHERE tgt.event_session_id = ses.event_session_id AND tgt.name = N'event_file' AND fld.name = N'filename'),
-  CASE WHEN EXISTS (
-    SELECT * FROM sys.server_event_session_events AS e
-    WHERE e.event_session_id = ses.event_session_id AND e.name = N'blocked_process_report'
-  ) THEN 1 ELSE 0 END,
-  CASE WHEN EXISTS (
-    SELECT * FROM sys.server_event_session_events AS e
-    WHERE e.event_session_id = ses.event_session_id AND e.name = N'blocked_process_report' AND e.predicate IS NOT NULL
-  ) THEN 1 ELSE 0 END,
-  %s,
-  CONVERT(bigint, x.dropped_event_count) + x.dropped_buffer_count,
-  (SELECT TOP (1) CONVERT(nvarchar(max), t.target_data)
-    FROM sys.dm_xe_session_targets AS t
-    WHERE t.event_session_address = x.address AND t.target_name = N'event_file')
-FROM sys.server_event_sessions AS ses
-CROSS JOIN sys.dm_os_sys_info AS i
-LEFT JOIN sys.dm_xe_sessions AS x ON x.name = ses.name
-WHERE ses.name = @sessionName;
-`
-
-// eventFileName matches the end of the name that SQL Server gives an event file. The number is the time of its
-// creation in units of 100 ns since 1601, in UTC.
-var eventFileName = regexp.MustCompile(`_0_([0-9]{18})\.xel`)
-
-// eventFileCreated returns when an event file was created, or the zero time.
-func eventFileCreated(name string) time.Time {
-	match := eventFileName.FindStringSubmatch(name)
-	if match == nil {
-		return time.Time{}
-	}
-	ticks, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
-		return time.Time{}
-	}
-	const ticksPerSecond, secondsTo1970 = 10_000_000, 11_644_473_600
-	return time.Unix(ticks/ticksPerSecond-secondsTo1970, ticks%ticksPerSecond*100).UTC()
+	return &reportSource{
+		server:       server,
+		eventSession: session,
+	}, "", nil
 }
 
 const queryEventFileNames = `
@@ -176,18 +104,6 @@ func (f *reportReader) readCoverage(
 		return nil
 	}, queryEventFileNames, sql.Named("filePath", target.filePath))
 	return oldest, err
-}
-
-// wrote reports whether the file belongs to the event session. The pattern also matches the files of a session whose
-// file name starts with the same characters.
-func (t mssqlXEventReadTarget) wrote(file string) bool {
-	base := file[strings.LastIndexAny(file, `/\`)+1:]
-	number, ok := strings.CutPrefix(base, t.filePrefix)
-	if !ok {
-		return false
-	}
-	number, ok = strings.CutSuffix(number, ".xel")
-	return ok && number != "" && strings.Trim(number, "0123456789") == ""
 }
 
 // readReports are the reports of all gaps, in order of time.

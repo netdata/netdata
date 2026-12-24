@@ -32,7 +32,7 @@ func TestMSSQLFunctions_CanceledBeforeFirstConnection(t *testing.T) {
 					defer cancel()
 					wantStatus = 504
 				}
-				response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+				response := callFunction(ctx, c.funcRouter, method)
 				assert.Equal(t, wantStatus, response.Status, response.Message)
 				assert.Zero(t, c.functionDB.Stats().OpenConnections)
 				assert.Zero(t, c.sessionDB.Stats().OpenConnections)
@@ -68,7 +68,7 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 		assert.ErrorContains(t, db.PingContext(context.Background()), "database is closed", name)
 	}
 	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
-		response := c.funcRouter.Handle(context.Background(), method, funcapi.ResolvedParams{})
+		response := callFunction(context.Background(), c.funcRouter, method)
 		assert.Equal(t, 500, response.Status, response.Message)
 		assert.Contains(t, response.Message, "database is closed")
 	}
@@ -214,7 +214,7 @@ func TestMSSQLFunctions_BeforeInit(t *testing.T) {
 		collector: c,
 	}, c.Logger, c.Functions)
 	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
-		response := r.Handle(context.Background(), method, funcapi.ResolvedParams{})
+		response := callFunction(context.Background(), r, method)
 		assert.Equal(t, 503, response.Status)
 	}
 	assert.Nil(t, c.db)

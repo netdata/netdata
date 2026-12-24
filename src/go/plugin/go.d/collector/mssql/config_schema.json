@@ -304,7 +304,7 @@
           },
           "deadlock_info": {
             "title": "Deadlock info",
-            "description": "Shows the most recent deadlock and the sessions that took part in it.",
+            "description": "Lists past deadlocks and the sessions that took part in them.",
             "type": "object",
             "properties": {
               "disabled": {
@@ -319,6 +319,12 @@
                 "type": "number",
                 "minimum": 0,
                 "default": 30
+              },
+              "session_name": {
+                "title": "Session name",
+                "description": "Name of the optional server-scoped Extended Events session that keeps deadlocks for longer.",
+                "type": "string",
+                "default": "netdata_deadlocks"
               },
               "use_ring_buffer": {
                 "title": "Use ring buffer",
@@ -511,8 +517,11 @@
         "disabled": {
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
+        "session_name": {
+          "ui:help": "Netdata always reads the built-in `system_health` session. It also holds other events, so deadlocks can disappear from it after hours or days.\n\nAn administrator can create a session only for deadlocks. The statements are on the integration page."
+        },
         "use_ring_buffer": {
-          "ui:help": "The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner than from the event files. Reading it also costs the server more CPU."
+          "ui:help": "The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner than from the event files. Reading it also costs the server more CPU. When the event files cannot be read, the Function uses the ring buffer by itself."
         }
       },
       "error_info": {

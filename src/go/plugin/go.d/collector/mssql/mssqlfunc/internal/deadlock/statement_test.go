@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package deadlock
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestNewStatement(t *testing.T) {
+	tests := map[string]struct {
+		frames []frame
+		batch  string
+		want   Statement
+	}{
+		"a statement in the middle of a batch": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 1, Start: "22", End: "44", Text: "\nunknown    "},
+				{Procedure: "unknown", Line: 1, Text: "\nunknown    "},
+			},
+			batch: "\nBEGIN TRAN;UPDATE t SET;COMMIT   ",
+			want: Statement{
+				Text: "UPDATE t SET",
+			},
+		},
+		"offsets count UTF-16 units": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 1, Start: "22", End: "36", Text: "unknown"},
+			},
+			batch: "SELECT 😀; SELECT 2;COMMIT",
+			want: Statement{
+				Text: "SELECT 2",
+			},
+		},
+		"to the end of the batch": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 1, Start: "18", Text: "unknown"},
+			},
+			batch: "SELECT 1;SELECT 2",
+			want: Statement{
+				Text: "SELECT 2",
+			},
+		},
+		"SQL Server cut the batch inside the statement": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 1, Start: "18", End: "4000", Text: "unknown"},
+			},
+			batch: "SELECT 1;SELECT 2",
+			want: Statement{
+				Text: "SELECT 2…",
+			},
+		},
+		"SQL Server cut the batch before the statement": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 1, Start: "3000", End: "4000", Text: "unknown"},
+			},
+			batch: "SELECT 1;SELECT 2",
+			want: Statement{
+				Text: "SELECT 1;SELECT 2",
+			},
+		},
+		"system procedures belong to the call from the client": {
+			frames: []frame{
+				{Procedure: "mssqlsystemresource.sys.xp_userlock", Line: 1, Text: "\nxp_userloc    "},
+				{Procedure: "mssqlsystemresource.sys.sp_getapplock", Line: 202, Text: "\nexec @result    "},
+				{Procedure: "adhoc", Line: 1, Text: "unknown"},
+			},
+			batch: "EXEC sp_getapplock @Resource = 'a'",
+			want: Statement{
+				Text: "EXEC sp_getapplock @Resource = 'a'",
+			},
+		},
+		"no stack": {
+			batch: "\nDBCC CHECKDB   ",
+			want: Statement{
+				Text: "DBCC CHECKDB",
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, newStatement(test.frames, test.batch))
+		})
+	}
+}
+
+func TestWithoutValues(t *testing.T) {
+	tests := map[string]struct {
+		text string
+		want string
+	}{
+		"strings and numbers": {
+			text: "UPDATE t1 SET a = N'it''s', b = 'x', c = -1.5e3 WHERE id = 0xFF;",
+			want: "UPDATE t1 SET a = ?, b = ?, c = -? WHERE id = ?",
+		},
+		"lists of any length": {
+			text: "SELECT 1 FROM t WHERE a IN (1, 2,3) AND b IN ('x')",
+			want: "SELECT ? FROM t WHERE a IN (?) AND b IN (?)",
+		},
+		"comments and whitespace": {
+			text: "SELECT a -- user 7\n\tFROM t /* request 'abc */ WHERE b = 1",
+			want: "SELECT a FROM t WHERE b = ?",
+		},
+		"names keep their digits and quotes": {
+			text: `SELECT @p1, [col 1], "col's 2" FROM #tmp1`,
+			want: `SELECT @p1, [col 1], "col's 2" FROM #tmp1`,
+		},
+		"a string that SQL Server cut": {
+			text: "UPDATE t SET note = N'card 41",
+			want: "UPDATE t SET note = ?",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, withoutValues(test.text))
+		})
+	}
+}
+
+func TestPattern(t *testing.T) {
+	waits := func(text, object string) Session {
+		return Session{
+			Statement: Statement{
+				Text: text,
+			},
+			Waited: []Lock{
+				{Kind: "keylock", Object: object, Mode: "X"},
+			},
+		}
+	}
+	base := newPattern([]Session{
+		waits("UPDATE a SET v = 1 WHERE id = 1", "a"),
+		waits("UPDATE b SET v = 1 WHERE id = 2", "b"),
+	})
+
+	same := map[string][]Session{
+		"other values and another order": {
+			waits("UPDATE b SET v = 5 WHERE id = 6", "b"),
+			waits("UPDATE a SET v = 7 WHERE id = 8", "a"),
+		},
+		"parameters instead of values": {
+			waits("UPDATE a SET v = @p1 WHERE id = @p2", "a"),
+			waits("UPDATE b SET v = @value WHERE id = @id", "b"),
+		},
+		"a statement that several sessions ran": {
+			waits("UPDATE a SET v = 1 WHERE id = 1", "a"),
+			waits("UPDATE a SET v = 2 WHERE id = 1", "a"),
+			waits("UPDATE b SET v = 1 WHERE id = 2", "b"),
+		},
+	}
+	for name, sessions := range same {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, base.ID, newPattern(sessions).ID)
+		})
+	}
+
+	other := map[string][]Session{
+		"another object": {
+			waits("UPDATE a SET v = 1 WHERE id = 1", "a"),
+			waits("UPDATE b SET v = 1 WHERE id = 2", "c"),
+		},
+		"another statement": {
+			waits("UPDATE a SET v = 1 WHERE id = 1", "a"),
+			waits("DELETE b WHERE id = 2", "b"),
+		},
+	}
+	for name, sessions := range other {
+		t.Run(name, func(t *testing.T) {
+			assert.NotEqual(t, base.ID, newPattern(sessions).ID)
+		})
+	}
+}

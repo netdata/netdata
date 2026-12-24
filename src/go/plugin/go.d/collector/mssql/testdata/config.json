@@ -36,6 +36,7 @@
     "deadlock_info": {
       "disabled": false,
       "timeout": 0,
+      "session_name": "netdata_deadlocks",
       "use_ring_buffer": false
     },
     "error_info": {

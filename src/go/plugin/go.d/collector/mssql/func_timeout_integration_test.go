@@ -31,7 +31,7 @@ func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
 			defer busy.Close()
 			waits := c.db.Stats().WaitCount
 
-			response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			response := callFunction(ctx, c.funcRouter, method)
 			assert.Equal(t, 200, response.Status, response.Message)
 			assert.Equal(t, waits, c.db.Stats().WaitCount, "Functions must not wait for the metrics connection")
 		})
@@ -103,7 +103,7 @@ func TestIntegration_FunctionPoolConcurrentFirstUse(t *testing.T) {
 	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
 		go func() {
 			<-start
-			done <- c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			done <- callFunction(ctx, c.funcRouter, method)
 		}()
 	}
 	close(start)
@@ -134,7 +134,7 @@ func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
 			defer busy.Close()
 			waits := pool.Stats().WaitCount
 			done := make(chan *funcapi.FunctionResponse, 1)
-			go func() { done <- c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{}) }()
+			go func() { done <- callFunction(ctx, c.funcRouter, method) }()
 			require.Eventually(
 				t,
 				func() bool { return pool.Stats().WaitCount > waits },
@@ -175,7 +175,7 @@ func TestIntegration_FunctionTimeoutIndependentOfMetrics(t *testing.T) {
 			}()
 			defer func() { assert.NoError(t, <-done) }()
 
-			response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			response := callFunction(ctx, c.funcRouter, method)
 			assert.Equal(t, 200, response.Status, response.Message)
 			assert.Positive(t, pool.Stats().WaitCount, "the Function must traverse its busy production pool")
 		})

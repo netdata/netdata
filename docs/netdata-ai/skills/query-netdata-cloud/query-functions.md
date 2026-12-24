@@ -279,6 +279,11 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
+`mssql:deadlock-info` lists the deadlocks between `after` and `before`
+(default: all on record), newest first. `Parent` of a session row holds the
+`Row ID` of its deadlock. `view:patterns` counts deadlocks of the same
+queries on the same objects. Rows with `rowOptions` severity `warning` are
+notices: they name the times for which SQL Server has no complete record.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

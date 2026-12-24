@@ -107,7 +107,7 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|DeadlockInfo|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -139,6 +139,11 @@ to 5 seconds and creates an Extended Events session. Cleanup restores both previ
 Its small event file stays in the SQL Server log folder. Allow about two minutes. The test waits for a real report,
 then releases the lock before the next live sample. It also checks that a blocker seen in reports and live
 samples receives credit only once.
+
+The deadlock test needs a `sysadmin` login. It causes one deadlock and reads it from the event files, from the ring
+buffer and from an event session of its own, with a login that has only the documented grant. It leaves a small event
+file in the SQL Server log folder. On a server with many events the ring buffer case is skipped, because SQL Server
+returns only a part of a large buffer.
 
 Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
 independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
