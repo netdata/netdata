@@ -143,10 +143,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		selectExpr: "CASE WHEN NVL(s.executions,0) = 0 THEN 0 ELSE (s.elapsed_time / s.executions) / 1000 END",
 		sortOption: true,

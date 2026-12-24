@@ -131,10 +131,10 @@ type topQueriesChartGroup struct {
 	defaultChart bool
 }
 
+// topQueriesChartGroups are the charts and their columns. A chart stacks its columns in one bar, so it has only totals.
 var topQueriesChartGroups = []topQueriesChartGroup{
 	{key: "Calls", title: "Number of Calls", columns: []string{"calls"}, defaultChart: true},
-	{key: "Time", title: "Execution Time", columns: []string{"totalTime", "avgTime", "minTime", "maxTime"}, defaultChart: true},
-	{key: "Percentiles", title: "Execution Time Percentiles", columns: []string{"p95Time", "p99Time", "p999Time"}},
+	{key: "Time", title: "Execution Time", columns: []string{"totalTime"}, defaultChart: true},
 	{key: "LockTime", title: "Lock Time", columns: []string{"lockTime"}},
 	{key: "Errors", title: "Errors & Warnings", columns: []string{"errors", "warnings"}},
 	{key: "Rows", title: "Rows", columns: []string{"rowsSent", "rowsExamined", "rowsAffected"}},
@@ -143,8 +143,6 @@ var topQueriesChartGroups = []topQueriesChartGroup{
 	{key: "Sort", title: "Sort Operations", columns: []string{"sortMergePasses", "sortRange", "sortRows", "sortScan"}},
 	{key: "Index", title: "Index Usage", columns: []string{"noIndexUsed", "noGoodIndexUsed"}},
 	{key: "CPU", title: "CPU Time", columns: []string{"cpuTime"}},
-	{key: "Memory", title: "Memory", columns: []string{"maxControlledMemory", "maxTotalMemory"}},
-	{key: "Sample", title: "Sample Time", columns: []string{"sampleTime"}},
 }
 
 var topQueriesLabelColumns = map[string]bool{

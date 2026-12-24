@@ -8,6 +8,8 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 func TestTopQueries_TimeColumnsOfTheServerVersion(t *testing.T) {
@@ -50,4 +52,13 @@ func TestTopQueries_ExtensionIsNotInstalled(t *testing.T) {
 
 	assert.Equal(t, 503, resp.Status)
 	assert.Contains(t, resp.Message, "CREATE EXTENSION pg_stat_statements")
+}
+
+// The dashboard stacks the columns of a chart in one bar, so only a column that adds up to a total has a chart.
+func TestTopQueries_ChartsOnlyTotals(t *testing.T) {
+	for _, col := range topQueriesColumns {
+		if col.Chart != nil {
+			assert.Equal(t, funcapi.FieldSummarySum, col.Summary, col.Name)
+		}
+	}
 }

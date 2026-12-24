@@ -198,10 +198,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.mean_exec_time",
 		sortOpt: true,
@@ -220,10 +216,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMin,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.min_exec_time",
 	},
@@ -240,10 +232,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.max_exec_time",
 		sortOpt: true,
@@ -282,10 +270,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.stddev_exec_time",
 	},
