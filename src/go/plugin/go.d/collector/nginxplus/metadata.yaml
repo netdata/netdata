@@ -60,7 +60,8 @@ modules:
           description: |
             - The API shows only the sites, locations, upstreams, and resolvers that have a zone in the NGINX configuration. Prerequisites shows how to add one.
             - Netdata does not collect the other data of the API, such as connection and request limits, key-value zones, cluster synchronization, workers, and the license.
-            - When a zone, a cache, an upstream, or an upstream server disappears from the API, its charts show gaps for two data collections, and then they end.
+            - When a zone, a cache, an upstream, or an upstream server is missing from the answers of the API, its charts show gaps for two data collections, and then they end. This also happens when Netdata cannot read that part of the API. The charts start again when the data is back.
+            - Before NGINX 1.23.2, the API does not give the reasons for failed TLS handshakes. Their charts show 0, also when handshakes fail.
             - Dots in names become underscores in chart IDs. If two names differ only in this way, such as `app.one` and `app_one`, their values can appear together on one chart.
         performance_impact:
           description: |
@@ -334,13 +335,20 @@ modules:
             cause: |
               The API shows only the parts of the NGINX configuration that have a zone.
             fix: |
-              See which sites the API shows. For locations or upstreams, replace `server_zones` with `location_zones` or `upstreams`:
+              See what the API shows. For the sites, request:
 
               ```bash
               curl http://127.0.0.1:8080/api/9/http/server_zones
               ```
 
-              If the answer does not include your site, add a zone, as Prerequisites shows, and reload NGINX.
+              Replace `9` with the last number in the answer of `http://127.0.0.1:8080/api/`. For the other parts, replace `http/server_zones`:
+
+              - Locations: `http/location_zones`
+              - Upstreams: `http/upstreams` or `stream/upstreams`
+              - TCP and UDP servers: `stream/server_zones`
+              - Resolvers: `resolvers`
+
+              If your zone is not in the answer, add it, as Prerequisites shows, and reload NGINX.
           - error: "NGINX Plus API not found; check the URL and that NGINX has a location with the 'api' directive: GET '`url`/api/' returned HTTP status code: 404"
             cause: |
               - The API is not enabled, has another path, or belongs to another site of the same NGINX.
@@ -402,11 +410,23 @@ modules:
               ```
 
               If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": EOF"
+            cause: |
+              NGINX closed the connection without an answer. The server block that received the request probably has the line `return 444`. It is often used to reject requests that do not name one of your sites.
+            fix: |
+              Follow the steps under Prerequisites. The API then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
           - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The Netdata host cannot resolve the host name in `url`.
             fix: |
               Correct the host name, or use the IP address of NGINX. If several sites share this address, also set the `Host` header in `headers`.
+          - error: "error on HTTP request to '`url`': Get \"`other-url`\": tls: failed to verify certificate: `reason`"
+            when: |
+              `url` starts with `http://`, and the second address in the message starts with `https://`.
+            cause: |
+              A site redirects all requests to HTTPS, so the request does not reach the API. With `not_follow_redirects: yes`, the message ends with `redirect` instead.
+            fix: |
+              Follow the steps under Prerequisites. The API then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
             cause: |
               NGINX uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
@@ -424,7 +444,7 @@ modules:
               Start `url` with `http://`, or use the HTTPS port of NGINX.
           - error: "error on HTTP request to '`url`': Get \"`url`\": http2: failed reading the frame payload: `reason`"
             cause: |
-              The option `force_http2` is set, but NGINX does not accept HTTP/2 at this address. With an `https://` address, the message is `remote error: tls: no application protocol`.
+              The option `force_http2` is set, but NGINX does not accept HTTP/2 at this address. The message can also contain `http2: client conn could not be established`. With an `https://` address, it is `remote error: tls: no application protocol`.
             fix: |
               Remove `force_http2` from the job. NGINX accepts HTTP/1.1 at the same address. If you need HTTP/2, see the option `force_http2` for how to enable it in NGINX.
           - error: "GET '`url`' returned HTTP status code: 400"
@@ -457,6 +477,11 @@ modules:
               The job failed, and it uses a secret reference such as `${env:NGINX_API_PASSWORD}`. Netdata hides the details of most errors of such a job, because they can contain the secret.
             fix: |
               To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the API requires a login, the status code 401 is normal for the copy. Remove the copy when you have the reason.
+          - error: "Requests for `/api/` fill the access log of NGINX"
+            cause: |
+              NGINX logs every request that Netdata sends, up to 11 each time it collects data.
+            fix: |
+              Add the line `access_log off;` to the `location` block of the API, and reload NGINX.
       problems:
         list: []
     metrics:
