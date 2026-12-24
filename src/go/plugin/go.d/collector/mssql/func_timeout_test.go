@@ -19,7 +19,14 @@ import (
 
 func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 	// The request reaches a handler only as a cancellation: the only deadline a handler sees is the Function timeout.
-	for _, method := range []string{"top-queries", "query-history", "running-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{
+		"top-queries",
+		"query-history",
+		"plan-history",
+		"running-queries",
+		"deadlock-info",
+		"error-info",
+	} {
 		t.Run(method, func(t *testing.T) {
 			option := strings.ReplaceAll(method, "-", "_")
 			for name, tc := range map[string]struct {
@@ -53,6 +60,7 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					c.Timeout = confopt.Duration(time.Millisecond)
 					c.Functions.TopQueries.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.QueryHistory.Timeout = confopt.Duration(tc.functionTimeout)
+					c.Functions.PlanHistory.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.RunningQueries.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.DeadlockInfo.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.ErrorInfo.Timeout = confopt.Duration(tc.functionTimeout)

@@ -344,6 +344,43 @@ func TestPlanHistory_SortByLastChange(t *testing.T) {
 	assert.Empty(t, response.RowLinks, "Query Plan is turned off")
 }
 
+// The start of a run comes from its end and a duration in microseconds: the last one for the run that ended last, the
+// longest one for the run that ended first.
+func TestPlanHistory_StartOfRuns(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	expectQueryHistoryDatabases(mock, "shop")
+	at := func(seconds int64) time.Time { return time.Unix(seconds, 0) }
+	expectPlanRuns(mock, "shop", planRunsRows{
+		queryID: 1,
+		runs: [][]driver.Value{
+			// The last run started at 40 s, after the other plan ran. With the longest duration it would be 20 s.
+			{"0x01", 2, 1, at(10), at(50), 30_000_000, 10_000_000, 5, 5.0, 5.0, 5.0, 5.0},
+			{"0x02", 3, 1, at(39), at(39), 1_000_000, 1_000_000, 1, 1.0, 1.0, 1.0, 1.0},
+			// The first run may have started at 45 s, before the plan came back. With the last duration it would be 69 s.
+			{"0x02", 3, 2, at(70), at(90), 25_000_000, 1_000_000, 7, 7.0, 7.0, 7.0, 7.0},
+			// The first run started at 92 s or later, after the other plan ran. So all four runs count.
+			{"0x01", 2, 3, at(95), at(99), 3_000_000, 1_000_000, 4, 4.0, 4.0, 4.0, 4.0},
+		},
+	})
+	expectChangedQueries(mock, "shop", []driver.Value{1, "0xAA", "SELECT 1", ""})
+
+	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:1", "before:100"))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	type change struct{ plan, last, times, runs any }
+	var got []change
+	for _, row := range rows {
+		got = append(got, change{row["Plan ID"], row["Last Change"], row["Changes"], row["Runs After"]})
+		assert.Equal(t, planHistoryMixedNote, row["Note"])
+	}
+	assert.Equal(t, []change{
+		{int64(2), int64(95_000), int64(2), int64(4)},
+		{int64(3), int64(90_000), int64(2), int64(1)},
+	}, got)
+}
+
 // The second statement can find a query gone, or fail. The changes from the other databases stay complete.
 func TestPlanHistory_MissingQueryTexts(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
@@ -441,6 +478,19 @@ func TestPlanHistory_Errors(t *testing.T) {
 				m.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(make([]string, 13)).
 					AddRow(1, "0x01", 2, 1, time.UnixMilli(0), time.UnixMilli(0), 0, 0, 1, 1.0, 1.0, 1.0, 1.0).
 					RowError(0, errors.New("connection reset")))
+			},
+			wantStatus:  500,
+			wantMessage: "connection reset",
+		},
+		"the statement for the texts fails halfway": {
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryHistoryDatabases(m, "shop")
+				change := time.Now().Add(-time.Minute).UnixMilli()
+				expectPlanRuns(m, "shop", changedPlan(1, change, 5, 2), changedPlan(2, change, 5, 2))
+				m.ExpectQuery("query_store_query_text").WillReturnRows(sqlmock.NewRows(make([]string, 4)).
+					AddRow(1, "0xAA", "SELECT 1", "").
+					AddRow(2, "0xAB", "SELECT 2", "").
+					RowError(1, errors.New("connection reset")))
 			},
 			wantStatus:  500,
 			wantMessage: "connection reset",

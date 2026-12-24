@@ -300,19 +300,11 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 				RequiredParams: []funcapi.ParamConfig{sortParam},
 			}
 		}
-		var changes []planChange
-		var readErr error
-		err = r.deps.WithFunctionConnection(queryCtx, func(conn Queryer, _ ServerInfo) {
-			reader := &planHistoryReader{
-				queryStoreReader: store,
-				conn:             conn,
-				query:            query,
-			}
-			changes, readErr = reader.read(queryCtx)
-		})
-		if err == nil {
-			err = readErr
+		reader := &planHistoryReader{
+			queryStoreReader: store,
+			query:            query,
 		}
+		changes, err := reader.read(queryCtx)
 		if err != nil {
 			return r.queryStoreErrorResponse(queryCtx, planHistoryMethodID, timeout, err)
 		}

@@ -95,6 +95,11 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 	}
 	reader := planHistoryReader{
 		queryStoreReader: &queryStoreReader{
+			store: &queryStore{
+				deps: &testDeps{
+					db: madeUpQueryStore{admin},
+				},
+			},
 			databases: []queryStoreDatabase{
 				{
 					name:   database,
@@ -102,7 +107,6 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 				},
 			},
 		},
-		conn: madeUpQueryStore{admin},
 		query: planHistoryQuery{
 			after:  start,
 			before: start.Add(time.Hour),

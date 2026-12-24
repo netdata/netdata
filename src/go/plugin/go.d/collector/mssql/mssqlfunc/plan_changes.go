@@ -10,7 +10,7 @@ import (
 )
 
 // planRuns has the runs of a query with one plan in one interval of Query Store, 1 hour by default. A run belongs to
-// the interval in which it ended. Query Store tells the start of two of the runs.
+// the interval in which it ended. Something is known about the start of two of the runs.
 type planRuns struct {
 	interval int64
 	shape    string // tells different plans apart
@@ -33,18 +33,20 @@ func (r *planRuns) add(other planRuns) {
 	if other.firstEnd.Before(r.firstEnd) {
 		r.firstEnd = other.firstEnd
 	}
-	// The latest start tells the most about the use of a plan. A slower run can end later than that one.
+	// The latest start tells the most about the use of a plan. A slower run can end later than that one. When two runs
+	// have the same start, the earlier end shows first that the plan is in use.
 	if c := other.lastStart.Compare(r.lastStart); c > 0 || c == 0 && other.lastEnd.Before(r.lastEnd) {
 		r.lastStart, r.lastEnd = other.lastStart, other.lastEnd
 	}
 	r.planTotals.add(other.planTotals)
 }
 
-// planUse is the time from the first run of a query with a plan until the query runs with another plan.
+// planUse is the time from the first run of a query with a plan until the query runs with another plan. A planChange
+// has sums of them.
 type planUse struct {
 	shape    string
 	planID   int64     // the highest one, when several plans have the same shape
-	firstEnd time.Time // when the first recorded run ended
+	firstEnd time.Time // when the first recorded run ended, not set in a sum
 	mixed    bool      // Some runs are not counted, because they can belong to another use of the plan.
 	planTotals
 }
@@ -125,12 +127,12 @@ func findPlanChanges(runs []planRuns, after, before time.Time) []planChange {
 // when the other one ended proves nothing.
 //
 // Query Store does not tell everything:
-//   - It has the start of only two runs for each plan and interval. A plan can come back without a run that shows it.
-//     Then its two uses are one.
+//   - For each plan and interval, it shows when the run that ended last started. For the run that ended first, only the
+//     earliest possible start is known. A plan can come back without a start that shows it. Then its two uses are one.
 //   - When the first and the last run of an interval belong to different uses, nothing tells how many of the runs belong
 //     to which. They count for neither, and both uses are mixed.
 //   - A run that ends after its plan came back counts for the new use, also when it started in the old one.
-//   - When the runs with the first two plans overlap, the order of these two can be wrong.
+//   - When the first runs with two plans overlap, the order of these two can be wrong.
 func planUses(runs []planRuns) []planUse {
 	runs = mergePlanRuns(runs)
 	ends := newPlanEnds(runs)

@@ -36,11 +36,9 @@ func (q planHistoryQuery) best(changes []planChange) []planChange {
 	return changes[:min(len(changes), q.limit)]
 }
 
-// planHistoryReader answers one request. All its reads of a database use one connection: the query IDs from the first
-// statement have no meaning on another server.
+// planHistoryReader answers one request.
 type planHistoryReader struct {
 	*queryStoreReader
-	conn  Queryer
 	query planHistoryQuery
 }
 
@@ -48,9 +46,18 @@ type planHistoryReader struct {
 func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 	var changes []planChange
 	for _, db := range slices.Clone(r.databases) {
-		merged, err := r.addDatabase(ctx, db, changes)
+		var merged []planChange
+		var readErr error
+		// Both statements for a database use one connection, because the query IDs mean nothing on another server. An
+		// error in one database can end the connection, so the next database does not depend on it.
+		err := r.store.deps.WithFunctionConnection(ctx, func(conn Queryer, _ ServerInfo) {
+			merged, readErr = r.addDatabase(ctx, conn, db, changes)
+		})
 		if err != nil {
-			if err := r.drop(ctx, db, err); err != nil {
+			return nil, err
+		}
+		if readErr != nil {
+			if err := r.drop(ctx, db, readErr); err != nil {
 				return nil, err
 			}
 			continue
@@ -64,15 +71,16 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 // they are, so that they are still complete when it fails.
 func (r *planHistoryReader) addDatabase(
 	ctx context.Context,
+	conn Queryer,
 	db queryStoreDatabase,
 	others []planChange,
 ) ([]planChange, error) {
-	found, err := r.findChanges(ctx, db)
+	found, err := r.findChanges(ctx, conn, db)
 	if err != nil {
 		return nil, err
 	}
 	changes := r.query.best(slices.Concat(others, found))
-	if err := r.addQueryTexts(ctx, db, changes); err != nil {
+	if err := r.addQueryTexts(ctx, conn, db, changes); err != nil {
 		return nil, err
 	}
 	// Query Store can remove a query between the two statements.
@@ -81,8 +89,12 @@ func (r *planHistoryReader) addDatabase(
 
 // findChanges returns the best changes of a database, without the texts of the queries. It keeps the runs of one query
 // at a time. Query Store has at most 200 plans per query by default, and its size limits the number of intervals.
-func (r *planHistoryReader) findChanges(ctx context.Context, db queryStoreDatabase) ([]planChange, error) {
-	rows, err := r.conn.QueryContext(ctx, planRunsSQL(db))
+func (r *planHistoryReader) findChanges(
+	ctx context.Context,
+	conn Queryer,
+	db queryStoreDatabase,
+) ([]planChange, error) {
+	rows, err := conn.QueryContext(ctx, planRunsSQL(db))
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +161,12 @@ ORDER BY p.query_id;`, db.prefix, queryStoreShapesSQL(db, changedQueries))
 }
 
 // addQueryTexts completes the changes of a database.
-func (r *planHistoryReader) addQueryTexts(ctx context.Context, db queryStoreDatabase, changes []planChange) error {
+func (r *planHistoryReader) addQueryTexts(
+	ctx context.Context,
+	conn Queryer,
+	db queryStoreDatabase,
+	changes []planChange,
+) error {
 	byQuery := make(map[int64][]*planChange)
 	var ids []int64
 	for i := range changes {
@@ -163,7 +180,7 @@ func (r *planHistoryReader) addQueryTexts(ctx context.Context, db queryStoreData
 		byQuery[c.queryID] = append(byQuery[c.queryID], c)
 	}
 	for batch := range slices.Chunk(ids, queryStoreIDBatch) {
-		if err := r.readQueryTexts(ctx, db, batch, byQuery); err != nil {
+		if err := r.readQueryTexts(ctx, conn, db, batch, byQuery); err != nil {
 			return err
 		}
 	}
@@ -172,12 +189,13 @@ func (r *planHistoryReader) addQueryTexts(ctx context.Context, db queryStoreData
 
 func (r *planHistoryReader) readQueryTexts(
 	ctx context.Context,
+	conn Queryer,
 	db queryStoreDatabase,
 	batch []int64,
 	changes map[int64][]*planChange,
 ) error {
 	params, args := queryStoreIDParams(batch)
-	rows, err := r.conn.QueryContext(ctx, fmt.Sprintf(`
+	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`
 SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), LEFT(t.query_sql_text, %[2]d),
   COALESCE(s.name + N'.' + o.name, N'')
 FROM %[1]ssys.query_store_query q

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	mssqldb "github.com/microsoft/go-mssqldb"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
@@ -278,36 +279,74 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-// The query IDs from the first statement for a database mean nothing on another server.
-func TestMSSQLFunctions_PlanHistoryDoesNotReconnectDuringRead(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	c := New()
-	c.functionDB = db
-	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
-	server := func() {
-		mock.ExpectQuery("SERVERPROPERTY").
-			WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
-	}
-	server()
-	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("FROM sys.databases").
-		WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).AddRow("shop", true, false, true))
-	server()
+func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 	change := time.Now().Add(-10 * time.Minute)
-	runs := sqlmock.NewRows(make([]string, 13))
-	for i, end := range []time.Time{change.Add(-time.Minute), change} {
-		runs.AddRow(1, fmt.Sprint("shape ", i), i, 1, end, end, 1, 1, 1, 1.0, 1.0, 1.0, 1.0)
+	broken := mssqldb.Error{
+		Number:  824,
+		Class:   24,
+		Message: "SQL Server detected a logical consistency-based I/O error",
 	}
-	mock.ExpectQuery("query_store_runtime_stats").WillReturnRows(runs)
-	mock.ExpectQuery("query_store_query_text").WillReturnError(driver.ErrBadConn)
+	for name, tc := range map[string]struct {
+		textsError error
+		wantStatus int
+		wantText   string
+	}{
+		// The error of the first database ends its connection. The second database must not need that connection.
+		"a database that breaks its connection": {
+			wantStatus: 200,
+			wantText:   "SELECT 1",
+		},
+		// The query IDs from the first statement for a database mean nothing on another server.
+		"no other connection between the statements for a database": {
+			textsError: driver.ErrBadConn,
+			wantStatus: 500,
+			wantText:   driver.ErrBadConn.Error(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			c := New()
+			c.functionDB = db
+			handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+			// Each connection starts with a look at the server.
+			connect := func() {
+				mock.ExpectQuery("SERVERPROPERTY").
+					WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
+			}
+			connect()
+			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("FROM sys.databases").WillReturnRows(
+				sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).
+					AddRow("broken", true, false, true).
+					AddRow("shop", true, false, true),
+			)
+			connect()
+			mock.ExpectQuery("query_store_runtime_stats").WillReturnError(broken)
+			connect()
+			runs := sqlmock.NewRows(make([]string, 13))
+			for i, end := range []time.Time{change.Add(-time.Minute), change} {
+				runs.AddRow(1, fmt.Sprint("shape ", i), i, 1, end, end, 1, 1, 1, 1.0, 1.0, 1.0, 1.0)
+			}
+			mock.ExpectQuery("query_store_runtime_stats").WillReturnRows(runs)
+			texts := mock.ExpectQuery("query_store_query_text")
+			if tc.textsError != nil {
+				texts.WillReturnError(tc.textsError)
+			} else {
+				texts.WillReturnRows(sqlmock.NewRows(make([]string, 4)).AddRow(1, "0xAA", "SELECT 1", ""))
+			}
 
-	resp := callFunction(t.Context(), handler, "plan-history")
+			resp := callFunction(t.Context(), handler, "plan-history")
 
-	assert.Equal(t, 500, resp.Status, resp.Message)
-	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
-	assert.Zero(t, db.Stats().InUse)
-	assert.NoError(t, mock.ExpectationsWereMet())
+			assert.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message+fmt.Sprint(resp.Data), tc.wantText)
+			if tc.wantStatus == 200 {
+				assert.Contains(t, fmt.Sprint(resp.Data), broken.Message)
+			}
+			assert.Zero(t, db.Stats().InUse)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
