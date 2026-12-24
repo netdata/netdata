@@ -84,7 +84,7 @@ require (
 	github.com/tidwall/gjson v1.21.3
 	github.com/valyala/fastjson v1.6.10
 	github.com/vmware/govmomi v0.56.2
-	github.com/zeebo/xxh3 v1.2.0
+	github.com/zeebo/xxh3 v1.2.1
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 	go.opentelemetry.io/proto/otlp v1.12.0
 	go.uber.org/automaxprocs v1.6.0
