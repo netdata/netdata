@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package postfix
 
 import (
@@ -32,69 +34,46 @@ func init() {
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
-	meter := store.Write().SnapshotMeter("")
 
 	return &Collector{
 		Config: Config{
 			BinaryPath: "/usr/sbin/postqueue",
-			Timeout:    confopt.Duration(time.Second * 2),
+			Timeout:    confopt.Duration(2 * time.Second),
 		},
-		store:        store,
-		queuedEmails: meter.Gauge("queued_emails"),
-		queueSizeKiB: meter.Gauge("queue_size_kib"),
+		store:   store,
+		metrics: newQueueMetrics(store),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
-	BinaryPath  string           `yaml:"binary_path,omitempty"  json:"binary_path"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store        metrix.CollectorStore
-	queuedEmails metrix.SnapshotGauge
-	queueSizeKiB metrix.SnapshotGauge
+	store   metrix.CollectorStore
+	metrics queueMetrics
 
-	exec postqueueBinary
+	postqueue postqueueCLI
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	pq, err := c.initPostqueueExec()
+	postqueue, err := c.initPostqueue()
 	if err != nil {
 		return fmt.Errorf("postqueue exec initialization: %w", err)
 	}
-	c.exec = pq
+	c.postqueue = postqueue
 
 	return nil
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.queryPostqueue(ctx)
-	return err
-}
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.queryPostqueue(ctx)
-	if err != nil {
-		return err
-	}
-
-	c.queuedEmails.Observe(float64(stats.requests))
-	c.queueSizeKiB.Observe(float64(stats.sizeKiB))
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {}
 
