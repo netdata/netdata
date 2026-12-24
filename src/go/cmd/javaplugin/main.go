@@ -23,7 +23,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/safewriter"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -52,7 +52,7 @@ func main() {
 	pluginconfig.MustInit(pluginconfig.InitInput{})
 	dir := filepath.Join(pluginconfig.StateDir(), "java")
 	if len(os.Args) == 2 && os.Args[1] == "--status" {
-		pids, err := collector.ResidualPIDs(dir)
+		pids, err := java.ResidualPIDs(dir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -63,7 +63,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := run(ctx, dir); err != nil {
-		if !errors.Is(err, collector.ErrDisabled) {
+		if !errors.Is(err, java.ErrDisabled) {
 			fmt.Fprintln(os.Stderr, err)
 		}
 		fmt.Fprintln(agentOutput{os.Stdout}, "DISABLE")
@@ -73,10 +73,10 @@ func main() {
 func run(parent context.Context, dir string) error {
 	configDir := os.Getenv("NETDATA_USER_CONFIG_DIR")
 	if len(os.Args) != 2 || os.Getenv("NETDATA_HOST_PREFIX") != "" || configDir == "" || filepath.Clean(configDir) != buildinfo.UserConfigDir {
-		return collector.ErrDisabled
+		return java.ErrDisabled
 	}
 	if n, err := strconv.Atoi(os.Args[1]); err != nil || n <= 0 {
-		return collector.ErrDisabled
+		return java.ErrDisabled
 	}
 	path, err := os.Executable()
 	if err != nil {
@@ -88,7 +88,7 @@ func run(parent context.Context, dir string) error {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	c := collector.New(collector.RuntimeConfig{StateDir: dir})
+	c := java.New(java.RuntimeConfig{StateDir: dir})
 	out := safewriter.New(agentOutput{os.Stdout})
 	job := jobruntime.NewJobV2(jobruntime.JobV2Config{
 		PluginName: "java", ModuleName: "java", Name: "java", FullName: "java",

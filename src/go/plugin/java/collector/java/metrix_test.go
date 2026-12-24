@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package collector
+package java
 
 import (
 	"os"
@@ -23,7 +23,7 @@ import (
 func TestIntervalCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
 	c.ingress.Admit("fixture-instance", "fixture-service")
-	data, err := os.ReadFile("../ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	req := new(collectorv1.ExportMetricsServiceRequest)
 	require.NoError(t, protojson.Unmarshal(data, req))
@@ -215,7 +215,7 @@ func TestIntervalCharts(t *testing.T) {
 
 func TestIndependentProducerCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
-	data, err := os.ReadFile("../ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	req := new(collectorv1.ExportMetricsServiceRequest)
 	require.NoError(t, protojson.Unmarshal(data, req))

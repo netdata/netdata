@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package collector
+package java
 
 import (
 	"bytes"
@@ -237,7 +237,7 @@ func TestReceiverAuthenticatesBeforeDecodeAndBindsIdentity(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusUnauthorized, send("", []byte("bad protobuf")))
 	assert.Equal(t, http.StatusUnauthorized, send(strings.Repeat("b", 64), []byte("bad protobuf")))
-	data, err := os.ReadFile("../ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	var req collectorv1.ExportMetricsServiceRequest
 	require.NoError(t, protojson.Unmarshal(data, &req))

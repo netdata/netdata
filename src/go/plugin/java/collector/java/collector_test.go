@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package collector
+package java
 
 import (
 	"bytes"
@@ -33,7 +33,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	c.targets["fixture-instance"] = targetState{Process: protocol.Process{Application: "fixture-service", PID: 12, UID: 1001}, Status: protocol.Attached}
 	token := strings.Repeat("a", 64)
 	c.credentials[sha256.Sum256([]byte(token))] = admission{instance: "fixture-instance", application: "fixture-service", uid: 1001}
-	data, err := os.ReadFile("../ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	var req collectorv1.ExportMetricsServiceRequest
 	require.NoError(t, protojson.Unmarshal(data, &req))

@@ -35,6 +35,7 @@ def cleanup(only_base_paths=None):
         "src/go/plugin/scripts.d/collector",
         "src/go/plugin/dem/collector",
         "src/go/plugin/ipmi/collector",
+        "src/go/plugin/java/collector",
         "src/go/plugin/wmi/collector",
         "src/go/plugin/ha/collector",
         "src/go/plugin/ibm.d/modules",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package collector
+package java
 
 import (
 	"compress/gzip"
@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/protobuf/proto"
 )

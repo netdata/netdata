@@ -32,7 +32,7 @@ substitute for running the scripts.
 
 | `integration_type` | Source YAML (`*_SOURCES`) | Schema | Render keys | Doc mode |
 |---|---|---|---|---|
-| `collector` | `COLLECTOR_SOURCES` in `_common.py`; each directory root is globbed one level deep (`<root>/*/metadata.yaml`), which is why nested trees appear as their own entries: `src/collectors`, `src/collectors/charts.d.plugin`, `src/collectors/python.d.plugin`, `src/collectors/guides`, `src/go/plugin/go.d/collector`, `src/go/plugin/scripts.d/collector`, `src/go/plugin/ibm.d/modules`, `src/go/plugin/ibm.d/modules/websphere`, plus the single files `src/collectors/ebpf.plugin/ebpfgo.plugin/metadata.yaml`, `src/crates/otel-plugin/metadata.yaml` (the list also names `src/crates/otel-plugin/taxonomy.yaml`, which the `*/metadata.yaml` filter in `get_metadata_entries` ignores) | `collector.json` | `alerts metrics functions overview related_resources setup troubleshooting` | `collector` |
+| `collector` | See `COLLECTOR_SOURCES` and `get_metadata_entries` in `integrations/_common.py`. Each directory is globbed one level deep (`<root>/*/metadata.yaml`). Explicit file entries must also match `*/metadata.yaml`, so the OTEL `taxonomy.yaml` entry is skipped. | `collector.json` | `alerts metrics functions overview related_resources setup troubleshooting` | `collector` |
 | `flows` | `FLOWS_SOURCES`: `src/crates/netflow-plugin/metadata.yaml` | `flows.json` (`$ref` to `collector.json`) | same as collector | `flows` |
 | `device` | `DEVICE_SOURCES`: the NPM catalog `metadata.yaml` (stage 0 output) | `device.json` (`$ref` to `collector.json`) | same as collector | `device` |
 | `deploy` | `integrations/deploy.yaml` | `deploy.json` | none (`platform_info.md` template only) | none: lives only in `integrations.js` |
@@ -141,10 +141,13 @@ order: the preflight and the input read MUST stay before cleanup so a descriptio
 delete the committed tree. `-c plugin/module` scopes cleanup and writes to one collector but still validates the whole
 corpus; an unknown collector is an error, never an empty run. CI never uses `-c`.
 
-`cleanup()` removes every `**/integrations` directory it owns. Pages are then generated only from the current catalog;
-CI validates that same output. Before removing a migrated producer, update Learn's legacy catalogue to retain every
-published route under its surviving source identity. Do not preserve obsolete output or delete its replacement only
-in CI to conceal an incomplete catalogue migration.
+When adding or moving a collector root, check both `COLLECTOR_SOURCES` and the full-run targets in
+`gen_docs_integrations.py` so `cleanup()` can remove stale pages. Verify the generated page and README location
+in an isolated full run. A selected preview skips the full cleanup list.
+
+Before retiring a producer, update Learn's legacy catalogue to retain published routes under the surviving source
+identity. Generate pages from the current catalog and validate the same output in CI. Never keep obsolete output
+or delete its replacement only in CI to conceal an incomplete migration.
 
 Per page (`build_readme_from_integration`, `write_to_file`):
 

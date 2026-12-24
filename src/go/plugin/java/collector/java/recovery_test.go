@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package collector
+package java
 
 import (
 	"bytes"
@@ -40,7 +40,7 @@ func TestMissingProcEntryIsNotProofOfExit(t *testing.T) {
 
 func fixtureExport(t *testing.T, p protocol.Process, token string) *http.Request {
 	t.Helper()
-	data, err := os.ReadFile("../ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	data = bytes.ReplaceAll(data, []byte("fixture-instance"), []byte(p.Instance()))
 	data = bytes.ReplaceAll(data, []byte("fixture-service"), []byte(p.Application))
