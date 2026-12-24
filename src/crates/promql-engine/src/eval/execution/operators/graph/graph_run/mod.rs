@@ -966,12 +966,8 @@ where
                                     _ => unreachable!("selector reader"),
                                 }
                             }
-                            RuntimeState::Direct(state) => {
-                                state.open_readers(roster, catalog, &mut run)?
-                            }
-                            RuntimeState::Clock(state) => {
-                                state.open_readers(roster, catalog, &mut run)?
-                            }
+                            RuntimeState::Direct(state) => state.open_readers(roster, &mut run)?,
+                            RuntimeState::Clock(state) => state.open_readers(roster, &mut run)?,
                             RuntimeState::Smooth(state) => state.open_readers(&mut run)?,
                             RuntimeState::Window(state) => {
                                 let Operation::Window(spec) = &nodes[index].operation else {
@@ -1402,11 +1398,8 @@ where
                     self.run.account,
                 ));
         }
-        self.catalog.query().forward_range_work(
-            self.run.work.folds,
-            self.run.work.max_windows,
-            self.run.work.max_resets,
-        );
+        #[cfg(test)]
+        crate::testing::test_storage::window_work_observed(&self.run.work);
         let effects = std::mem::replace(
             &mut self.run.map_effects,
             MapEffects::new_request(

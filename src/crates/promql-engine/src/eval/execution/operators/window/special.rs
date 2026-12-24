@@ -321,7 +321,7 @@ fn replay<S: SeriesSource>(
     let start = (lower + 1).max(reader.keep_from().expect("native special window"));
     let mut index = 0;
     reader.window_row(start, tick, row, &mut |point| {
-        let sample = numeric::first_window_view(point.sample, grid);
+        let sample = numeric::first_window_view(point, grid);
         if !sample.value.is_stale() {
             consume(index, sample)?;
             work.folds = work.folds.saturating_add(1);

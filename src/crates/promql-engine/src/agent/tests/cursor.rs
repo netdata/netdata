@@ -62,15 +62,12 @@ fn show(next: CursorNext<'_>) -> String {
         CursorNext::End => "end".into(),
         CursorNext::BeforeNext => "later".into(),
         CursorNext::Point(point) => {
-            assert_eq!(
-                (point.sample.start_time_ms, point.rollup_interval_s),
-                (0, 0)
-            );
-            let SampleValueRef::Float(value) = point.sample.value else {
+            assert_eq!(point.start_time_ms, 0);
+            let SampleValueRef::Float(value) = point.value else {
                 panic!("no float");
             };
-            assert_eq!(point.sample.time_ms % 1000, 0);
-            let second = point.sample.time_ms / 1000;
+            assert_eq!(point.time_ms % 1000, 0);
+            let second = point.time_ms / 1000;
             if value.to_bits() == STALE_NAN_BITS {
                 format!("{second}=stale")
             } else {

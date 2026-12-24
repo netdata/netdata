@@ -8,7 +8,7 @@ use crate::{
     histogram::work::HistogramWork,
     model::result::OwnedValue,
     model::value::SampleRef,
-    storage::{Control, SelectorSpan, Series, StorageError, TimeBounds},
+    storage::{Control, Series, StorageError, TimeBounds},
 };
 
 #[derive(Clone, Copy)]
@@ -156,7 +156,6 @@ impl crate::eval::instant_select::Projector for HeaderValue {
 pub(crate) fn scan_projected<S: SeriesSource>(
     mut reader: SeriesReader<S>,
     schedule: SelectorSchedule,
-    span: SelectorSpan,
     control: &Control,
     account: &QueryAccounting,
     mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
@@ -169,7 +168,6 @@ pub(crate) fn scan_projected<S: SeriesSource>(
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             tick,
             schedule.lookback_ms,
-            span,
             TimeBounds {
                 start_ms: reader.bounds.start_ms,
                 end_ms: tick,
@@ -233,7 +231,6 @@ pub(crate) struct ClockMember<S: SeriesSource> {
 struct ClockPoint {
     time_ms: i64,
     start_time_ms: i64,
-    lookback_ms: i64,
     _sample: statistics::OwnedSamples,
 }
 
@@ -298,13 +295,11 @@ impl<S: SeriesSource> ClockMember<S> {
     pub(crate) fn fixed_point(
         mut self,
         tick: i64,
-        span: SelectorSpan,
         row: &mut Row,
     ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             tick,
             self.lookback_ms,
-            span,
             self.reader.bounds,
             true,
         );
@@ -334,17 +329,15 @@ impl<S: SeriesSource> ClockMember<S> {
         {
             let through = tick.min(bounds.end_ms);
             while let Some(point) = self.reader.next_until(through, row)? {
-                let sample = point.sample;
+                let sample = point;
                 self.latest = None;
-                let lookback_ms = self
-                    .lookback_ms
-                    .max(i64::from(point.rollup_interval_s) * 1000);
-                if !sample.value.is_stale() && within_lookback(sample.time_ms, tick, lookback_ms) {
+                if !sample.value.is_stale()
+                    && within_lookback(sample.time_ms, tick, self.lookback_ms)
+                {
                     // A direct clock consumes one sample and never inspects its buckets.
                     self.latest = Some(ClockPoint {
                         time_ms: sample.time_ms,
                         start_time_ms: sample.start_time_ms,
-                        lookback_ms,
                         _sample: statistics::OwnedSamples::new(account, 1),
                     });
                 }
@@ -360,7 +353,7 @@ impl<S: SeriesSource> ClockMember<S> {
         }
         row.work(1);
         if let Some(point) = &self.latest {
-            if within_lookback(point.time_ms, tick, point.lookback_ms) {
+            if within_lookback(point.time_ms, tick, self.lookback_ms) {
                 row.samples_read(1);
                 emit(tick, clock_sample(point.time_ms, point.start_time_ms), 1)?;
             } else {
@@ -374,7 +367,7 @@ impl<S: SeriesSource> ClockMember<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::series::{Point, Row, checked_point};
+    use crate::eval::series::Row;
     use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{
         base::accounting::QueryAccounting,
@@ -385,10 +378,7 @@ mod tests {
         storage::{CursorNext, Interrupted},
         testing::test_storage::{GeneratedSeries, counter},
     };
-    use std::{
-        cell::{Cell, RefCell},
-        sync::atomic::Ordering,
-    };
+    use std::{cell::Cell, sync::atomic::Ordering};
 
     fn bounds(start_ms: i64, end_ms: i64) -> TimeBounds {
         TimeBounds { start_ms, end_ms }
@@ -449,7 +439,6 @@ mod tests {
         scan_projected(
             open_cursor(series, bounds, control, account)?,
             schedule,
-            series.native_selector_span(),
             control,
             account,
             emit,
@@ -463,14 +452,7 @@ mod tests {
         open: impl FnOnce() -> Result<SeriesReader<S>, StorageError>,
         emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        scan_projected(
-            open()?,
-            schedule,
-            SelectorSpan::default(),
-            control,
-            account,
-            emit,
-        )
+        scan_projected(open()?, schedule, control, account, emit)
     }
 
     fn float_bits(sample: SampleRef<'_>) -> (i64, u64) {
@@ -509,112 +491,6 @@ mod tests {
             assert_eq!(series.counters.opened.load(Ordering::Relaxed), 3);
             assert_eq!(series.counters.closed.load(Ordering::Relaxed), 3);
         }
-    }
-
-    struct TierSource<'a> {
-        pages: &'a [Sample],
-        intervals: &'a [u32],
-        releases: &'a RefCell<Vec<i64>>,
-        next_at: i64,
-        replay_at: i64,
-    }
-
-    impl SeriesSource for TierSource<'_> {
-        fn next_point(
-            &mut self,
-            bounds: TimeBounds,
-            _row: &mut Row,
-        ) -> Result<CursorNext<'_>, ExecutionError> {
-            let index = self
-                .pages
-                .partition_point(|page| page.time_ms < self.next_at);
-            let Some(page) = self.pages.get(index) else {
-                return Ok(CursorNext::End);
-            };
-            if page.time_ms > bounds.end_ms {
-                return Ok(CursorNext::BeforeNext);
-            }
-            self.next_at = page.time_ms.saturating_add(1);
-            Ok(CursorNext::Point(Point {
-                sample: page.as_ref(),
-                rollup_interval_s: self.intervals[index],
-            }))
-        }
-
-        fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
-            // Record the inclusive release boundary that this exclusive lower bound replaces.
-            self.releases.borrow_mut().push(from_ms.saturating_sub(1));
-            self.next_at = from_ms;
-            self.replay_at = from_ms;
-            Ok(())
-        }
-
-        fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
-            self.replay_at = first_ms;
-            Ok(())
-        }
-
-        fn window_next(
-            &mut self,
-            until_ms: i64,
-            _: &mut Row,
-        ) -> Result<CursorNext<'_>, ExecutionError> {
-            let index = self
-                .pages
-                .partition_point(|page| page.time_ms < self.replay_at);
-            let Some(page) = self.pages.get(index) else {
-                return Ok(CursorNext::End);
-            };
-            if page.time_ms > until_ms {
-                return Ok(CursorNext::End);
-            }
-            self.replay_at = page.time_ms.saturating_add(1);
-            Ok(CursorNext::Point(Point {
-                sample: page.as_ref(),
-                rollup_interval_s: self.intervals[index],
-            }))
-        }
-    }
-
-    #[test]
-    fn the_newest_sample_owns_its_rollup_lookback() {
-        let account = QueryAccounting::default();
-        let pages = [counter(0), counter(1)];
-        let intervals = [3600, 1];
-        let releases = RefCell::new(Vec::new());
-        let reader = SeriesReader::new(
-            TierSource {
-                pages: &pages,
-                intervals: &intervals,
-                releases: &releases,
-                next_at: 999,
-                replay_at: 999,
-            },
-            bounds(999, 3500),
-        )
-        .unwrap();
-        let mut selected = Vec::new();
-        scan_projected(
-            reader,
-            schedule(1500, 3500, 500, 300),
-            SelectorSpan {
-                first_ms: 999,
-                widest_ms: 3_600_000,
-            },
-            &Control::default(),
-            &account,
-            |tick, point, units| {
-                selected.push((tick, point.time_ms, units));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            selected,
-            [(1500, 1000, 1), (2000, 2000, 1), (2500, 2000, 1)]
-        );
-        // Each lookup's walk releases through its own tick; the first also releases the point it passes.
-        assert_eq!(*releases.borrow(), [1000, 1500, 2000, 2500, 3000, 3500]);
     }
 
     #[test]
@@ -695,7 +571,7 @@ mod tests {
             if sample.time_ms > bounds.end_ms {
                 return Ok(CursorNext::BeforeNext);
             }
-            Ok(CursorNext::Point(checked_point(sample.as_ref(), 0)?))
+            Ok(CursorNext::Point(sample.as_ref()))
         }
 
         fn release(&mut self, _: i64, _: &mut Row) -> Result<(), ExecutionError> {
@@ -721,7 +597,7 @@ mod tests {
                 return Ok(CursorNext::End);
             }
             self.replay += 1;
-            Ok(CursorNext::Point(checked_point(sample.as_ref(), 0)?))
+            Ok(CursorNext::Point(sample.as_ref()))
         }
     }
 

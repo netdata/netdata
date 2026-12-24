@@ -14,7 +14,7 @@ use netdata_promql_engine::{
     },
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
     model::annotations::{Annotations, Severity},
-    model::point::{Point, Row},
+    model::point::Row,
     model::result::{CollectedResult, OwnedValue},
     plan::rules::EvaluationError,
     storage::{
@@ -285,10 +285,7 @@ impl FixtureVector<'_> {
     }
 
     fn point(&self, index: usize) -> CursorNext<'_> {
-        CursorNext::Point(Point {
-            sample: self.points[index].as_ref(),
-            rollup_interval_s: 0,
-        })
+        CursorNext::Point(self.points[index].as_ref())
     }
 }
 
@@ -868,6 +865,6 @@ mod tests {
         let CursorNext::Point(point) = cursor.next(3_000_000, &mut row).unwrap() else {
             panic!("retained successor was not delivered");
         };
-        assert_eq!(point.sample.time_ms, 3_000_000);
+        assert_eq!(point.time_ms, 3_000_000);
     }
 }

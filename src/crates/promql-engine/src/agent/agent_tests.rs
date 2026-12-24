@@ -112,8 +112,7 @@ fn search(
         let mut cursor = series.vector_cursor(bounds, &control)?;
         while let CursorNext::Point(point) = cursor.next(bounds.end_ms, &mut row)? {
             // A gap is a NAN.
-            let is_number =
-                matches!(point.sample.value, SampleValueRef::Float(value) if !value.is_nan());
+            let is_number = matches!(point.value, SampleValueRef::Float(value) if !value.is_nan());
             values += i64::from(is_number);
         }
     }

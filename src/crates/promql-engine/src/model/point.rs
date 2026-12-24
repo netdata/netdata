@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One bounded point and the output-row context shared by every storage contract.
-#[cfg(test)]
-use crate::storage::StorageError;
+//! The output-row context shared by every storage contract.
 use crate::{
     base::accounting::QueryAccounting,
     eval::execution::ExecutionError,
-    model::value::SampleRef,
     storage::{Control, ControlStride, Interrupted},
 };
 use std::cell::Cell;
-
-/// A single borrowed point; no provider time batch is exposed to the evaluator.
-#[doc(hidden)]
-pub struct Point<'a> {
-    pub sample: SampleRef<'a>,
-    pub rollup_interval_s: u32,
-}
 
 /// Output-row context. Step 2 owns its aggregation/publication cadence.
 #[doc(hidden)]
@@ -174,20 +164,4 @@ impl Drop for Row<'_> {
     fn drop(&mut self) {
         self.flush();
     }
-}
-
-#[cfg(test)]
-pub(crate) fn checked_point(
-    sample: SampleRef<'_>,
-    interval_ms: i64,
-) -> Result<Point<'_>, ExecutionError> {
-    if interval_ms < 0 || interval_ms % 1000 != 0 {
-        return Err(StorageError::Invalid("invalid vector rollup interval").into());
-    }
-    let rollup_interval_s = u32::try_from(interval_ms / 1000)
-        .map_err(|_| StorageError::Invalid("vector rollup interval overflow"))?;
-    Ok(Point {
-        sample,
-        rollup_interval_s,
-    })
 }

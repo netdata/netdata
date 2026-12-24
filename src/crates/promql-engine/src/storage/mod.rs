@@ -243,16 +243,6 @@ pub trait QueryProvider {
     #[doc(hidden)]
     fn set_tier_plan(&self, _plan: TierPlan) {}
 
-    /// Private native integration. Positive step selects a float-only forward range plan.
-    /// The Netdata matrix sink orders the finished rows by their labels.
-    #[doc(hidden)]
-    fn set_forward_range(&self, _first_ms: i64, _step_ms: i64, _window_ms: i64) -> bool {
-        false
-    }
-
-    #[doc(hidden)]
-    fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
-
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
@@ -291,33 +281,7 @@ pub struct ProviderDiagnosticRef<'a> {
     pub position: Option<crate::frontend::Span>,
 }
 
-/// Bounds for finding predecessors. A returned rollup page supplies the actual record interval.
-#[derive(Clone, Copy, Default)]
-#[doc(hidden)]
-pub struct SelectorSpan {
-    pub first_ms: i64,
-    pub widest_ms: i64,
-}
-
-impl SelectorSpan {
-    pub(crate) fn scan_width(self, configured_ms: i64) -> i64 {
-        configured_ms.max(self.widest_ms)
-    }
-
-    pub(crate) fn read_bounds(self, mut bounds: TimeBounds, configured_ms: i64) -> TimeBounds {
-        if self.widest_ms > configured_ms {
-            bounds.start_ms = bounds.start_ms.min(self.first_ms);
-        }
-        bounds
-    }
-}
-
 pub trait Series {
-    #[doc(hidden)]
-    fn native_selector_span(&self) -> SelectorSpan {
-        SelectorSpan::default()
-    }
-
     type Vector<'a>: VectorCursor
     where
         Self: 'a;
@@ -327,13 +291,6 @@ pub trait Series {
     fn label_count(&self) -> usize;
 
     fn label(&self, index: usize) -> LabelRef<'_>;
-
-    /// Already resident descriptors in label order. Walking them must not call the
-    /// provider or change its resources. Other providers keep the checked getters.
-    #[doc(hidden)]
-    fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
-        None
-    }
 
     fn label_views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
         let mut views = Vec::new();
@@ -366,7 +323,7 @@ pub trait Series {
 /// One bounded result from the C-owned disk-vector position.
 #[doc(hidden)]
 pub enum CursorNext<'a> {
-    Point(crate::model::point::Point<'a>),
+    Point(crate::model::value::SampleRef<'a>),
     BeforeNext,
     End,
 }

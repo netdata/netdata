@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixed-capacity completed float outputs with rotational lower-bound release.
 use super::*;
-use crate::eval::series::Point as VectorPoint;
 #[cfg(test)]
 use crate::functions::range::float::Point;
 use crate::{
@@ -172,10 +171,7 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
             return Ok(CursorNext::BeforeNext);
         }
         self.position += 1;
-        Ok(CursorNext::Point(VectorPoint {
-            sample: sample(point),
-            rollup_interval_s: 0,
-        }))
+        Ok(CursorNext::Point(sample(point)))
     }
 
     fn next_sample_ms(&self) -> Option<i64> {
@@ -222,10 +218,7 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
             return Ok(CursorNext::End);
         }
         self.replay += 1;
-        Ok(CursorNext::Point(VectorPoint {
-            sample: sample(point),
-            rollup_interval_s: 0,
-        }))
+        Ok(CursorNext::Point(sample(point)))
     }
 }
 
@@ -436,7 +429,7 @@ impl SeriesReader<TypedMemoryVector> {
             }
             let point = self.next_until(time_ms, row)?;
             match (produced, point) {
-                (true, Some(point)) if point.sample.time_ms == time_ms => {}
+                (true, Some(point)) if point.time_ms == time_ms => {}
                 (false, None) => {}
                 _ => return Err(ExecutionError::Internal),
             }
@@ -481,10 +474,7 @@ impl SeriesSource for TypedMemoryVector {
             return Ok(CursorNext::BeforeNext);
         }
         *position += 1;
-        Ok(CursorNext::Point(VectorPoint {
-            sample: point.first(),
-            rollup_interval_s: 0,
-        }))
+        Ok(CursorNext::Point(point.first()))
     }
 
     fn next_sample_ms(&self) -> Option<i64> {
@@ -525,12 +515,9 @@ impl SeriesSource for TypedMemoryVector {
         Ok(())
     }
 
-    fn window_companion(&self) -> Option<VectorPoint<'_>> {
+    fn window_companion(&self) -> Option<SampleRef<'_>> {
         let point = self.point(self.replay.checked_sub(1)?);
-        Some(VectorPoint {
-            sample: point.companion()?,
-            rollup_interval_s: 0,
-        })
+        Some(point.companion()?)
     }
 
     fn window_next(
@@ -555,9 +542,6 @@ impl SeriesSource for TypedMemoryVector {
             return Ok(CursorNext::End);
         }
         *replay += 1;
-        Ok(CursorNext::Point(VectorPoint {
-            sample: point.first(),
-            rollup_interval_s: 0,
-        }))
+        Ok(CursorNext::Point(point.first()))
     }
 }

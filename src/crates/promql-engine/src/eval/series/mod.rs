@@ -31,9 +31,7 @@ pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_s
 pub(crate) mod selector;
 mod vector;
 
-#[cfg(test)]
-pub(crate) use crate::model::point::checked_point;
-pub use crate::model::point::{Point, Row};
+pub use crate::model::point::Row;
 pub(crate) use vector::Vector;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,7 +49,7 @@ pub(crate) struct Endpoint {
 /// One resumable vector. Stored points and replay decoders remain owned by the source.
 pub(crate) trait SeriesSource {
     /// Second typed lane of the most recently replayed computed timestamp.
-    fn window_companion(&self) -> Option<Point<'_>> {
+    fn window_companion(&self) -> Option<SampleRef<'_>> {
         None
     }
 
@@ -232,7 +230,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         end_ms: i64,
         control: &Control,
         account: &QueryAccounting,
-        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+        visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.advance(end_ms, true, control, account, visit)
             .map(|_| ())
@@ -244,7 +242,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         end_ms: i64,
         control: &Control,
         account: &QueryAccounting,
-        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+        visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
         self.advance(end_ms, false, control, account, visit)
     }
@@ -256,7 +254,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         exhaust: bool,
         control: &Control,
         account: &QueryAccounting,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+        mut visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
         self.check_forward(end_ms)?;
         let mut row = Row::new(control, account);
@@ -265,8 +263,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 let Some(point) = self.next_until(end_ms, &mut row)? else {
                     break;
                 };
-                let interval_ms = i64::from(point.rollup_interval_s) * 1000;
-                visit(point.sample, interval_ms)?;
+                visit(point)?;
             }
             // An exhaustive read at the opening endpoint still proves terminal exhaustion.
             if exhaust && end_ms == self.bounds.end_ms && !self.eof {
@@ -296,7 +293,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+        mut visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.check()?;
         if bounds.start_ms > bounds.end_ms
@@ -308,10 +305,10 @@ impl<S: SeriesSource> SeriesReader<S> {
         let mut row = Row::new(control, account);
         let end_ms = bounds.end_ms;
         let result = self.window_row(bounds.start_ms, bounds.end_ms, &mut row, &mut |point| {
-            if point.sample.time_ms > end_ms {
+            if point.time_ms > end_ms {
                 return Ok(ControlFlow::Break(()));
             }
-            visit(point.sample, i64::from(point.rollup_interval_s) * 1000)?;
+            visit(point)?;
             Ok(ControlFlow::Continue(()))
         });
         self.finish(result)
@@ -384,7 +381,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         first_ms: i64,
         matrix_end_ms: i64,
         row: &mut Row,
-        visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        visit: &mut impl FnMut(SampleRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.check_stream()?;
         if self.keep_from().is_none_or(|first| first_ms < first) {
@@ -409,19 +406,18 @@ impl<S: SeriesSource> SeriesReader<S> {
             match next {
                 Ok(CursorNext::Point(point)) => {
                     row.tick()?;
-                    if point.sample.time_ms > to {
+                    if point.time_ms > to {
                         self.failed = true;
                         return Err(StorageError::Invalid("replay returned a non-member").into());
                     }
-                    if let Err(error) =
-                        validate_stream_sample(point.sample.time_ms, bounds, previous, row)
+                    if let Err(error) = validate_stream_sample(point.time_ms, bounds, previous, row)
                     {
                         self.failed = true;
                         return Err(error);
                     }
-                    previous = Some(point.sample.time_ms);
-                    let at_end = point.sample.time_ms == to;
-                    let take_companion = point.sample.time_ms < matrix_end_ms;
+                    previous = Some(point.time_ms);
+                    let at_end = point.time_ms == to;
+                    let take_companion = point.time_ms < matrix_end_ms;
                     if visit(point)?.is_break() {
                         break;
                     }
@@ -454,7 +450,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         &mut self,
         end_ms: i64,
         row: &mut Row,
-    ) -> Result<Option<Point<'_>>, ExecutionError> {
+    ) -> Result<Option<SampleRef<'_>>, ExecutionError> {
         self.check_endpoint(end_ms)?;
         if self.scanned_to() == Some(end_ms) && end_ms != self.bounds.end_ms {
             return Ok(None);
@@ -462,12 +458,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         let Some(bounds) = self.forward_bounds(end_ms)? else {
             return Ok(None);
         };
-        self.read_next(bounds, self.previous(), row, |point, _| {
-            Ok(Point {
-                sample: point.sample,
-                rollup_interval_s: point.rollup_interval_s,
-            })
-        })
+        self.read_next(bounds, self.previous(), row, |point, _| Ok(*point))
     }
 
     pub(crate) fn visit_until(
@@ -487,7 +478,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         let mut previous = self.previous();
         while let Some((time_ms, release)) =
             self.read_next(bounds, previous, row, |point, row| {
-                Ok((point.sample.time_ms, visit(&point.sample, row)?))
+                Ok((point.time_ms, visit(&point, row)?))
             })?
         {
             if let Some(time) = release {
@@ -539,7 +530,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         bounds: TimeBounds,
         previous: Option<i64>,
         row: &mut Row,
-        mut consume: impl FnMut(&Point<'a>, &Row) -> Result<T, ExecutionError>,
+        mut consume: impl FnMut(&SampleRef<'a>, &Row) -> Result<T, ExecutionError>,
     ) -> Result<Option<T>, ExecutionError> {
         let end_ms = bounds.end_ms;
         let source = self.source.as_mut().expect("checked stream");
@@ -548,7 +539,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             CursorNext::Point(point) => {
                 // Interruption leaves the stream usable for cleanup; only invalid data fails it.
                 row.tick()?;
-                let time_ms = point.sample.time_ms;
+                let time_ms = point.time_ms;
                 let validation = validate_stream_sample(
                     time_ms,
                     TimeBounds {
@@ -677,7 +668,7 @@ impl<S: SeriesSource> SeriesReader<S> {
 
 impl<S: SeriesSource> Vector for SeriesReader<S> {
     #[cfg(test)]
-    fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError> {
+    fn next(&mut self, row: &mut Row) -> Result<Option<SampleRef<'_>>, ExecutionError> {
         self.next_until(self.bounds.end_ms, row)
     }
 
@@ -697,7 +688,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
         &mut self,
         first_ms: i64,
         row: &mut Row,
-        visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        visit: &mut impl FnMut(SampleRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.window_row(first_ms, self.scanned_to().unwrap_or(first_ms), row, visit)
     }

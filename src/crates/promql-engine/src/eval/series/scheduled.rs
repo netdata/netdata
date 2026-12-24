@@ -52,7 +52,7 @@ impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError
         self,
         bounds: TimeBounds,
         seek: Option<i64>,
-        mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+        mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         let Self {
             reader,
@@ -60,17 +60,10 @@ impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError
             retention,
         } = self;
         let mut delivered = false;
-        let flow = walk_row(
-            reader,
-            row,
-            retention,
-            bounds,
-            seek,
-            |sample, interval_ms| {
-                delivered = true;
-                visit(sample, interval_ms)
-            },
-        )?;
+        let flow = walk_row(reader, row, retention, bounds, seek, |sample| {
+            delivered = true;
+            visit(sample)
+        })?;
         // Each delivered point checked as it was read. A lookup that re-uses its held point
         // delivers none; without this a step over many such members would never check.
         if !delivered {
@@ -86,7 +79,7 @@ fn walk_row<S: SeriesSource>(
     retention: Retention<'_>,
     bounds: TimeBounds,
     seek: Option<i64>,
-    visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+    visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, ExecutionError>,
 ) -> Result<ControlFlow<()>, ExecutionError> {
     if bounds.start_ms < reader.bounds.start_ms {
         return Err(StorageError::Invalid("selector reader bounds changed").into());
@@ -259,7 +252,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         initial_seek: Option<i64>,
         mut retention: Retention<'_>,
         row: &mut Row,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
+        mut visit: impl FnMut(SampleRef<'_>) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         self.check_stream()?;
         if let Some(target) = initial_seek {
@@ -286,10 +279,9 @@ impl<S: SeriesSource> SeriesReader<S> {
                 self.scheduled_terminal()?;
                 return Ok(ControlFlow::Continue(()));
             };
-            let sample = point.sample;
+            let sample = point;
             let sample_time = sample.time_ms;
-            let interval_ms = i64::from(point.rollup_interval_s) * 1000;
-            let action = visit(sample, interval_ms)?;
+            let action = visit(sample)?;
             retention.observe(sample, action, bounds.end_ms);
             match action {
                 CursorAction::Next => {

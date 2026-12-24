@@ -79,10 +79,7 @@ impl StrictCursor {
     }
 
     fn point(&self, index: usize) -> CursorNext<'_> {
-        CursorNext::Point(Point {
-            sample: self.samples[index].as_ref(),
-            rollup_interval_s: 0,
-        })
+        CursorNext::Point(self.samples[index].as_ref())
     }
 }
 
@@ -307,7 +304,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
     // Each delivered point is decoded once; an endpoint that needs no successor decodes nothing.
     for (tick, forward_decodes) in [(2, 2), (6, 3), (9, 4)] {
         let endpoint = reader
-            .advance_to_endpoint(tick, &control, &account, |sample, _| {
+            .advance_to_endpoint(tick, &control, &account, |sample| {
                 received.push(sample.time_ms);
                 Ok(())
             })
@@ -328,7 +325,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
             },
             &control,
             &account,
-            |sample, _| {
+            |sample| {
                 received.push(sample.time_ms);
                 Ok(())
             },
@@ -343,7 +340,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
         .replay_decodes;
     received.clear();
     reader
-        .advance_to(16, &control, &account, |sample, _| {
+        .advance_to(16, &control, &account, |sample| {
             received.push(sample.time_ms);
             Ok(())
         })
@@ -352,9 +349,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
     let source = &reader.source.as_ref().expect("open reader").cursor;
     assert_eq!(source.replay_decodes, before_replay);
     assert_eq!(source.forward_decodes, 7);
-    let failure = reader.advance_to(17, &control, &account, |_, _| {
-        panic!("past the last sample")
-    });
+    let failure = reader.advance_to(17, &control, &account, |_| panic!("past the last sample"));
     assert!(
         matches!(failure, Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Provider(ref message)))) if &message[..] == b"terminal fault")
@@ -375,7 +370,7 @@ fn replay_never_moves_or_decodes_the_forward_position() {
     )
     .unwrap();
     reader
-        .advance_to(3, &control, &account, |_, _| Ok(()))
+        .advance_to(3, &control, &account, |_| Ok(()))
         .unwrap();
     for _ in 0..2 {
         let mut replayed = Vec::new();
@@ -387,7 +382,7 @@ fn replay_never_moves_or_decodes_the_forward_position() {
                 },
                 &control,
                 &account,
-                |sample, _| {
+                |sample| {
                     replayed.push(sample.time_ms);
                     Ok(())
                 },
@@ -403,7 +398,7 @@ fn replay_never_moves_or_decodes_the_forward_position() {
     );
     let mut received = Vec::new();
     reader
-        .advance_to(9, &control, &account, |sample, _| {
+        .advance_to(9, &control, &account, |sample| {
             received.push(sample.time_ms);
             Ok(())
         })
@@ -428,13 +423,13 @@ fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
     )
     .unwrap();
     reader
-        .advance_to(5, &control, &account, |sample, _| {
+        .advance_to(5, &control, &account, |sample| {
             assert_eq!(sample.time_ms, 0);
             Ok(())
         })
         .unwrap();
     reader
-        .advance_to(10, &control, &account, |_, _| panic!("empty tail"))
+        .advance_to(10, &control, &account, |_| panic!("empty tail"))
         .unwrap();
     reader
         .replay(
@@ -444,7 +439,7 @@ fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
             },
             &control,
             &account,
-            |_, _| panic!("empty replay"),
+            |_| panic!("empty replay"),
         )
         .unwrap();
     assert_eq!(reader.scanned_to(), Some(10));

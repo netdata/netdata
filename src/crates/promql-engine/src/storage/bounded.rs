@@ -45,16 +45,10 @@ impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
         let Some(value) = self.value.next(control)? else {
             return Ok(None);
         };
-        let mut range = self.range;
-        let span = value.native_selector_span();
-        if span.widest_ms > 0 {
-            // A record wider than the lookback can end before the range and still be the selected one.
-            range.start_ms = range.start_ms.min(span.first_ms);
-        }
         Ok(Some(BoundedSeries {
             value,
             kept: OnceCell::new(),
-            range,
+            range: self.range,
         }))
     }
 
@@ -72,10 +66,6 @@ impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
 }
 
 impl<S: Series> Series for BoundedSeries<S> {
-    fn native_selector_span(&self) -> SelectorSpan {
-        self.value.native_selector_span()
-    }
-
     type Vector<'a>
         = BoundedCursor<S::Vector<'a>>
     where
@@ -117,13 +107,6 @@ impl<S: Series> Series for BoundedSeries<S> {
     fn label(&self, index: usize) -> LabelRef<'_> {
         let index = self.kept.get().map_or(index, |kept| kept[index]);
         self.value.label(index)
-    }
-
-    fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
-        if self.kept.get().is_some() {
-            return None;
-        }
-        self.value.borrowed_labels()
     }
 
     /// The cursor serves only the samples in the selector's own range, as a TSDB does (tsdb/querier.go,
@@ -212,73 +195,7 @@ impl<V: VectorCursor> BoundedCursor<V> {
 mod tests {
     use super::*;
     use crate::base::accounting::QueryAccounting;
-    use crate::model::value::{SampleRef, SampleValueRef};
     use crate::storage::Provider;
-
-    /// Query, selection, series and cursor of a provider with one record at 0 and the given selector span.
-    #[derive(Clone, Copy)]
-    struct Wide(SelectorSpan);
-
-    impl QueryProvider for Wide {
-        type Selection<'a> = Wide;
-
-        fn select(&self, _: SelectionRequest<'_>, _: &Control) -> Result<Wide, StorageError> {
-            Ok(*self)
-        }
-    }
-
-    impl SeriesSelection for Wide {
-        type Series = Wide;
-
-        fn next(&mut self, _: &Control) -> Result<Option<Wide>, StorageError> {
-            Ok(Some(*self))
-        }
-    }
-
-    impl Series for Wide {
-        type Vector<'a> = Wide;
-
-        fn label_count(&self) -> usize {
-            0
-        }
-
-        fn label(&self, _: usize) -> LabelRef<'_> {
-            unreachable!("a series without labels")
-        }
-
-        fn native_selector_span(&self) -> SelectorSpan {
-            self.0
-        }
-
-        fn vector_cursor(&self, _: TimeBounds, _: &Control) -> Result<Wide, StorageError> {
-            Ok(*self)
-        }
-    }
-
-    impl VectorCursor for Wide {
-        fn next(&mut self, _: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
-            Ok(CursorNext::Point(crate::model::point::Point {
-                sample: SampleRef {
-                    time_ms: 0,
-                    start_time_ms: 0,
-                    value: SampleValueRef::Float(1.0),
-                },
-                rollup_interval_s: 0,
-            }))
-        }
-
-        fn release(&mut self, _: i64, _: &mut Row) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn window(&mut self, _: i64, _: &mut Row) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn window_next(&mut self, _: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
-            Ok(CursorNext::End)
-        }
-    }
 
     fn select_all<'a, Q: QueryProvider>(
         query: &'a Q,
@@ -300,7 +217,7 @@ mod tests {
 
         fn time(next: CursorNext<'_>) -> Option<i64> {
             match next {
-                CursorNext::Point(point) => Some(point.sample.time_ms),
+                CursorNext::Point(point) => Some(point.time_ms),
                 CursorNext::BeforeNext | CursorNext::End => None,
             }
         }
@@ -394,36 +311,5 @@ mod tests {
         drop(selection);
         drop(query);
         provider.assert_closed();
-    }
-
-    #[test]
-    fn a_record_wider_than_the_lookback_is_served_before_the_range() {
-        let control = Control::default();
-        let account = QueryAccounting::default();
-        let mut row = Row::new(&control, &account);
-        for (span, served) in [
-            (SelectorSpan::default(), false),
-            (
-                SelectorSpan {
-                    first_ms: 0,
-                    widest_ms: 100,
-                },
-                true,
-            ),
-        ] {
-            let query = Wide(span);
-            let bounds = |start_ms| TimeBounds {
-                start_ms,
-                end_ms: 5,
-            };
-            let mut selection = select_all(&query, bounds(4), &control);
-            let series = selection.next(&control).unwrap().unwrap();
-            let mut cursor = series.vector_cursor(bounds(0), &control).unwrap();
-            // The only record is at 0.
-            assert_eq!(
-                matches!(cursor.next(0, &mut row).unwrap(), CursorNext::Point(_)),
-                served
-            );
-        }
     }
 }

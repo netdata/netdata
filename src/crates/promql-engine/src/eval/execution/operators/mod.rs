@@ -1579,14 +1579,8 @@ fn projected_labels<'a>(
             labels.push(label);
         }
     };
-    if let Some(view) = series.borrowed_labels() {
-        for &label in view {
-            project(label);
-        }
-    } else {
-        for i in 0..series.label_count() {
-            project(series.label(i));
-        }
+    for i in 0..series.label_count() {
+        project(series.label(i));
     }
     (name, labels)
 }

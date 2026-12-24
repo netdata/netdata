@@ -3,7 +3,7 @@
 use super::{errors, labels, selection::Dimension, store::Query};
 use crate::{
     model::{
-        point::{Point, Row},
+        point::Row,
         value::{STALE_NAN_BITS, SampleRef, SampleValueRef},
     },
     storage::{
@@ -133,13 +133,10 @@ pub(crate) struct Cursor<'a> {
 fn point(sample: Sample, row: &Row) -> CursorNext<'static> {
     row.work(1);
     let value = sample.value.unwrap_or(f64::from_bits(STALE_NAN_BITS));
-    CursorNext::Point(Point {
-        sample: SampleRef {
-            time_ms: sample.time_ms,
-            start_time_ms: 0,
-            value: SampleValueRef::Float(value),
-        },
-        rollup_interval_s: 0,
+    CursorNext::Point(SampleRef {
+        time_ms: sample.time_ms,
+        start_time_ms: 0,
+        value: SampleValueRef::Float(value),
     })
 }
 

@@ -9,12 +9,11 @@ use crate::{
     histogram::work::HistogramWork,
     model::result::{OwnedLabels, OwnedValue},
     plan::descriptors::{GroupDescriptor, group_hash_refs},
-    storage::{LabelRef, SelectorSpan},
+    storage::LabelRef,
 };
 use std::num::NonZeroU32;
 
 pub(super) struct RawSelector<T = ValueParts> {
-    widest_ms: i64,
     seed: Option<ProjectedSeed<T>>,
 }
 
@@ -194,8 +193,6 @@ pub(super) trait MemberInput: Sized {
         series: &'a impl Series,
     ) -> (Self, Self::State<'a>);
 
-    fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds;
-
     fn advance<S: SeriesSource>(
         plan: &Plan,
         ordinal: usize,
@@ -338,10 +335,6 @@ impl MemberInput for WindowInput {
         )
     }
 
-    fn reader_bounds(_series: &impl Series, bounds: TimeBounds, _width: i64) -> TimeBounds {
-        bounds
-    }
-
     fn advance<S: SeriesSource>(
         plan: &Plan,
         ordinal: usize,
@@ -378,17 +371,10 @@ impl<T: RawSelection> MemberInput for RawSelector<T> {
     fn open<'a>(
         _config: Self::Config,
         _plan: &Plan,
-        series: &'a impl Series,
+        _series: &'a impl Series,
     ) -> (Self, Self::State<'a>) {
-        let raw = Self {
-            widest_ms: series.native_selector_span().widest_ms,
-            seed: None,
-        };
+        let raw = Self { seed: None };
         (raw, ())
-    }
-
-    fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds {
-        series.native_selector_span().read_bounds(bounds, width)
     }
 
     fn advance<S: SeriesSource>(
@@ -764,7 +750,6 @@ where
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         for (ordinal, row) in roster.iter().enumerate() {
-            let bounds = RawSelector::<T>::reader_bounds(row, bounds, plan.schedule.width);
             match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) => {
@@ -967,9 +952,9 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                     }
                     FoldSeed::Histogram => {
                         let replay = self.readers[ordinal].window(at, row, &mut |point| {
-                            if point.sample.time_ms != at
-                                || point.sample.value.is_stale()
-                                || matches!(point.sample.value, SampleValueRef::Float(_))
+                            if point.time_ms != at
+                                || point.value.is_stale()
+                                || matches!(point.value, SampleValueRef::Float(_))
                             {
                                 return Err(StorageError::Invalid(
                                     "selected histogram changed during replay",
@@ -978,7 +963,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                             }
                             effect = Some(group.add_sample_with(
                                 aggregate.operator,
-                                point.sample.value,
+                                point.value,
                                 drop_name,
                                 work,
                             ));
@@ -1084,7 +1069,6 @@ where
 {
     ordinal: usize,
     reader: Option<RawReader<'r, 'q, Q>>,
-    span: SelectorSpan,
     logical: u64,
     seed: Option<ProjectedSeed<P::Value>>,
     projector: P,
@@ -1139,26 +1123,15 @@ where
     fn open_readers(
         &mut self,
         roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
-        catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
-        catalog.query().set_forward_range(
-            schedule.start_ms,
-            schedule.step_ms,
-            schedule.lookback_ms.max(1),
-        );
         for (ordinal, row) in roster.iter().enumerate() {
             let series = row;
-            let span = series.native_selector_span();
-            let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
+            let bounds = run.scope.data_bounds;
             if bounds.start_ms > bounds.end_ms.min(schedule.end_ms) {
                 continue;
             }
-            let width = span.scan_width(schedule.lookback_ms).max(1);
-            catalog
-                .query()
-                .set_forward_range(schedule.start_ms, schedule.step_ms, width);
             let reader =
                 match crate::eval::series::open_cursor(series, bounds, run.control, run.account) {
                     Ok(reader) => reader,
@@ -1169,7 +1142,6 @@ where
             self.members.push(ProjectedMember {
                 ordinal,
                 reader: Some(reader),
-                span,
                 logical: 0,
                 seed: None,
                 projector: P::default(),
@@ -1194,7 +1166,6 @@ where
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             lookup,
             schedule.lookback_ms,
-            member.span,
             TimeBounds {
                 start_ms: reader.bounds().start_ms,
                 end_ms: lookup,
@@ -1390,12 +1361,11 @@ where
     pub(super) fn open_readers(
         &mut self,
         roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
-        catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Full(state) => state.open_readers(roster, catalog, run),
-            Self::Statistics(state) => state.open_readers(roster, catalog, run),
+            Self::Full(state) => state.open_readers(roster, run),
+            Self::Statistics(state) => state.open_readers(roster, run),
         }
     }
 
@@ -1467,7 +1437,7 @@ where
     'q: 'r,
 {
     len: usize,
-    members: Vec<(usize, SelectorSpan, Option<DirectClock<'r, 'q, Q>>)>,
+    members: Vec<(usize, Option<DirectClock<'r, 'q, Q>>)>,
     schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     fixed: bool,
@@ -1514,30 +1484,15 @@ where
     pub(super) fn open_readers(
         &mut self,
         roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
-        catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
-        if self.fixed || roster.len() > 1 {
-            catalog.query().set_forward_range(0, 0, 0);
-        }
         for (ordinal, row) in roster.iter().enumerate() {
             run.account.work(1);
             let series = row;
-            let span = series.native_selector_span();
-            let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
+            let bounds = run.scope.data_bounds;
             if bounds.start_ms > bounds.end_ms {
                 continue;
-            }
-            if !self.fixed && roster.len() == 1 {
-                let width = span.scan_width(schedule.lookback_ms).max(1);
-                if bounds.end_ms > schedule.end_ms && schedule.step_ms > width {
-                    catalog.query().set_forward_range(0, 0, 0);
-                } else {
-                    catalog
-                        .query()
-                        .set_forward_range(schedule.start_ms, schedule.step_ms, width);
-                }
             }
             let member = crate::eval::series::selector::open_clock_member(
                 series,
@@ -1546,7 +1501,7 @@ where
                 run.control,
                 run.account,
             )?;
-            self.members.push((ordinal, span, Some(member)));
+            self.members.push((ordinal, Some(member)));
         }
         Ok(())
     }
@@ -1580,9 +1535,9 @@ where
         let mut output = self.output.take().expect("clock output");
         output.samples.clear();
         if self.fixed {
-            for (ordinal, span, member) in &mut *self.members {
+            for (ordinal, member) in &mut *self.members {
                 let member = member.take().expect("fixed clock member");
-                if let Some(point) = member.fixed_point(lookup, *span, row)? {
+                if let Some(point) = member.fixed_point(lookup, row)? {
                     let mut sample =
                         super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
                     sample.value.set_start(point.start_time_ms);
@@ -1594,7 +1549,7 @@ where
                 self.repeated_reads = output.samples.len() as u64;
             }
         } else {
-            for (ordinal, _, member) in &mut *self.members {
+            for (ordinal, member) in &mut *self.members {
                 let member = member.as_mut().expect("moving clock member");
                 let result = member.visit(lookup, row, |_, point, units| {
                     let mut sample =
@@ -1984,7 +1939,6 @@ where
             let mut keep = Vec::with_capacity(roster.len());
             let mut ordinals = Vec::with_capacity(roster.len());
             for (ordinal, row) in roster.iter().enumerate() {
-                let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
                 match crate::eval::series::open_window_cursor(
                     row,
                     bounds,
@@ -2026,7 +1980,6 @@ where
             return Ok(());
         }
         for (ordinal, row) in roster.iter().enumerate() {
-            let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
             match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) if plan.dynamic_smoothing() => {
@@ -2758,7 +2711,6 @@ impl Plan {
                         .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
                 }
             };
-            let widest_ms = member.input.widest_ms;
             let seed = member.input.seed.take().map(|seed| {
                 (
                     member
@@ -2770,10 +2722,6 @@ impl Plan {
             let window = crate::eval::instant_select::InstantWindow::for_selector(
                 tick,
                 self.schedule.width,
-                SelectorSpan {
-                    first_ms: 0,
-                    widest_ms,
-                },
                 TimeBounds {
                     start_ms: reader.bounds().start_ms,
                     end_ms: tick,
@@ -3352,17 +3300,17 @@ mod layout_tests {
             std::mem::size_of::<Option<&[u8]>>()
         );
         assert_eq!(std::mem::size_of::<Membership<&[u8]>>(), 24);
-        assert_eq!(std::mem::size_of::<RawSelector>(), 80);
-        assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
+        assert_eq!(std::mem::size_of::<RawSelector>(), 64);
+        assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 64);
         assert_eq!(
             std::mem::size_of::<Option<ProjectedSeed<ValueParts>>>(),
             std::mem::size_of::<ProjectedSeed<ValueParts>>()
         );
         assert_eq!(
             std::mem::size_of::<crate::eval::instant_select::ResumePoint<ValueParts>>(),
-            56
+            48
         );
-        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 104);
+        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 88);
         assert!(std::mem::size_of::<Member<'static, WindowInput>>() < 320);
     }
 }

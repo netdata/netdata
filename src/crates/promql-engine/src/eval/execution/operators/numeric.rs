@@ -462,7 +462,7 @@ pub(super) fn ranked_window(
             let Some(point) = reader.next_until(range.end_ms, row)? else {
                 break;
             };
-            let sample = first_window_view(point.sample, grid);
+            let sample = first_window_view(point, grid);
             if sample.time_ms >= range.start_ms && !sample.value.is_stale() {
                 add_units(
                     &mut distinct,
@@ -486,14 +486,14 @@ pub(super) fn ranked_window(
         }
         if !consume_forward {
             reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
-                member(first_window_view(point.sample, grid))?;
+                member(first_window_view(point, grid))?;
                 Ok(ControlFlow::Continue(()))
             })?;
         }
         row.samples_read(distinct);
         let output = finish_window(&mut step, account, work, held, &arithmetic, |visit| {
             reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
-                visit(first_window_view(point.sample, grid))?;
+                visit(first_window_view(point, grid))?;
                 Ok(ControlFlow::Continue(()))
             })
         })?;
@@ -558,7 +558,7 @@ pub(super) fn finish_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::series::{Row, checked_point};
+    use crate::eval::series::Row;
     use crate::functions::HELD_FLOATS;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
@@ -1055,15 +1055,11 @@ mod tests {
                 if bounds.start_ms > bounds.end_ms {
                     return Ok(CursorNext::BeforeNext);
                 }
-                checked_point(
-                    SampleRef {
-                        time_ms: bounds.start_ms,
-                        start_time_ms: 0,
-                        value: SampleValueRef::Float(bounds.start_ms as f64),
-                    },
-                    0,
-                )
-                .map(CursorNext::Point)
+                Ok(CursorNext::Point(SampleRef {
+                    time_ms: bounds.start_ms,
+                    start_time_ms: 0,
+                    value: SampleValueRef::Float(bounds.start_ms as f64),
+                }))
             }
 
             fn release(&mut self, _: i64, _: &mut Row) -> Result<(), ExecutionError> {
@@ -1091,15 +1087,11 @@ mod tests {
                 if self.replay_at > until_ms {
                     return Ok(CursorNext::End);
                 }
-                checked_point(
-                    SampleRef {
-                        time_ms: self.replay_at,
-                        start_time_ms: 0,
-                        value: SampleValueRef::Float(self.replay_at as f64),
-                    },
-                    0,
-                )
-                .map(CursorNext::Point)
+                Ok(CursorNext::Point(SampleRef {
+                    time_ms: self.replay_at,
+                    start_time_ms: 0,
+                    value: SampleValueRef::Float(self.replay_at as f64),
+                }))
             }
         }
 
@@ -1148,7 +1140,7 @@ mod tests {
             assert!(matches!(result, Err(ExecutionError::Evaluation(e)) if e == expected));
             assert_eq!(replayed.get(), 1);
             assert!(matches!(
-                reader.replay(bounds, &Control::default(), &account, |_, _| Ok(())),
+                reader.replay(bounds, &Control::default(), &account, |_| Ok(())),
                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
                     StorageError::Invalid("stream closed after failure")
                 )))

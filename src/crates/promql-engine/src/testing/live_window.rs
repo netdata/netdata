@@ -69,7 +69,7 @@ pub(crate) fn evaluate_passes<S: Series, K: WindowKernel>(
     let end_ms = bounds.end_ms;
     let mut reader = open_cursor(series, bounds, control, account)?;
     let mut failure = None;
-    let forward = reader.advance_to(end_ms, control, account, |sample, _| {
+    let forward = reader.advance_to(end_ms, control, account, |sample| {
         if failure.is_none() {
             failure = kernel.receive(view(sample, end_ms), account).err();
         }
@@ -85,7 +85,7 @@ pub(crate) fn evaluate_passes<S: Series, K: WindowKernel>(
             return Ok((output, passes));
         }
         passes += 1;
-        let replay = reader.replay(bounds, control, account, |sample, _| {
+        let replay = reader.replay(bounds, control, account, |sample| {
             kernel
                 .receive(view(sample, end_ms), account)
                 .map_err(|error| keep(&mut failure, error))

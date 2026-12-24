@@ -3,7 +3,7 @@ use crate::testing::samples::{Sample, SampleValue};
 use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::Matcher,
-    model::point::{Point, Row},
+    model::point::Row,
     storage::{
         Control, CursorNext, LabelRef, Series, StorageError, TimeBounds, VectorCursor,
         matches_checked,
@@ -280,6 +280,23 @@ thread_local! {
 pub(crate) fn control_checked() {
     STRETCH.set((0, STRETCH.get().1));
     CHECKS.set(CHECKS.get() + 1);
+}
+
+thread_local! {
+    /// The points folded into windows on this thread, and the most windows that one point was in.
+    static WINDOW_WORK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+pub(crate) fn window_work_observed(work: &crate::functions::range::rolling::WindowWork) {
+    let (folds, windows) = WINDOW_WORK.get();
+    WINDOW_WORK.set((folds + work.folds, windows.max(work.max_windows)));
+}
+
+/// Returns the operation's result with its folds and its most windows of one point.
+pub(crate) fn window_work<R>(operation: impl FnOnce() -> R) -> (R, (u64, u64)) {
+    WINDOW_WORK.set((0, 0));
+    let result = operation();
+    (result, WINDOW_WORK.take())
 }
 
 /// Returns the operation's result and how often it looked at a control.
@@ -766,10 +783,7 @@ impl GeneratedVector<'_> {
     }
 
     fn point(&self) -> CursorNext<'_> {
-        CursorNext::Point(Point {
-            sample: self.current.as_ref().expect("decoded point").as_ref(),
-            rollup_interval_s: 0,
-        })
+        CursorNext::Point(self.current.as_ref().expect("decoded point").as_ref())
     }
 
     fn terminal(&self) -> Result<CursorNext<'_>, StorageError> {
@@ -1194,10 +1208,6 @@ pub(crate) struct FixtureCounts {
     /// The most series that were open at one time.
     #[cfg(test)]
     pub series_open_peak: AtomicUsize,
-    #[cfg(test)]
-    pub folds: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pub max_windows: std::sync::atomic::AtomicU64,
 }
 
 pub(crate) struct FixtureSeries {
@@ -1247,18 +1257,6 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         = FixtureSelection<'a>
     where
         Self: 'a;
-
-    #[cfg(test)]
-    fn forward_range_work(&self, folds: u64, max_windows: u64, _: u64) {
-        self.provider
-            .counts
-            .folds
-            .fetch_add(folds, Ordering::Relaxed);
-        self.provider
-            .counts
-            .max_windows
-            .fetch_max(max_windows, Ordering::Relaxed);
-    }
 
     fn select(
         &self,
@@ -1459,7 +1457,7 @@ mod generated_vector_release_tests {
         vector.release(3000, &mut row).unwrap();
         let mut seen = Vec::new();
         while let CursorNext::Point(point) = vector.next(8000, &mut row).unwrap() {
-            seen.push(point.sample.time_ms);
+            seen.push(point.time_ms);
         }
         assert!(seen.iter().all(|time| *time >= 3000), "{seen:?}");
         assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");

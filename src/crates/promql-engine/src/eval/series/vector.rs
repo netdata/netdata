@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One storage-independent streaming vector with permanent lower-bound release.
 use super::*;
-use crate::model::point::{Point, Row};
+use crate::model::{point::Row, value::SampleRef};
 use std::ops::ControlFlow;
 
 /// All stored and computed inputs expose the same permanent [from, to] anchors.
 pub(crate) trait Vector {
     /// Advance `to` by one physical point, or prove the opening interval exhausted.
     #[cfg(test)]
-    fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError>;
+    fn next(&mut self, row: &mut Row) -> Result<Option<SampleRef<'_>>, ExecutionError>;
 
     /// Permanently discard everything before from_ms; backward release is a no-op and replay below it is invalid.
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError>;
@@ -18,7 +18,7 @@ pub(crate) trait Vector {
         &mut self,
         first_ms: i64,
         row: &mut Row,
-        visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        visit: &mut impl FnMut(SampleRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError>;
 }
 

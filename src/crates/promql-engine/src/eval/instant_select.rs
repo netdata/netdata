@@ -3,7 +3,7 @@
 use crate::{
     base::accounting::QueryAccounting,
     model::value::{SampleRef, SampleValueRef},
-    storage::{CursorAction, SelectorSpan, StorageError, TimeBounds},
+    storage::{CursorAction, StorageError, TimeBounds},
 };
 
 #[derive(Clone, Copy)]
@@ -18,16 +18,13 @@ impl InstantWindow {
     pub(crate) fn for_selector(
         lookup_ms: i64,
         lookback_ms: i64,
-        span: SelectorSpan,
         data_bounds: TimeBounds,
         source_clock: bool,
     ) -> Self {
         Self {
             lookup_ms,
             lookback_ms,
-            delta_ms: span
-                .scan_width(lookback_ms)
-                .wrapping_sub(i64::from(source_clock)),
+            delta_ms: lookback_ms.max(0).wrapping_sub(i64::from(source_clock)),
             data_bounds,
         }
     }
@@ -49,7 +46,6 @@ pub(crate) struct ResumePoint<T> {
     value: T,
     time_ms: i64,
     units: u64,
-    interval_ms: i64,
 }
 
 impl<T> ResumePoint<T> {
@@ -58,14 +54,12 @@ impl<T> ResumePoint<T> {
             time_ms,
             value,
             units,
-            interval_ms,
             ..
         } = point.0;
         Self {
             value,
             time_ms,
             units,
-            interval_ms,
         }
     }
 
@@ -76,7 +70,6 @@ impl<T> ResumePoint<T> {
             stale: false,
             value: self.value,
             units: self.units,
-            interval_ms: self.interval_ms,
         }
     }
 
@@ -134,7 +127,7 @@ pub(crate) trait ScheduledInput<E> {
         self,
         bounds: TimeBounds,
         seek: Option<i64>,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
+        visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
     ) -> Result<std::ops::ControlFlow<()>, E>;
 }
 
@@ -224,14 +217,12 @@ struct Point<T> {
     stale: bool,
     value: T,
     units: u64,
-    interval_ms: i64,
 }
 
 impl<T> Point<T> {
     fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
-        let lookback_ms = window.lookback_ms.max(self.interval_ms);
         (self.time_ms != i64::MIN
-            && self.time_ms > lookup_ms.wrapping_sub(lookback_ms)
+            && self.time_ms > lookup_ms.wrapping_sub(window.lookback_ms)
             && !self.stale)
             .then_some(self)
     }
@@ -248,7 +239,6 @@ impl<T> Point<T> {
 fn access<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
-    interval_ms: i64,
     work: crate::histogram::work::HistogramWork<'_>,
 ) -> Result<Point<P::Value>, P::Error> {
     let value = projector.project_with(sample.value, work)?;
@@ -259,7 +249,6 @@ fn access<P: Projector>(
         stale: sample.value.is_stale(),
         value,
         units,
-        interval_ms,
     })
 }
 
@@ -346,7 +335,7 @@ fn scheduled<P: Projector>(
         window.data_bounds
     };
     let work = crate::histogram::work::HistogramWork::streaming(row);
-    let outcome = series.walk(bounds, initial_seek, |sample, interval_ms| {
+    let outcome = series.walk(bounds, initial_seek, |sample| {
         projector.moved();
         if !initial {
             last_time = sample.time_ms;
@@ -365,7 +354,7 @@ fn scheduled<P: Projector>(
         if last_time < lookup_ms {
             // Release the old buffer before projecting its replacement.
             previous = None;
-            previous = Some(access(&mut projector, sample, interval_ms, work)?);
+            previous = Some(access(&mut projector, sample, work)?);
             return Ok(CursorAction::Next);
         }
         let future = sample.time_ms > lookup_ms;
@@ -376,7 +365,7 @@ fn scheduled<P: Projector>(
                 // This point supersedes the predecessor.
                 drop(previous.take());
             }
-            Some(access(&mut projector, sample, interval_ms, work)?)
+            Some(access(&mut projector, sample, work)?)
         };
         selected = if future {
             previous
@@ -432,19 +421,16 @@ mod tests {
             stale: false,
             value: 23_u64,
             units: 3,
-            interval_ms: 500,
         };
         let resume = ResumePoint::from_selected(SelectedPoint(point));
         assert_eq!(resume.parts(), (17, 0, &23));
         assert_eq!(resume.units(), 3);
-        assert_eq!(resume.interval_ms, 500);
         let restored = resume.into_point();
         assert_eq!(restored.time_ms, 17);
         assert_eq!(restored.start_time_ms, 0);
         assert!(!restored.stale);
         assert_eq!(restored.value, 23);
         assert_eq!(restored.units, 3);
-        assert_eq!(restored.interval_ms, 500);
     }
 
     /// One lookup through the product's input and row (`eval/series/scheduled.rs`).

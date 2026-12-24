@@ -112,7 +112,7 @@ impl<S: SeriesSource> MatrixStream<S> {
                     let Some(point) = self.stream.next_until(through, &mut vector_row)? else {
                         break;
                     };
-                    observe(point.sample)?;
+                    observe(point)?;
                 }
             }
             let mut decoder = self
@@ -125,7 +125,7 @@ impl<S: SeriesSource> MatrixStream<S> {
             };
             self.stream
                 .window(first.max(bounds.start_ms), &mut vector_row, &mut |point| {
-                    let sample = point.sample;
+                    let sample = point;
                     if sample.time_ms > end_ms {
                         return Ok(ControlFlow::Break(()));
                     }
@@ -251,7 +251,7 @@ impl<S: SeriesSource> MatrixStream<S> {
                     let mut consumed = None;
                     self.stream
                         .window_row(first, first, &mut vector_row, &mut |point| {
-                            consumed = Some(member(point.sample)?);
+                            consumed = Some(member(point)?);
                             Ok(ControlFlow::Break(()))
                         })?;
                     consumed.ok_or(StorageError::Invalid(
@@ -269,8 +269,8 @@ impl<S: SeriesSource> MatrixStream<S> {
                 let Some(point) = self.stream.next_until(through, &mut vector_row)? else {
                     break;
                 };
-                let time = point.sample.time_ms;
-                if member(point.sample)? {
+                let time = point.time_ms;
+                if member(point)? {
                     self.stream.release_inclusive_row(time, &mut vector_row)?;
                 }
             }
@@ -299,7 +299,7 @@ impl<S: SeriesSource> MatrixStream<S> {
         if start <= end {
             let mut vector_row = Row::new(row.control, row.account);
             let outcome = self.stream.window(start, &mut vector_row, &mut |point| {
-                let sample = point.sample;
+                let sample = point;
                 if sample.time_ms > end {
                     return Ok(ControlFlow::Break(()));
                 }
@@ -512,8 +512,8 @@ pub(crate) fn discard_matrix<S: Series>(
             let Some(point) = matrix.stream.next_until(through, &mut traversal)? else {
                 break;
             };
-            let time = point.sample.time_ms;
-            visit(point.sample)?;
+            let time = point.time_ms;
+            visit(point)?;
             matrix.stream.release_inclusive_row(time, &mut traversal)?;
         }
         row.absorb(&traversal);
@@ -632,20 +632,17 @@ fn prime_matrix_observed<C: VectorCursor>(
     if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
         let first = match source.read(physical, &mut row) {
             Ok(CursorNext::Point(point)) => {
-                let time_ms = point.sample.time_ms;
+                let time_ms = point.time_ms;
                 validate_stream_sample(time_ms, physical, None, &row)?;
-                if let SampleValueRef::Float(value) = point.sample.value {
-                    primed_float = Some((value, point.sample.start_time_ms));
+                if let SampleValueRef::Float(value) = point.value {
+                    primed_float = Some((value, point.start_time_ms));
                 }
                 if time_ms >= seek_ms && lower_ms != end_ms {
-                    initial(point.sample, &row)?;
+                    initial(point, &row)?;
                 }
-                if time_ms >= seek_ms && lower_ms < time_ms && !point.sample.value.is_stale() {
-                    let value = crate::eval::matrix_reader::window_value(
-                        point.sample.value,
-                        time_ms,
-                        end_ms,
-                    );
+                if time_ms >= seek_ms && lower_ms < time_ms && !point.value.is_stale() {
+                    let value =
+                        crate::eval::matrix_reader::window_value(point.value, time_ms, end_ms);
                     initial_read = Some(weight(value));
                 }
                 time_ms

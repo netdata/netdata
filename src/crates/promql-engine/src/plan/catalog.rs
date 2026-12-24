@@ -288,9 +288,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     }
 
     /// Backing factories do not borrow selector tables across a nested replay.
-    pub(crate) fn query(&self) -> &'q Q {
-        self.query
-    }
 
     pub(crate) fn roster_view(&self, node: NodeId) -> &[SelectedSeries<'q, Q>] {
         self.sites[node.0].as_ref().expect("selector site").rows()

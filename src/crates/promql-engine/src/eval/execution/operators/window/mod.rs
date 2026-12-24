@@ -451,7 +451,7 @@ impl MovingScan {
                 }
                 let start = reader.keep_from().expect("native window prefix");
                 reader.window_row(start, tick, row, &mut |point| {
-                    let sample = numeric::first_window_view(point.sample, grid);
+                    let sample = numeric::first_window_view(point, grid);
                     kernel.receive_with(
                         &sample,
                         crate::histogram::work::HistogramWork::streaming(&arithmetic),
@@ -567,7 +567,7 @@ impl MovingScan {
                 .then(crate::histogram::stats::StatisticsDecoder::default);
             let mut index = 0;
             reader.window_row(replay_start, tick, row, &mut |point| {
-                let sample = point.sample;
+                let sample = point;
                 if self.statistics_only
                     && !sample.value.is_stale()
                     && !matches!(sample.value, SampleValueRef::Float(_))

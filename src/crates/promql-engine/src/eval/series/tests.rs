@@ -142,10 +142,9 @@ impl SeriesSource for Pages<'_> {
         self.current = self.decode(index);
         self.forward_to = Some(time_ms);
         self.forward_index += 1;
-        Ok(CursorNext::Point(Point {
-            sample: self.current.as_ref().expect("decoded point").as_ref(),
-            rollup_interval_s: 0,
-        }))
+        Ok(CursorNext::Point(
+            self.current.as_ref().expect("decoded point").as_ref(),
+        ))
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
@@ -220,10 +219,9 @@ impl SeriesSource for Pages<'_> {
             let index = self.replay_index;
             self.current = self.decode(index);
             self.replay_index += 1;
-            return Ok(CursorNext::Point(Point {
-                sample: self.current.as_ref().expect("decoded point").as_ref(),
-                rollup_interval_s: 0,
-            }));
+            return Ok(CursorNext::Point(
+                self.current.as_ref().expect("decoded point").as_ref(),
+            ));
         }
     }
 }
@@ -232,7 +230,7 @@ fn bounds(start_ms: i64, end_ms: i64) -> TimeBounds {
     TimeBounds { start_ms, end_ms }
 }
 
-fn ignore(_: SampleRef<'_>, _: i64) -> Result<(), ExecutionError> {
+fn ignore(_: SampleRef<'_>) -> Result<(), ExecutionError> {
     Ok(())
 }
 
@@ -269,7 +267,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         );
         let mut samples = Vec::new();
         reader
-            .advance_to(5, &control, &account, |s, _| {
+            .advance_to(5, &control, &account, |s| {
                 samples.push(record(s));
                 Ok(())
             })
@@ -279,7 +277,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         for _ in 0..2 {
             samples.clear();
             reader
-                .replay(bounds(2, 5), &control, &account, |s, _| {
+                .replay(bounds(2, 5), &control, &account, |s| {
                     samples.push(record(s));
                     Ok(())
                 })
@@ -292,9 +290,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         }
         assert_eq!(work.reads.get(), if keep { 2 } else { 6 });
         reader
-            .replay(bounds(4, 5), &control, &account, |_, _| {
-                panic!("examined gap")
-            })
+            .replay(bounds(4, 5), &control, &account, |_| panic!("examined gap"))
             .unwrap();
         let reads = work.reads.get();
         reader.release_through(2, &control, &account).unwrap();
@@ -315,11 +311,11 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         assert!(reader.advance_to(4, &control, &account, ignore).is_err());
         assert_eq!(work.reads.get(), after_first_release);
         reader
-            .advance_to(7, &control, &account, |_, _| panic!("gap"))
+            .advance_to(7, &control, &account, |_| panic!("gap"))
             .unwrap();
         assert_eq!(reader.scanned_to(), Some(7));
         reader
-            .advance_to(8, &control, &account, |s, _| {
+            .advance_to(8, &control, &account, |s| {
                 assert_eq!(record(s), (8, 7, last));
                 Ok(())
             })
@@ -330,7 +326,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
             (Some(9), Some(8))
         );
         reader
-            .advance_to(9, &control, &account, |_, _| panic!("trailing gap"))
+            .advance_to(9, &control, &account, |_| panic!("trailing gap"))
             .unwrap();
     }
 }
@@ -350,15 +346,15 @@ fn vector_next_and_window_preserve_one_point_streaming_and_permanent_release() {
     let mut points = Vec::new();
     for time in [0, 2, 3, 8] {
         let point = reader.next(&mut row).unwrap().expect("next stored point");
-        assert_eq!(point.sample.time_ms, time);
-        points.push(record(point.sample));
+        assert_eq!(point.time_ms, time);
+        points.push(record(point));
     }
     assert_eq!(work.reads.get(), 2);
     assert_eq!(reader.scanned_to(), Some(8));
     let mut replayed = Vec::new();
     reader
         .window(0, &mut row, &mut |point| {
-            replayed.push(record(point.sample));
+            replayed.push(record(point));
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
@@ -391,8 +387,8 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
         let mut actual = Vec::new();
         for expected in 0..8 {
             let point = reader.next(&mut row).unwrap().expect("a point");
-            assert_eq!(point.sample.time_ms, expected as i64);
-            actual.push(record(point.sample));
+            assert_eq!(point.time_ms, expected as i64);
+            actual.push(record(point));
         }
         assert_eq!(input.counters.samples_returned.load(Ordering::Relaxed), 8);
         assert_eq!(
@@ -402,7 +398,7 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
         let mut window = Vec::new();
         reader
             .window(2, &mut row, &mut |point| {
-                window.push(record(point.sample));
+                window.push(record(point));
                 Ok(ControlFlow::Continue(()))
             })
             .unwrap();
@@ -423,20 +419,20 @@ fn computed_ring_rotates_without_growth_and_rejects_overflow() {
     })
     .unwrap();
     let mut row = Row::new(&control, &account);
-    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 0);
-    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 1);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().time_ms, 0);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().time_ms, 1);
     reader.release(1, &mut row).unwrap();
-    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 2);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().time_ms, 2);
     let mut replayed = Vec::new();
     reader
         .window(1, &mut row, &mut |point| {
-            replayed.push(point.sample.time_ms);
+            replayed.push(point.time_ms);
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
     assert_eq!(replayed, [1, 2]);
     reader.release(2, &mut row).unwrap();
-    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 3);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().time_ms, 3);
     drop(reader);
 
     let mut overflow = computed_floats(bounds(0, 2), 2, &account, |_, _, emit| {
@@ -471,13 +467,13 @@ fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
     for time in [i64::MIN, i64::MAX] {
         let mut times = Vec::new();
         reader
-            .advance_to(time, &control, &account, |s, _| {
+            .advance_to(time, &control, &account, |s| {
                 times.push(s.time_ms);
                 Ok(())
             })
             .unwrap();
         reader
-            .replay(bounds(time, time), &control, &account, |s, _| {
+            .replay(bounds(time, time), &control, &account, |s| {
                 times.push(s.time_ms);
                 Ok(())
             })
@@ -495,7 +491,7 @@ fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
         (None, Some(i64::MAX))
     );
     reader
-        .advance_to(i64::MAX, &control, &account, |_, _| {
+        .advance_to(i64::MAX, &control, &account, |_| {
             panic!("duplicate endpoint")
         })
         .unwrap();
@@ -546,8 +542,7 @@ fn series_cursor_keeps_one_open_handle_across_page_sizes_and_replay() {
         let control = Control::default();
         let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
         let mut output = Vec::new();
-        let mut collect = |s: SampleRef<'_>, interval_ms: i64| -> Result<(), ExecutionError> {
-            assert_eq!(interval_ms, 0);
+        let mut collect = |s: SampleRef<'_>| -> Result<(), ExecutionError> {
             output.push((s.time_ms, record(s).2));
             Ok(())
         };
@@ -588,7 +583,7 @@ fn error_after_last_sample_is_observed_before_the_stream_advances() {
     )
     .unwrap();
     let mut provisional = 0;
-    let result = reader.advance_to(counter(1).time_ms, &control, &account, |_, _| {
+    let result = reader.advance_to(counter(1).time_ms, &control, &account, |_| {
         provisional += 1;
         Ok(())
     });
@@ -618,7 +613,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
     let mut stored = open_cursor(&input, bounds(0, 8), &control, &account).unwrap();
     let produced = Cell::new(0);
     let mut mapped = computed_floats(bounds(0, 8), 16, &account, |span, control, emit| {
-        stored.advance_to(span.end_ms, control, &account, |s, _| {
+        stored.advance_to(span.end_ms, control, &account, |s| {
             let SampleValueRef::Float(value) = s.value else {
                 unreachable!()
             };
@@ -636,7 +631,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
     let mut values = Vec::new();
     let before_replay = input.counters.next_calls.load(Ordering::Relaxed);
     mapped
-        .replay(bounds(0, 2), &control, &account, |s, _| {
+        .replay(bounds(0, 2), &control, &account, |s| {
             values.push(record(s));
             Ok(())
         })
@@ -678,7 +673,7 @@ fn downstream_error_stops_upstream_production() {
     .unwrap();
     let mut result = Ok(());
     for tick in 0..=9 {
-        result = reader.advance_to(tick, &control, &account, |s, _| {
+        result = reader.advance_to(tick, &control, &account, |s| {
             if s.time_ms == 2 {
                 return Err(EvaluationError::Invalid("failed consumer").into());
             }
@@ -711,7 +706,7 @@ fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
     })
     .unwrap();
     let mut calls = 0;
-    let error = reader.advance_to(3, &control, &account, |_, _| {
+    let error = reader.advance_to(3, &control, &account, |_| {
         calls += 1;
         Err(EvaluationError::Invalid("rejected value").into())
     });
@@ -754,11 +749,11 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
         let query = &account;
         let mut rate = computed_floats(output_bounds, 16, query, move |span, control, emit| {
             let mut kernel = FloatStep::new(window.into(), RateKind::Rate);
-            stored.advance_to(span.end_ms, control, query, |s, _| {
+            stored.advance_to(span.end_ms, control, query, |s| {
                 Ok(kernel.receive(s, query)?)
             })?;
             assert!(kernel.finish_pass().is_none());
-            stored.replay(input_bounds, control, query, |s, _| {
+            stored.replay(input_bounds, control, query, |s| {
                 Ok(kernel.receive(s, query)?)
             })?;
             let RateValue::Float(value) = kernel.finish_pass().unwrap().value else {
@@ -772,7 +767,7 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
             .unwrap();
         let reads = input.counters.next_calls.load(Ordering::Relaxed);
         let mut answers = Vec::new();
-        rate.replay(output_bounds, &control, &account, |s, _| {
+        rate.replay(output_bounds, &control, &account, |s| {
             let SampleValueRef::Float(value) = s.value else {
                 panic!("expected a computed float");
             };

@@ -1256,7 +1256,7 @@ fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
             let mut observed = Vec::new();
             reader
                 .window_row(0, matrix_end, &mut row, &mut |point| {
-                    let sample = point.sample;
+                    let sample = point;
                     let bits = match sample.value {
                         SampleValueRef::Float(value) => Some(value.to_bits()),
                         SampleValueRef::FloatHistogram(_) => None,
