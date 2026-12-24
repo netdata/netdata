@@ -146,9 +146,12 @@ An error on those paths does not prove rejection. The daemon persists the succes
 for the mutation response contract.
 
 For inline handlers such as health alerts, DynCfg checks for known storage problems before
-dispatch. If a damaged payload prevents saving Enable or Disable, use Update to replace the
-payload first. If a write fails after the handler has applied a change, the API returns HTTP 500.
-The change may still be active in memory. Repair storage and retry the edit before restarting.
+dispatch. If a damaged payload prevents saving Enable or Disable, use Update to replace it
+when the API offers that option. Otherwise repair the saved file locally and restart the Agent.
+
+If a write fails after the handler has applied a change, the API returns HTTP 500. The change
+may still be active in memory. Repair storage and check the live configuration before retrying.
+If Add already created an alert, use Update on that alert instead of adding it again.
 
 ### Source Types
 

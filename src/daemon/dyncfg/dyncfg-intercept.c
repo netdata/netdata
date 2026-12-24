@@ -430,17 +430,19 @@ bool dyncfg_transaction_is_echo(const char *transaction) {
 // Inline handlers apply edits before the Agent saves them. Reject known
 // storage failures first, but allow Update to replace a damaged payload.
 static const char *dyncfg_check_inline_edit(DYNCFG *df, const char *id, const char *child, DYNCFG_CMDS cmd) {
-    if(cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE) {
+    bool flags_only = cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE;
+    if(flags_only) {
         if(df->dyncfg.user_disabled == (cmd == DYNCFG_CMD_DISABLE))
             return NULL;
-        if(df->dyncfg.invalid_payload)
-            return "update the damaged configuration before changing its enabled state";
     }
     else if(cmd != DYNCFG_CMD_ADD && cmd != DYNCFG_CMD_UPDATE && cmd != DYNCFG_CMD_REMOVE)
         return NULL;
 
-    if(dyncfg_file_unsafe(child ? child : id))
+    bool damaged = flags_only && df->dyncfg.invalid_payload;
+    if(dyncfg_file_unsafe(child ? child : id) || (damaged && !(df->cmds & DYNCFG_CMD_UPDATE)))
         return "repair the saved configuration and restart the Agent before retrying";
+    if(damaged)
+        return "update the damaged configuration before changing its enabled state";
     return NULL;
 }
 
