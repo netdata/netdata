@@ -47,7 +47,7 @@ in the `info` response:
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
-| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `<db>:deadlock-info`, `<db>:error-info` |
+| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `<db>:error-info` |
 | **Log Explorer** | `true` | Backend filters / facets / histograms before sending; supports infinite scroll, anchor pagination, delta and PLAY modes | `systemd-journal`, `windows-events`, `macos-logs`, `otel-logs` |
 
 Two additional `type` values are used by purpose-built Functions
@@ -279,11 +279,16 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
-`mssql:deadlock-info` lists the deadlocks between `after` and `before`
-(default: all on record), newest first. `Parent` of a session row holds the
-`Row ID` of its deadlock. `view:patterns` counts deadlocks of the same
-queries on the same objects. Rows with `rowOptions` severity `warning` are
-notices: they name the times for which SQL Server has no complete record.
+`mssql:deadlock-info` lists retained deadlocks in the selected timeframe,
+newest first. It returns a table with `has_history: true`. Without a
+timeframe it considers all retained reports. A session's `Parent` is the
+`Row ID` of its deadlock. An empty `Query` can mean the waiting statement
+was outside the captured `Batch`. Use `view:patterns` to count repeated
+deadlocks across the whole timeframe, including groups omitted from the list.
+When both sources hold the graph, its `system_health` time determines the
+window. Check warning rows for omitted results, unavailable records and
+uncertain coverage, including previous event session runs. A `Latest report`
+notice is context only. An empty result with warnings cannot rule out deadlocks.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

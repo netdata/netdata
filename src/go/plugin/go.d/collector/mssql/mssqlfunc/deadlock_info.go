@@ -22,7 +22,7 @@ import (
 const (
 	deadlockInfoMethodID = "deadlock-info"
 	deadlockInfoHelp     = "Deadlocks in the selected timeframe, as SQL Server recorded them in its Extended Events files. " +
-		"Not recorded rows flag times without a complete record. " +
+		"Not recorded and May be incomplete rows flag gaps and uncertain coverage, including earlier event session runs. " +
 		"The deadlocks chart counts victims, and one deadlock can have several. " +
 		"WARNING: Query text and lock names may contain unmasked literals (potential PII)."
 
@@ -73,8 +73,7 @@ func deadlockInfoFunctionConfig() funcapi.FunctionConfig {
 
 // funcDeadlockInfo shows the deadlocks that SQL Server recorded.
 type funcDeadlockInfo struct {
-	router     *router
-	healthRuns healthRunCache
+	router *router
 }
 
 func newFuncDeadlockInfo(r *router) *funcDeadlockInfo {
@@ -122,7 +121,6 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			db:            r.deps.DB(),
 			server:        server,
 			log:           r.log,
-			healthRuns:    &f.healthRuns,
 			extraSession:  r.cfg.deadlockInfoSessionName(),
 			useRingBuffer: r.cfg.DeadlockInfo.UseRingBuffer,
 			after:         query.after,
@@ -265,13 +263,18 @@ func (h *deadlockHistory) notices() []historyNotice {
 			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "deadlock record")),
 		})
 	}
-	if h.total == 0 && !h.latest.IsZero() {
-		notices = append(notices, historyNotice{
-			name: "No deadlocks",
+	if h.total == 0 && !h.latest.IsZero() && h.unreadable == 0 {
+		latest := historyNotice{
+			name: "Latest report",
 			at:   h.latest,
-			text: "The selected timeframe has no deadlocks. This is the time of the latest one on record.",
+			text: "This is the latest deadlock report available from the sources Netdata could read.",
 			info: true,
-		})
+		}
+		if len(notices) == 0 {
+			latest.name = "No deadlocks"
+			latest.text = "The selected timeframe has no deadlocks. This is the time of the latest one on record."
+		}
+		notices = append(notices, latest)
 	}
 	return notices
 }
@@ -294,6 +297,9 @@ func formatGapDuration(d time.Duration) string {
 		d = d.Round(time.Minute)
 		return fmt.Sprintf("%dh %dm", d/time.Hour, d%time.Hour/time.Minute)
 	default:
+		if d < time.Second {
+			return "less than 1s"
+		}
 		return d.Round(time.Second).String()
 	}
 }
@@ -324,7 +330,7 @@ func (h *deadlockHistory) deadlockRows() []*deadlockRow {
 			name: "More deadlocks",
 			at:   h.deadlocks[len(h.deadlocks)-1].at,
 			text: fmt.Sprintf(
-				"%s before this time are not in this list. Select a shorter timeframe, or show repeated deadlocks to "+
+				"%s at or before this time were omitted. Select a shorter timeframe, or show repeated deadlocks to "+
 					"count all.",
 				counted(omitted, "deadlock"),
 			),
@@ -393,7 +399,7 @@ func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 		patterns = patterns[:deadlockPatternLimit]
 		addNotice(historyNotice{
 			name: "More deadlocks",
-			text: fmt.Sprintf("%s with fewer deadlocks are not in this list.", counted(omitted, "row")),
+			text: fmt.Sprintf("%s omitted after ranking by count and most recent deadlock.", counted(omitted, "row")),
 		})
 	}
 	for _, pattern := range patterns {
@@ -562,7 +568,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		{
 			ColumnMeta: queryColumnMeta(
 				"Query",
-				"The statement that waited. An earlier statement of the same transaction can have taken the locks that the "+
+				"The statement that waited, when captured. An earlier statement of the same transaction can have taken the locks that the "+
 					"session held: SQL Server does not record it.",
 			),
 			value: func(r *deadlockRow) any {

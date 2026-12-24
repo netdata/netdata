@@ -2442,16 +2442,21 @@ modules:
             ones. With current updates it keeps up to 1 GB, and before that 20 MB. On a busy server this can be a few hours. To
             keep deadlocks for longer, [create a session only for them](#keep-deadlocks-for-longer).
 
-            - Rows named `Not recorded` or `May be incomplete` come first. They name the times for which SQL Server has no
-              records, or can have lost some. Without such a row, the list has every deadlock that SQL Server recorded in
-              the timeframe. Stops of less than about 30 seconds can go unnoticed.
+            - `Not recorded` marks time before the oldest available records. `May be incomplete` warns of possible gaps.
+              Netdata can check recording only for the current run of an event session, starting with its oldest retained
+              records. Earlier runs can still supply deadlocks, but SQL Server cannot confirm their coverage. If a session
+              has a filter or has dropped events, another session must cover that time to rule out a gap.
+            - When the optional session cannot be read, Netdata shows a warning and keeps the available results from
+              `system_health`. A timeout or cancellation ends the request.
             - The list comes from the server that answers now. After a failover of an availability group, the earlier
               deadlocks are on the other replica.
-            - When the timeframe has no deadlock, a row has the time of the latest one on record.
+            - For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
+              before concluding that there were no deadlocks. An unreadable report can hide a deadlock.
             - The deadlocks chart and its alert count victims. One deadlock can have several, so these numbers can be higher
               than the number of deadlocks.
-            - SQL Server records the statement that waited, not the earlier statement of the same transaction that took the
-              held locks.
+            - `Query` shows the statement that waited. SQL Server can cut the batch before this statement. In that case
+              `Query` is empty and `Batch` shows the captured prefix. The report does not identify which earlier statement
+              acquired a lock.
           parameters:
             - id: __job
               name: Instance
@@ -2524,7 +2529,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Statement that waited, cut at 4096 UTF-8 bytes. In a notice, its text."
+                description: "Statement that waited, when captured, cut at 4096 UTF-8 bytes. In a notice, its text."
               - name: Held
                 type: string
                 unit: ""
@@ -2627,7 +2632,10 @@ modules:
                 unit: ""
                 description: "Repeated deadlocks: applications of the sessions that SQL Server ended."
           performance: |
-            Runs only on request. SQL Server filters the deadlocks out of the event files: 620 deadlocks in 1 GB of files took 0.2 seconds, and thousands take a few seconds. After a restart of SQL Server, the first request for a time before it also reads one event per minute of that time. Netdata stores nothing. Limited by `functions.deadlock_info.timeout`.
+            Netdata reads Extended Events on request and stores no deadlocks. SQL Server scans the retained files even for
+            short timeframes. With two file sources, SQL Server 2016 and later can compare graph identifiers without
+            transferring older graphs. Earlier versions transfer both sets of graphs for comparison in Netdata.
+            The request is limited by `functions.deadlock_info.timeout`.
           security: |
             Query text and the names of application locks can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`.
           prerequisites:
@@ -2654,16 +2662,15 @@ modules:
 
                   - A deadlock of two sessions takes about 25 KB on SQL Server 2022 and 10 KB on older versions, so the 200 MB from
                     this example hold thousands of them.
-                  - Netdata reads both sessions and shows a deadlock once.
+                  - If both sessions recorded the same graph, Netdata uses the time from `system_health` to decide which
+                    timeframe contains it. If only one copy remains, Netdata uses that copy's time.
                   - A file name without a folder puts the files into the log folder of SQL Server. On Azure SQL Managed Instance,
                     use a blob URL as described under [Error Info](#error-info).
-                  - Netdata cannot tell whether this session was stopped for a time in the past. It says so for the times that only
-                    this session covers.
 
                   If you named the session differently, set `functions.deadlock_info.session_name`.
 
-                  To verify, open Deadlock Info for a timeframe that starts after you created the session. It shows no
-                  `Not recorded` row.
+                  To verify, open Deadlock Info for a timeframe that starts after you started the session. Check for a
+                  warning naming your session if Netdata could not read it.
           availability: |
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or no session has readable records, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
           require_cloud: true

@@ -6,6 +6,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -55,13 +56,16 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		return response
 	}
 
-	start := lab.now(t)
+	// The API accepts whole seconds. Start in the first full second
+	// covered by the new session, before triggering the deadlock.
+	start := lab.now(t).Truncate(time.Second).Add(time.Second)
 	lab.exec(t, "CREATE TABLE dbo.first (id int CONSTRAINT pk_first PRIMARY KEY, v int); INSERT dbo.first VALUES (1, 0)")
 	lab.exec(t, "CREATE TABLE dbo.second (id int CONSTRAINT pk_second PRIMARY KEY, v int); INSERT dbo.second VALUES (1, 0)")
 	lab.exec(t, "CREATE PROCEDURE dbo.change_first @id int AS UPDATE dbo.first SET v = v + 1 WHERE id = @id")
 	survivor, victim := lab.open(t, "survivor"), lab.open(t, "victim")
 	survivor.exec("BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
 	victim.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
+	require.Eventually(t, func() bool { return !lab.now(t).Before(start) }, 5*time.Second, 50*time.Millisecond)
 	survivor.start("SET NOCOUNT ON\r\n-- clients on Windows\r\nUPDATE dbo.second SET v = 2 WHERE id = 1\r\nSELECT 1")
 	lab.waitBlocked(t, survivor)
 	_, err := victim.conn.ExecContext(victim.ctx, "EXEC dbo.change_first @id = 1")
@@ -160,11 +164,70 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		)
 		rows := tableRows(t, response, "Deadlock", "Time")
 		last := rows[len(rows)-1]
-		assert.Equal(t, "No deadlocks", last[0])
+		assert.Equal(t, "Latest report", last[0])
 		assert.GreaterOrEqual(t, last[1], start.UnixMilli())
 	})
 	t.Run("repeated deadlocks", func(t *testing.T) {
 		rows := tableRows(t, call(t, DeadlockInfoConfig{}, after, "view:patterns"), "Objects", "Deadlocks", "Victim Applications")
 		assert.Contains(t, rows, []any{object("first") + ", " + object("second"), 1, "victim"})
 	})
+	t.Run("an earlier batch prefix is not the waiting statement", func(t *testing.T) {
+		long := lab.open(t, "long-batch")
+		other := lab.open(t, "other")
+		long.exec("BEGIN TRAN; UPDATE dbo.t SET v=1 WHERE id=1")
+		other.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.t SET v=2 WHERE id=2")
+		long.start("SELECT 101; /*" + strings.Repeat("x", 1600) + "*/ UPDATE dbo.t SET v=3 WHERE id=2; SELECT 5")
+		lab.waitBlocked(t, long)
+		_, err := other.conn.ExecContext(other.ctx, "UPDATE dbo.t SET v=4 WHERE id=1")
+		require.ErrorContains(t, err, "deadlock")
+		resp := call(t, DeadlockInfoConfig{SessionName: eventSession}, after)
+		for _, row := range tableRows(t, resp, "Database", "Application", "Query", "Batch") {
+			if row[0] == lab.database && row[1] == "long-batch" {
+				require.Contains(t, row[3], "SELECT 101")
+				assert.NotContains(t, row[3], "UPDATE")
+				if row[2] != nil {
+					// Some versions provide the waiting statement in the execution stack.
+					assert.Contains(t, row[2], "UPDATE dbo.t")
+				}
+				return
+			}
+		}
+		t.Fatal("deadlock missing for the long batch")
+	})
+}
+
+// Exercise the production projection with copies whose timestamps straddle a
+// whole second. Use a graph larger than the old HASHBYTES limit and differing
+// event envelopes. No SQL objects are created.
+func TestIntegration_DeadlockInfoWindow(t *testing.T) {
+	db, err := sql.Open("sqlserver", getDSN(t))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var major int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)").Scan(&major))
+	if major < 13 {
+		t.Skip("older servers compare full graphs in Go")
+	}
+	const cut = "2026-01-01T00:00:01.000Z"
+	const before = "2026-01-01T00:00:00.999Z"
+	query := strings.Replace(queryDeadlockEvents, "sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL)",
+		"(SELECT N'file' AS file_name, N'xml_deadlock_report' AS object_name, @event AS event_data)", 1)
+	graph := "<deadlock><process-list>" + strings.Repeat("x", 5000) + "</process-list></deadlock>"
+	project := func(at, xml, suffix string) []byte {
+		event := "<event timestamp=\"" + at + "\"><value>" + xml + "</value>" + suffix + "</event>"
+		var file, ts string
+		var data sql.NullString
+		var digest []byte
+		err := db.QueryRowContext(ctx, query, sql.Named("event", event), sql.Named("from", cut), sql.Named("to", "~"), sql.Named("match", true)).Scan(&file, &ts, &data, &digest)
+		require.NoError(t, err)
+		assert.Equal(t, at, ts)
+		assert.Equal(t, at >= cut, data.Valid)
+		require.Len(t, digest, 32)
+		return digest
+	}
+	id := project(before, graph, "")
+	assert.Equal(t, id, project(cut, graph, "<action/>"))
+	assert.NotEqual(t, id, project(cut, strings.Replace(graph, "x</process-list>", "y</process-list>", 1), ""))
 }

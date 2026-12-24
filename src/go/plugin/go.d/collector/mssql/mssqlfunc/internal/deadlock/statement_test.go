@@ -65,9 +65,7 @@ func TestNewStatement(t *testing.T) {
 				{Procedure: "adhoc", Line: 1, Start: "3000", End: "4000", Text: "unknown"},
 			},
 			batch: "SELECT 1;SELECT 2",
-			want: Statement{
-				Text: "SELECT 1;SELECT 2",
-			},
+			want:  Statement{},
 		},
 		"system procedures belong to the call from the client": {
 			frames: []frame{
@@ -95,7 +93,7 @@ func TestNewStatement(t *testing.T) {
 	}
 }
 
-func TestWithoutValues(t *testing.T) {
+func TestPatternSQLDisplay(t *testing.T) {
 	tests := map[string]struct {
 		text string
 		want string
@@ -120,6 +118,18 @@ func TestWithoutValues(t *testing.T) {
 			text: `SELECT [a]]'b], "c""'d" FROM t WHERE e = 'x'`,
 			want: `SELECT [a]]'b], "c""'d" FROM t WHERE e = ?`,
 		},
+		"nested comments can contain quotes": {
+			text: "UPDATE t SET v=/* outer /* nested */ don't */ 'alpha' WHERE id=1",
+			want: "UPDATE t SET v= ? WHERE id=?",
+		},
+		"delimited names keep spaces and punctuation": {
+			text: "UPDATE [a  b] SET [?,?]=n'hi' WHERE [/* */]=1",
+			want: "UPDATE [a  b] SET [?,?]=? WHERE [/* */]=?",
+		},
+		"line comment with a carriage return": {
+			text: "SELECT 1 -- name\rFROM t",
+			want: "SELECT ? FROM t",
+		},
 		"a string that SQL Server cut": {
 			text: "UPDATE t SET note = N'card 41",
 			want: "UPDATE t SET note = ?",
@@ -128,7 +138,8 @@ func TestWithoutValues(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, test.want, withoutValues(test.text))
+			text, _ := patternSQL(test.text)
+			assert.Equal(t, test.want, text)
 		})
 	}
 }
@@ -183,6 +194,32 @@ func TestPattern(t *testing.T) {
 	for name, sessions := range other {
 		t.Run(name, func(t *testing.T) {
 			assert.NotEqual(t, base.ID, newPattern(sessions).ID)
+		})
+	}
+}
+
+func TestPatternSQLTokens(t *testing.T) {
+	pattern := func(sql string) Pattern {
+		return newPattern([]Session{{
+			Statement: Statement{Text: sql},
+			Waited:    []Lock{{Kind: "keylock", Object: "dbo.t", Mode: "X"}},
+		}})
+	}
+	for name, tc := range map[string]struct {
+		left, right string
+		same        bool
+	}{
+		"embedded at sign":          {"SET cost@home=1", "SET cost@away=1", false},
+		"delimited identifiers":     {"SET [cost@home]=1", "SET [cost@away]=1", false},
+		"system functions":          {"SET x=@@ROWCOUNT", "SET x=@@SPID", false},
+		"IN list length":            {"SET x=1 WHERE id IN (1,2)", "SET x=2 WHERE id IN (3)", true},
+		"parameter and value":       {"SET x=@value", "SET x=2", true},
+		"nested comment":            {"SET x=/* outer /* nested */ don't */ 'alpha'", "SET x= 'beta'", true},
+		"values in a function call": {"SET x=round(1,2)", "SET x=round(1,2,3)", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b := pattern("UPDATE t "+tc.left), pattern("UPDATE t "+tc.right)
+			assert.Equal(t, tc.same, a.ID == b.ID, "%s vs %s", a.Sides[0].Statement.Text, b.Sides[0].Statement.Text)
 		})
 	}
 }

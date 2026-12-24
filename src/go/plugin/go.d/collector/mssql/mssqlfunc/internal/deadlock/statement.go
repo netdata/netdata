@@ -71,12 +71,9 @@ func newStatement(frames []frame, batch string) Statement {
 	batch = withoutFirstLineEnd(batch)
 	for i := len(frames) - 1; i >= 0; i-- {
 		if frames[i].Procedure == "adhoc" {
-			if text := cutStatement(batch, &frames[i]); text != "" {
-				return Statement{
-					Text: text,
-				}
-			}
-			break
+			// A truncated batch can end before this statement. Its earlier
+			// commands belong in Batch, never in Query or the pattern.
+			return Statement{Text: cutStatement(batch, &frames[i])}
 		}
 	}
 	return Statement{
@@ -129,7 +126,8 @@ func newPattern(sessions []Session) Pattern {
 		side := Side{
 			Statement: s.Statement,
 		}
-		side.Statement.Text = withoutValues(s.Statement.Text)
+		text, key := patternSQL(s.Statement.Text)
+		side.Statement.Text = text
 		if side.Statement.Text == "" && s.Statement.Text != "" {
 			side.Statement.Text = "…" // SQL Server cut the batch inside a comment
 		}
@@ -139,7 +137,7 @@ func newPattern(sessions []Session) Pattern {
 			}
 			side.Waited = appendNew(side.Waited, lock)
 		}
-		sides[side.key()] = side
+		sides[side.key(key)] = side
 	}
 	var keys []string
 	for key := range sides {
@@ -157,46 +155,98 @@ func newPattern(sessions []Session) Pattern {
 }
 
 // key ignores what differs between clients that send the same statement.
-func (s *Side) key() string {
-	key := strings.ToLower(variable.ReplaceAllString(s.Statement.Text, "?"))
+func (s *Side) key(statement string) string {
 	if s.Statement.Procedure != "" {
-		key = s.Statement.Procedure + ":" + strconv.Itoa(s.Statement.Line)
+		statement = s.Statement.Procedure + ":" + strconv.Itoa(s.Statement.Line)
 	}
 	var waited []string
 	for _, lock := range s.Waited {
 		waited = append(waited, lock.String())
 	}
 	slices.Sort(waited)
-	return key + "\x00" + strings.Join(waited, "\x00")
+	return statement + "\x00" + strings.Join(waited, "\x00")
 }
 
-var (
-	// sqlToken matches what can hold a value, or characters that look like one: strings, comments, quoted names,
-	// variables, names and numbers. The end of a cut text ends a string or a comment.
-	sqlToken = regexp.MustCompile(`(?s)N?'(?:[^']|'')*(?:'|$)` +
-		`|/\*.*?(?:\*/|$)|--[^\n]*` +
-		`|\[(?:[^\]]|\]\])*(?:\]|$)|"(?:[^"]|"")*(?:"|$)` +
-		`|@[\p{L}\p{N}_@#$]*` +
-		`|[\p{L}_#][\p{L}\p{N}_@#$]*` +
-		`|0[xX][0-9a-fA-F]*|[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?`)
-	valueList  = regexp.MustCompile(`\?(?:\s*,\s*\?)+`)
-	whitespace = regexp.MustCompile(`\s+`)
-	variable   = regexp.MustCompile(`@[\p{L}\p{N}_@#$]+`)
+// Normalize both outputs from the same tokens. A local parameter stands for
+// a value in the key, but its name is useful in the displayed statement.
+func patternSQL(text string) (display, key string) {
+	var shown, identity strings.Builder
+	var space, afterIn bool
+	for text != "" {
+		if strings.HasPrefix(text, "/*") {
+			text = afterBlockComment(text[2:])
+			space = true
+			continue
+		}
+		token := sqlToken.FindString(text)
+		text = text[len(token):]
+		if strings.HasPrefix(token, "--") || strings.TrimSpace(token) == "" {
+			space = true
+			continue
+		}
+		if space && shown.Len() != 0 {
+			shown.WriteByte(' ')
+		}
+		space = false
+
+		// Collapse literal lists only in IN predicates. Commas in function
+		// arguments, quoted names and other expressions are significant.
+		if afterIn && token == "(" {
+			if list := literalList.FindString(text); list != "" {
+				token = "(?)"
+				text = text[len(list):]
+			}
+		}
+		afterIn = strings.EqualFold(token, "IN")
+		id := token
+		switch c := token[0]; {
+		case token == "(?)":
+			id = "( ? )" // same tokens as a single value
+		case c == '\'', (c == 'N' || c == 'n') && len(token) > 1 && token[1] == '\'',
+			c >= '0' && c <= '9', (c == '.' || c == '$') && len(token) > 1:
+			token, id = "?", "?"
+		case c == '@' && len(token) > 1 && token[1] != '@':
+			id = "?"
+		case c != '[' && c != '"':
+			id = strings.ToLower(token)
+		}
+		shown.WriteString(token)
+		identity.WriteString(id)
+		identity.WriteByte(' ')
+	}
+	return strings.TrimRight(shown.String(), "; "), strings.TrimRight(identity.String(), "; ")
+}
+
+// SQL Server can cut a batch inside a string, identifier or comment.
+const (
+	sqlNumber = `(?:0[xX][0-9a-fA-F]*|(?:\$[-+]?)?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)`
+	sqlString = `[Nn]?'(?:[^']|'')*(?:'|$)`
+	sqlValue  = `(?:` + sqlString + "|" + sqlNumber + `)`
 )
 
-// withoutValues replaces the values of a statement with "?" and removes its comments.
-func withoutValues(text string) string {
-	text = sqlToken.ReplaceAllStringFunc(text, func(token string) string {
-		switch c := token[0]; {
-		case c == '\'', strings.HasPrefix(token, "N'"), c == '.', c >= '0' && c <= '9':
-			return "?"
-		case c == '/', c == '-':
-			return " "
+var (
+	sqlToken = regexp.MustCompile(`(?s)^(?:` + sqlValue +
+		`|--[^\r\n]*|\s+|\[(?:[^\]]|\]\])*(?:\]|$)|"(?:[^"]|"")*(?:"|$)` +
+		`|[\p{L}_#@][\p{L}\p{N}_@#$]*|.)`)
+	literalList = regexp.MustCompile(`^\s*` + sqlValue + `(?:\s*,\s*` + sqlValue + `)+\s*\)`)
+)
+
+// Block comments nest. Quotes inside them have no effect on token boundaries.
+func afterBlockComment(text string) string {
+	for depth := 1; text != ""; {
+		switch {
+		case strings.HasPrefix(text, "/*"):
+			depth++
+			text = text[2:]
+		case strings.HasPrefix(text, "*/"):
+			depth--
+			text = text[2:]
+			if depth == 0 {
+				return text
+			}
 		default:
-			return token
+			text = text[1:]
 		}
-	})
-	text = whitespace.ReplaceAllString(text, " ")
-	text = valueList.ReplaceAllString(text, "?")
-	return strings.TrimRight(strings.TrimSpace(text), "; ")
+	}
+	return ""
 }
