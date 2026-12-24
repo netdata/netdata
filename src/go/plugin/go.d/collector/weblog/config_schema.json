@@ -6,32 +6,32 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "path": {
         "title": "Log file",
-        "description": "The file path to the Webserver log file.",
+        "description": "Path to the web server log file.",
         "type": "string",
         "default": "/var/log/nginx/access.log"
       },
       "exclude_path": {
         "title": "Exclude path",
-        "description": "Pattern to exclude log files.",
+        "description": "Filename pattern to exclude from log collection.",
         "type": "string",
         "default": "*.gz"
       },
       "group_response_codes": {
         "title": "Group response codes",
-        "description": "Controls how HTTP response codes are grouped in charts.",
+        "description": "Show a separate response code chart for each HTTP status class.",
         "type": "boolean",
         "default": true
       },
       "histogram": {
         "title": "Request processing time histogram",
-        "description": "Buckets for the histogram in milliseconds.",
+        "description": "Upper bounds in seconds for request processing and upstream response time heatmaps.",
         "type": [
           "array",
           "null"
@@ -45,7 +45,7 @@
       },
       "log_type": {
         "title": "Log parser",
-        "description": "Type of parser to use for parsing log files.",
+        "description": "Log parser type.",
         "type": "string",
         "enum": [
           "auto",
@@ -58,7 +58,7 @@
       },
       "url_patterns": {
         "title": "URL patterns",
-        "description": "Patterns used to match against the full original request URI. For each pattern, the web log will collect responses by status code, method, bandwidth, and processing time.",
+        "description": "Group requests by the first pattern matching the full request URI.",
         "type": [
           "array",
           "null"
@@ -72,12 +72,12 @@
           "properties": {
             "name": {
               "title": "Dimension",
-              "description": "A unique name used as a dimension name for the pattern.",
+              "description": "Unique dimension name for this URL pattern.",
               "type": "string"
             },
             "match": {
               "title": "Pattern",
-              "description": "The [pattern string](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme) used to match against the full original request URI.",
+              "description": "Pattern matched against the full request URI.",
               "type": "string"
             }
           },
@@ -90,7 +90,7 @@
       },
       "custom_fields": {
         "title": "Custom fields",
-        "description": "Configuration for custom fields. Fild value expected to be string. Patterns used to match against the value of the specified field. For each pattern, the web log will collect responses by status code.",
+        "description": "Count requests by the first matching pattern for each custom text field.",
         "type": [
           "array",
           "null"
@@ -105,7 +105,7 @@
           "properties": {
             "name": {
               "title": "Field name",
-              "description": "The name of the custom field.",
+              "description": "Name of the text field in the log.",
               "type": "string"
             },
             "patterns": {
@@ -124,12 +124,12 @@
                 "properties": {
                   "name": {
                     "title": "Dimension",
-                    "description": "A unique name used as a dimension name for the pattern.",
+                    "description": "Dimension name for a custom-field pattern.",
                     "type": "string"
                   },
                   "match": {
                     "title": "Pattern",
-                    "description": "The [pattern string](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme) used to match against the field value.",
+                    "description": "Pattern matched against the custom field value.",
                     "type": "string"
                   }
                 },
@@ -148,7 +148,7 @@
       },
       "custom_time_fields": {
         "title": "Custom time fields",
-        "description": "Configuration for custom time fields. Field value expected to be numeric and represent time. For each field, the web log will calculate the minimum, average, maximum value, and histogram.",
+        "description": "Calculate the minimum, maximum and average duration for each field per poll.",
         "type": [
           "array",
           "null"
@@ -161,13 +161,13 @@
           ],
           "properties": {
             "name": {
-              "title": "Field mame",
-              "description": "The name of the custom time field.",
+              "title": "Field name",
+              "description": "Field name used for lookup in the parsed log.",
               "type": "string"
             },
             "histogram": {
               "title": "Histogram",
-              "description": "Buckets for the histogram in milliseconds.",
+              "description": "Upper bounds in seconds for this field’s heatmap.",
               "type": [
                 "array",
                 "null"
@@ -200,7 +200,7 @@
       },
       "custom_numeric_fields": {
         "title": "Custom numeric field",
-        "description": "Configuration for custom numeric fields. Fild value expected to be numeric. For each field, the web log will calculate the minimum, average, maximum value.",
+        "description": "Calculate the minimum, maximum and average of each numeric field per poll.",
         "type": [
           "array",
           "null"
@@ -214,17 +214,17 @@
           "properties": {
             "name": {
               "title": "Name",
-              "description": "The name of the custom numeric field.",
+              "description": "Field name used for lookup in the parsed log.",
               "type": "string"
             },
             "units": {
               "title": "Units",
-              "description": "The unit label for the vertical axis on charts.",
+              "description": "Display units for this field’s chart.",
               "type": "string"
             },
             "multiplier": {
               "title": "Multiplier",
-              "description": "A value to multiply the field value.",
+              "description": "Multiply each value before calculating the summary.",
               "type": "number",
               "not": {
                 "const": 0
@@ -233,7 +233,7 @@
             },
             "divisor": {
               "title": "Divisor",
-              "description": "A value to divide the field value.",
+              "description": "Divide the summary values by this number for display.",
               "type": "number",
               "not": {
                 "const": 0
@@ -271,7 +271,7 @@
               },
               "csv_config": {
                 "title": "CSV parser configuration",
-                "description": "Settings of the CSV log parser, used when the log type is `csv`.",
+                "description": "Settings for the CSV parser.",
                 "type": [
                   "object",
                   "null"
@@ -279,25 +279,25 @@
                 "properties": {
                   "format": {
                     "title": "Format",
-                    "description": "Log format.",
+                    "description": "CSV log format.",
                     "type": "string",
                     "default": "$remote_addr - - [$time_local] \"$request\" $status $body_bytes_sent"
                   },
                   "delimiter": {
                     "title": "Delimiter",
-                    "description": "Delimiter used to separate fields in the log file. Default: space (' ').",
+                    "description": "Character separating CSV fields. Defaults to a space.",
                     "type": "string",
                     "default": " "
                   },
                   "trim_leading_space": {
                     "title": "Trim leading space",
-                    "description": "If true, leading white space in a field is ignored.",
+                    "description": "Ignore leading whitespace in each field.",
                     "type": "boolean",
                     "default": false
                   },
                   "fields_per_record": {
                     "title": "Fields per record",
-                    "description": "The number of expected fields per record.",
+                    "description": "Number of fields expected in each record. A negative value allows varying record lengths.",
                     "type": "integer",
                     "default": -1
                   }
@@ -319,7 +319,7 @@
               },
               "regexp_config": {
                 "title": "Regular expression parser configuration",
-                "description": "Settings of the regular expression log parser, used when the log type is `regexp`.",
+                "description": "Settings for the regular expression parser.",
                 "type": [
                   "object",
                   "null"
@@ -327,7 +327,7 @@
                 "properties": {
                   "pattern": {
                     "title": "Pattern with named groups",
-                    "description": "Regular expression pattern with named groups. Use named groups for known fields.",
+                    "description": "Regular expression with named groups for the fields to collect.",
                     "type": "string",
                     "default": ""
                   }
@@ -348,7 +348,7 @@
               },
               "json_config": {
                 "title": "JSON parser configuration",
-                "description": "Settings of the JSON log parser, used when the log type is `json`.",
+                "description": "Settings for the JSON parser.",
                 "type": [
                   "object",
                   "null"
@@ -356,7 +356,7 @@
                 "properties": {
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Map JSON keys to known field names.",
                     "type": [
                       "object",
                       "null"
@@ -376,7 +376,7 @@
               },
               "ltsv_config": {
                 "title": "LTSV parser configuration",
-                "description": "Settings of the LTSV log parser, used when the log type is `ltsv`.",
+                "description": "Settings for the LTSV parser.",
                 "type": [
                   "object",
                   "null"
@@ -384,19 +384,19 @@
                 "properties": {
                   "field_delimiter": {
                     "title": "Field delimiter",
-                    "description": "Delimiter used to separate fields in LTSV logs. Default: tab ('\\t').",
+                    "description": "LTSV field delimiter.",
                     "type": "string",
                     "default": "\t"
                   },
                   "value_delimiter": {
                     "title": "Value delimiter",
-                    "description": "Delimiter used to separate label-value pairs in LTSV logs.",
+                    "description": "LTSV value delimiter.",
                     "type": "string",
                     "default": ":"
                   },
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Map LTSV labels to known field names.",
                     "type": [
                       "object",
                       "null"

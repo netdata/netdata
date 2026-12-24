@@ -66,6 +66,7 @@ func (c *Collector) createCustomFields() error {
 			}
 			c.Debugf("created field '%s', pattern '%s', type '%T', match '%s'", cf.Name, p.name, p.Matcher, up.Match)
 			c.customFields[cf.Name] = append(c.customFields[cf.Name], p)
+			c.line.custom.fields[cf.Name] = struct{}{}
 		}
 	}
 	c.Debugf("created %d custom field(s)", len(c.CustomFields))
@@ -79,12 +80,11 @@ func (c *Collector) createCustomTimeFields() error {
 	}
 
 	c.Debug("starting custom time fields creating")
-	c.customTimeFields = make(map[string][]float64)
 	for i, ctf := range c.CustomTimeFields {
 		if ctf.Name == "" {
 			return fmt.Errorf("create custom field: name not set (field %d)", i+1)
 		}
-		c.customTimeFields[ctf.Name] = ctf.Histogram
+		c.line.custom.fields[ctf.Name] = struct{}{}
 		c.Debugf("created time field '%s', histogram '%v'", ctf.Name, ctf.Histogram)
 	}
 	c.Debugf("created %d custom time field(s)", len(c.CustomTimeFields))
@@ -98,8 +98,6 @@ func (c *Collector) createCustomNumericFields() error {
 	}
 
 	c.Debugf("creating custom numeric fields for '%+v'", c.CustomNumericFields)
-
-	c.customNumericFields = make(map[string]bool)
 
 	for i := range c.CustomNumericFields {
 		v := c.CustomNumericFields[i]
@@ -116,24 +114,10 @@ func (c *Collector) createCustomNumericFields() error {
 			v.Divisor = 1
 		}
 		c.CustomNumericFields[i] = v
-		c.customNumericFields[v.Name] = true
+		c.line.custom.fields[v.Name] = struct{}{}
 	}
 
 	return nil
-}
-
-func (c *Collector) createLogLine() {
-	c.line = newEmptyLogLine()
-
-	for v := range c.customFields {
-		c.line.custom.fields[v] = struct{}{}
-	}
-	for v := range c.customTimeFields {
-		c.line.custom.fields[v] = struct{}{}
-	}
-	for v := range c.customNumericFields {
-		c.line.custom.fields[v] = struct{}{}
-	}
 }
 
 func (c *Collector) createLogReader() error {

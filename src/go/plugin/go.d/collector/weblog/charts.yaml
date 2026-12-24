@@ -1,0 +1,348 @@
+version: v1
+context_namespace: web_log
+
+# Keep existing chart IDs and priorities. Heatmaps use new IDs because
+# their buckets represent disjoint ranges instead of cumulative totals.
+groups:
+  - family: requests
+    metrics:
+      - requests
+      - req_unmatched
+      - req_type
+    charts:
+      - id: requests
+        context: requests
+        title: Total Requests
+        units: requests/s
+        dimensions:
+          - selector: requests
+            name: requests
+      - id: excluded_requests
+        context: excluded_requests
+        title: Excluded Requests
+        units: requests/s
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: req_unmatched
+            name: unmatched
+      - id: requests_by_type
+        context: type_requests
+        title: Requests By Type
+        units: requests/s
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: req_type{type="success"}
+            name: success
+          - selector: req_type{type="bad"}
+            name: bad
+          - selector: req_type{type="redirect"}
+            name: redirect
+          - selector: req_type{type="error"}
+            name: error
+
+  - family: responses
+    metrics:
+      - resp_2xx
+      - resp_5xx
+      - resp_3xx
+      - resp_4xx
+      - resp_1xx
+      - resp_code
+      - resp_code_1xx
+      - resp_code_2xx
+      - resp_code_3xx
+      - resp_code_4xx
+      - resp_code_5xx
+    charts:
+      - id: responses_by_status_code_class
+        context: status_code_class_responses
+        title: Responses By Status Code Class
+        units: responses/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: resp_2xx
+            name: 2xx
+          - selector: resp_5xx
+            name: 5xx
+          - selector: resp_3xx
+            name: 3xx
+          - selector: resp_4xx
+            name: 4xx
+          - selector: resp_1xx
+            name: 1xx
+      - id: responses_by_status_code
+        context: status_code_responses
+        title: Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: resp_code
+            name_from_label: code
+      - id: status_code_class_1xx_responses
+        context: status_code_class_1xx_responses
+        title: Informational Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: resp_code_1xx
+            name_from_label: code
+      - id: status_code_class_2xx_responses
+        context: status_code_class_2xx_responses
+        title: Successful Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70006
+        dimensions:
+          - selector: resp_code_2xx
+            name_from_label: code
+      - id: status_code_class_3xx_responses
+        context: status_code_class_3xx_responses
+        title: Redirects Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70007
+        dimensions:
+          - selector: resp_code_3xx
+            name_from_label: code
+      - id: status_code_class_4xx_responses
+        context: status_code_class_4xx_responses
+        title: Client Errors Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70008
+        dimensions:
+          - selector: resp_code_4xx
+            name_from_label: code
+      - id: status_code_class_5xx_responses
+        context: status_code_class_5xx_responses
+        title: Server Errors Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70009
+        dimensions:
+          - selector: resp_code_5xx
+            name_from_label: code
+
+  - family: bandwidth
+    metrics:
+      - bytes_received
+      - bytes_sent
+    charts:
+      - id: bandwidth
+        context: bandwidth
+        title: Bandwidth
+        units: kilobits/s
+        type: area
+        priority: 70010
+        dimensions:
+          - selector: bytes_received
+            name: received
+            options: {multiplier: 8, divisor: 1000}
+          - selector: bytes_sent
+            name: sent
+            options: {multiplier: -8, divisor: 1000}
+
+  - family: timings
+    metrics:
+      - req_proc_time_min
+      - req_proc_time_max
+      - req_proc_time_avg
+      - req_proc_time_hist_bucket
+      - upstream_resp_time_min
+      - upstream_resp_time_max
+      - upstream_resp_time_avg
+      - upstream_resp_time_hist_bucket
+    charts:
+      - id: request_processing_time
+        context: request_processing_time
+        title: Request Processing Time
+        units: milliseconds
+        priority: 70011
+        dimensions:
+          - selector: req_proc_time_min
+            name: min
+            options: {divisor: 1000}
+          - selector: req_proc_time_max
+            name: max
+            options: {divisor: 1000}
+          - selector: req_proc_time_avg
+            name: avg
+            options: {divisor: 1000}
+      - context: requests_processing_time_histogram
+        title: Requests Processing Time Histogram
+        units: requests/s
+        type: heatmap
+        priority: 70012
+        dimensions:
+          - selector: req_proc_time_hist_bucket
+      - id: upstream_response_time
+        context: upstream_response_time
+        title: Upstream Response Time
+        units: milliseconds
+        priority: 70013
+        dimensions:
+          - selector: upstream_resp_time_min
+            name: min
+            options: {divisor: 1000}
+          - selector: upstream_resp_time_max
+            name: max
+            options: {divisor: 1000}
+          - selector: upstream_resp_time_avg
+            name: avg
+            options: {divisor: 1000}
+      - context: upstream_responses_time_histogram
+        title: Upstream Responses Time Histogram
+        units: responses/s
+        type: heatmap
+        priority: 70014
+        dimensions:
+          - selector: upstream_resp_time_hist_bucket
+
+  - family: client
+    metrics:
+      - uniq_ipv4
+      - uniq_ipv6
+    charts:
+      - id: current_poll_uniq_clients
+        context: current_poll_uniq_clients
+        title: Current Poll Unique Clients
+        units: clients
+        type: stacked
+        priority: 70015
+        dimensions:
+          - selector: uniq_ipv4
+            name: ipv4
+          - selector: uniq_ipv6
+            name: ipv6
+
+  - family: vhost
+    metrics:
+      - req_vhost
+    charts:
+      - id: requests_by_vhost
+        context: vhost_requests
+        title: Requests By Vhost
+        units: requests/s
+        type: stacked
+        priority: 70016
+        dimensions:
+          - selector: req_vhost
+            name_from_label: vhost
+
+  - family: port
+    metrics:
+      - req_port
+    charts:
+      - id: requests_by_port
+        context: port_requests
+        title: Requests By Port
+        units: requests/s
+        type: stacked
+        priority: 70017
+        dimensions:
+          - selector: req_port
+            name_from_label: port
+
+  - family: scheme
+    metrics:
+      - req_scheme
+    charts:
+      - id: requests_by_scheme
+        context: scheme_requests
+        title: Requests By Scheme
+        units: requests/s
+        type: stacked
+        priority: 70018
+        dimensions:
+          - selector: req_scheme{scheme="http"}
+            name: http
+          - selector: req_scheme{scheme="https"}
+            name: https
+
+  - family: http method
+    metrics:
+      - req_method
+    charts:
+      - id: requests_by_http_method
+        context: http_method_requests
+        title: Requests By HTTP Method
+        units: requests/s
+        type: stacked
+        priority: 70019
+        dimensions:
+          - selector: req_method
+            name_from_label: method
+
+  - family: http version
+    metrics:
+      - req_version
+    charts:
+      - id: requests_by_http_version
+        context: http_version_requests
+        title: Requests By HTTP Version
+        units: requests/s
+        type: stacked
+        priority: 70020
+        dimensions:
+          - selector: req_version
+            name_from_label: version
+
+  - family: ip proto
+    metrics:
+      - req_ipv4
+      - req_ipv6
+    charts:
+      - id: requests_by_ip_proto
+        context: ip_proto_requests
+        title: Requests By IP Protocol
+        units: requests/s
+        type: stacked
+        priority: 70021
+        dimensions:
+          - selector: req_ipv4
+            name: ipv4
+          - selector: req_ipv6
+            name: ipv6
+
+  - family: ssl conn
+    metrics:
+      - req_ssl_proto
+      - req_ssl_cipher_suite
+    charts:
+      - id: requests_by_ssl_proto
+        context: ssl_proto_requests
+        title: Requests By SSL Connection Protocol
+        units: requests/s
+        type: stacked
+        priority: 70022
+        dimensions:
+          - selector: req_ssl_proto
+            name_from_label: protocol
+      - id: requests_by_ssl_cipher_suite
+        context: ssl_cipher_suite_requests
+        title: Requests By SSL Connection Cipher Suite
+        units: requests/s
+        type: stacked
+        priority: 70023
+        dimensions:
+          - selector: req_ssl_cipher_suite
+            name_from_label: cipher
+
+  - family: url ptn
+    metrics:
+      - req_url_ptn
+    charts:
+      - id: requests_by_url_pattern
+        context: url_pattern_requests
+        title: URL Field Requests By Pattern
+        units: requests/s
+        type: stacked
+        priority: 70027
+        dimensions:
+          - selector: req_url_ptn
+            name_from_label: pattern

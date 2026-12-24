@@ -3,186 +3,381 @@
 package weblog
 
 import (
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/axiomhq/hyperloglog"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func newWebLogSummary() oldmetrix.Summary {
-	return &weblogSummary{oldmetrix.NewSummary()}
+// Aggregate locally while reading the log. Publish once per series, including
+// unchanged totals on idle polls so incremental charts report zero traffic.
+type metrics struct {
+	requests, unmatched    float64
+	total, excluded        metrix.SnapshotCounter
+	vhosts, ports, schemes counts
+	methods, versions      counts
+	sslProtocols, ciphers  counts
+	matches                counts
+	clients                *clients
+	responses              *responses
+	traffic                traffic
+	upstream               *summary
+	urls                   map[string]*urlStats
+	fields                 map[string]counts
+	times, numbers         map[string]*summary
 }
 
-type weblogSummary struct {
-	oldmetrix.Summary
+type clients struct {
+	ipv4, ipv6       float64
+	unique4, unique6 *hyperloglog.Sketch
+	requests         metrix.SnapshotMeasureSetCounter
+	unique           metrix.SnapshotMeasureSetGauge
 }
 
-// WriteTo redefines metrics.Summary.WriteTo
-// TODO: temporary workaround?
-func (s weblogSummary) WriteTo(rv map[string]int64, key string, mul, div int) {
-	s.Summary.WriteTo(rv, key, mul, div)
-	if _, ok := rv[key+"_min"]; !ok {
-		rv[key+"_min"] = 0
-		rv[key+"_max"] = 0
-		rv[key+"_avg"] = 0
-	}
+type responses struct {
+	types   counts
+	grouped bool
+	codes   [5]counts
+	classes [5]float64
+	byClass metrix.SnapshotMeasureSetCounter
 }
 
-type (
-	metricsData struct {
-		Requests     oldmetrix.Counter `stm:"requests"`
-		ReqUnmatched oldmetrix.Counter `stm:"req_unmatched"`
-
-		RespCode oldmetrix.CounterVec `stm:"resp_code"`
-		Resp1xx  oldmetrix.Counter    `stm:"resp_1xx"`
-		Resp2xx  oldmetrix.Counter    `stm:"resp_2xx"`
-		Resp3xx  oldmetrix.Counter    `stm:"resp_3xx"`
-		Resp4xx  oldmetrix.Counter    `stm:"resp_4xx"`
-		Resp5xx  oldmetrix.Counter    `stm:"resp_5xx"`
-
-		ReqSuccess  oldmetrix.Counter `stm:"req_type_success"`
-		ReqRedirect oldmetrix.Counter `stm:"req_type_redirect"`
-		ReqBad      oldmetrix.Counter `stm:"req_type_bad"`
-		ReqError    oldmetrix.Counter `stm:"req_type_error"`
-
-		UniqueIPv4      oldmetrix.UniqueCounter `stm:"uniq_ipv4"`
-		UniqueIPv6      oldmetrix.UniqueCounter `stm:"uniq_ipv6"`
-		BytesSent       oldmetrix.Counter       `stm:"bytes_sent"`
-		BytesReceived   oldmetrix.Counter       `stm:"bytes_received"`
-		ReqProcTime     oldmetrix.Summary       `stm:"req_proc_time"`
-		ReqProcTimeHist oldmetrix.Histogram     `stm:"req_proc_time_hist"`
-		UpsRespTime     oldmetrix.Summary       `stm:"upstream_resp_time"`
-		UpsRespTimeHist oldmetrix.Histogram     `stm:"upstream_resp_time_hist"`
-
-		ReqVhost          oldmetrix.CounterVec `stm:"req_vhost"`
-		ReqPort           oldmetrix.CounterVec `stm:"req_port"`
-		ReqMethod         oldmetrix.CounterVec `stm:"req_method"`
-		ReqURLPattern     oldmetrix.CounterVec `stm:"req_url_ptn"`
-		ReqVersion        oldmetrix.CounterVec `stm:"req_version"`
-		ReqSSLProto       oldmetrix.CounterVec `stm:"req_ssl_proto"`
-		ReqSSLCipherSuite oldmetrix.CounterVec `stm:"req_ssl_cipher_suite"`
-		ReqHTTPScheme     oldmetrix.Counter    `stm:"req_http_scheme"`
-		ReqHTTPSScheme    oldmetrix.Counter    `stm:"req_https_scheme"`
-		ReqIPv4           oldmetrix.Counter    `stm:"req_ipv4"`
-		ReqIPv6           oldmetrix.Counter    `stm:"req_ipv6"`
-
-		ReqCustomField  map[string]oldmetrix.CounterVec `stm:"custom_field"`
-		URLPatternStats map[string]*patternMetrics      `stm:"url_ptn"`
-
-		ReqCustomTimeField    map[string]*customTimeFieldMetrics    `stm:"custom_time_field"`
-		ReqCustomNumericField map[string]*customNumericFieldMetrics `stm:"custom_numeric_field"`
-	}
-	customTimeFieldMetrics struct {
-		Time     oldmetrix.Summary   `stm:"time"`
-		TimeHist oldmetrix.Histogram `stm:"time_hist"`
-	}
-	customNumericFieldMetrics struct {
-		Summary oldmetrix.Summary `stm:"summary"`
-
-		multiplier int
-		divisor    int
-	}
-	patternMetrics struct {
-		RespCode      oldmetrix.CounterVec `stm:"resp_code"`
-		ReqMethod     oldmetrix.CounterVec `stm:"req_method"`
-		BytesSent     oldmetrix.Counter    `stm:"bytes_sent"`
-		BytesReceived oldmetrix.Counter    `stm:"bytes_received"`
-		ReqProcTime   oldmetrix.Summary    `stm:"req_proc_time"`
-	}
-)
-
-func newMetricsData(config Config) *metricsData {
-	return &metricsData{
-		ReqVhost:              oldmetrix.NewCounterVec(),
-		ReqPort:               oldmetrix.NewCounterVec(),
-		ReqMethod:             oldmetrix.NewCounterVec(),
-		ReqVersion:            oldmetrix.NewCounterVec(),
-		RespCode:              oldmetrix.NewCounterVec(),
-		ReqSSLProto:           oldmetrix.NewCounterVec(),
-		ReqSSLCipherSuite:     oldmetrix.NewCounterVec(),
-		ReqProcTime:           newWebLogSummary(),
-		ReqProcTimeHist:       oldmetrix.NewHistogram(convHistOptionsToMicroseconds(config.Histogram)),
-		UpsRespTime:           newWebLogSummary(),
-		UpsRespTimeHist:       oldmetrix.NewHistogram(convHistOptionsToMicroseconds(config.Histogram)),
-		UniqueIPv4:            oldmetrix.NewUniqueCounter(true),
-		UniqueIPv6:            oldmetrix.NewUniqueCounter(true),
-		ReqURLPattern:         newCounterVecFromPatterns(config.URLPatterns),
-		ReqCustomField:        newReqCustomField(config.CustomFields),
-		URLPatternStats:       newURLPatternStats(config.URLPatterns),
-		ReqCustomTimeField:    newReqCustomTimeField(config.CustomTimeFields),
-		ReqCustomNumericField: newReqCustomNumericField(config.CustomNumericFields),
-	}
+type urlStats struct {
+	codes, methods counts
+	traffic        traffic
 }
 
-func (m *metricsData) reset() {
-	m.UniqueIPv4.Reset()
-	m.UniqueIPv6.Reset()
-	m.ReqProcTime.Reset()
-	m.UpsRespTime.Reset()
-	for _, v := range m.URLPatternStats {
-		v.ReqProcTime.Reset()
-	}
-	for _, v := range m.ReqCustomTimeField {
-		v.Time.Reset()
-	}
-	for _, v := range m.ReqCustomNumericField {
-		v.Summary.Reset()
-	}
+type traffic struct {
+	sent, received float64
+	bytes          metrix.SnapshotMeasureSetCounter
+	duration       *summary
 }
 
-func newCounterVecFromPatterns(patterns []userPattern) oldmetrix.CounterVec {
-	c := oldmetrix.NewCounterVec()
-	for _, p := range patterns {
-		_, _ = c.GetP(p.Name)
+// Dimensions live for the job. Bind their handles on first sight so that
+// subsequent lines only update a total, without retaining whole CSV records.
+type counts struct {
+	totals  map[string]*dimensionTotal
+	counter metrix.SnapshotCounterVec
+}
+
+type dimensionTotal struct {
+	value  float64
+	metric metrix.SnapshotCounter
+}
+
+func newCounts(meter metrix.SnapshotMeter, name, label string, initial ...string) counts {
+	c := counts{
+		totals:  make(map[string]*dimensionTotal),
+		counter: meter.Vec(label).Counter(name),
+	}
+	for _, value := range initial {
+		c.bind(value)
 	}
 	return c
 }
 
-func newURLPatternStats(patterns []userPattern) map[string]*patternMetrics {
-	stats := make(map[string]*patternMetrics)
-	for _, p := range patterns {
-		stats[p.Name] = &patternMetrics{
-			RespCode:    oldmetrix.NewCounterVec(),
-			ReqMethod:   oldmetrix.NewCounterVec(),
-			ReqProcTime: newWebLogSummary(),
+func (c counts) bind(key string) *dimensionTotal {
+	key = strings.Clone(key)
+	d := &dimensionTotal{
+		metric: c.counter.WithLabelValues(key),
+	}
+	c.totals[key] = d
+	return d
+}
+
+func (c counts) add(key string) {
+	if c.totals == nil {
+		return
+	}
+	d := c.totals[key]
+	if d == nil {
+		d = c.bind(key)
+	}
+	d.value++
+}
+
+func (c counts) publish() {
+	for _, d := range c.totals {
+		d.metric.ObserveTotal(d.value)
+	}
+}
+
+func fields(names ...string) metrix.InstrumentOption {
+	specs := make([]metrix.MeasureFieldSpec, len(names))
+	for i, name := range names {
+		specs[i].Name = name
+	}
+	return metrix.WithMeasureSetFields(specs...)
+}
+
+func (c *Collector) newMetrics(line *logLine) *metrics {
+	meter := c.store.Write().SnapshotMeter("")
+	m := &metrics{
+		total:    meter.Counter("requests"),
+		excluded: meter.Counter("req_unmatched"),
+		// SSL can appear for the first time after detection.
+		sslProtocols: newCounts(meter, "req_ssl_proto", "protocol"),
+		ciphers:      newCounts(meter, "req_ssl_cipher_suite", "cipher"),
+		urls:         make(map[string]*urlStats),
+		fields:       make(map[string]counts),
+		times:        make(map[string]*summary),
+		numbers:      make(map[string]*summary),
+	}
+	if line.hasVhost() {
+		m.vhosts = newCounts(meter, "req_vhost", "vhost")
+	}
+	if line.hasPort() {
+		m.ports = newCounts(meter, "req_port", "port")
+	}
+	if line.hasReqScheme() {
+		m.schemes = newCounts(meter, "req_scheme", "scheme", "http", "https")
+	}
+	if line.hasReqMethod() {
+		m.methods = newCounts(meter, "req_method", "method")
+	}
+	if line.hasReqProto() {
+		m.versions = newCounts(meter, "req_version", "version")
+	}
+	if line.hasReqClient() {
+		ip := fields("ipv4", "ipv6")
+		m.clients = &clients{
+			requests: meter.MeasureSetCounter("req", ip),
+			unique:   meter.MeasureSetGauge("uniq", ip),
 		}
 	}
-	return stats
-}
-
-func newReqCustomField(fields []customField) map[string]oldmetrix.CounterVec {
-	cf := make(map[string]oldmetrix.CounterVec)
-	for _, f := range fields {
-		cf[f.Name] = newCounterVecFromPatterns(f.Patterns)
+	if line.hasRespCode() {
+		r := &responses{
+			types:   newCounts(meter, "req_type", "type", "success", "bad", "redirect", "error"),
+			grouped: c.GroupRespCodes,
+			byClass: meter.MeasureSetCounter("resp", fields("1xx", "2xx", "3xx", "4xx", "5xx")),
+		}
+		if r.grouped {
+			for i := range r.codes {
+				r.codes[i] = newCounts(meter, fmt.Sprintf("resp_code_%dxx", i+1), "code")
+			}
+		} else {
+			r.codes[0] = newCounts(meter, "resp_code", "code")
+		}
+		m.responses = r
 	}
-	return cf
-}
-
-func newReqCustomTimeField(fields []customTimeField) map[string]*customTimeFieldMetrics {
-	cf := make(map[string]*customTimeFieldMetrics)
-	for _, f := range fields {
-		cf[f.Name] = &customTimeFieldMetrics{
-			Time:     newWebLogSummary(),
-			TimeHist: oldmetrix.NewHistogram(convHistOptionsToMicroseconds(f.Histogram)),
+	m.traffic = newTraffic(meter, line, "", c.Histogram)
+	if line.hasUpsRespTime() {
+		m.upstream = newSummary(meter, "upstream_resp_time", c.Histogram)
+	}
+	if line.hasReqURL() && len(c.URLPatterns) > 0 {
+		m.matches = newCounts(meter, "req_url_ptn", "pattern")
+	}
+	for i, p := range c.URLPatterns {
+		prefix := urlPrefix(i)
+		u := &urlStats{
+			traffic: newTraffic(meter, line, prefix, nil),
+		}
+		if line.hasReqMethod() {
+			u.methods = newCounts(meter, prefix+"req_method", "method")
+		}
+		if line.hasReqURL() {
+			u.codes = newCounts(meter, prefix+"resp_code", "code")
+			m.matches.bind(p.Name)
+		}
+		m.urls[p.Name] = u
+	}
+	if line.hasCustomFields() {
+		for i, f := range c.CustomFields {
+			v := newCounts(meter, fieldMetric(i), "pattern")
+			for _, p := range f.Patterns {
+				v.bind(p.Name)
+			}
+			m.fields[f.Name] = v
+		}
+		for i, f := range c.CustomTimeFields {
+			m.times[f.Name] = newSummary(meter, timeMetric(i), f.Histogram)
+		}
+		for i, f := range c.CustomNumericFields {
+			s := newSummary(meter, numericMetric(i), nil)
+			s.multiplier = float64(f.Multiplier)
+			m.numbers[f.Name] = s
 		}
 	}
-	return cf
+	return m
 }
 
-func newReqCustomNumericField(fields []customNumericField) map[string]*customNumericFieldMetrics {
-	rv := make(map[string]*customNumericFieldMetrics)
-	for _, f := range fields {
-		rv[f.Name] = &customNumericFieldMetrics{
-			Summary:    newWebLogSummary(),
-			multiplier: f.Multiplier,
-			divisor:    f.Divisor,
+func newTraffic(meter metrix.SnapshotMeter, l *logLine, prefix string, bounds []float64) traffic {
+	var t traffic
+	if l.hasReqSize() || l.hasRespSize() {
+		t.bytes = meter.MeasureSetCounter(prefix+"bytes", fields("received", "sent"))
+	}
+	if l.hasReqProcTime() {
+		t.duration = newSummary(meter, prefix+"req_proc_time", bounds)
+	}
+	return t
+}
+
+func (t *traffic) add(l *logLine) {
+	if l.hasReqSize() {
+		t.received += float64(l.reqSize)
+	}
+	if l.hasRespSize() {
+		t.sent += float64(l.respSize)
+	}
+	if l.hasReqProcTime() {
+		t.duration.add(l.reqProcTime, l.reqProcTime)
+	}
+}
+
+func (t *traffic) publish() {
+	if t.bytes != nil {
+		t.bytes.ObserveTotalFields(map[string]float64{"received": t.received, "sent": t.sent})
+	}
+	t.duration.publish()
+}
+
+func (m *metrics) resetPoll() {
+	if c := m.clients; c != nil {
+		c.unique4, c.unique6 = hyperloglog.New(), hyperloglog.New()
+	}
+	m.traffic.duration.reset()
+	m.upstream.reset()
+	for _, u := range m.urls {
+		u.traffic.duration.reset()
+	}
+	for _, s := range m.times {
+		s.reset()
+	}
+	for _, s := range m.numbers {
+		s.reset()
+	}
+}
+
+func (m *metrics) publish() {
+	m.total.ObserveTotal(m.requests)
+	m.excluded.ObserveTotal(m.unmatched)
+	m.vhosts.publish()
+	m.ports.publish()
+	m.schemes.publish()
+	m.methods.publish()
+	m.versions.publish()
+	m.sslProtocols.publish()
+	m.ciphers.publish()
+	m.matches.publish()
+	if c := m.clients; c != nil {
+		c.requests.ObserveTotalFields(map[string]float64{"ipv4": c.ipv4, "ipv6": c.ipv6})
+		c.unique.ObserveFields(
+			map[string]float64{"ipv4": float64(c.unique4.Estimate()), "ipv6": float64(c.unique6.Estimate())},
+		)
+	}
+	if r := m.responses; r != nil {
+		r.types.publish()
+		r.byClass.ObserveTotalFields(map[string]float64{
+			"1xx": r.classes[0], "2xx": r.classes[1], "3xx": r.classes[2], "4xx": r.classes[3], "5xx": r.classes[4],
+		})
+		for _, v := range r.codes {
+			v.publish()
 		}
 	}
-	return rv
+	m.traffic.publish()
+	m.upstream.publish()
+	for _, u := range m.urls {
+		u.codes.publish()
+		u.methods.publish()
+		u.traffic.publish()
+	}
+	for _, f := range m.fields {
+		f.publish()
+	}
+	for _, s := range m.times {
+		s.publish()
+	}
+	for _, s := range m.numbers {
+		s.publish()
+	}
 }
 
-// convert histogram options to microseconds (second => us)
-func convHistOptionsToMicroseconds(histogram []float64) []float64 {
-	var buckets []float64
-	for _, value := range histogram {
-		buckets = append(buckets, value*1e6)
+// The summary covers one poll. The histogram spans the lifetime of the job.
+type summary struct {
+	min, max, sum, count float64
+	multiplier           float64
+	gauge                metrix.SnapshotMeasureSetGauge
+	histogram            metrix.SnapshotHistogram
+	point                metrix.HistogramPoint
+	ranges               []float64
+}
+
+func newSummary(meter metrix.SnapshotMeter, name string, bounds []float64) *summary {
+	s := &summary{
+		gauge: meter.MeasureSetGauge(name, fields("min", "max", "avg")),
 	}
-	return buckets
+	if len(bounds) > 0 {
+		bounds = slices.Clone(bounds)
+		slices.Sort(bounds)
+		bounds = slices.Compact(bounds)
+		s.histogram = meter.Histogram(name+"_hist", metrix.WithHistogramBounds(bounds...))
+		s.ranges = make([]float64, len(bounds))
+		for _, b := range bounds {
+			s.point.Buckets = append(s.point.Buckets, metrix.BucketPoint{
+				UpperBound: b,
+			})
+		}
+	}
+	return s
+}
+
+func (s *summary) reset() {
+	if s != nil {
+		s.min, s.max, s.sum, s.count = 0, 0, 0, 0
+	}
+}
+
+func (s *summary) add(value, micros float64) {
+	if s == nil || math.IsInf(value, 0) || math.IsNaN(value) {
+		return
+	}
+	if math.IsInf(s.sum+value, 0) {
+		return
+	}
+	if s.count == 0 {
+		s.min, s.max = value, value
+	} else {
+		s.min = min(s.min, value)
+		s.max = max(s.max, value)
+	}
+	s.sum += value
+	s.count++
+	if s.histogram == nil || math.IsInf(s.point.Sum+micros/1e6, 0) {
+		return
+	}
+	// Match in microseconds, as parsed, to retain exact boundary placement.
+	i := sort.Search(len(s.ranges), func(i int) bool { return micros <= s.point.Buckets[i].UpperBound*1e6 })
+	if i < len(s.ranges) {
+		s.ranges[i]++
+	}
+	s.point.Count++
+	s.point.Sum += micros / 1e6
+}
+
+func (s *summary) publish() {
+	if s == nil {
+		return
+	}
+	// Keep the original integer precision and zero values on idle polls.
+	var avg float64
+	if s.count > 0 {
+		avg = s.sum / s.count
+	}
+	s.gauge.ObserveFields(
+		map[string]float64{"min": math.Trunc(s.min), "max": math.Trunc(s.max), "avg": math.Trunc(avg)},
+	)
+	if s.histogram != nil {
+		// Build the native cumulative point once per poll instead of updating
+		// every matching upper bound for each input line.
+		var total float64
+		for i, n := range s.ranges {
+			total += n
+			s.point.Buckets[i].CumulativeCount = total
+		}
+		s.histogram.ObservePoint(s.point)
+	}
 }

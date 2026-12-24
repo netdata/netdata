@@ -49,6 +49,9 @@ modules:
           name: go.d/web_log.conf
         options:
           description: |
+            For file-based jobs, `autodetection_retry` sets the interval in seconds between startup checks after a failed check.
+            Its default of zero disables retries.
+
             Weblog is aware of how to parse and interpret the following fields (**known fields**):
 
             > [nginx](https://nginx.org/en/docs/varindex.html)
@@ -87,79 +90,38 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
-              group: Collection
-
+              group: Base
             - name: path
               description: Path to the web server log file.
               default_value: ""
               required: true
-              group: Target
+              group: Base
             - name: exclude_path
-              description: Path to exclude.
+              description: Filename pattern to exclude from log collection.
               default_value: "*.gz"
               required: false
-              group: Target
-
-            - name: url_patterns
-              description: List of URL patterns.
-              default_value: "[]"
+              group: Base
+            - name: group_response_codes
+              description: Show a separate response code chart for each HTTP status class.
+              default_value: yes
               required: false
-              group: Customization
+              group: Base
+            - name: histogram
+              description: Upper bounds in seconds for request processing and upstream response time heatmaps.
+              default_value: '[]'
+              required: false
+              group: Base
               detailed_description: |
-                "URL pattern" scope metrics will be collected for each URL pattern.
+                Set `histogram` to a list of upper bounds in seconds. Leave it empty to disable the heatmaps.
 
-                Option syntax:
-
-                ```yaml
-                url_patterns:
-                  - name: name1
-                    match: pattern1
-                  - name: name2
-                    match: pattern2
-                ```
-
-                Examples:
-
-                ```yaml
-                url_patterns:
-                  - name: api
-                    match: '* /api/*'
-                  - name: api_versioned
-                    match: '~ ^/api/v[0-9]+/.*'
-                  - name: health_endpoint
-                    match: '= /health'
-                  - name: not_static_css
-                    match: '!* *.css'
-                ```
-
-                Pattern values use the [matcher library](/src/go/pkg/matcher/README.md#supported-format) syntax:
-
-                - `=` — string (exact match)
-                - `*` — glob patterns
-                - `~` — regular expressions
-                - `!` — negates either short syntax (`!* ...`) or long syntax (`!simple_patterns:...`)
-                - `simple_patterns` — simple patterns (long syntax only)
-
-                Patterns are matched against the full original request URI (`$request_uri`).
-            - name: url_patterns.name
-              description: Used as a dimension name.
-              default_value: ""
-              required: true
-              group: Customization
-            - name: url_patterns.match
-              description: Used to match against full original request URI. Match syntax in [matcher](/src/go/pkg/matcher/README.md#supported-format).
-              default_value: ""
-              required: true
-              group: Customization
-
+                Each observation counts in one range. With `[0.1, 0.5]`, the first bucket includes times up to 0.1 seconds,
+                the second includes times above 0.1 through 0.5 seconds, and `+Inf` counts times above 0.5 seconds.
+                Earlier versions displayed cumulative lines, with `+Inf` showing the total. The heatmaps use the numeric
+                bounds as dimension names, so a bound previously shown as `0.100` now appears as `0.1`.
+                Heatmaps have new chart IDs. Update dashboards that reference the previous IDs or bucket names.
             - name: log_type
               description: Log parser type.
               default_value: auto
@@ -203,13 +165,13 @@ modules:
 
                   If you're using the default Apache/NGINX log format, auto-detect will work for you. If it doesn't work you need to set the format manually.
             - name: csv_config
-              description: CSV log parser config.
+              description: Settings for the CSV parser.
               default_value: ""
               required: false
               group: Parser
             - name: csv_config.delimiter
-              description: CSV field delimiter.
-              default_value: ","
+              description: Character separating CSV fields. Defaults to a space.
+              default_value: " "
               required: false
               group: Parser
             - name: csv_config.format
@@ -218,7 +180,7 @@ modules:
               required: false
               group: Parser
             - name: ltsv_config
-              description: LTSV log parser config.
+              description: Settings for the LTSV parser.
               default_value: ""
               required: false
               group: Parser
@@ -233,7 +195,7 @@ modules:
               required: false
               group: Parser
             - name: ltsv_config.mapping
-              description: LTSV fields mapping to **known fields**.
+              description: Map LTSV labels to known field names.
               default_value: ""
               required: true
               group: Parser
@@ -250,12 +212,12 @@ modules:
                     label2: field2
                 ```
             - name: json_config
-              description: JSON log parser config.
+              description: Settings for the JSON parser.
               default_value: ""
               required: false
               group: Parser
             - name: json_config.mapping
-              description: JSON fields mapping to **known fields**.
+              description: Map JSON keys to known field names.
               default_value: ""
               required: true
               group: Parser
@@ -271,73 +233,13 @@ modules:
                     label1: field1
                     label2: field2
                 ```
-            - name: custom_fields
-              description: List of custom text fields to collect per request.
-              default_value: '[]'
-              required: false
-              group: Custom fields
-            - name: custom_fields.name
-              description: Field name used for lookup in the parsed log and chart dimensions.
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_fields.patterns.name
-              description: Dimension name for a custom-field pattern.
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_fields.patterns.match
-              description: Pattern matched against the custom-field value. Match syntax in [matcher](/src/go/pkg/matcher/README.md#supported-format).
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_time_fields
-              description: List of custom duration fields to collect per request.
-              default_value: '[]'
-              required: false
-              group: Custom fields
-            - name: custom_time_fields.name
-              description: Field name used for lookup in the parsed log.
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_time_fields.histogram
-              description: Histogram buckets, in seconds. Summary charts always render milliseconds.
-              default_value: '[]'
-              required: false
-              group: Custom fields
-            - name: custom_numeric_fields
-              description: List of custom numeric fields to collect per request.
-              default_value: '[]'
-              required: false
-              group: Custom fields
-            - name: custom_numeric_fields.name
-              description: Field name used for lookup in the parsed log.
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_numeric_fields.units
-              description: Units rendered on the custom numeric-field charts.
-              default_value: ''
-              required: true
-              group: Custom fields
-            - name: custom_numeric_fields.multiplier
-              description: Multiplier applied to the custom numeric field.
-              default_value: 1
-              required: false
-              group: Custom fields
-            - name: custom_numeric_fields.divisor
-              description: Divisor applied to the custom numeric field.
-              default_value: 1
-              required: false
-              group: Custom fields
             - name: regexp_config
-              description: RegExp log parser config.
+              description: Settings for the regular expression parser.
               default_value: ""
               required: false
               group: Parser
             - name: regexp_config.pattern
-              description: RegExp pattern with named groups.
+              description: Regular expression with named groups for the fields to collect.
               default_value: ""
               required: true
               group: Parser
@@ -353,6 +255,134 @@ modules:
                 regexp_config:
                   pattern: PATTERN
                 ```
+            - name: csv_config.fields_per_record
+              description: Number of fields expected in each record. A negative value allows varying record lengths.
+              default_value: -1
+              required: false
+              group: Parser
+            - name: csv_config.trim_leading_space
+              description: Ignore leading whitespace in each field.
+              default_value: no
+              required: false
+              group: Parser
+            - name: url_patterns
+              description: Group requests by the first pattern matching the full request URI.
+              default_value: "[]"
+              required: false
+              group: URL patterns
+              detailed_description: |
+                The first matching URL pattern receives the request. Put specific patterns before broader ones.
+                Each pattern tracks response codes, HTTP methods, bandwidth and processing time.
+
+                Option syntax:
+
+                ```yaml
+                url_patterns:
+                  - name: name1
+                    match: pattern1
+                  - name: name2
+                    match: pattern2
+                ```
+
+                Examples:
+
+                ```yaml
+                url_patterns:
+                  - name: api_versioned
+                    match: '~ ^/api/v[0-9]+/.*'
+                  - name: api
+                    match: '* /api/*'
+                  - name: health_endpoint
+                    match: '= /health'
+                  - name: not_static_css
+                    match: '!* *.css'
+                ```
+
+                Pattern values use the [matcher library](/src/go/pkg/matcher/README.md#supported-format) syntax:
+
+                - `=` — string (exact match)
+                - `*` — glob patterns
+                - `~` — regular expressions
+                - `!` — negates either short syntax (`!* ...`) or long syntax (`!simple_patterns:...`)
+                - `simple_patterns` — simple patterns (long syntax only)
+
+                Patterns are matched against the full original request URI (`$request_uri`).
+            - name: url_patterns[].name
+              description: Unique dimension name for this URL pattern.
+              default_value: ""
+              required: true
+              group: URL patterns
+            - name: url_patterns[].match
+              description: Pattern matched against the full request URI.
+              default_value: ""
+              required: true
+              group: URL patterns
+            - name: custom_fields
+              description: Count requests by the first matching pattern for each custom text field.
+              default_value: '[]'
+              required: false
+              group: Custom fields
+            - name: custom_fields[].name
+              description: Name of the text field in the log.
+              default_value: ''
+              required: true
+              group: Custom fields
+            - name: custom_fields[].patterns[].name
+              description: Dimension name for a custom-field pattern.
+              default_value: ''
+              required: true
+              group: Custom fields
+            - name: custom_fields[].patterns[].match
+              description: Pattern matched against the custom field value.
+              default_value: ''
+              required: true
+              group: Custom fields
+              detailed_description: |
+                Use the same [matcher syntax](/src/go/pkg/matcher/README.md#supported-format) as for URL patterns.
+                Put specific matches before broader ones.
+            - name: custom_time_fields
+              description: Calculate the minimum, maximum and average duration for each field per poll.
+              default_value: '[]'
+              required: false
+              group: Custom fields
+            - name: custom_time_fields[].name
+              description: Field name used for lookup in the parsed log.
+              default_value: ''
+              required: true
+              group: Custom fields
+            - name: custom_time_fields[].histogram
+              description: Upper bounds in seconds for this field’s heatmap.
+              default_value: '[]'
+              required: false
+              group: Custom fields
+              detailed_description: |
+                Each custom time field can have its own bounds. The heatmap uses the same ranges as `histogram`.
+                Only observations above the highest bound count in `+Inf`.
+            - name: custom_numeric_fields
+              description: Calculate the minimum, maximum and average of each numeric field per poll.
+              default_value: '[]'
+              required: false
+              group: Custom fields
+            - name: custom_numeric_fields[].name
+              description: Field name used for lookup in the parsed log.
+              default_value: ''
+              required: true
+              group: Custom fields
+            - name: custom_numeric_fields[].units
+              description: Display units for this field’s chart.
+              default_value: ''
+              required: true
+              group: Custom fields
+            - name: custom_numeric_fields[].multiplier
+              description: Multiply each value before calculating the summary.
+              default_value: 1
+              required: false
+              group: Custom fields
+            - name: custom_numeric_fields[].divisor
+              description: Divide the summary values by this number for display.
+              default_value: 1
+              required: false
+              group: Custom fields
         examples:
           folding:
             title: Config
@@ -457,11 +487,17 @@ modules:
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: 1xx
                 - name: 2xx
+                - name: 5xx
                 - name: 3xx
                 - name: 4xx
-                - name: 5xx
+                - name: 1xx
+            - name: web_log.status_code_responses
+              description: Responses By Status Code
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: a dimension per status code
             - name: web_log.status_code_class_1xx_responses
               description: Informational Responses By Status Code
               unit: responses/s
@@ -510,7 +546,7 @@ modules:
             - name: web_log.requests_processing_time_histogram
               description: Requests Processing Time Histogram
               unit: requests/s
-              chart_type: line
+              chart_type: heatmap
               dimensions:
                 - name: a dimension per bucket
             - name: web_log.upstream_response_time
@@ -523,8 +559,8 @@ modules:
                 - name: avg
             - name: web_log.upstream_responses_time_histogram
               description: Upstream Responses Time Histogram
-              unit: requests/s
-              chart_type: line
+              unit: responses/s
+              chart_type: heatmap
               dimensions:
                 - name: a dimension per bucket
             - name: web_log.current_poll_uniq_clients
@@ -591,17 +627,17 @@ modules:
               dimensions:
                 - name: a dimension per URL pattern
             - name: web_log.custom_field_pattern_requests
-              description: Custom Field Requests By Pattern
+              description: Custom Field {{field_name}} Requests By Pattern
               unit: requests/s
               chart_type: stacked
               dimensions:
                 - name: a dimension per custom field pattern
         - name: custom time field
-          description: TBD
+          description: Each configured time field has a summary and an optional heatmap.
           labels: []
           metrics:
             - name: web_log.custom_time_field_summary
-              description: Custom Time Field Summary
+              description: Custom Time Field "{{field_name}}" Summary
               unit: milliseconds
               chart_type: line
               dimensions:
@@ -609,13 +645,13 @@ modules:
                 - name: max
                 - name: avg
             - name: web_log.custom_time_field_histogram
-              description: Custom Time Field Histogram
+              description: Custom Time Field "{{field_name}}" Histogram
               unit: observations
-              chart_type: line
+              chart_type: heatmap
               dimensions:
                 - name: a dimension per bucket
         - name: custom numeric field
-          description: TBD
+          description: Each configured numeric field has its own summary in the specified units.
           labels: []
           metrics:
             - name: web_log.custom_numeric_field_{{field_name}}_summary
@@ -627,19 +663,19 @@ modules:
                 - name: max
                 - name: avg
         - name: URL pattern
-          description: TBD
+          description: A request contributes to the first URL pattern it matches.
           labels: []
           metrics:
             - name: web_log.url_pattern_status_code_responses
               description: Responses By Status Code
               unit: responses/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
-                - name: a dimension per pattern
+                - name: a dimension per status code
             - name: web_log.url_pattern_http_method_requests
               description: Requests By HTTP Method
               unit: requests/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per HTTP method
             - name: web_log.url_pattern_bandwidth

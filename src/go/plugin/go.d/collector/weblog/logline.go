@@ -339,7 +339,7 @@ func (l *logLine) assignUpsRespTime(time string) error {
 	// the individual values should be summed up to obtain the correct amount of time
 	// the request spent in upstream
 	var sum float64
-	for _, val := range strings.FieldsFunc(time, isUpstreamTimeSeparator) {
+	for val := range strings.FieldsFuncSeq(time, isUpstreamTimeSeparator) {
 		val = strings.TrimSpace(val)
 		v, err := strconv.ParseFloat(val, 64)
 		if err != nil || !isTimeValid(v) {

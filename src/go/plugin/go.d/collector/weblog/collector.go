@@ -6,7 +6,9 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
@@ -17,13 +19,14 @@ var configSchema string
 func init() {
 	collectorapi.Register("web_log", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
 	return &Collector{
+		store: metrix.NewCollectorStore(),
 		Config: Config{
 			ExcludePath:    "*.gz",
 			GroupRespCodes: true,
@@ -83,18 +86,17 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store    metrix.CollectorStore
+	template string
 
 	file   *logs.Reader
 	parser logs.Parser
 	line   *logLine
 
-	urlPatterns         []*pattern
-	customFields        map[string][]*pattern
-	customTimeFields    map[string][]float64
-	customNumericFields map[string]bool
+	urlPatterns  []*pattern
+	customFields map[string][]*pattern
 
-	mx *metricsData
+	mx *metrics
 }
 
 func (c *Collector) Configuration() any {
@@ -102,6 +104,7 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
+	c.line = newEmptyLogLine()
 	if err := c.createURLPatterns(); err != nil {
 		return fmt.Errorf("init failed: %v", err)
 	}
@@ -118,9 +121,6 @@ func (c *Collector) Init(context.Context) error {
 		c.Errorf("init failed: %v", err)
 	}
 
-	c.createLogLine()
-	c.mx = newMetricsData(c.Config)
-
 	return nil
 }
 
@@ -134,27 +134,30 @@ func (c *Collector) Check(context.Context) error {
 		return fmt.Errorf("failed to create parser: %v", err)
 	}
 
-	if err := c.createCharts(c.line); err != nil {
-		return fmt.Errorf("failed to create charts: %v", err)
+	template, err := c.chartTemplate()
+	if err != nil {
+		return fmt.Errorf("create chart template: %w", err)
 	}
-
+	c.template = template
+	c.mx = c.newMetrics(c.line)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+func (c *Collector) ChartTemplateYAML() string          { return c.template }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	c.mx.resetPoll()
+	n, err := c.collectLogLines(ctx)
 	if err != nil {
-		c.Error(err)
+		if n == 0 {
+			return fmt.Errorf("read log: %w", err)
+		}
+		// The reader has already consumed these records and cannot replay them.
+		c.Limit("weblog:partial-read", 1, time.Hour).Warningf("read log after %d lines: %v", n, err)
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.mx.publish()
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {
