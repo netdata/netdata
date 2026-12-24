@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "provider-internal.h"
 #include "api.h"
 #include "body.h"
 #include "operations.h"
@@ -99,45 +98,6 @@ static int unavailable_discovery(RRDHOST *host) {
         unavailable_response(host, true, true);
 }
 
-typedef struct {
-    PROMQL_PROVIDER provider;
-    RRDHOST *host;
-    PROMQL_HOST *first, *alias;
-    bool duplicate;
-} HOST_REFERENCES;
-
-static int acquire_references(HOST_REFERENCES *references) {
-    bool busy;
-    references->first = promql_host_acquire(&references->provider, references->host, &busy);
-    int errors = !references->first || busy;
-    if(references->duplicate) {
-        references->alias = promql_host_acquire(&references->provider, references->host, &busy);
-        errors += references->alias != references->first || busy;
-    }
-    return errors;
-}
-
-static int write_available(RRDHOST *host, bool expected) {
-    bool writable = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
-    if(writable) rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
-    return writable != expected;
-}
-
-static int query_references_case(RRDHOST *host) {
-    HOST_REFERENCES references[2] = {{.host = host, .duplicate = true}, {.host = host}};
-    int errors = acquire_references(&references[0]) + acquire_references(&references[1]);
-    errors += write_available(host, false);
-    promql_host_release(&references[0].provider, references[0].first);
-    errors += write_available(host, false);
-    promql_host_release(&references[0].provider, references[0].alias);
-    errors += write_available(host, false);
-    promql_host_release(&references[1].provider, references[1].first);
-    errors += write_available(host, true);
-    printf("{\"host_readiness_case\":\"query-references\",\"errors\":%d}\n", errors);
-    fflush(stdout);
-    return errors;
-}
-
 static int host_case(unsigned number, const char *table, const char *fragment, bool prepare, bool owner) {
     char guid[UUID_STR_LEN];
     snprintf(guid, sizeof(guid), "7030f515-956f-49d2-9c86-%012u", number);
@@ -151,7 +111,7 @@ static int host_case(unsigned number, const char *table, const char *fragment, b
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
         false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(host) {
-        // The lifetime assertions below measure only pins acquired by the query.
+        // The removal below needs a host that nobody holds.
         rrdhost_pin_release(host);
         unsigned statements = check.statements;
         DICTIONARY *contexts = host->rrdctx.contexts;
@@ -161,7 +121,6 @@ static int host_case(unsigned number, const char *table, const char *fragment, b
         errors += check.statements != statements || host->rrdctx.contexts != contexts ||
             __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != expected;
         if(!owner) errors += unavailable_discovery(host);
-        else errors += query_references_case(host);
         errors += owner ? check.rows != 2 : prepare ? check.rows != 0 : check.rows != 1;
     }
     else errors++;

@@ -1,136 +1,168 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "provider-test.h"
+#include "samples-test.h"
+#include "netdata-promql.h"
 #include "body.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "web/server/web_client_cache.h"
 
 extern sqlite3 *db_context_meta;
 
-// Reads of archived chart labels.
-static unsigned sql_reads;
+static bool never_interrupted(struct web_client *client __maybe_unused, void *data __maybe_unused) { return false; }
 
-typedef struct {
-    const char *wanted;
-    STRING *name, *value;
-} LABEL_STRINGS;
-
-static int retain_label(STRING *name, STRING *value, RRDLABEL_SRC source __maybe_unused, void *data) {
-    LABEL_STRINGS *label = data;
-    if(strcmp(string2str(name), label->wanted)) return 0;
-    label->name = string_dup(name);
-    label->value = string_dup(value);
-    return 1;
+char *fixture_get(const char *target) {
+    size_t memory = 0;
+    struct web_client *client = web_client_create(&memory);
+    client->mode = HTTP_REQUEST_MODE_GET;
+    client->acl = client->port_acl = HTTP_ACL_METRICS;
+    client->user_auth.access = HTTP_ACCESS_ANONYMOUS_DATA;
+    client->interrupt.callback = never_interrupted; // the client has no socket
+    now_monotonic_high_precision_timeval(&client->timings.tv_in);
+    if(web_client_decode_path_and_query_string(client, target) != HTTP_VALIDATION_OK) fatal("PromQL fixture: bad URL %s", target);
+    char *path = strdupz(buffer_tostring(client->url_path_decoded));
+    web_client_api_request_with_node_selection(localhost, client, path);
+    freez(path);
+    PROMQL_BODY *body = client->response.promql_body;
+    size_t length = body ? promql_body_length(body) : buffer_strlen(client->response.data);
+    char *answer = callocz(1, length + 1);
+    memcpy(answer, body ? (const char *)promql_body_bytes(body) : buffer_tostring(client->response.data), length);
+    web_client_free(client);
+    return answer;
 }
 
-static LABEL_STRINGS label_strings(RRDLABELS *labels, const char *wanted) {
-    LABEL_STRINGS label = {.wanted = wanted};
-    rrdlabels_walkthrough_read_string(labels, retain_label, &label);
-    return label;
+// Whether the answer of this Agent to an HTTP request contains `expected`.
+static bool http_answers(const char *target, const char *expected) {
+    char *answer = fixture_get(target);
+    bool found = strstr(answer, expected) != NULL;
+    if(!found) fprintf(stderr, "%s: expected %s, got %s\n", target, expected, answer);
+    freez(answer);
+    return found;
 }
 
-static void label_strings_free(LABEL_STRINGS *label) {
-    string_freez(label->name);
-    string_freez(label->value);
+#ifdef NETDATA_RUST_AGENT_TESTS
+// In src/crates/promql-engine/src/agent/agent_tests.rs.
+bool netdata_promql_agent_cases(void (*report)(netdata_promql_bytes_t name, bool passed));
+int64_t netdata_promql_agent_search(netdata_promql_bytes_t selector, int64_t start_ms, int64_t end_ms,
+                                    void (*found)(void *data, netdata_promql_bytes_t labels), void *data);
+
+static int agent_case_errors;
+
+static void agent_case(netdata_promql_bytes_t name, bool passed) {
+    agent_case_errors += !passed;
+    printf("{\"agent_case\":\"%.*s\",\"errors\":%d}\n", (int)name.len, (const char *)name.data, !passed);
+    fflush(stdout);
 }
 
-// The reader lends the Agent's own strings and copies none.
-static bool lent(netdata_promql_bytes_t bytes, const char *text) {
-    return bytes.data == (const uint8_t *)text && bytes.len == strlen(text);
-}
-
-static int check_value(const netdata_promql_series_t *series, const char *name, STRING *value) {
-    const netdata_promql_label_t *label = fixture_label(series, name);
-    return !label || !lent(label->value, string2str(value));
-}
-
-typedef struct {
-    const char *name, *metric, *dimension;
-    netdata_promql_bounds_t bounds;
-    bool names_only;
-    unsigned rows, sql_reads;
-    int (*check)(void *data, const netdata_promql_series_t *series, unsigned row);
-    void *data;
-} SELECTION_CASE;
-
-static int selection_case(SELECTION_CASE test) {
-    FIXTURE_READER fixture = {0};
-    if(!test.bounds.end_ms) test.bounds = (netdata_promql_bounds_t){fixture_ms(0) + 1, fixture_ms(4097)};
-    fixture_open(&fixture, (netdata_promql_read_t){.bounds = test.bounds, .names_only = test.names_only});
-    const netdata_promql_matcher_t matchers[] = {
-        fixture_matcher("__name__", test.metric),
-        fixture_matcher("netdata_dimension_id", test.dimension),
-    };
-    void *selection = fixture_select(&fixture, matchers, test.dimension ? 2 : 1);
-    netdata_promql_series_t series;
-    netdata_promql_status_t status;
-    unsigned rows = 0;
-    int errors = 0;
-    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_STATUS_OK) {
-        if(test.check) errors += test.check(test.data, &series, rows);
-        rows++;
-        fixture.reader.series_close(series.handle);
-    }
-    fixture.reader.selection_close(selection);
-    fixture.reader.close(fixture.reader.context);
-    errors += status != NETDATA_PROMQL_STATUS_END || rows != test.rows || sql_reads != test.sql_reads || fixture_samples_read(&fixture);
-    printf("{\"metadata_ref_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", test.name, errors, rows);
-    return errors;
+static int agent_cases_fixture(void) {
+    bool complete = netdata_promql_agent_cases(agent_case);
+    return agent_case_errors + !complete;
 }
 
 typedef struct {
     RRDSET *chart;
-    RRDDIM *dimension;
-    STRING *chart_name;
-    LABEL_STRINGS label;
-} LIVE_CHART;
+    // Changes the chart after the search found its first series.
+    void (*change)(RRDSET *chart);
+    // What the labels of each series contain.
+    const char *labels[3];
+    unsigned rows;
+    int errors;
+} SEARCH;
 
-static int check_live_chart(void *data, const netdata_promql_series_t *series, unsigned row) {
-    LIVE_CHART *live = data;
-    const netdata_promql_label_t *label = fixture_label(series, live->label.wanted);
-    int errors = check_value(series, "netdata_context", live->chart->context) +
-        check_value(series, "netdata_chart_name", live->chart_name) +
-        check_value(series, "netdata_dimension_name", live->dimension->name) +
-        check_value(series, "netdata_units", live->chart->units) + check_value(series, live->label.wanted, live->label.value);
-    errors += !label || !lent(label->name, string2str(live->label.name));
-    if(!row) {
-        // The second name of the series keeps the strings of the first.
-        rrdset_reset_name(live->chart, "reference_changed");
-        rrdlabels_add(live->chart->rrdlabels, live->label.wanted, "changed-value", RRDLABEL_SRC_AUTO);
-        errors += live->chart->name == live->chart_name;
+static void search_found(void *data, netdata_promql_bytes_t labels) {
+    SEARCH *search = data;
+    char *text = strndupz((const char *)labels.data, labels.len);
+    for(size_t i = 0; i < _countof(search->labels) && search->labels[i]; i++) {
+        if(strstr(text, search->labels[i])) continue;
+        fprintf(stderr, "series %u has no %s: %s\n", search->rows, search->labels[i], text);
+        search->errors++;
     }
+    freez(text);
+    if(!search->rows++ && search->change) search->change(search->chart);
+}
+
+// One search in the seconds 0 to 10, while the chart changes. All series that it found stay readable.
+static int search(SEARCH search, const char *selector, unsigned rows, int64_t samples) {
+    const netdata_promql_bytes_t text = {(const uint8_t *)selector, strlen(selector)};
+    int64_t read = netdata_promql_agent_search(text, FIXTURE_BASE * MSEC_PER_SEC, (FIXTURE_BASE + 10) * MSEC_PER_SEC,
+                                               search_found, &search);
+    if(search.rows != rows || read != samples)
+        fprintf(stderr, "search %s: %u series and %" PRId64 " samples, expected %u and %" PRId64 "\n",
+                selector, search.rows, read, rows, samples);
+    return search.errors + (search.rows != rows) + (read != samples);
+}
+
+static int search_case(const char *name, SEARCH data, const char *selector, unsigned rows, int64_t samples) {
+    int errors = search(data, selector, rows, samples);
+    printf("{\"metadata_ref_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, rows);
     return errors;
 }
 
-static int check_names_only(void *context, const netdata_promql_series_t *series, unsigned row __maybe_unused) {
-    return check_value(series, "netdata_context", context) || series->label_count != 2 || !fixture_label(series, "__name__");
+static void change_texts(RRDSET *chart) {
+    rrdset_reset_name(chart, "reference_changed");
+    rrdlabels_add(chart->rrdlabels, "shared_reference", "changed-value", RRDLABEL_SRC_AUTO);
 }
 
-static int check_stored_label(void *data, const netdata_promql_series_t *series, unsigned row __maybe_unused) {
-    LABEL_STRINGS *label = data;
-    return check_value(series, label->wanted, label->value);
-}
-
-static int check_archived_label(void *instance, const netdata_promql_series_t *series, unsigned row __maybe_unused) {
-    LABEL_STRINGS label = label_strings(((RRDINSTANCE *)instance)->rrdlabels, "cache_probe");
-    int errors = strcmp(string2str(label.value), "cache-value") || check_value(series, "cache_probe", label.value);
-    label_strings_free(&label);
-    return errors;
-}
-
-static int live_chart_fixture(RRDSET *chart, RRDDIM *dimension) {
+static int live_chart_fixture(RRDSET *chart) {
+    char *name = strdupz(rrdset_name(chart));
     rrdlabels_add(chart->rrdlabels, "shared_reference", "original-value", RRDLABEL_SRC_AUTO);
-    LIVE_CHART live = {chart, dimension, string_dup(chart->name), label_strings(chart->rrdlabels, "shared_reference")};
-    int errors = selection_case((SELECTION_CASE){
-        "immutable-source-views", "fixture_provider", "gauge", .rows = 2, .check = check_live_chart, .data = &live});
-    errors += selection_case((SELECTION_CASE){
-        "names-one-context", "fixture_provider", .names_only = true, .rows = 2, .check = check_names_only, .data = chart->context});
-    rrdset_reset_name(chart, string2str(live.chart_name));
-    rrdlabels_add(chart->rrdlabels, "shared_reference", "original-value", RRDLABEL_SRC_AUTO);
-    string_freez(live.chart_name);
-    label_strings_free(&live.label);
+    char label[256];
+    snprintfz(label, sizeof(label), "\"netdata_chart_name\":\"%s\"", name);
+    // The second name of the series has the texts of the first. In seconds 1 to 10, three have no value.
+    int errors = search_case("immutable-source-views",
+        (SEARCH){.chart = chart, .change = change_texts, .labels = {label, "\"shared_reference\":\"original-value\""}},
+        "{__name__=~\"fixture[._]provider\",netdata_dimension_id=\"gauge\"}", 2, 14);
+    errors += !strcmp(rrdset_name(chart), name);
+    rrdset_reset_name(chart, name);
+    freez(name);
     return errors;
 }
+
+static void change_labels(RRDSET *chart) {
+    // A removal may leave the version of the labels unchanged.
+    rrdlabels_flush(chart->rrdlabels);
+    rrdlabels_add(localhost->rrdlabels, "changing_host", "after", RRDLABEL_SRC_AUTO);
+}
+
+static int changed_labels_fixture(void) {
+    RRDSET *chart = fixture_chart("shared_labels", "fixture_shared_labels", "Labels changing during a search", "units", 1);
+    const char *dimensions[] = {"first", "second", "third"};
+    for(size_t i = 0; i < _countof(dimensions); i++) {
+        RRDDIM *dimension = rrddim_add(chart, dimensions[i], NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+        fixture_store(dimension, 0, 1, 5, 5, 1, SN_FLAG_NONE);
+        rrddim_finalize_collection_and_check_retention(dimension);
+    }
+    RRDLABELS *saved = rrdlabels_create();
+    rrdlabels_copy(saved, localhost->rrdlabels);
+    rrdlabels_add(localhost->rrdlabels, "changing_host", "before", RRDLABEL_SRC_AUTO);
+    rrdlabels_add(chart->rrdlabels, "netdata_changing", "present", RRDLABEL_SRC_AUTO);
+    int errors = search_case("labels-of-one-moment",
+        (SEARCH){.chart = chart, .change = change_labels, .labels = {
+            "\"netdata_chart_label_netdata_changing\":\"present\"", "\"netdata_host_label_changing_host\":\"before\""}},
+        "fixture_shared_labels", 3, 3);
+    errors += search_case("labels-of-the-next-query",
+        (SEARCH){.labels = {"\"netdata_host_label_changing_host\":\"after\""}},
+        "fixture_shared_labels{netdata_chart_label_netdata_changing=\"\"}", 3, 3);
+    rrdlabels_migrate_to_these(localhost->rrdlabels, saved);
+    rrdlabels_destroy(saved);
+    rrdset_free(chart);
+    return errors;
+}
+#else
+static int agent_cases_fixture(void) {
+    return 0;
+}
+
+static int live_chart_fixture(RRDSET *chart __maybe_unused) {
+    return 0;
+}
+
+static int changed_labels_fixture(void) {
+    return 0;
+}
+#endif
+
+// Reads of archived chart labels.
+static unsigned sql_reads;
 
 static int label_trace(unsigned event, void *context __maybe_unused, void *statement, void *unused __maybe_unused) {
     const char *sql = event == SQLITE_TRACE_STMT ? sqlite3_sql(statement) : NULL;
@@ -138,52 +170,49 @@ static int label_trace(unsigned event, void *context __maybe_unused, void *state
     return 0;
 }
 
-typedef enum { DESCRIPTION_NORMAL, DESCRIPTION_MUTATE, DESCRIPTION_CANCEL, DESCRIPTION_ENOUGH } DESCRIPTION_MODE;
-
 typedef struct {
-    FIXTURE_READER fixture;
-    RRDINSTANCE *instance;
-    const char *help, *unit;
-    DESCRIPTION_MODE mode;
-    unsigned rows;
-    int errors;
-} DESCRIPTION_PROBE;
+    const char *name, *target;
+    // The complete list of the answer, or, with `rows`, a part of each series.
+    const char *data;
+    unsigned rows, sql_reads;
+} METADATA_CASE;
 
-static bool description_row(void *context, const netdata_promql_description_t *description) {
-    DESCRIPTION_PROBE *probe = context;
-    probe->errors += !lent(description->help, probe->help) || !lent(description->unit, probe->unit);
-    if(probe->mode == DESCRIPTION_MUTATE && !probe->rows) {
-        char help[64], unit[64];
-        snprintfz(help, sizeof(help), "%s", probe->help);
-        snprintfz(unit, sizeof(unit), "%s", probe->unit);
-        rrdinstance_metadata_lock(probe->instance);
-        string_freez(probe->instance->title);
-        string_freez(probe->instance->units);
-        probe->instance->title = string_strdupz("Changed description");
-        probe->instance->units = string_strdupz("changed units");
-        rrdinstance_metadata_unlock(probe->instance);
-        // Only the references of the reader still keep the replaced strings.
-        probe->errors += promql_label_compare(description->help, promql_bytes(help)) ||
-            promql_label_compare(description->unit, promql_bytes(unit));
+static int metadata_case(METADATA_CASE test) {
+    char *answer = fixture_get(test.target), expected[512];
+    unsigned rows = fixture_count(answer, "\"__name__\":");
+    int errors = rows != test.rows || sql_reads != test.sql_reads;
+    if(test.rows) errors += fixture_count(answer, test.data) != test.rows;
+    else {
+        snprintfz(expected, sizeof(expected), "{\"status\":\"success\",\"data\":%s}", test.data);
+        errors += strcmp(answer, expected) != 0;
     }
-    probe->rows++;
-    if(probe->mode == DESCRIPTION_CANCEL) probe->fixture.stop = true;
-    return probe->mode != DESCRIPTION_ENOUGH;
+    if(errors)
+        fprintf(stderr, "%s: expected %s with %u rows and %u reads of labels, got %u reads and %s\n",
+                test.name, test.data, test.rows, test.sql_reads, sql_reads, answer);
+    freez(answer);
+    printf("{\"metadata_ref_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", test.name, errors, rows);
+    return errors;
 }
 
-static int description_case(RRDINSTANCE *instance, const char *name, unsigned rows, DESCRIPTION_MODE mode) {
-    DESCRIPTION_PROBE probe = {.instance = instance, .mode = mode};
-    rrdinstance_metadata_lock(instance);
-    probe.help = string2str(instance->title);
-    probe.unit = string2str(instance->units);
-    rrdinstance_metadata_unlock(instance);
-    const netdata_promql_reader_t *reader = &probe.fixture.reader;
-    fixture_open(&probe.fixture, (netdata_promql_read_t){.bounds = {INT64_MIN, INT64_MAX}});
-    netdata_promql_status_t status = reader->describe(reader->context, promql_bytes(string2str(instance->rc->id)), description_row, &probe);
-    reader->close(reader->context);
-    int errors = probe.errors + (probe.rows != rows) + (fixture_samples_read(&probe.fixture) != 0) +
-        (status != (mode == DESCRIPTION_CANCEL ? NETDATA_PROMQL_STATUS_CANCELLED : NETDATA_PROMQL_STATUS_OK));
-    printf("{\"metadata_description_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, probe.rows);
+// The second `second`, or the seconds 1 to 4097 with 0.
+static int names_case(const char *name, const char *context, const char *data, unsigned second) {
+    char target[256];
+    snprintfz(target, sizeof(target), "/api/v1/label/__name__/values?match[]=%s&start=%" PRId64 "&end=%" PRId64, context,
+              FIXTURE_BASE + (second ? second : 1), FIXTURE_BASE + (second ? second : 4097));
+    return metadata_case((METADATA_CASE){name, target, data});
+}
+
+// The descriptions of one metric, `rows` of them with this title and unit.
+static int description_case(const char *name, const char *metric, const char *title, const char *unit, unsigned rows) {
+    char target[256], description[256];
+    snprintfz(target, sizeof(target), "/api/v1/metadata?metric=%s", metric);
+    snprintfz(description, sizeof(description), "\"help\":\"%s\",\"unit\":\"%s\"}", title, unit);
+    char *answer = fixture_get(target);
+    unsigned found = fixture_count(answer, "\"help\":");
+    int errors = found != rows || fixture_count(answer, description) != rows || !strstr(answer, "\"status\":\"success\"");
+    if(errors) fprintf(stderr, "%s: expected %u times %s, got %s\n", name, rows, description, answer);
+    freez(answer);
+    printf("{\"metadata_description_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, found);
     return errors;
 }
 
@@ -213,14 +242,12 @@ static int archived_chart_fixture(void) {
     // Keep teardown pending after the chart is removed from the ID index.
     RRDSET_ACQUIRED *retiring = rrdset_acquire(localhost, rrdset_id(chart));
     rrdlabels_add(chart->rrdlabels, "cache_probe", "retiring", RRDLABEL_SRC_AUTO);
-    LABEL_STRINGS label = label_strings(chart->rrdlabels, "cache_probe");
     rrdset_free(chart);
     RRDSET_ACQUIRED *indexed = rrdset_acquire(localhost, "promql_fixture.cached");
     errors += !retiring || indexed != NULL;
     rrdset_acquired_release(indexed);
-    errors += selection_case((SELECTION_CASE){
-        "retiring-chart-stored-row", "fixture_cached", .rows = 2, .check = check_stored_label, .data = &label});
-    label_strings_free(&label);
+    const char *series = "/api/v1/series?match[]={netdata_context=\"fixture.cached\"}";
+    errors += metadata_case((METADATA_CASE){"retiring-chart-stored-row", series, "\"cache_probe\":\"retiring\"", .rows = 2});
     rrdset_acquired_release(retiring);
     dictionary_garbage_collect(localhost->rrdset_root_index_name);
     dictionary_garbage_collect(localhost->rrdset_root_index);
@@ -232,22 +259,24 @@ static int archived_chart_fixture(void) {
     rrdinstance_metadata_unlock(instance);
 
     errors += sqlite3_trace_v2(db_context_meta, SQLITE_TRACE_STMT, label_trace, NULL) != SQLITE_OK;
-    errors += selection_case((SELECTION_CASE){"destroyed-chart-outside-retention", "fixture_cached",
-        .bounds = {fixture_ms(4098), fixture_ms(4098)}, .names_only = true});
-    errors += description_case(instance, "archived-description-unloaded", 1, DESCRIPTION_NORMAL);
-    errors += selection_case((SELECTION_CASE){"names-archived-unloaded", "fixture_cached",
-        .names_only = true, .rows = 2, .check = check_names_only, .data = instance->rc->id});
-    errors += !rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS);
+    errors += names_case("destroyed-chart-outside-retention", "fixture_cached", "[]", 4098);
+    errors += description_case("archived-description-unloaded", "fixture.cached", "Cached labels fixture", "KiB", 1);
+    errors += names_case("names-archived-unloaded", "fixture_cached", "[\"fixture_cached\"]", 0);
+    errors += sql_reads || !rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS);
     // One read serves both names, and every later request.
-    errors += selection_case((SELECTION_CASE){"archived-cold", "fixture_cached",
-        .rows = 2, .sql_reads = 1, .check = check_archived_label, .data = instance});
+    errors += metadata_case((METADATA_CASE){"archived-cold", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .sql_reads = 1});
     errors += rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS) != 0;
-    errors += selection_case((SELECTION_CASE){"archived-hit", "fixture_cached",
-        .rows = 2, .sql_reads = 1, .check = check_archived_label, .data = instance});
+    errors += metadata_case((METADATA_CASE){"archived-hit", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .sql_reads = 1});
     sqlite3_trace_v2(db_context_meta, 0, NULL, NULL);
     sql_reads = 0;
-    errors += description_case(instance, "description-frozen-strings", 1, DESCRIPTION_MUTATE);
-    errors += description_case(instance, "description-updated-strings", 1, DESCRIPTION_NORMAL);
+
+    rrdinstance_metadata_lock(instance);
+    string_freez(instance->title);
+    string_freez(instance->units);
+    instance->title = string_strdupz("Changed description");
+    instance->units = string_strdupz("changed units");
+    rrdinstance_metadata_unlock(instance);
+    errors += description_case("description-updated-strings", "fixture.cached", "Changed description", "changed units", 1);
     rrdinstance_release(instance_owner);
     rrdcontext_release(context_owner);
     return errors;
@@ -262,120 +291,75 @@ static int names_retention_fixture(void) {
     fixture_store(later, 1, 60, 60, 1, 60, SP_FLAG_ORDINARY_SOURCE);
     rrddim_finalize_collection_and_check_retention(first);
     rrddim_finalize_collection_and_check_retention(later);
-    const struct { const char *name; int second; unsigned rows; } cases[] = {
-        {"names-first-witness", 1, 2}, {"names-later-tier-witness", 60, 2},
-        {"names-retention-hole", 30, 0}, {"names-no-retention", 90, 0},
-    };
-    int errors = 0;
-    for(size_t i = 0; i < _countof(cases); i++)
-        errors += selection_case((SELECTION_CASE){cases[i].name, "fixture_witness",
-            .bounds = {fixture_ms(cases[i].second), fixture_ms(cases[i].second)}, .names_only = true,
-            .rows = cases[i].rows, .check = check_names_only, .data = chart->context});
+    int errors = names_case("names-first-witness", "fixture_witness", "[\"fixture_witness\"]", 1);
+    errors += names_case("names-later-tier-witness", "fixture_witness", "[\"fixture_witness\"]", 60);
+    errors += names_case("names-retention-hole", "fixture_witness", "[]", 30);
+    errors += names_case("names-no-retention", "fixture_witness", "[]", 90);
     rrdset_free(chart);
     return errors;
 }
 
-static int description_fixture(RRDSET *provider) {
-    int errors = description_case(rrdinstance_acquired_value(provider->rrdcontexts.rrdinstance),
-                                  "description-both-types", 2, DESCRIPTION_NORMAL);
-    errors += description_case(rrdinstance_acquired_value(provider->rrdcontexts.rrdinstance),
-                               "description-enough", 1, DESCRIPTION_ENOUGH);
+static int description_fixture(void) {
+    int errors = description_case("description-both-types", "fixture.provider", "Provider fixture", "KiB", 2);
+    errors += description_case("description-enough", "fixture.provider&limit_per_metric=1", "Provider fixture", "KiB", 1);
     RRDSET *chart = fixture_chart("description", "fixture.description", "Description without samples", "MiB", 1);
     RRDDIM *dimension = rrddim_add(chart, "empty", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
     RRDMETRIC *metric = rrdmetric_acquired_value(dimension->rrdcontexts.rrdmetric);
     RRDINSTANCE *instance = rrdinstance_acquired_value(chart->rrdcontexts.rrdinstance);
-    errors += description_case(instance, "description-no-samples", 1, DESCRIPTION_NORMAL);
-    errors += description_case(instance, "description-cancel-after-row", 1, DESCRIPTION_CANCEL);
+    const char *title = "Description without samples";
+    errors += description_case("description-no-samples", "fixture.description", title, "MiB", 1);
     RRD_FLAGS *flags[] = {&metric->flags, &instance->flags, &instance->rc->flags};
     const char *names[] = {"description-deleted-metric", "description-deleted-instance", "description-deleted-context"};
     for(size_t i = 0; i < _countof(flags); i++) {
         RRD_FLAGS original = __atomic_load_n(flags[i], __ATOMIC_SEQ_CST);
         rrd_flags_replace_atomic(flags[i], original | RRD_FLAG_DELETED);
-        errors += description_case(instance, names[i], 0, DESCRIPTION_NORMAL);
+        errors += description_case(names[i], "fixture.description", title, "MiB", 0);
         rrd_flags_replace_atomic(flags[i], original);
     }
     rrdset_free(chart);
     chart = fixture_chart("description_empty", "fixture.description_empty", "Description without dimensions", "KiB", 1);
-    errors += description_case(rrdinstance_acquired_value(chart->rrdcontexts.rrdinstance),
-                               "description-no-dimensions", 0, DESCRIPTION_NORMAL);
+    errors += description_case("description-no-dimensions", "fixture.description_empty", "Description without dimensions", "KiB", 0);
     rrdset_free(chart);
-    return errors;
-}
-
-static int changed_labels_during_selection(FIXTURE_READER *fixture) {
-    RRDSET *chart = fixture_chart("shared_labels", "fixture_shared_labels", "Labels changing during selection", "units", 1);
-    const char *dimensions[] = {"first", "second", "third"};
-    for(size_t i = 0; i < _countof(dimensions); i++) {
-        RRDDIM *dimension = rrddim_add(chart, dimensions[i], NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-        fixture_store(dimension, 0, 1, 5, 5, 1, SN_FLAG_NONE);
-        rrddim_finalize_collection_and_check_retention(dimension);
-    }
-    RRDLABELS *saved = rrdlabels_create();
-    rrdlabels_copy(saved, localhost->rrdlabels);
-    rrdlabels_add(localhost->rrdlabels, "changing_host", "before", RRDLABEL_SRC_AUTO);
-    rrdlabels_add(chart->rrdlabels, "netdata_changing", "present", RRDLABEL_SRC_AUTO);
-    const netdata_promql_matcher_t exact = fixture_matcher("__name__", "fixture_shared_labels");
-    void *selection = fixture_select(fixture, &exact, 1);
-    netdata_promql_series_t rows[3];
-    const PROMQL_PHYSICAL *physical[3];
-    for(size_t i = 0; i < 3; i++) {
-        if(i == 2) {
-            // A removal may leave the chart-label version unchanged.
-            rrdlabels_flush(chart->rrdlabels);
-            rrdlabels_add(localhost->rrdlabels, "changing_host", "after", RRDLABEL_SRC_AUTO);
-        }
-        if(fixture->reader.selection_next(selection, &rows[i]) != NETDATA_PROMQL_STATUS_OK) fatal("PromQL fixture: a series is missing");
-        physical[i] = ((PROMQL_SERIES *)rows[i].handle)->physical;
-    }
-    fixture->reader.selection_close(selection);
-    rrdlabels_migrate_to_these(localhost->rrdlabels, saved);
-    rrdlabels_destroy(saved);
-    int errors = physical[0]->chart_labels != physical[1]->chart_labels || physical[0]->host_labels != physical[1]->host_labels;
-    errors += physical[0]->chart_labels == physical[2]->chart_labels || physical[0]->host_labels == physical[2]->host_labels;
-    for(size_t i = 0; i < 3; i++) {
-        errors += i < 2 ? !fixture_label_is(&rows[i], "netdata_chart_label_netdata_changing", "present") :
-                          fixture_label(&rows[i], "netdata_chart_label_netdata_changing") != NULL;
-        errors += !fixture_label_is(&rows[i], "netdata_host_label_changing_host", i < 2 ? "before" : "after");
-        fixture->reader.series_close(rows[i].handle);
-    }
-    rrdset_free(chart);
-    if(errors) fprintf(stderr, "labels that change during a selection: %d errors\n", errors);
     return errors;
 }
 
 typedef struct {
-    const char *name;
-    netdata_promql_matcher_t matchers[3];
-    unsigned rows;
-    netdata_promql_status_t status;
-    // Of every row, when there is one.
-    const char *context;
-} FILTER_SCAN;
+    const char *name, *matchers;
+    // The series of the context `fixture.filter`, and those of `fixture_filter`.
+    unsigned dotted, plain;
+    // The contexts that the search looks at. With 2 it is at least 2.
+    unsigned visited;
+    // The answer when it is no result.
+    const char *error;
+} FILTER_CASE;
 
-static int filter_scan(FIXTURE_READER *fixture, FILTER_SCAN scan, netdata_promql_series_t *retained) {
-    size_t count = 0;
-    while(count < _countof(scan.matchers) && scan.matchers[count].name.len) count++;
-    fixture->provider.usage.selection = (netdata_promql_selection_usage_t){0};
-    void *selection = fixture_select(fixture, scan.matchers, count);
-    netdata_promql_series_t series;
-    netdata_promql_status_t status;
-    unsigned rows = 0;
-    int errors = 0;
-    while((status = fixture->reader.selection_next(selection, &series)) == NETDATA_PROMQL_STATUS_OK) {
-        errors += scan.context && !fixture_label_is(&series, "netdata_context", scan.context);
-        if(retained && !rows) *retained = series;
-        else fixture->reader.series_close(series.handle);
-        rows++;
+static int filter_case(FILTER_CASE test) {
+    char query[256], target[768], part[128];
+    snprintfz(query, sizeof(query), "count by(netdata_context)({%s})", test.matchers);
+    char *encoded = url_encode(query);
+    snprintfz(target, sizeof(target), "/api/v1/query?time=%" PRId64 "&stats=all&query=%s", FIXTURE_BASE + 1, encoded);
+    freez(encoded);
+    char *answer = fixture_get(target);
+    int errors;
+    if(test.error) errors = !strstr(answer, test.error);
+    else {
+        errors = !strstr(answer, "\"status\":\"success\"") ||
+            fixture_count(answer, "\"metric\":") != !!test.dotted + !!test.plain;
+        const struct { const char *context; unsigned series; } found[] = {
+            {"fixture.filter", test.dotted}, {"fixture_filter", test.plain}};
+        for(size_t i = 0; i < _countof(found); i++) {
+            snprintfz(part, sizeof(part), "{\"netdata_context\":\"%s\"},\"value\":[%" PRId64 ",\"%u\"]",
+                      found[i].context, FIXTURE_BASE + 1, found[i].series);
+            errors += found[i].series && !strstr(answer, part);
+        }
+        const char *visited = strstr(answer, "\"contextsVisited\":");
+        unsigned long number = visited ? strtoul(visited + strlen("\"contextsVisited\":"), NULL, 10) : ULONG_MAX;
+        errors += !visited || (test.visited < 2 ? number != test.visited : number < 2);
     }
-    fixture->reader.selection_close(selection);
-    errors += status != scan.status || rows != scan.rows;
-    if(errors) fprintf(stderr, "context filter %s: %u rows, status %u, %d errors\n", scan.name, rows, status, errors);
+    if(errors) fprintf(stderr, "context filter %s: got %s\n", test.name, answer);
+    freez(answer);
+    printf("{\"context_filter_case\":\"%s\",\"errors\":%d}\n", test.name, errors);
     return errors;
-}
-
-static netdata_promql_matcher_t not_equal(netdata_promql_matcher_t matcher) {
-    matcher.kind = NETDATA_PROMQL_MATCH_KIND_NOT_EQUAL;
-    return matcher;
 }
 
 static int context_filter_fixture(void) {
@@ -389,47 +373,33 @@ static int context_filter_fixture(void) {
         fixture_store(dimensions[i], 0, 1, 5, 5, 1, SN_FLAG_NONE);
         rrddim_finalize_collection_and_check_retention(dimensions[i]);
     }
-    RRDSET *chart = charts[0];
-    FIXTURE_READER fixture = {0};
-    fixture_open(&fixture, (netdata_promql_read_t){.bounds = {fixture_ms(0), fixture_ms(10)}, .count_selection = true});
-    const uint64_t *visited = &fixture.provider.usage.selection.contexts_visited;
-    int errors = changed_labels_during_selection(&fixture);
-
-    const netdata_promql_matcher_t exact = fixture_matcher("__name__", "fixture.filter");
-    const netdata_promql_matcher_t alias = fixture_matcher("__name__", "fixture_filter");
-    const netdata_promql_matcher_t context = fixture_matcher("netdata_context", "fixture.filter");
-    const netdata_promql_matcher_t dimension = fixture_matcher("netdata_dimension_id", "value");
-    const netdata_promql_matcher_t other_host = fixture_matcher("netdata_host_id", "absent-host");
-    const netdata_promql_status_t end = NETDATA_PROMQL_STATUS_END, failed = NETDATA_PROMQL_STATUS_FAILED;
-    errors += filter_scan(&fixture, (FILTER_SCAN){"exact", {exact}, .rows = 2, end, "fixture.filter"}, NULL);
-    errors += *visited != 1;
-    errors += filter_scan(&fixture, (FILTER_SCAN){"alias-collision", {alias}, .rows = 3, end}, NULL);
-    errors += *visited < 2;
-    errors += filter_scan(&fixture, (FILTER_SCAN){"absent-key",
-        {fixture_matcher("netdata_context", "fixture.not_in_catalogue")}, .rows = 0, end}, NULL);
-    errors += *visited != 0;
-    static const uint8_t embedded[] = "fixture.filter\0suffix";
-    netdata_promql_matcher_t with_nul = context;
-    with_nul.value = (netdata_promql_bytes_t){embedded, sizeof(embedded) - 1};
-    errors += filter_scan(&fixture, (FILTER_SCAN){"embedded-nul", {with_nul}, .rows = 0, end}, NULL);
-    errors += *visited < 2;
-    errors += filter_scan(&fixture, (FILTER_SCAN){"one-alias-must-match-all", {exact, alias}, .rows = 0, end}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"context-and-alias", {context, alias}, .rows = 2, end, "fixture.filter"}, NULL);
-    errors += *visited != 1;
-    errors += filter_scan(&fixture, (FILTER_SCAN){"one-name-survives", {context, not_equal(alias)}, .rows = 2, end, "fixture.filter"}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"both-names-excluded", {context, not_equal(exact), not_equal(alias)}, .rows = 0, end}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"dimension-equal", {context, dimension}, .rows = 2, end, "fixture.filter"}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"dimension-excluded", {context, not_equal(dimension)}, .rows = 0, end}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"host-excluded", {context, other_host}, .rows = 0, end}, NULL);
+#define EXACT "__name__=\"fixture.filter\""
+#define ALIAS "__name__=\"fixture_filter\""
+#define CONTEXT "netdata_context=\"fixture.filter\""
+    static const FILTER_CASE cases[] = {
+        {"exact", EXACT, .dotted = 1, .visited = 1},
+        {"alias-collision", ALIAS, .dotted = 1, .plain = 1, .visited = 2},
+        {"absent-key", "netdata_context=\"fixture.not_in_catalogue\"", .visited = 0},
+        {"embedded-nul", "netdata_context=\"fixture.filter\\x00suffix\"", .visited = 0},
+        {"one-alias-must-match-all", EXACT "," ALIAS, .visited = 1},
+        {"context-and-alias", CONTEXT "," ALIAS, .dotted = 1, .visited = 1},
+        {"one-name-survives", CONTEXT ",__name__!=\"fixture_filter\"", .dotted = 1, .visited = 1},
+        {"both-names-excluded", CONTEXT ",__name__!=\"fixture.filter\",__name__!=\"fixture_filter\"", .visited = 1},
+        {"dimension-equal", CONTEXT ",netdata_dimension_id=\"value\"", .dotted = 2, .visited = 1},
+        {"dimension-excluded", CONTEXT ",netdata_dimension_id!=\"value\"", .visited = 1},
+        {"host-excluded", CONTEXT ",netdata_host_id=\"absent-host\"", .visited = 0},
+    };
+    int errors = 0;
+    for(size_t i = 0; i < _countof(cases); i++) errors += filter_case(cases[i]);
 
     // A metric without a UUID has no samples: its chart changed context.
-    RRDINSTANCE *instance = rrdinstance_acquired_value(chart->rrdcontexts.rrdinstance);
+    RRDINSTANCE *instance = rrdinstance_acquired_value(charts[0]->rrdcontexts.rrdinstance);
     RRDMETRIC *metric = rrdmetric_acquired_value(dimensions[0]->rrdcontexts.rrdmetric);
     rrdinstance_metadata_lock(instance);
     UUIDMAP_ID saved_uuid = metric->uuid;
     metric->uuid = 0;
     rrdinstance_metadata_unlock(instance);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"metric-without-uuid", {exact}, .rows = 0, end}, NULL);
+    errors += filter_case((FILTER_CASE){"metric-without-uuid", EXACT, .visited = 1});
     rrdinstance_metadata_lock(instance);
     metric->uuid = saved_uuid;
     rrdinstance_metadata_unlock(instance);
@@ -437,61 +407,14 @@ static int context_filter_fixture(void) {
     // A host that is not ready is an error, even when the filter excludes it.
     RRD_CONTEXT_LOAD_STATE saved_load = __atomic_load_n(&localhost->rrdctx.initial_load, __ATOMIC_ACQUIRE);
     __atomic_store_n(&localhost->rrdctx.initial_load, RRD_CONTEXT_LOAD_UNAVAILABLE, __ATOMIC_RELEASE);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"readiness-before-filter", {context, other_host}, .rows = 0, failed}, NULL);
+    errors += filter_case((FILTER_CASE){"readiness-before-filter", CONTEXT ",netdata_host_id=\"absent-host\"",
+                                        .error = "initial host metadata load is unavailable"});
     __atomic_store_n(&localhost->rrdctx.initial_load, saved_load, __ATOMIC_RELEASE);
-
-    netdata_promql_series_t retained = {0};
-    errors += filter_scan(&fixture, (FILTER_SCAN){"retain-before-move", {exact}, .rows = 2, end, "fixture.filter"}, &retained);
-    RRDINSTANCE_ACQUIRED *old_instance = rrdinstance_acquired_dup(chart->rrdcontexts.rrdinstance);
-    RRDCONTEXT_ACQUIRED *old_context = rrdcontext_acquired_dup(chart->rrdcontexts.rrdcontext);
-    string_freez(chart->context);
-    chart->context = string_strdupz("fixture.moved");
-    rrdinstance_from_rrdset(chart);
-    errors += rrdmetric_acquired_value(dimensions[0]->rrdcontexts.rrdmetric)->uuid != saved_uuid;
-    // Model collection of the old metadata after the real context migration.
-    dictionary_del(rrdinstance_acquired_value(old_instance)->rrdmetrics, "value");
-    errors += filter_scan(&fixture, (FILTER_SCAN){"old-context-not-rediscovered", {exact}, .rows = 0, end}, NULL);
-    const netdata_promql_matcher_t moved = fixture_matcher("netdata_context", "fixture.moved");
-    errors += filter_scan(&fixture, (FILTER_SCAN){"new-context-keeps-frozen-labels", {moved}, .rows = 2, end, "fixture.filter"}, NULL);
-    if(retained.handle) fixture.reader.series_close(retained.handle);
-    rrdinstance_release(old_instance);
-    rrdcontext_release(old_context);
-
-    void *selection = fixture_select(&fixture, &moved, 1);
-    netdata_promql_series_t series;
-    fixture.stop = true;
-    errors += fixture.reader.selection_next(selection, &series) != NETDATA_PROMQL_STATUS_CANCELLED;
-    fixture.reader.selection_close(selection);
-    fixture.reader.close(fixture.reader.context);
+#undef EXACT
+#undef ALIAS
+#undef CONTEXT
     for(size_t i = 0; i < 2; i++) rrdset_free(charts[i]);
-    printf("{\"metadata_ref_case\":\"context-prefilters\",\"errors\":%d,\"rows\":0}\n", errors);
     return errors;
-}
-
-static bool never_interrupted(struct web_client *client __maybe_unused, void *data __maybe_unused) { return false; }
-
-// Whether the answer of this Agent to an HTTP request contains `expected`.
-static bool http_answers(const char *target, const char *expected) {
-    size_t memory = 0;
-    struct web_client *client = web_client_create(&memory);
-    client->mode = HTTP_REQUEST_MODE_GET;
-    client->acl = client->port_acl = HTTP_ACL_METRICS;
-    client->user_auth.access = HTTP_ACCESS_ANONYMOUS_DATA;
-    client->interrupt.callback = never_interrupted; // the client has no socket
-    now_monotonic_high_precision_timeval(&client->timings.tv_in);
-    if(web_client_decode_path_and_query_string(client, target) != HTTP_VALIDATION_OK) fatal("PromQL fixture: bad URL %s", target);
-    char *path = strdupz(buffer_tostring(client->url_path_decoded));
-    web_client_api_request_with_node_selection(localhost, client, path);
-    freez(path);
-    PROMQL_BODY *body = client->response.promql_body;
-    size_t length = body ? promql_body_length(body) : buffer_strlen(client->response.data);
-    char *answer = callocz(1, length + 1);
-    memcpy(answer, body ? (const char *)promql_body_bytes(body) : buffer_tostring(client->response.data), length);
-    bool found = strstr(answer, expected) != NULL;
-    if(!found) fprintf(stderr, "%s: expected %s, got %s\n", target, expected, answer);
-    freez(answer);
-    web_client_free(client);
-    return found;
 }
 
 // PromQL finds `series` series with the contexts that match `contexts`, all of `context`.
@@ -525,36 +448,39 @@ static RRDSET *moved_chart(const char *context) {
     return fixture_chart("moving", context, "Moved chart fixture", "units", 1);
 }
 
-// Reads with PromQL while the chart moves. The chart's row in the metadata database is stored again only when it moves.
-static int move_during_read(RRDSET *chart, const char *first, const char *second) {
-    FIXTURE_READER fixture = {0};
-    const netdata_promql_bounds_t bounds = {fixture_ms(0), fixture_ms(10)};
-    fixture_open(&fixture, (netdata_promql_read_t){.bounds = bounds});
-    const netdata_promql_matcher_t matcher = fixture_matcher("netdata_context", first);
-    void *selection = fixture_select(&fixture, &matcher, 1), *cursor = NULL;
-    netdata_promql_series_t series, other;
-    if(fixture.reader.selection_next(selection, &series) != NETDATA_PROMQL_STATUS_OK) fatal("PromQL fixture: the chart has no series");
+static int move_errors;
 
+// The chart's row in the metadata database is stored again only when the chart moves.
+static void move_chart(RRDSET *chart) {
+    char *first = strdupz(string2str(chart->context));
     rrdset_flag_clear(chart, RRDSET_FLAG_METADATA_UPDATE);
-    int errors = moved_chart(first) != chart || rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
-    errors += moved_chart(second) != chart || !rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
-
-    // The walk gives the other name of the found metric, leaves the other metric out, and does not fail.
-    unsigned rows = 0;
-    netdata_promql_status_t status;
-    while((status = fixture.reader.selection_next(selection, &other)) == NETDATA_PROMQL_STATUS_OK) {
-        fixture.reader.series_close(other.handle);
-        rows++;
-    }
-    errors += status != NETDATA_PROMQL_STATUS_END || rows != 1;
-    // The samples of the found metric stay readable.
-    errors += fixture.reader.cursor_open(series.handle, bounds, &cursor) != NETDATA_PROMQL_STATUS_OK;
-    if(cursor) fixture.reader.cursor_close(cursor);
-    fixture.reader.series_close(series.handle);
-    fixture.reader.selection_close(selection);
-    fixture.reader.close(fixture.reader.context);
-    return errors;
+    move_errors += moved_chart(first) != chart || rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
+    move_errors += moved_chart("fixture.moved_second") != chart || !rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
+    freez(first);
 }
+
+#ifdef NETDATA_RUST_AGENT_TESTS
+static int move_during_read(RRDSET *chart) {
+    // The search gives the other name of the found metric, leaves the other metric out, and does not fail.
+    return search((SEARCH){.chart = chart, .change = move_chart, .labels = {"\"netdata_context\":\"fixture.moved_first\""}},
+                  "{netdata_context=\"fixture.moved_first\"}", 2, 8) + move_errors;
+}
+
+static int move_during_wide_read(RRDSET *chart) {
+    // The found metric does not come again in the second context, and the other one comes there.
+    return search_case("moved-chart-found-once", (SEARCH){.chart = chart, .change = move_chart},
+                       "{netdata_context=~\"fixture[.]moved_.*\"}", 4, 16) + move_errors;
+}
+#else
+static int move_during_read(RRDSET *chart) {
+    move_chart(chart);
+    return move_errors;
+}
+
+static int move_during_wide_read(RRDSET *chart) {
+    return move_during_read(chart);
+}
+#endif
 
 // A collector defines a chart again with another context: all its samples belong to that context.
 static int moved_chart_fixture(void) {
@@ -571,7 +497,7 @@ static int moved_chart_fixture(void) {
     rrddim_finalize_collection_and_check_retention(gone);
     rrddim_free(chart, gone);
     int errors = moved_chart_case("before", 0, first, second);
-    errors += moved_chart_case("moved", move_during_read(chart, first, second), second, first);
+    errors += moved_chart_case("moved", move_during_read(chart), second, first);
 
     // What the contexts worker does within a second, after a database rotation and after a child disconnected.
     rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
@@ -586,7 +512,7 @@ static int moved_chart_fixture(void) {
     errors += moved_chart_case("returned", 0, first, second);
 
     // The emptied instance is removed.
-    moved_chart(second);
+    errors += move_during_wide_read(chart);
     rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
     rrdcontext_garbage_collect_single_host(localhost, false);
     RRDCONTEXT *emptied = dictionary_get(localhost->rrdctx.contexts, first);
@@ -636,7 +562,9 @@ static int flagged_chart_fixture(void) {
     return errors;
 }
 
-int promql_metadata_reference_fixture(RRDSET *chart, RRDDIM *dimension) {
-    return live_chart_fixture(chart, dimension) + archived_chart_fixture() + names_retention_fixture() +
-        description_fixture(chart) + context_filter_fixture() + moved_chart_fixture() + flagged_chart_fixture();
+int promql_metadata_reference_fixture(RRDSET *chart) {
+    int errors = names_case("names-one-context", "{__name__=~\"fixture[._]provider\"}", "[\"fixture.provider\",\"fixture_provider\"]", 0);
+    return errors + live_chart_fixture(chart) + archived_chart_fixture() + names_retention_fixture() + description_fixture() +
+        changed_labels_fixture() + context_filter_fixture() + moved_chart_fixture() + flagged_chart_fixture() +
+        agent_cases_fixture();
 }

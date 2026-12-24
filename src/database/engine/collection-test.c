@@ -9,7 +9,7 @@
 #define COLLECTION_BASE ((time_t)1700002800)
 
 #ifdef ENABLE_PROMQL
-int promql_live_provider_fixture(void);
+int promql_samples_fixture(void);
 #endif
 
 static RRDSET *collection_chart(const char *id) {
@@ -182,7 +182,7 @@ int promql_dbengine_collection_fixture(void) {
     errors += collection_raw_counter();
     errors += collection_backfill();
 #ifdef ENABLE_PROMQL
-    errors += promql_live_provider_fixture();
+    errors += promql_samples_fixture();
 #endif
     // Teardown removes name-view references before the ID index destroys the fixture charts.
     dictionary_garbage_collect(localhost->rrdset_root_index_name);

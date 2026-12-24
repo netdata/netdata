@@ -1,75 +1,97 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The boundary with the Netdata Agent, which is written in C.
+//! The PromQL API of the Netdata Agent: C calls it once for each request, and it reads the Agent's data through the crate
+//! `netdata-agent`.
+#[cfg(feature = "agent-tests")]
+mod agent_tests;
+mod describe;
+mod errors;
 pub(crate) mod interface;
-pub(crate) mod reader;
+mod labels;
+mod matching;
+mod selection;
+pub(crate) mod series;
+mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod usage;
 
 use crate::{
     http,
     storage::{Cancellation, Control},
 };
 use interface as c;
+use netdata_agent::{Agent, Interrupted, Stop};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
+use store::Store;
 
 /// # Safety
-/// The arguments must follow the rules of `interface`.
-unsafe fn respond(request: &c::Request, reader: &c::Reader, response: &c::Response) -> u32 {
+/// The caller must follow the rules of `netdata_promql_respond`.
+unsafe fn respond(request: &c::Request, response: &c::Response) -> u32 {
     contain(|| {
+        // SAFETY: the flag of a request is valid for the call, and changes only atomically. No value below outlives it.
+        let (stop, cancellation) = unsafe {
+            (
+                AtomicBool::from_ptr(request.stop.cast_mut()),
+                Cancellation::from_ptr(request.stop),
+            )
+        };
         let deadline = (request.timeout_us != u64::MAX)
             .then(|| Instant::now().checked_add(Duration::from_micros(request.timeout_us)))
             .flatten();
         let control = Control {
-            cancellation: unsafe { Cancellation::from_ptr(request.stop) },
+            cancellation,
             deadline,
         };
-        let request = unsafe {
-            http::Request {
-                endpoint: request.endpoint,
-                method: request.method,
-                url: request.url.get(),
-                content_type: request.content_type.get(),
-                body: request.body.get(),
-                settings: request.settings,
-                tiers: request.tiers,
-            }
+        // SAFETY: the bytes of a request are valid for the call.
+        let (host, http_request) = unsafe {
+            (
+                request.host.get(),
+                http::Request {
+                    endpoint: request.endpoint,
+                    method: request.method,
+                    url: request.url.get(),
+                    content_type: request.content_type.get(),
+                    body: request.body.get(),
+                    settings: request.settings,
+                    tiers: request.tiers,
+                },
+            )
         };
-        let answer = http::respond(&request, &reader::Reader(reader), &control);
-        let left = answer
-            .deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        let text = c::Bytes::of(&answer.text);
-        if unsafe { (response.write)(response.context, text, microseconds(left)) } {
-            answer.code
-        } else {
-            0
+        // SAFETY: the caller follows the rules of `netdata_promql_respond`, which are those of `attach`. The store, which
+        // has all that is reached from the agent, does not outlive the call.
+        let agent = unsafe { Agent::attach() };
+        let store = Store::new(agent, host, stop, request.settings.pin_window_pages);
+        let answer = http::respond(&http_request, &store, &control);
+
+        // The body has its own stop: the one of a read remembers its interruption, and an error must still be delivered.
+        let stop = Stop::new(stop, answer.deadline);
+        let (text, poll) = (c::Bytes::of(&answer.text), stop.as_poll());
+        // SAFETY: the text and the stop live until `write` returns.
+        if unsafe { (response.write)(response.context, text, &poll) } {
+            return answer.code;
+        }
+        match stop.interrupted() {
+            Some(Interrupted::Cancelled) => 499,
+            Some(Interrupted::Deadline) => 503,
+            None => 500,
         }
     })
+    .unwrap_or(500)
 }
 
-/// The time that is left, as C gets it.
-fn microseconds(left: Option<Duration>) -> u64 {
-    left.map_or(u64::MAX, |time| {
-        u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
-    })
-}
-
-/// A panic must not unwind into C. It gives 0, as if the response had failed.
-fn contain(operation: impl FnOnce() -> u32) -> u32 {
-    let mut result = catch_unwind(AssertUnwindSafe(operation));
-    loop {
-        match result {
-            Ok(code) => return code,
-            // The drop of what a panic carries may panic again.
-            Err(payload) => {
-                result = catch_unwind(AssertUnwindSafe(|| {
-                    drop(payload);
-                    0
-                }));
-            }
-        }
+/// Runs `operation`, whose panic must not unwind into C. A panic gives nothing.
+fn contain<T>(operation: impl FnOnce() -> T) -> Option<T> {
+    let mut payload = match catch_unwind(AssertUnwindSafe(operation)) {
+        Ok(value) => return Some(value),
+        Err(payload) => payload,
+    };
+    // The drop of what a panic carries may panic again.
+    while let Err(next) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        payload = next;
     }
+    None
 }

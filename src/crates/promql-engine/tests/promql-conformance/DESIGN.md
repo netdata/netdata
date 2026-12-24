@@ -341,9 +341,9 @@ The user approved both.
 - **Replay.** The consumer can replay any part of `[keep_from, scanned_to]` and gets the same timestamps, sample
   types, values and gaps in the same order. A replay moves neither anchor. A release raises `keep_from` and is
   final.
-- **Provider side.** `VectorCursor` (`storage/mod.rs`) is the contract, and the cursor functions of `Reader`
-  (`agent/interface.rs`) are its C form. They work on inclusive `[from, to]` anchors, one point per call, with no page
-  envelope. The provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected
+- **Provider side.** `VectorCursor` (`storage/mod.rs`) is the contract, and `Cursor` of the crate `netdata-agent` serves
+  it over the Agent's data (`agent/series.rs`). Both work on inclusive `[from, to]` anchors, one point per call, with no
+  page envelope. The provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected
   storage within the anchors), and a failure it returns stays the query's error. Pinned by
   `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/selector_groups.rs`: a failed
   `window` ends the query with the provider's message and without a commit) and
@@ -457,10 +457,10 @@ The user approved both.
 - **Rule.** An ordinary Rust panic MUST NOT unwind into C.
   - A panic of the engine or of the HTTP API becomes the answer 500, "internal PromQL error" (`execute_accounted`;
     `respond`, `http/mod.rs`).
-  - The one exported function runs inside `contain` (`agent/mod.rs`), which catches what is left, drops its payload
-    and returns 0.
-  - C calls Rust back in one place, for each metric description. A panic there is caught, and continues when the C
-    function has returned (`describe`, `agent/reader.rs`).
+  - The one exported function runs inside `contain` (`agent/mod.rs`), which catches what is left and drops its payload.
+    The code is 500 then.
+  - C calls Rust back only to ask whether long work goes on (`Poll`, crate `netdata-agent`). That function reads a flag
+    and the clock, and does not panic.
 - **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` refuses to compile with `panic=abort`. The
   workspace's `release-min` profile aborts, so a `release-min` build MUST set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - **Upstream runtime errors.** A fault that Prometheus recovers from a Go panic keeps its runtime-error form
@@ -470,49 +470,56 @@ The user approved both.
 - **Outside containment:** allocator aborts, invalid foreign pointers, foreign unwinding or `longjmp`, and a panic
   during a panic.
 - **Pinned by** `test_panic_abort_does_not_compile` (`test_build.py`), `a_panic_stays_inside`,
-  `a_panic_does_not_cross_the_c_frames_of_a_description`, `panic_discards_context_and_later_execution_still_works`.
+  `panic_discards_context_and_later_execution_still_works`.
 
 ## The boundary with the Agent
 
-- **One call.** The Agent answers a request with one call of `netdata_promql_respond(request, reader, response)`, on the
-  thread of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, or 0 when there
-  is no body; the Agent then answers with a short error of its own. The body goes to C in one piece at the end, and C
-  copies it. Nothing outlives the call.
+- **One call.** The Agent answers a request with one call of `netdata_promql_respond(request, response)`, on the thread
+  of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, also when C has no body; the
+  Agent then answers with a short error of its own. The body goes to C in one piece at the end, and C copies it. Nothing
+  outlives the call. Pinned by `the_code_says_why_there_is_no_body` (`agent/tests/entry.rs`).
+- **The Agent's data.** Rust reads hosts, contexts, charts, labels and samples through the safe types of the crate
+  [netdata-agent](../../../netdata-agent), which owns the C functions behind them. The engine names no C function and no
+  C type of the Agent.
 - **Who does what.**
 
   | Side | Owns |
   |---|---|
-  | C, `src/web/api/promql` | configuration, access rules, the web client and the ACLK, the list of running requests, reading contexts and dbengine, the body and its gzip |
+  | C, `src/web/api/promql` | configuration, access rules, the web client and the ACLK, the list of running requests, the body and its gzip |
   | Rust, `src/http` | the Prometheus HTTP API: form, parameters, evaluation, sort, limit, statistics, JSON, error texts |
-  | Rust, `src/agent` | the types and the call, the reader as the engine's storage, the delivery of the body |
+  | Rust, `src/agent` | the types and the call, the search for series, their names and labels, the Agent as the engine's storage |
+  | Rust, crate `netdata-agent` | handles that keep the Agent's data valid, the read position of a cursor, counters, replay |
 
-  C handles, callbacks and the calls of C stay in `src/agent`. `src/http` takes only plain types
-  from it, `Settings`, `Usage`, `Endpoint` and `Method`, and otherwise works over the trait `Store`, so Rust tests reach
-  all of it.
-- **Lifetimes.** C owns the bytes that it gives, and they stay valid as the comments in `agent/interface.rs` say. Rust
-  closes once what it opened through the reader, also after a failure or a panic (`Owner` and `Opened`,
-  `agent/reader.rs`). Pinned by `every_status_of_every_function_ends_the_request`: the reader of `agent/tests.rs`
-  checks after each request that nothing is open.
-- **Stop.** `Request::stop` is a flag of the Agent that another thread sets. Rust and the C reader both read it
-  atomically (`Cancellation::from_ptr`, `storage/mod.rs`; `promql_read_status`, `read-frame.h`).
-- **Deadline.** A time crosses the boundary only as the time that is left, because each side has its own clock:
-  `Request::timeout_us` from the client's limit, and one for the reader (`Read::timeout_us`) and for the body
-  (`Response::write`), after Rust applied the parameter `timeout` or its default. An error has no limit for its body.
-  Stop and deadline are pinned by `the_flag_and_the_time_of_the_agent_stop_a_request`,
-  `the_reader_learns_what_the_request_needs` and `the_body_gets_the_time_that_is_left`.
-- **The header.** `src/agent/interface.rs` holds every shared type and the exported function. `build.rs` makes
-  `netdata-promql.h` from it with `cbindgen`, in Cargo's output directory and in `NETDATA_PROMQL_HEADER_DIR`, which the
-  Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake copies
-  the header only when its content changed, and then compiles the C files that include it (`NetdataDaemon.cmake`).
-- **To add a field or a function:**
+  `src/http` takes only plain types from `src/agent`, `Settings`, `Usage`, `Endpoint` and `Method`, and otherwise works
+  over the trait `Store`, so Rust tests reach all of it.
+- **Lifetimes.** C owns the bytes that it gives with a request, and they stay valid as the comments in
+  `agent/interface.rs` say. What Rust opens in the Agent is a value that gives it back when it is dropped, also after a
+  failure or a panic. The fake Agent of the tests fails a test that leaves something open. Everything of a query is
+  closed before the body is made. Pinned by `every_failure_of_the_agent_ends_the_request` and
+  `nothing_of_the_agent_is_open_when_the_body_is_made`.
+- **Stop.** `Request::stop` is a flag of the Agent that another thread sets. Rust reads it atomically
+  (`Cancellation::from_ptr`, `storage/mod.rs`; `Stop`, crate `netdata-agent`).
+- **Deadline.** The time crosses the boundary as the time that is left, `Request::timeout_us`. Rust then applies the
+  parameter `timeout` or its default. Long work of C asks Rust whether to go on, with a `Poll`: C has no clock of its
+  own for a request. The body has a poll of its own (`Response::write`), and that of an error has no limit. Stop and
+  deadline are pinned by `the_flag_and_the_time_of_the_request_end_it` and `the_code_says_why_there_is_no_body`.
+- **The header.** `src/agent/interface.rs` holds every type of the call and the exported function. `build.rs` makes
+  `netdata-promql.h` from it with `cbindgen`, in Cargo's output directory and in `NETDATA_RUST_HEADER_DIR`, which the
+  Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake
+  copies the header only when its content changed, and then compiles the C files that include it
+  (`NetdataDaemon.cmake`).
+- **To add a field to the call:**
   1. Add it to `interface.rs`, with a comment that says what C must know. A shared type is a `pub struct` or a
      `pub enum` with `#[repr(C)]`, or a `pub type`; `build.rs` makes its C name. An enum whose values only C makes needs
      an `expect(dead_code)`. C MUST give an enum only the values that it lists: Rust does not check them, and another
      value is undefined behaviour.
-  2. Fill it on the other side: `answer` (`api.c`) for a request, `promql_provider` (`provider.c`) for a reader. The C
-     compiler does not report a field that you forget. It is zero, and a forgotten function is a null pointer that Rust
-     calls.
-  3. Use it in `src/agent`, and give it to the reader of `agent/tests.rs`.
+  2. Fill it in `answer` (`api.c`). The C compiler does not report a field that you forget. It is zero.
+  3. Use it in `src/agent`, and test it in `agent/tests/entry.rs`.
+- **To read more of the Agent's data,** add it to the crate `netdata-agent`, as
+  [its rules](../../../netdata-agent/AGENTS.md) say, and use it in `src/agent`. You MUST NOT declare a C function in the
+  engine.
+- **Tests inside the Agent.** With the feature `agent-tests`, which only a Debug build of the Agent with
+  `ENABLE_UNITTESTS` turns on, the crate also exports the functions of `agent/agent_tests.rs`. C tests call them.
 - **Metadata discovery** visits one series at a time and opens no cursor (`visit_series`, `http/discovery.rs`). Not pinned
   by a test.
 

@@ -219,7 +219,7 @@ The run has four kinds of test.
 | `test_group[NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group. |
 | `test_group_by_page_size[pageN-NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group that replays queries, at page size N. |
 | `test_case_list[pageN-ROW]` | `ROWS`, `case_lists.py` | Replays one case list at page size N. |
-| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that the crate does not build with `panic=abort`. |
+| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that the crate does not build with `panic=abort`, and that the Agent reaches every public function of the crates in the archive. |
 
 ### Test groups
 

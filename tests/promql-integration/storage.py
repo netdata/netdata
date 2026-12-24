@@ -36,7 +36,7 @@ COLLECTION_CASES = {(name, tier) for name in [
     ("raw-counter", 0), ("raw-reset", 0), ("raw-new-cadence", 0),
     ("ordinary-backfill", 1), ("coarse-backfill", 2),
 }
-PROVIDER_CASES = {
+QUERY_CASES = {
     "legacy-start", "anchored-start", "alias-common-basis", "aliases-logical", "empty-grid", "reset",
     "positive-counter", "legacy-negative", "legacy-absolute", "gauge", "reserved-chart-labels", "backed-quantile",
     "average-overlap", "average-overlap-anchor", "average-forward", "rate-overlap", "gauge-off-grid",
@@ -51,46 +51,88 @@ PROVIDER_CASES = {
     "fine-coarse-negative", "fine-coarse-absolute", "fine-coarse-native", "fine-coarse-alias", "fine-coarse-replay",
     "fine-coarse-anchor-window",
 }
-PROVIDER_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
-                   for pages in (16, 17, 33, 129, 513, 2049)}
-PROVIDER_CASES |= {"checkpoint-short", "checkpoint-long"}
-PROVIDER_CASES |= {"checkpoint-reset-gap", "checkpoint-reset-gap-alias", "checkpoint-negative", "checkpoint-absolute"}
-CHECKPOINT_CALLBACK_CASES = {
-    "native-fresh-positions",
-    "legacy-fresh-positions",
-    "alias-basis",
-    "two-metrics-one-provider",
-    "native-cold-seek",
-    "legacy-cold-seek",
-    "reset-gap-cold-seek",
-    "native-late-open",
-    "legacy-late-open",
-    "reset-gap-late-open",
-    "mixed-late-open",
-    "adjacent-fresh-cursors",
-    "interleaved-fresh-cursors",
-    "recent-legacy",
-    "recent-negative",
-    "recent-absolute",
-    "recent-mixed",
-    "recent-reset-gap",
-    "recent-cancel-preserves-prefix",
-    "recent-partial-native-failure",
-    "recent-partial-legacy-failure",
-    "release-inside-replayed-window",
-    "release-to-adjacent-page",
-    "immediate-release-retained",
-    "immediate-release-anchors",
-    "release-while-reading-retained",
-    "release-while-reading-anchors",
-}
+QUERY_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
+                for pages in (16, 17, 33, 129, 513, 2049)}
+QUERY_CASES |= {"checkpoint-short", "checkpoint-long"}
+QUERY_CASES |= {"checkpoint-reset-gap", "checkpoint-reset-gap-alias", "checkpoint-negative", "checkpoint-absolute"}
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
-PREFIX_COST_CASES = {"cost_native", "cost_legacy", "cost_gauge"}
+# The cases that the crate netdata-agent also runs on its fake Agent: src/crates/netdata-agent/src/cases.rs.
+AGENT_CASES = {
+    "a_walk_finds_the_host_once",
+    "a_host_is_found_by_its_guid",
+    "an_open_host_is_not_removed",
+    "a_host_that_is_removed_now_is_busy",
+    "a_host_opens_when_its_contexts_are_loaded",
+    "a_replaced_host_is_another_one",
+    "a_host_has_a_name_and_labels",
+    "walks_keep_the_order",
+    "a_context_is_found_by_its_id",
+    "a_walk_goes_on_from_a_deleted_metric",
+    "a_walk_meets_what_is_added",
+    "a_metric_alone_keeps_its_parents",
+    "keys_are_equal_for_the_same_instance",
+    "an_instance_has_texts",
+    "more_labels_than_expected_are_read",
+    "one_label_is_asked_by_its_name",
+    "a_text_stays_after_a_change",
+    "labels_are_loaded_when_they_are_read",
+    "labels_are_loaded_when_one_is_asked",
+    "a_stop_ends_the_load_of_labels",
+    "labels_can_fail_to_load",
+    "a_deleted_context_stays_for_who_holds_an_instance",
+    "a_metric_has_a_uuid_a_name_and_a_kind",
+    "a_metric_without_a_uuid_has_no_info",
+    "the_flag_for_no_data_is_seen_at_each_level",
+    "names_of_the_prometheus_exporter",
+    "a_new_counter_is_read_from_anywhere",
+    "an_old_counter_is_read_from_anywhere",
+    "a_series_has_two_cursors",
+    "a_group_has_two_series",
+    "cursors_of_a_new_counter_take_turns",
+    "cursors_of_an_old_counter_take_turns",
+    "a_cursor_of_a_new_counter_is_asked_far_then_near",
+    "a_cursor_of_an_old_counter_is_asked_far_then_near",
+    "a_new_counter_goes_on_after_a_skip",
+    "an_old_counter_goes_on_after_a_skip",
+    "a_counter_that_restarts_goes_on_after_a_skip",
+    "a_late_cursor_of_a_new_counter",
+    "a_late_cursor_of_an_old_counter",
+    "a_late_cursor_of_a_counter_that_restarts",
+    "a_late_cursor_of_a_counter_in_both_formats",
+    "a_new_counter_is_released_to_each_place",
+    "an_old_counter_is_released_to_each_place",
+    "a_counter_that_goes_down_is_released_to_each_place",
+    "a_counter_that_is_turned_up_is_released_to_each_place",
+    "a_counter_in_both_formats_is_released_to_each_place",
+    "a_counter_that_restarts_is_released_to_each_place",
+    "cursors_side_by_side_do_not_disturb_each_other",
+    "a_release_after_a_replay_goes_into_the_window",
+    "a_release_after_a_replay_goes_to_the_next_page",
+    "a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval",
+    "two_releases_before_a_hole_lose_nothing",
+    "a_page_goes_with_its_last_sample",
+    "a_page_goes_with_its_last_sample_when_only_the_ends_are_kept",
+    "samples_are_given_up_while_they_are_read",
+    "samples_are_given_up_while_only_the_ends_are_kept",
+    "a_stop_leaves_the_page_that_is_there",
+    "a_new_counter_ends_at_a_damaged_slot",
+    "an_old_counter_ends_at_a_damaged_slot",
+    "the_cost_of_a_new_counter",
+    "the_cost_of_an_old_counter",
+    "the_cost_of_a_gauge",
+    "one_tier_can_be_asked_for",
+    "a_coarse_tier_is_chosen_when_it_is_fine_enough",
+    "a_coarse_tier_is_chosen_until_it_is_too_old",
+    "a_fine_tier_serves_the_end_of_a_coarse_one",
+    "a_coarse_tier_with_another_cadence_before_is_not_chosen",
+}
 METADATA_REF_CASES = {
     "retiring-chart-stored-row",
     "destroyed-chart-outside-retention",
-    "context-prefilters",
     "immutable-source-views",
+    "labels-of-one-moment",
+    "labels-of-the-next-query",
+    "moved-chart-found-once",
     "archived-cold",
     "archived-hit",
     "names-one-context",
@@ -100,10 +142,24 @@ METADATA_REF_CASES = {
     "names-retention-hole",
     "names-no-retention",
 }
-DESCRIPTION_CASES = {"archived-description-unloaded", "description-no-samples", "description-frozen-strings",
-                     "description-updated-strings", "description-deleted-metric", "description-deleted-instance",
-                     "description-deleted-context", "description-no-dimensions", "description-cancel-after-row",
-                     "description-both-types", "description-enough"}
+CONTEXT_FILTER_CASES = {
+    "exact",
+    "alias-collision",
+    "absent-key",
+    "embedded-nul",
+    "one-alias-must-match-all",
+    "context-and-alias",
+    "one-name-survives",
+    "both-names-excluded",
+    "dimension-equal",
+    "dimension-excluded",
+    "host-excluded",
+    "metric-without-uuid",
+    "readiness-before-filter",
+}
+DESCRIPTION_CASES = {"archived-description-unloaded", "description-no-samples", "description-updated-strings",
+                     "description-deleted-metric", "description-deleted-instance", "description-deleted-context",
+                     "description-no-dimensions", "description-both-types", "description-enough"}
 MOVED_CHART_CASES = {"before", "moved", "worker", "rotation", "child-disconnected", "returned", "clean-up",
                      "collected-again"}
 FLAGGED_CHART_CASES = {"new", "expired"}
@@ -205,11 +261,11 @@ API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "stopping"}
 # The rows of the read phase that only have a name: the key of the name, and the names.
 READ_CASES = {
     "storage_fault": FAULT_CASES,
-    "provider_case": PROVIDER_CASES,
-    "checkpoint_callback": CHECKPOINT_CALLBACK_CASES,
-    "prefix_cost": PREFIX_COST_CASES,
+    "query_case": QUERY_CASES,
     "discovery_case": DISCOVERY_CASES,
+    "agent_case": AGENT_CASES,
     "metadata_ref_case": METADATA_REF_CASES,
+    "context_filter_case": CONTEXT_FILTER_CASES,
     "metadata_description_case": DESCRIPTION_CASES,
     "moved_chart_case": MOVED_CHART_CASES,
     "flagged_chart_case": FLAGGED_CHART_CASES,
@@ -221,6 +277,7 @@ READ_CASES = {
     "api_handler_case": API_HANDLER_CASES,
     "api_route_case": API_ROUTE_CASES,
     "same_page_readers": {"shared", "private"},
+    "grown_page": {"gauge", "counter"},
     "storage_geometry": {"singleton-intervals"},
 }
 
@@ -233,13 +290,24 @@ def sha256(path):
     return value.hexdigest()
 
 
+def sources_below(directory, suffixes, recursive=False):
+    sources = sorted(path for path in (directory.rglob("*") if recursive else directory.glob("*"))
+                     if path.suffix in suffixes)
+    if not sources:
+        raise FileNotFoundError(f"no sources in {directory}")
+    return sources
+
+
 def source_binding():
-    sources = sorted((REPO / "src/database/engine").glob("*"))
-    sources += sorted((REPO / "src/web/api/promql").glob("*"))
-    sources += sorted((REPO / "src/database/contexts").glob("*"))
-    library = REPO / "src/crates/promql-engine"
-    sources += sorted((library / "src").rglob("*.rs"))
-    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock"]
+    """The digest of every source that a result of these checks depends on. A source that is not there is an error."""
+    sources = []
+    for directory in ("src/database/engine", "src/web/api/promql", "src/database/contexts"):
+        sources += sources_below(REPO / directory, {".c", ".h", ".cc"})
+    crates = REPO / "src/crates"
+    sources += [crates / "Cargo.toml", crates / "Cargo.lock"]
+    for crate in ("promql-engine", "netdata-agent", "c-header", "go-compat/go-regex", "go-compat/go-std"):
+        sources += [crates / crate / "Cargo.toml", *sources_below(crates / crate / "src", {".rs"}, recursive=True)]
+    sources += [crates / crate / "build.rs" for crate in ("promql-engine", "netdata-agent")]
     sources += [
         REPO / name
         for name in [
@@ -261,10 +329,14 @@ def source_binding():
             "src/database/rrdset-index-name.c",
             "src/database/rrdhost.c",
             "src/database/rrdhost.h",
+            "src/database/rrdhost-rust.c",
+            "src/database/rrdlabels.c",
+            "src/database/rrdlabels.h",
             "src/libnetdata/storage-point.h",
             "src/libnetdata/storage_number/storage_number.c",
             "src/libnetdata/storage_number/storage_number.h",
             "src/libnetdata/aral/aral.c",
+            "src/libnetdata/dictionary/dictionary-traversal.c",
             "packaging/cmake/Modules/NetdataSourceLists.cmake",
             "packaging/cmake/Modules/NetdataOptions.cmake",
             "packaging/cmake/Modules/NetdataRust.cmake",
@@ -295,8 +367,7 @@ def source_binding():
             "src/aclk/aclk_tx_msgs.h",
         ]
     ]
-    return {str(path.relative_to(REPO)): sha256(path) for path in sources
-            if path.is_file() and path.suffix in {".c", ".h", ".cc", ".cmake", ".py", ".rs", ".toml", ".lock"}}
+    return {str(path.relative_to(REPO)): sha256(path) for path in sources}
 
 
 def safe_parent(path):

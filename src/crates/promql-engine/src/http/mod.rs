@@ -7,7 +7,10 @@ mod output;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use crate::agent::interface::{Endpoint, Method, Settings, Usage};
+pub(crate) use crate::agent::{
+    interface::{Endpoint, Method, Settings},
+    usage::Usage,
+};
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     eval::execution::{
@@ -39,6 +42,8 @@ pub(crate) struct Reading {
     pub(crate) plans_tiers: bool,
     pub(crate) absolute: bool,
     pub(crate) names_only: bool,
+    /// Only label names and values are wanted, so a series may come twice.
+    pub(crate) may_repeat: bool,
     pub(crate) count_selection: bool,
 }
 
@@ -400,6 +405,7 @@ fn query(
         plans_tiers: range && tier.is_none(),
         absolute: absolute(form)?,
         names_only: false,
+        may_repeat: false,
         count_selection: stats == b"all",
     };
     let time = if range {

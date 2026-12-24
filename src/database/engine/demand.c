@@ -505,12 +505,9 @@ static bool failed_journal(struct rrdengine_instance *ctx, time_t minimum, time_
     return failed;
 }
 
-static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDIDATE *candidate,
-                             CADENCE_CHECK *check, const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    if(!cache_candidate(reader, main_cache, true, minimum, candidate, check, error, operation))
-        return false;
-    if((check && check->mismatch) || (candidate->page && candidate->first <= minimum))
-        return true;
+// With `checked`, an earlier search has found no error in the journals up to the end of the reader's range.
+static bool select_stored(RRDENG_READER *reader, time_t minimum, DEMAND_CANDIDATE *candidate, bool checked,
+                          CADENCE_CHECK *check, const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     if(!cache_candidate(reader, open_cache, false, minimum, candidate, check, error, operation))
         return false;
     if(check && check->mismatch) return true;
@@ -531,12 +528,23 @@ static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDI
             return false;
         }
         if(check && check->mismatch) break;
+        // A journal that starts later cannot have a better page than one that covers the position.
+        if(checked && candidate->first && candidate->first <= minimum) state.wanted_end_time_s = minimum;
     }
     if(state.failed) {
         *error = state.error;
         return false;
     }
     return true;
+}
+
+static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDIDATE *candidate,
+                             CADENCE_CHECK *check, const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    if(!cache_candidate(reader, main_cache, true, minimum, candidate, check, error, operation))
+        return false;
+    if((check && check->mismatch) || (candidate->page && candidate->first <= minimum))
+        return true;
+    return select_stored(reader, minimum, candidate, false, check, operation, error);
 }
 
 static void park_page(RRDENG_READER *reader, READER_PAGE *pin) {
@@ -617,6 +625,12 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
     return true;
 }
 
+// Legacy singletons do not encode an interval. Match the ordinary cache reader fallback.
+static uint32_t singleton_cadence(const RRDENG_READER *reader) {
+    uint32_t cadence = mrg_metric_get_update_every_s(main_mrg, reader->metric);
+    return cadence ? cadence : (uint32_t)nd_profile.update_every;
+}
+
 static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
                        RRDENG_READ_ERROR *error) {
@@ -651,11 +665,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
     }
-    // Legacy singletons do not encode an interval. Match the ordinary cache reader fallback.
-    if(!candidate.cadence && candidate.first == candidate.last) {
-        candidate.cadence = mrg_metric_get_update_every_s(main_mrg, reader->metric);
-        if(!candidate.cadence) candidate.cadence = nd_profile.update_every;
-    }
+    if(!candidate.cadence && candidate.first == candidate.last) candidate.cadence = singleton_cadence(reader);
     if(candidate.first > minimum) {
         out->first = minimum; out->last = candidate.first - 1;
         out->cadence = candidate.cadence;
@@ -786,25 +796,59 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
     return publish_page(reader, operation, out, error);
 }
 
+// The same choice as select_candidate(). The peers stay where they are while other readers load extent after extent,
+// so the note saves the search of the open cache and the journals until the peer moves. A page of the main cache has no file.
+static bool select_successor(RRDENG_READER *reader, time_t minimum, RRDENG_PEER_NOTE *note, RRDENG_PEER_NOTE *page,
+                             const RRDENG_READ_OPERATION *op) {
+    DEMAND_CANDIDATE candidate = {0};
+    RRDENG_READ_ERROR ignored = {0};
+    bool found = cache_candidate(reader, main_cache, true, minimum, &candidate, NULL, &ignored, op);
+    const DEMAND_CANDIDATE cached = {.first = candidate.first, .last = candidate.last, .cadence = candidate.cadence};
+    candidate_release(&candidate);
+    if(!found) return false;
+    *page = (RRDENG_PEER_NOTE){.first = cached.first, .last = cached.last, .cadence = cached.cadence};
+    if(cached.first && cached.first <= minimum) return true;
+    const bool checked = note->promise == reader->promise && note->maximum == reader->last && minimum >= note->minimum;
+    if(!checked || minimum > MAX(note->minimum, note->first)) {
+        found = select_stored(reader, minimum, &candidate, checked, NULL, op, &ignored);
+        if(found && candidate.first > minimum) {
+            // The reader searches again after a gap: pages with different collection intervals can start there.
+            const time_t next = candidate.first;
+            candidate_release(&candidate);
+            found = select_stored(reader, next, &candidate, true, NULL, op, &ignored);
+        }
+        if(found)
+            *note = (RRDENG_PEER_NOTE){
+                .promise = reader->promise, .minimum = minimum, .maximum = reader->last,
+                .first = candidate.first, .last = candidate.last, .cadence = candidate.cadence,
+                .file = candidate.file ? candidate.file->fileno : 0, .block = candidate.block, .bytes = candidate.bytes,
+            };
+        candidate_release(&candidate);
+        if(!found) return false;
+    }
+    const DEMAND_CANDIDATE stored = {.first = note->first, .last = note->last, .cadence = note->cadence};
+    if(stored.first && better_candidate(&stored, &cached, minimum)) *page = *note;
+    return true;
+}
+
 // Keep only future pages chosen by the ordinary reader. An extent's directory alone
 // cannot distinguish overlapping pages with different collection intervals.
 static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader, time_t minimum, time_t end,
-                              const struct page_details *head, const RRDENG_READ_OPERATION *op) {
+                              const struct page_details *head, RRDENG_PEER_NOTE *note, const RRDENG_READ_OPERATION *op) {
+    RRDENG_PEER_NOTE unkept = {0};
+    if(!note) note = &unkept;
     for(size_t probe = 0; probe < MAX_PAGES_PER_EXTENT && minimum <= end &&
         wants->count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(op); probe++) {
-        DEMAND_CANDIDATE candidate = {0};
-        RRDENG_READ_ERROR ignored = {0};
-        bool found = select_candidate(reader, minimum, &candidate, NULL, op, &ignored);
-        bool cached = candidate.page != NULL;
-        bool in_file = candidate.file == head->datafile.ptr && candidate.block <= head->datafile.block;
-        bool in_extent = in_file && candidate.block == head->datafile.block && candidate.bytes == head->datafile.bytes;
-        found = found && (cached || in_file) && candidate.cadence &&
-                candidate.first > 0 && candidate.first <= end && candidate.last >= MAX(minimum, candidate.first) &&
-                (!reader->promise->check_cadence || candidate.cadence == reader->promise->cadence);
-        time_t first = candidate.first, last = candidate.last;
-        uint32_t cadence = candidate.cadence;
-        candidate_release(&candidate);
+        RRDENG_PEER_NOTE page;
+        bool found = select_successor(reader, minimum, note, &page, op);
         if(!found || !rrdeng_read_promise_valid(reader->promise)) break;
+        bool in_file = page.file == head->datafile.ptr->fileno && page.block <= head->datafile.block;
+        bool in_extent = in_file && page.block == head->datafile.block && page.bytes == head->datafile.bytes;
+        if((page.file && !in_file) || page.first <= 0 || page.first > end || page.last < MAX(minimum, page.first) ||
+           (reader->promise->check_cadence && page.cadence != reader->promise->cadence)) break;
+        if(!page.cadence && page.first == page.last) page.cadence = singleton_cadence(reader);
+        if(!page.cadence) break;
+        const time_t first = page.first, last = page.last;
         if(first > minimum) {
             // At a gap the next real lookup starts at the following record.
             minimum = first;
@@ -825,7 +869,7 @@ static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader,
             wants->capacity = wants->capacity ? MIN(MAX_PAGES_PER_EXTENT, wants->capacity * 2) : 4;
             wants->pages = reallocz(wants->pages, wants->capacity * sizeof(*wants->pages));
         }
-        wants->pages[wants->count++] = (RRDENG_EXTENT_WANT){reader->metric, first, last, cadence};
+        wants->pages[wants->count++] = (RRDENG_EXTENT_WANT){reader->metric, first, last, page.cadence};
         if(last >= end) break;
         minimum = last + 1;
     }
@@ -855,7 +899,7 @@ bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_PEER_RANGE 
         if(head->last_time_s >= end) return true;
         minimum = head->last_time_s + 1;
     }
-    select_successors(&ahead->wants, &probe, minimum, end, head, ahead->operation);
+    select_successors(&ahead->wants, &probe, minimum, end, head, range.note, ahead->operation);
     return ahead->wants.count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(ahead->operation);
 }
 
@@ -1182,55 +1226,6 @@ static READER_PAGE *retained_page_next(READER_PAGE *pin, READER_PAGE *front) {
     return pin->next ? pin->next : front;
 }
 
-bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last,
-                       rrdeng_window_visit_t visit, void *context,
-                       const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    *error = reader->error;
-    if(error->code) return false;
-    if(!rrdeng_read_operation_poll(operation)) error->code = RRDENG_READ_CANCELLED;
-    else if(!rrdeng_read_promise_valid(reader->promise)) error->code = RRDENG_READ_EXPIRED;
-    else if(!visit || reader->mode != READER_WINDOW || first < reader->keep_from ||
-            last > reader->scanned_to || last < first) error->code = RRDENG_READ_DESCRIPTOR;
-    if(error->code) { reader->error = *error; return false; }
-
-    READER_PAGE *front = published_front(reader);
-    READER_PAGE *pin = reader->oldest ? reader->oldest : front;
-    bool keep_visiting = true;
-    while(pin && pin->geometry.first <= last) {
-        const RRDENG_DEMAND_PAGE *page = &pin->geometry;
-        if(first <= page->last) {
-            if(!ensure_window_page(reader, pin, operation, error)) return false;
-            // Overlapping descriptors contribute only the suffix selected by the forward cursor.
-            uint64_t offset = (uint64_t)(MAX(MAX(first, pin->floor), page->first) - page->first);
-            uint64_t start = offset / page->cadence + (offset % page->cadence != 0);
-            uint64_t end = (MIN(last, page->last) - page->first) / page->cadence;
-            PGDC cursor = {0};
-            for(uint64_t i = start; i <= end; i++) {
-                STORAGE_POINT point = STORAGE_POINT_UNSET;
-                if(!read_point(reader, pin, &cursor, (uint32_t)i, &point, NULL, error)) {
-                    park_window_interior(reader, pin);
-                    return false;
-                }
-                reader->work.replay_points++;
-                if(!visit(context, &point)) {
-                    keep_visiting = false;
-                    break;
-                }
-            }
-        }
-        park_window_interior(reader, pin);
-        // A physical page or the visitor's batch limit bounds the work between polls.
-        if(!rrdeng_read_operation_poll(operation)) {
-            error->code = RRDENG_READ_CANCELLED;
-            reader->error = *error;
-            return false;
-        }
-        if(!keep_visiting) break;
-        pin = retained_page_next(pin, front);
-    }
-    return true;
-}
-
 static READER_PAGE *retained_page_at(RRDENG_READER *reader, time_t first, READER_PAGE *front) {
     READER_PAGE *pin = reader->oldest ? reader->oldest : front;
     while(pin && pin->geometry.last < first)
@@ -1385,6 +1380,54 @@ bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ
     return true;
 }
 
+static void decode_to(PGDC *decoder, const RRDENG_DEMAND_PAGE *page, uint32_t position) {
+    if(decoder->pgd) pgdc_reset(decoder, page->data, position);
+    else decoder->position = position;
+}
+
+uint32_t rrdeng_reader_more(RRDENG_READER *reader, bool replay, uint32_t count, double *gauges, STORAGE_POINT *points) {
+    READER_VIEW *view = replay ? reader->replay : NULL;
+    PGDC *decoder = view ? &view->decoder : &reader->cursor;
+    const RRDENG_DEMAND_PAGE *page = view ? &view->owner->geometry : &reader->front->geometry;
+    uint32_t position = decoder->position, n = 0;
+    count = MIN(count, page->entries - position);
+    if(view) count = (uint32_t)MIN((time_t)count, (view->last - view->delivered) / (time_t)page->cadence);
+    bool valid = true;
+    if(gauges) {
+        for(NETDATA_DOUBLE value; n < count && (valid = pgdc_get_next_gauge(decoder, position + n, &value)); n++)
+            gauges[n] = (double)value;
+    }
+    else for(; n < count; n++) {
+        STORAGE_POINT *point = &points[n];
+        point->end_time_s = page->first + (time_t)(position + n) * page->cadence;
+        point->start_time_s = point->end_time_s - page->cadence;
+        valid = pgdc_get_next_point(decoder, position + n, point) && !(point->flags & SP_FLAG_COUNTER_INVALID);
+        if(!valid) break;
+        if(isnan(point->sum)) {
+            n++;
+            break;
+        }
+    }
+    if(unlikely(!valid)) decode_to(decoder, page, position + n);
+    if(view) {
+        reader->work.replay_points += n;
+        view->delivered += (time_t)n * page->cadence;
+    }
+    return n;
+}
+
+void rrdeng_reader_unread(RRDENG_READER *reader, bool replay, uint32_t count) {
+    READER_VIEW *view = replay ? reader->replay : NULL;
+    PGDC *decoder = view ? &view->decoder : &reader->cursor;
+    internal_fatal((replay && !view) || decoder->position < count, "DBENGINE: slots are given back that were not read");
+    const RRDENG_DEMAND_PAGE *page = view ? &view->owner->geometry : &reader->front->geometry;
+    decode_to(decoder, page, decoder->position - count);
+    if(view) {
+        reader->work.replay_points -= count;
+        view->delivered -= (time_t)count * page->cadence;
+    }
+}
+
 RRDENG_DEMAND_STATUS rrdeng_reader_window_read_with_origin(RRDENG_READER *reader, STORAGE_POINT *point, double *origin,
                                                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
@@ -1404,7 +1447,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read_with_origin(RRDENG_READER *reader
                     *point = STORAGE_POINT_UNSET;
                     point->start_time_s = marker - view->gap.cadence;
                     point->end_time_s = marker;
-                    // The provider maps a missing interval to its ordinary stale marker.
+                    // The caller makes a stale marker of a missing interval.
                     point->sum = NAN;
                     view->gap_valid = false;
                     reader->work.replay_points++;

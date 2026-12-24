@@ -80,10 +80,20 @@ static inline bool rrdeng_read_promise_overlaps(const RRDENG_READ_PROMISE *promi
     return false;
 }
 
+// The page that a search of the open cache and the journals gave for a peer. The look-ahead keeps it for the next extents.
+typedef struct {
+    const RRDENG_READ_PROMISE *promise;
+    time_t minimum, maximum;
+    time_t first, last;
+    uint32_t cadence, file, block, bytes;
+} RRDENG_PEER_NOTE;
+
 typedef struct {
     METRIC *metric;
     const RRDENG_READ_PROMISE *promise;
     time_t first, last;
+    // Optional. It belongs to one peer, starts zeroed, and lives as long as the peer's promises.
+    RRDENG_PEER_NOTE *note;
 } RRDENG_PEER_RANGE;
 
 // An unopened peer borrows its frozen range. An open peer also supplies its scan position.
@@ -110,20 +120,11 @@ bool rrdeng_reader_window_reached(const RRDENG_READER *reader, time_t time);
 const RRDENG_DEMAND_PAGE *rrdeng_reader_front_page(RRDENG_READER *reader);
 // Discard positions before first. The bounds only advance. Backing pins follow the reader's policy.
 void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first);
-typedef bool (*rrdeng_window_visit_t)(void *context, const STORAGE_POINT *point);
-// Visit stored positions in the inclusive interval already acquired. A false visitor result ends the walk.
-bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last,
-                       rrdeng_window_visit_t visit, void *context,
-                       const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 // Pull replay uses an immutable from snapshot and an active decoder preserved across early termination.
 bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last,
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 RRDENG_DEMAND_STATUS rrdeng_reader_window_read_with_origin(RRDENG_READER *reader, STORAGE_POINT *point,
                         double *origin, const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
-static inline RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_POINT *point,
-                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    return rrdeng_reader_window_read_with_origin(reader, point, NULL, operation, error);
-}
 
 void rrdeng_reader_window_reset(RRDENG_READER *reader);
 void rrdeng_reader_window_suspend(RRDENG_READER *reader);
@@ -138,6 +139,11 @@ bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT
 // The two projection readers below report an error only on false. The caller polls at page and row boundaries.
 // For bound ordinary tier-0 pages the caller already knows the timestamp.
 bool rrdeng_reader_gauge(RRDENG_READER *reader, uint32_t position, NETDATA_DOUBLE *value, RRDENG_READ_ERROR *error);
+// Up to count slots after the last one that was read, on its page, without a poll: of the window with replay, else of the front page.
+// It stops before a bad slot, so that only the call for that slot fails. gauges is for single-value pages. points stops after a slot without a value.
+uint32_t rrdeng_reader_more(RRDENG_READER *reader, bool replay, uint32_t count, double *gauges, STORAGE_POINT *points);
+// The last count slots of rrdeng_reader_more were not used: go back before them, as if they were never read.
+void rrdeng_reader_unread(RRDENG_READER *reader, bool replay, uint32_t count);
 // The projection consumes the origin only after it accepts a candidate at a tier boundary.
 bool rrdeng_reader_point_with_origin(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                        double *origin, RRDENG_READ_ERROR *error);

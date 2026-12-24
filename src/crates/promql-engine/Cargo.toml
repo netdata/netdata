@@ -11,17 +11,21 @@ autobins = false
 workspace = true
 
 [features]
+# The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
+agent-tests = ["netdata-agent/agent-tests"]
 fixtures = ["dep:serde_json", "go-regex/fixtures", "go-std/fixtures"]
 
 [dependencies]
 go-regex = { workspace = true }
 go-std = { workspace = true }
+netdata-agent = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
-cbindgen = { version = "0.28.0", default-features = false }
+c-header.workspace = true
 
 [dev-dependencies]
+netdata-agent = { workspace = true, features = ["fake"] }
 serde_json.workspace = true
 
 [lib]

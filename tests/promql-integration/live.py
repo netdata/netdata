@@ -17,8 +17,8 @@ from urllib.parse import urlencode
 from storage import REPO, make_fixture, private_directory, safe_parent, sha256, source_binding
 
 HOST_CASES = {"context-prepare", "context-step", "chart-prepare", "chart-step", "dimension-prepare",
-              "dimension-step", "context-owner", "query-references", "unloaded-cancel", "loading-cancel",
-              "loading-complete", "unloaded-reset"}
+              "dimension-step", "context-owner", "unloaded-cancel", "loading-cancel", "loading-complete",
+              "unloaded-reset"}
 # The portable limit of a local socket path (sockaddr_un.sun_path), terminating NUL included.
 PIPE_BYTES = 104
 # The name of the Agent's command pipe in its runtime directory.
@@ -300,16 +300,16 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                         ),
                     )
 
-            def selection_result(value, hit):
+            def selection_result(value):
                 selection = value["data"]["stats"]["netdata"]["selection"]
-                return (resource_stats(value) and bool(value["data"]["result"]) == hit and
+                return (resource_stats(value) and value["data"]["result"] != [] and
                         all(selection[key] > 0 for key in
-                            ("candidateContexts", "candidateInstances", "candidateMetrics", "aliasesEmitted")) and
-                        all((selection[key] > 0) == hit for key in ("cursorsOpened", "readersOpened")))
+                            ("candidateContexts", "candidateInstances", "candidateMetrics", "aliasesEmitted",
+                             "cursorsOpened", "readersOpened")))
 
             check("statistics-selection-hit", "query",
                   {"query": 'fixture_http{fixture_role="child"}', "time": base + 4, "stats": "all"},
-                  inspect=lambda value: selection_result(value, True))
+                  inspect=selection_result)
             gauge_leaf = 'fixture_http{netdata_dimension_id="gauge"}'
             counter_leaf = 'fixture_http{netdata_dimension_id="counter"}'
             for name, expr, count in [
@@ -344,9 +344,15 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                                     reply["data"]["stats"]["samples"]["totalQueryableSamples"]))
                 if not packets[0][0] or packets[0] != packets[1]:
                     raise RuntimeError(f"{name}: shifted rows, annotations or logical sample count differ: {packets!r}")
+            # The label of the chart rejects it, so the search takes none of its metrics.
             check("statistics-postfilter-empty", "query",
                   {"query": 'fixture_http{fixture_role="absent"}', "time": base + 4, "stats": "all"},
-                  inspect=lambda value: selection_result(value, False))
+                  inspect=lambda value: resource_stats(value) and value["data"]["result"] == [] and
+                  all(value["data"]["stats"]["netdata"]["selection"][key] > 0 for key in
+                      ("contextsAdmitted", "instancesVisited", "metricsVisited")) and
+                  all(value["data"]["stats"]["netdata"]["selection"][key] == 0 for key in
+                      ("candidateContexts", "candidateInstances", "candidateMetrics", "aliasesEmitted",
+                       "cursorsOpened", "readersOpened")))
             check("statistics-empty", "query", {"query": "missing_fixture_metric", "time": base + 4, "stats": "all"},
                   inspect=lambda value: resource_stats(value) and value["data"]["result"] == [] and
                   value["data"]["stats"]["netdata"]["selection"]["contextsVisited"] > 0 and

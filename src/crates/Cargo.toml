@@ -49,6 +49,10 @@ members = [
     "go-compat/go-std",
     "promql-engine",
 
+    # The Agent's data for Rust code that is linked into the daemon, and the C headers of such crates.
+    "c-header",
+    "netdata-agent",
+
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
 ]
@@ -94,6 +98,10 @@ sfsq-cli = { path = "sfsq-cli" }
 sfst = { path = "sfst" }
 treight = { path = "treight" }
 wal = { path = "wal" }
+
+# Internal crates: Rust code that is linked into the daemon.
+c-header = { path = "c-header" }
+netdata-agent = { path = "netdata-agent" }
 
 # Internal crates: PromQL.
 go-regex = { path = "go-compat/go-regex" }

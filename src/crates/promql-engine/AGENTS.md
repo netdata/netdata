@@ -6,17 +6,20 @@ workspace state is private and does not define another source authority.
 
 ## Scope
 
-This crate owns the PromQL frontend and evaluator, the Prometheus HTTP API over them, the interface with the Agent's C
-code, and the conformance suite. The Agent supplies contexts metadata, paged retained samples and the delivery of the
+This crate owns the PromQL frontend and evaluator, the Prometheus HTTP API over them, the call that the Agent's C code
+makes, and the conformance suite. The Agent supplies contexts metadata, paged retained samples and the delivery of the
 answer.
 
 The [boundary with the Agent](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent) is one call. Keep it one:
-the crate exports `netdata_promql_respond` and nothing else.
+the crate exports `netdata_promql_respond` and nothing else. The one exception is `src/agent/agent_tests.rs`, for tests
+inside the Agent, which exists only with the feature `agent-tests`.
 
-- You MUST define every type and function that C and Rust share in `src/agent/interface.rs` only. The build makes the C
-  header from it: never write or edit a header.
-- You MUST keep C handles, callbacks and calls of C inside `src/agent`, and the HTTP API (form, status codes, JSON)
-  inside `src/http`. `frontend/http.rs` only parses the text of a time, a duration or a limit.
+- You MUST define every type of this call in `src/agent/interface.rs` only. The build makes the C header from it: never
+  write or edit a header.
+- You MUST read the Agent's data through the crate [netdata-agent](../netdata-agent), and MUST NOT declare a C function
+  here. What the crate lacks belongs there, by [its rules](../netdata-agent/AGENTS.md).
+- You MUST keep every use of that crate inside `src/agent`, and the HTTP API (form, status codes, JSON) inside
+  `src/http`. `frontend/http.rs` only parses the text of a time, a duration or a limit.
 
 Before changing the frontend, the evaluator, the HTTP API, the interface or the statistics, or claiming compatibility,
 read [the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
@@ -61,7 +64,7 @@ its path:
 - Go AMD64 arithmetic with FMA, bytes, labels and regexes:
   [Go AMD64 arithmetic](tests/promql-conformance/DESIGN.md#go-amd64-arithmetic-on-every-target),
   [An own parser and regex frontend](tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend);
-- who owns what at the boundary, stop and deadline, and how to add a field or a function:
+- who owns what at the boundary, stop and deadline, how to add a field, and how to read more of the Agent's data:
   [The boundary with the Agent](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent).
 
 Other runtime rules:
@@ -73,7 +76,8 @@ Other runtime rules:
 Run these from this directory:
 
 - Build: cargo build --locked.
-- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std.
+- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p netdata-agent -p c-header
+  -p go-regex -p go-std.
 - Build profile: use the default dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
   test unless the user asks for one.
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.

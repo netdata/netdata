@@ -69,7 +69,7 @@ pub(crate) struct SelectionSite<'a> {
     pub(crate) hints: SelectionHints<'a>,
 }
 
-/// The native provider shares a series across selector sites, so settle its constraints before expansion.
+/// The selectors of a query share the series of a metric, so settle its constraints before expansion.
 pub(crate) fn tier_resolution(
     expression: &ParsedExpression,
     sites: &[SelectionSite<'_>],

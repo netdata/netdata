@@ -508,22 +508,20 @@ fn collisions_at<Q: QueryProvider>(
     projection: LabelProjection,
     account: &QueryAccounting,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
-    let mut projected = Vec::with_capacity(roster.len());
-    for row in roster {
-        let (_, labels) = projected_labels(row, projection);
-        projected.push(labels);
-    }
+    // The labels of one series at a time: a list for each of them can be larger than the series.
+    let labels = |ordinal: usize| projected_labels(&roster[ordinal], projection).1;
     super::graph::CollisionState::new(
         roster.len(),
         |ordinal| {
-            crate::model::label_hash::full_views(projected[ordinal].iter().copied(), account)
+            crate::model::label_hash::full_views(labels(ordinal).into_iter(), account)
                 .map_err(Into::into)
         },
         |left, right| {
-            projected[left].len() == projected[right].len()
-                && projected[left]
+            let (left, right) = (labels(left), labels(right));
+            left.len() == right.len()
+                && left
                     .iter()
-                    .zip(projected[right].iter())
+                    .zip(&right)
                     .all(|(a, b)| a.name == b.name && a.value == b.value)
         },
         account,

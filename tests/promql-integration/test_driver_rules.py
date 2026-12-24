@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The driver's rules, with fakes and no Agent: inputs, the Agent build check, the command pipe length, scratch
-removal and --promql-keep, rerun hints, parallel groups, and the order of the storage phases."""
+removal and --promql-keep, rerun hints, parallel groups, the order of the storage phases, and the bound sources."""
 import os
 from pathlib import Path
 import shutil
@@ -385,6 +385,22 @@ class StorageOrderTests(unittest.TestCase):
                                                   "failed") as raised:
             phases.run("append")
         self.assertEqual(str(raised.exception.__cause__), "array/write failed")
+
+
+class SourceBindingTests(DriverTest):
+    def test_a_source_that_is_not_there_is_an_error(self):
+        bound = storage.source_binding()
+        for name in bound:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).symlink_to(storage.REPO / name)
+        crate = self.root / "src/crates/netdata-agent/src"
+        with patch.object(storage, "REPO", self.root):
+            self.assertEqual(storage.source_binding(), bound)
+            for missing in (self.root / "src/database/rrdhost-rust.c", crate):
+                hidden = missing.rename(self.root / "hidden")
+                with self.subTest(missing=missing.name), self.assertRaises(FileNotFoundError):
+                    storage.source_binding()
+                hidden.rename(missing)
 
 
 class ExtractionTests(unittest.TestCase):

@@ -6,7 +6,7 @@ use crate::{base::accounting::QueryAccounting, frontend::ast::Matcher, model::po
 use std::{
     cell::Cell,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,30 +116,18 @@ impl Control {
     pub fn check(&self) -> Result<(), Interrupted> {
         #[cfg(test)]
         crate::testing::test_storage::control_checked();
-        self.check_remaining().0
+        self.check_at(Instant::now)
     }
 
-    /// The status and the time left, from one observation of the clock.
-    pub(crate) fn check_remaining(&self) -> (Result<(), Interrupted>, Option<Duration>) {
-        self.check_remaining_with(Instant::now)
-    }
-
-    fn check_remaining_with(
-        &self,
-        now: impl FnOnce() -> Instant,
-    ) -> (Result<(), Interrupted>, Option<Duration>) {
-        let cancelled = self.cancellation.cancelled();
-        let remaining = self
-            .deadline
-            .map(|deadline| deadline.saturating_duration_since(now()));
-        let status = if cancelled {
+    /// `now` is asked at most once, after the flag.
+    pub(crate) fn check_at(&self, now: impl FnOnce() -> Instant) -> Result<(), Interrupted> {
+        if self.cancellation.cancelled() {
             Err(Interrupted::Cancelled)
-        } else if remaining == Some(Duration::ZERO) {
+        } else if self.deadline.is_some_and(|deadline| now() >= deadline) {
             Err(Interrupted::Deadline)
         } else {
             Ok(())
-        };
-        (status, remaining)
+        }
     }
 }
 
@@ -472,57 +460,37 @@ pub(crate) fn validate_stream_sample(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::base::accounting::QueryAccounting;
+    use std::time::Duration;
+
     #[test]
-    fn control_snapshot_samples_one_clock_and_preserves_cancellation_precedence() {
-        let instant = Instant::now();
+    fn a_cancellation_wins_over_the_deadline() {
+        let now = Instant::now();
+        let (before, after) = (now - Duration::from_nanos(1), now + Duration::from_nanos(1));
         for cancelled in [false, true] {
-            for offset in [None, Some(-1_i32), Some(0), Some(1)] {
+            for (deadline, over) in [
+                (None, false),
+                (Some(before), true),
+                (Some(now), true),
+                (Some(after), false),
+            ] {
                 let control = Control {
-                    cancellation: Cancellation::default(),
-                    deadline: offset.map(|offset| {
-                        if offset < 0 {
-                            instant - Duration::from_nanos(1)
-                        } else {
-                            instant + Duration::from_nanos(offset as u64)
-                        }
-                    }),
+                    deadline,
+                    ..Control::default()
                 };
                 if cancelled {
                     control.cancellation.cancel();
                 }
-                let mut calls = 0;
-                let actual = control.check_remaining_with(|| {
-                    calls += 1;
-                    instant
-                });
-                let remaining = offset.map(|offset| Duration::from_nanos(offset.max(0) as u64));
-                let status = if cancelled {
-                    Err(Interrupted::Cancelled)
-                } else if offset.is_some_and(|offset| offset <= 0) {
-                    Err(Interrupted::Deadline)
-                } else {
-                    Ok(())
+                let expected = match (cancelled, over) {
+                    (true, _) => Err(Interrupted::Cancelled),
+                    (false, true) => Err(Interrupted::Deadline),
+                    (false, false) => Ok(()),
                 };
-                assert_eq!(actual, (status, remaining));
-                assert_eq!(calls, usize::from(offset.is_some()));
+                assert_eq!(control.check_at(|| now), expected);
             }
         }
-        let control = Control {
-            cancellation: Cancellation::default(),
-            deadline: Some(instant),
-        };
-        assert_eq!(
-            control.check_remaining_with(|| {
-                control.cancellation.cancel();
-                instant
-            }),
-            (Err(Interrupted::Deadline), Some(Duration::ZERO))
-        );
-        assert_eq!(control.check(), Err(Interrupted::Cancelled));
     }
-
-    use super::*;
-    use crate::base::accounting::QueryAccounting;
 
     /// The control of a caller that went away and that of a caller whose time is over.
     fn stopped() -> [(Control, Interrupted); 2] {

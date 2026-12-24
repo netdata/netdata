@@ -59,10 +59,9 @@ starting with `netdata_` and the key `__name__`, which use `netdata_chart_label_
 Labels come from the existing contexts system. They are the values selected during the query, rather than
 historical labels for every sample; a fleet query does not promise an atomic metadata snapshot across hosts.
 
-The native contexts reader shares one copy of matching chart and host label descriptors across dimensions in
-a request. Each selected series keeps the values it saw. If a chart is renamed or a label changes during
-selection, newly selected metrics see the updated fields. An alias of an already selected physical metric
-keeps that metric's labels. The catalogue requires no additional persistent memory per Netdata metric.
+A query reads the names and labels of a chart one time. All dimensions of the chart, their second names and all
+selectors of the query use these values. If a chart gets a new name or label during the query, the next query uses the
+new values. The labels need no additional permanent memory for each Netdata metric.
 
 ## Query parameters
 
@@ -245,14 +244,16 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.
-- `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
-  increments `contextsVisited`, `instancesVisited` or `metricsVisited`. `contextsAdmitted` counts contexts that pass
-  the native prefilter. `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment
-  `candidateContexts` and `candidateInstances` once per visit. `aliasesEmitted` counts extra emitted names.
-  The engine applies the full label matchers to these candidates. A query can visit and emit candidates and
-  still return zero series. The shared `storage.counterOverflowed` flag includes selection counter overflow.
-  `cursorsOpened` counts successful provider cursor opens and `readersOpened` counts successful tier-specific
-  dbengine reader opens. Repeated walks count again.
+- `selection` counts what the search for series looked at. The search goes from the hosts to their contexts, instances
+  and metrics, and checks each label matcher at the first of these levels that knows the label. What a matcher rejects
+  at one level is not entered, so the numbers of the levels below get smaller. `contextsVisited`, `instancesVisited` and
+  `metricsVisited` count each one that the search looked at. `contextsAdmitted` counts the contexts whose name can
+  match. `candidateMetrics` counts the metrics that match and have stored data in the time of the query;
+  `candidateContexts` and `candidateInstances` count the contexts and instances that have at least one of them.
+  `aliasesEmitted` counts the series given under the name that Prometheus accepts (`system_cpu` for `system.cpu`). A
+  second selector of the same query counts again. The shared `storage.counterOverflowed` flag includes selection counter
+  overflow. `cursorsOpened` counts the cursors, and `readersOpened` the readers of the storage engine that they opened,
+  one for each tier.
 - In `selection`, `mainCacheReferences` counts main-cache lookups and `acquiredPages` counts pages
   delivered by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native

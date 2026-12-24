@@ -166,63 +166,28 @@ impl Decimal {
 
 /// Go's shortest fixed notation writes padding directly into its owned destination.
 pub fn append_fixed(output: &mut Vec<u8>, value: f64) {
-    render_fixed(&Decimal::new(value, true), |bytes| {
-        output.extend_from_slice(bytes);
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .unwrap_or_else(|never| match never {});
-}
-
-pub fn fixed_text_into(value: f64, target: &mut [u8]) -> Result<usize, std::fmt::Error> {
-    let mut len = 0;
-    render_fixed(&Decimal::new(value, true), |bytes| {
-        let end = len + bytes.len();
-        let output = target.get_mut(len..end).ok_or(std::fmt::Error)?;
-        output.copy_from_slice(bytes);
-        len = end;
-        Ok(())
-    })?;
-    Ok(len)
-}
-
-fn render_fixed<E>(
-    decimal: &Decimal,
-    mut append: impl FnMut(&[u8]) -> Result<(), E>,
-) -> Result<(), E> {
+    let decimal = Decimal::new(value, true);
     if let Some(special) = decimal.special {
-        return append(special);
+        output.extend_from_slice(special);
+        return;
     }
     if decimal.negative {
-        append(b"-")?;
+        output.push(b'-');
     }
     let digits = &decimal.digits[..decimal.count];
     let point = decimal.point;
     if point > 0 {
         let end = digits.len().min(point as usize);
-        append(&digits[..end])?;
-        fixed_zeros(point as usize - end, &mut append)?;
+        output.extend_from_slice(&digits[..end]);
+        output.resize(output.len() + point as usize - end, b'0');
     } else {
-        append(b"0")?;
+        output.push(b'0');
     }
     if decimal.count as i32 > point {
-        append(b".")?;
-        fixed_zeros((-point).max(0) as usize, &mut append)?;
-        append(&digits[point.max(0) as usize..])?;
+        output.push(b'.');
+        output.resize(output.len() + (-point).max(0) as usize, b'0');
+        output.extend_from_slice(&digits[point.max(0) as usize..]);
     }
-    Ok(())
-}
-
-fn fixed_zeros<E>(
-    mut count: usize,
-    append: &mut impl FnMut(&[u8]) -> Result<(), E>,
-) -> Result<(), E> {
-    const ZEROS: &[u8] = &[b'0'; 32];
-    while count != 0 {
-        let next = count.min(ZEROS.len());
-        append(&ZEROS[..next])?;
-        count -= next;
-    }
-    Ok(())
 }
 
 fn general(

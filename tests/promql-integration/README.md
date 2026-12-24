@@ -1,8 +1,8 @@
 # Live PromQL integration checks
 
-The checks in this directory test the code that connects the PromQL engine to the Netdata Agent: DBengine storage,
-the contexts catalogue, the C provider, the HTTP API and response delivery. The engine's own same-input checks are in
-the [conformance harness](../../src/crates/promql-engine/tests/promql-conformance/README.md).
+The checks in this directory test the code that connects the PromQL engine to the Netdata Agent: DBengine storage, the
+contexts catalogue, the crate that reads both for Rust, the HTTP API and response delivery. The engine's own same-input
+checks are in the [conformance harness](../../src/crates/promql-engine/tests/promql-conformance/README.md).
 
 - To install an Agent and try queries by hand, use [Install and try the PromQL API](GETTING_STARTED.md).
 - For the Grafana dashboards and the workload catalogue, see [the Grafana dashboard set](grafana/README.md).
@@ -46,7 +46,7 @@ path as the tests to run, and then stops at the unknown option.
 
 | Test | Needs | What it checks |
 |---|---|---|
-| `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, the provider, the API and delivery, in five phases per codec |
+| `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, its reading, the API and delivery, in five phases per codec |
 | `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected DBengine data |
 | `test_c_probes.py::test_journal_lookup` | `cc` | The [journal metric lookup](#journal-metric-lookup) in `src/database/engine/demand.c` |
 | `test_c_probes.py::test_journal_pages` | `cc` | The [journal page search](#journal-page-search) in `src/database/engine/demand.c` |
@@ -124,8 +124,9 @@ A skipped test fails the job. The same job runs the Go test `TestPromQLGenerated
 ## Build an Agent for the checks
 
 The Agent tests need an Agent with DBengine, PromQL, `ENABLE_UNITTESTS` and `NETDATA_INTERNAL_CHECKS`. The test entry
-`-W promql-http-fixture`, and the cases that the storage test expects, exist only in such a build. Use a Debug build;
-it also builds the Rust engine with the dev Cargo profile. From the repository root:
+`-W promql-http-fixture`, and the cases that the storage test expects, exist only in such a build. Use a Debug build:
+only that has the cases of the Rust crate `netdata-agent`, which the storage test also expects. It builds the Rust
+engine with the dev Cargo profile. From the repository root:
 
 ```bash
 CFLAGS="-O1 -DNETDATA_INTERNAL_CHECKS=1 -DNETDATA_VERIFY_LOCKS=1" cmake -S . -B .tmp/promql-live-debug -G Ninja \
@@ -199,12 +200,11 @@ limit of the product.
 - The read process also checks the reader cases: warm and cold success, cancellation before opening and while
   decoding, worker cancellation, and a pinned failed-cache collision. Closing the
   reader must end the storage query of every case.
-- The provider cases read counters across many forced page boundaries, up to 2,049 pages, as native and legacy
+- The query cases read counters across many forced page boundaries, up to 2,049 pages, as native and legacy
   series, with resets, gaps and negative legacy values. Each sum must be exact.
-- The moving counter window cases (`prefix_cost`) store 256 one-second points for a native counter,
-  a legacy counter and a gauge, then open 255 cursors in one query, each over a two-point window: every cursor must
-  return two points, a counter must fold from the query's common origin (2 + 3 + ... + 256 positions in all), and the
-  gauge must not fold.
+- The cases of the crate `netdata-agent` (`agent_case`) run the same Rust code on this Agent as `cargo test` runs on a
+  fake one: handles of hosts, contexts, instances and metrics, labels, and cursors with their releases, replays, damaged
+  slots and cost.
 - The collection checks use real chart and dimension owners, the live contexts bridge, tier seams and replay,
   discovery bounds, native handlers and ordinary API dispatch. Body checks cover plain and gzip
   bodies, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources
@@ -216,9 +216,10 @@ limit of the product.
 - The `journal-order` phase creates two persisted journals in fresh storage, with relative time ranges `[200,250]`
   and `[100,300]`. Ordinary and checked journal lookup must find the second journal for time 100, and the demand
   reader must decode its stored value after cache eviction.
-- The `context-prefilters` case checks the matchers for name, context and host, which the Agent applies one time to each
-  context before it reads the instances. A metadata error in a context that the selector excludes does not fail the
-  query. When a chart moves to an excluded context, a series that the query already has keeps its original labels.
+- The context filter cases (`context_filter_case`) check the matchers for name, context, dimension and host, and how
+  many contexts a search looks at. Each case is one query.
+- In the metadata cases `immutable-source-views` and `labels-of-one-moment`, and in the case of the moved chart, the
+  chart changes while a search runs. A test function of the engine calls C between two series for this.
 
 #### Stored page formats
 
@@ -254,7 +255,7 @@ Two hosts are seeded with gauge and incremental dimensions through Netdata's fix
   averages, counter resets and rates, histogram quantiles derived with `label_replace`, form precedence, discovery,
   metric descriptions, plain and gzip 100,000-point ranges, syntax errors and explicit timeouts.
 - The native initial-load checks of the hosts use private SQLite preparation and partial-scan failures, creator
-  ownership, concurrent query references and cancellation of waiters.
+  ownership and cancellation of waiters.
 - The test ends the Agent through its `/exit` endpoint and waits up to 90 seconds for that exact child process to
   exit; the Agent's own shutdown takes about 40 seconds. When the Agent does not exit in time, or when a check fails or
   the run is stopped, the test kills that child (after 5 seconds when it was asked to exit) and waits for it. It sends
@@ -294,8 +295,6 @@ Give `--compare-binary` to compare a second build with the same procedure.
 
 - Use the wire duration for the complete request that the client sees. The six server timing fields are taken
   before the final output commit, so they leave out the JSON assembly and compression of the response.
-- The provider fixture's `cursor_points` and `provider_folds` count cursor reads and provider reconstruction only.
-  They leave out the decoding of native page prefixes, so they do not measure the total physical work.
 - Natural DBengine page boundaries depend on chart alignment, so fetched-sample totals can differ between
   processes with identical inputs. Compare read counts on the fixture's forced four-sample pages; treat counts on
   natural pages as observations.

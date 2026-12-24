@@ -117,8 +117,8 @@ Rules with no code owner:
    the repository root. Their contracts hold unless the user approves a change.
    - Keep `DESIGN.md` true in the same change:
      `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#keeping-this-document-true`.
-2. Trace the affected core and reader owners (`src/crates/promql-engine/src/agent/reader.rs`), including error and
-   cancellation cleanup.
+2. Trace the affected core and the owners of the Agent's data (`src/crates/promql-engine/src/agent/`, and the handles of
+   the crate `src/crates/netdata-agent`), including error and cancellation cleanup.
 3. Keep these properties on every evaluator path:
    - Callback, error and control phases: a returned provider failure keeps precedence; cancellation is checked
      before size-dependent copies; an interrupted query publishes no partial output.
@@ -128,11 +128,11 @@ Rules with no code owner:
      value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
    - Statistics: they describe actual paged ownership, in sample units.
-4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std` from the crate
-   directory for owned core behavior.
+4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p netdata-agent -p c-header -p go-regex -p
+   go-std` from the crate directory for owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
-6. When `src/crates/promql-engine/src/agent/` changes, or what it asks of the reader, build the Agent and run the tests
+6. When `src/crates/promql-engine/src/agent/` or `src/crates/netdata-agent/` changes, build the Agent and run the tests
    of `tests/promql-integration/` too: the conformance run has no C code.
 7. Keep a run's evidence with `--promql-keep` when you need it for a report.
 

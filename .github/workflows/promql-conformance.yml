@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -12,7 +14,9 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -72,7 +76,7 @@ jobs:
         # The run fails on a missing tool by itself; this step fails first and names every missing tool at once.
         run: |
           missing=()
-          for tool in cargo rustc rustfmt go; do
+          for tool in cargo cargo-clippy rustc rustfmt go; do
             command -v "${tool}" > /dev/null || missing+=("${tool}")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -99,8 +103,15 @@ jobs:
       - name: Rust tests with fixtures
         id: unit
         # The features of the helper programs that the run below builds: the run reuses this library build.
-        run: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std
+        run: >-
+          cargo test --locked --features fixtures
+          -p netdata-promql-engine -p netdata-agent -p c-header -p go-regex -p go-std
+      - name: Every unsafe block of the crate over the Agent has its reason
+        # The crate denies this lint, but only Clippy knows it. Other findings of Clippy are warnings.
+        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        run: cargo clippy --locked -p netdata-agent --all-targets --features agent-tests
       - name: Complete conformance run
+        # Its test of unused functions also builds the archive as a packaged Agent does, without any feature.
         id: conformance
         if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
         run: |

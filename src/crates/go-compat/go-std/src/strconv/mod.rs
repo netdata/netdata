@@ -7,4 +7,4 @@ mod scale;
 mod text;
 
 pub use parse::{FloatError, ParsedFloat, digit, parse_float};
-pub use text::{FloatText, FloatTextStyle, append_fixed, fixed_text_into, float_text};
+pub use text::{FloatText, FloatTextStyle, append_fixed, float_text};

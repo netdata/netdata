@@ -37,8 +37,21 @@ if(ENABLE_DBENGINE)
 endif()
 
 if(ENABLE_PROMQL)
+    # The C functions that the crate netdata-agent calls, and nothing else does. The crate declares them, and their
+    # prototypes come from it, so a function that the crate no longer declares is an error.
+    set(_nd_agent_crate_files
+        src/database/rrdhost-rust.c
+        src/database/contexts/rrdcontext-rust.c
+        src/database/contexts/rrdcontext-rust-test.c
+        src/database/engine/demand-rust.c
+        src/database/engine/demand-rust-test.c
+        src/database/engine/demand-rust-test.h
+    )
+    set_source_files_properties(${_nd_agent_crate_files} PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
+    list(APPEND RRD_PLUGIN_FILES ${_nd_agent_crate_files})
+    unset(_nd_agent_crate_files)
+
     list(APPEND API_PLUGIN_FILES
-        src/web/api/promql/read-frame.h
         src/web/api/promql/body.h
         src/web/api/promql/body.c
         src/web/api/promql/aclk-source.h
@@ -52,15 +65,9 @@ if(ENABLE_PROMQL)
         src/web/api/promql/operations.h
         src/web/api/promql/operations.c
         src/web/api/promql/operations-test.c
-        src/web/api/promql/provider.h
-        src/web/api/promql/provider-internal.h
-        src/database/contexts/rrdcontext-promql.c
-        src/database/contexts/rrdcontext-promql.h
-        src/web/api/promql/metadata.c
         src/web/api/promql/metadata-test.c
-        src/web/api/promql/provider.c
-        src/web/api/promql/provider-test.h
-        src/web/api/promql/provider-test.c
+        src/web/api/promql/samples-test.h
+        src/web/api/promql/samples-test.c
     )
 endif()
 
@@ -246,18 +253,32 @@ target_link_libraries(netdata PRIVATE
 netdata_add_protobuf(netdata)
 
 if(ENABLE_PROMQL)
-    # The crate writes its header while Cargo builds it. This copy tells the build that the C files need the header, and
-    # keeps its time when the content is the same, so that only a changed interface compiles them again.
-    set(_nd_promql_include "${CMAKE_BINARY_DIR}/promql-engine/include")
-    add_custom_command(OUTPUT "${_nd_promql_include}/netdata-promql.h"
+    # The crates write their headers while Cargo builds them. These copies tell the build that the C files need them, and
+    # keep their time when the content is the same, so that only a changed interface compiles C files again. The target
+    # always runs, as Cargo's does, so no list of Rust files is needed here.
+    set(_nd_rust_include "${CMAKE_BINARY_DIR}/rust-headers")
+    add_custom_target(rust-headers
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${NETDATA_PROMQL_HEADER_DIR}/netdata-promql.h" "${_nd_promql_include}/netdata-promql.h"
-            DEPENDS netdata_promql_engine-static
-                    "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/src/agent/interface.rs"
-                    "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/build.rs"
+                    "${NETDATA_RUST_HEADER_DIR}/netdata-agent.h" "${_nd_rust_include}/netdata-agent.h"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${NETDATA_RUST_HEADER_DIR}/netdata-promql.h" "${_nd_rust_include}/netdata-promql.h"
+            BYPRODUCTS "${_nd_rust_include}/netdata-agent.h" "${_nd_rust_include}/netdata-promql.h"
             VERBATIM)
-    target_sources(netdata PRIVATE "${_nd_promql_include}/netdata-promql.h")
-    target_include_directories(netdata PRIVATE "${_nd_promql_include}")
+    add_dependencies(rust-headers cargo-build_netdata_promql_engine)
+    add_dependencies(netdata rust-headers)
+    target_include_directories(netdata PRIVATE "${_nd_rust_include}")
+
+    # The Rust test cases that run inside the Agent, and the macro for the C code that calls them. NETDATA_INTERNAL_CHECKS
+    # cannot stand for this: other builds than Debug set it too.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ENABLE_UNITTESTS)
+        corrosion_set_features(netdata_promql_engine FEATURES agent-tests)
+        target_compile_definitions(netdata PRIVATE NETDATA_RUST_AGENT_TESTS=1)
+    endif()
+
+    # Rust calls functions of libnetdata by name. GNU ld reads the libraries once and in order, so libnetdata must also
+    # come after the archive; mold does not need it, and hides a mistake here.
+    corrosion_link_libraries(netdata_promql_engine libnetdata)
+
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
        AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
         # LLVMgold before 15 tries to parse newer Rust bitcode even in native ELF objects.

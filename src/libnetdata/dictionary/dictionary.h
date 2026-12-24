@@ -377,6 +377,15 @@ void *dictionary_foreach_next(DICTFE *dfe);
 void  dictionary_foreach_done(DICTFE *dfe);
 void  dictionary_foreach_unlock(DICTFE *dfe);
 
+// Traverse with acquired items, for callers that keep the items or do long work between them. No lock is held between
+// the steps, and there is nothing to close: a traversal can end anywhere.
+//
+// Returns the next item of the list that is not deleted, acquired, or NULL at the end. A NULL `after` gives the first.
+// The caller MUST hold `after`, an item of this dictionary, and still holds it afterwards: release both with
+// dictionary_acquired_item_release(). `after` may have been deleted in the meantime. Items that were appended in the
+// meantime are found. A NULL, an empty and a destroyed dictionary have no items.
+DICT_ITEM_CONST DICTIONARY_ITEM *dictionary_acquired_item_next(DICTIONARY *dict, DICT_ITEM_CONST DICTIONARY_ITEM *after);
+
 // ----------------------------------------------------------------------------
 // Get statistics about the dictionary
 

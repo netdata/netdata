@@ -9,7 +9,7 @@ the Netdata checkout. The [Agent installation guide](../../../tests/promql-integ
 live API.
 
 - Build: `cargo build --locked`.
-- Test: `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std`.
+- Test: `cargo test --locked --features fixtures -p netdata-promql-engine -p netdata-agent -p c-header -p go-regex -p go-std`.
 - Design: [design decisions and contracts](tests/promql-conformance/DESIGN.md).
 - The interface with C: [src/agent/interface.rs](src/agent/interface.rs), and
   [who owns what](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent).

@@ -39,6 +39,8 @@ typedef struct {
     size_t peer_count;
     time_t peer_through;
     unsigned offers;
+    // Every search polls. This counts the work of the look-ahead.
+    unsigned polls, offer_polls;
     // The poll that cancels the read, counted from now. Zero disables it.
     unsigned cancel_in;
     bool cancelled;
@@ -46,6 +48,7 @@ typedef struct {
 
 static bool read_test_poll(void *context) {
     READ_TEST_CONTROL *control = context;
+    control->polls++;
     if(control->cancel_in && !--control->cancel_in) control->cancelled = true;
     return !control->cancelled;
 }
@@ -299,9 +302,28 @@ static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier
 static void fixture_offer_peers(void *context, struct rrdeng_read_ahead *ahead) {
     READ_TEST_CONTROL *control = context;
     control->offers++;
+    unsigned before = control->polls;
     for(size_t i = 0; i < control->peer_count; i++)
         if(!rrdeng_read_ahead_offer(ahead, control->peers[i], control->peer_readers ? control->peer_readers[i] : NULL,
                                     control->peer_through)) break;
+    control->offer_polls = control->polls - before;
+}
+
+static bool fixture_page_cached(struct rrdengine_instance *ctx, METRIC *metric, time_t first) {
+    PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, metric), first, PGC_SEARCH_EXACT);
+    if(page) pgc_page_release(main_cache, page);
+    return page != NULL;
+}
+
+// Load the first page of a metric in a reader of its own.
+static int fixture_load_first(METRIC *metric, time_t first, time_t last, const RRDENG_READ_OPERATION *op) {
+    RRDENG_READER *reader = NULL;
+    RRDENG_READ_ERROR error;
+    RRDENG_DEMAND_PAGE page;
+    int errors = !rrdeng_reader_open(metric, NULL, first, last, op, &reader, &error) ||
+                 rrdeng_reader_window_next(reader, first, op, &page, &error) != RRDENG_DEMAND_READY;
+    rrdeng_reader_close(reader, op);
+    return errors;
 }
 
 typedef enum {
@@ -481,6 +503,41 @@ static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_PEER
     rrdeng_read_unfreeze_metric(&promise);
     control->peers = NULL;
     control->peer_count = 0;
+    return errors;
+}
+
+// A page of one sample can have no stored interval. The extent must still bring it to a peer.
+static int fixture_singleton_peer(struct rrdengine_instance *ctx, READ_TEST_CONTROL *control) {
+    METRIC *metrics[2] = {0};
+    int errors = 0;
+    for(unsigned i = 0; i < _countof(metrics); i++) {
+        nd_uuid_t uuid;
+        fixture_uuid(100 + i, &uuid);
+        metrics[i] = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+        errors += !metrics[i] || fixture_page_cached(ctx, metrics[i], FIXTURE_START);
+    }
+    if(!errors) {
+        RRDENG_READ_PROMISE promise = {0};
+        RRDENG_PEER_RANGE peer = {.metric = metrics[1], .promise = &promise, .first = FIXTURE_START, .last = FIXTURE_START};
+        errors += !rrdeng_read_freeze_metric(peer.metric, &promise, FIXTURE_START, FIXTURE_START);
+        RRDENG_READ_OPERATION op = {.context = control, .poll = read_test_poll, .read_ahead = fixture_offer_peers};
+        control->peers = &peer;
+        control->peer_count = 1;
+        control->peer_through = FIXTURE_START;
+        unsigned offers = control->offers;
+        for(unsigned i = 0; i < _countof(metrics); i++)
+            errors += fixture_load_first(metrics[i], FIXTURE_START, FIXTURE_START, &op);
+        errors += control->offers != offers + 1;
+        control->peers = NULL;
+        control->peer_count = 0;
+        rrdeng_read_unfreeze_metric(&promise);
+    }
+    for(unsigned i = 0; i < _countof(metrics); i++) {
+        if(!metrics[i]) continue;
+        errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, metrics[i]), FIXTURE_START);
+        mrg_metric_release(main_mrg, metrics[i]);
+    }
+    if(errors) fprintf(stderr, "peer with a page of one sample: errors %d\n", errors);
     return errors;
 }
 
@@ -756,6 +813,23 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     return errors;
 }
 
+static RRDENG_DEMAND_STATUS fixture_window_read(RRDENG_READER *reader, STORAGE_POINT *point,
+                                                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    return rrdeng_reader_window_read_with_origin(reader, point, NULL, operation, error);
+}
+
+// Replays an interval. A visitor that returns false ends it.
+static bool fixture_window_visit(RRDENG_READER *reader, time_t first, time_t last,
+                                 bool (*visit)(void *data, const STORAGE_POINT *point), void *data,
+                                 const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    if(!rrdeng_reader_window_begin(reader, first, last, operation, error)) return false;
+    STORAGE_POINT point = STORAGE_POINT_UNSET;
+    RRDENG_DEMAND_STATUS status;
+    while((status = fixture_window_read(reader, &point, operation, error)) == RRDENG_DEMAND_READY && visit(data, &point)) ;
+    rrdeng_reader_window_reset(reader);
+    return status != RRDENG_DEMAND_ERROR;
+}
+
 static bool fixture_window_point(void *data, const STORAGE_POINT *point) {
     time_t *expected = data;
     if(point->end_time_s != *expected || point->sum != 2 ||
@@ -765,18 +839,19 @@ static bool fixture_window_point(void *data, const STORAGE_POINT *point) {
 }
 
 typedef struct {
-    size_t points, polls, cancel_at, stop_at;
+    size_t points, polls;
 } WINDOW_POLL_TEST;
 
 static bool fixture_window_poll(void *data) {
     WINDOW_POLL_TEST *test = data;
     test->polls++;
-    return !test->cancel_at || test->points < test->cancel_at;
+    return true;
 }
 
 static bool fixture_window_count(void *data, const STORAGE_POINT *point __maybe_unused) {
     WINDOW_POLL_TEST *test = data;
-    return ++test->points != test->stop_at;
+    test->points++;
+    return true;
 }
 
 static bool fixture_pin_state(Word_t section, Word_t metric, time_t first, bool pinned) {
@@ -788,6 +863,29 @@ static bool fixture_pin_state(Word_t section, Word_t metric, time_t first, bool 
     }
     bool evicted = pgc_page_to_clean_evict_or_release(main_cache, page);
     return evicted != pinned;
+}
+
+// A run goes on after the slot that was read, on its page only, and what is given back is read again.
+static int fixture_reader_run(RRDENG_READER *reader, bool replay, time_t next, uint32_t rest, const RRDENG_READ_OPERATION *operation) {
+    STORAGE_POINT points[8];
+    int errors = 0;
+    uint64_t work = rrdeng_reader_work(reader).replay_points;
+    errors += rrdeng_reader_more(reader, replay, 5, NULL, points) != 5;
+    rrdeng_reader_unread(reader, replay, 3);
+    errors += rrdeng_reader_work(reader).replay_points - work != (replay ? 2 : 0);
+    time_t expected = next;
+    for(size_t i = 0; i < 2; i++) errors += !fixture_window_point(&expected, &points[i]);
+    if(replay) {
+        RRDENG_READ_ERROR error;
+        errors += fixture_window_read(reader, &points[0], operation, &error) != RRDENG_DEMAND_READY || !fixture_window_point(&expected, &points[0]);
+    }
+    for(uint32_t left = rest - (replay ? 3 : 2), n; left; left -= n) {
+        n = rrdeng_reader_more(reader, replay, _countof(points), NULL, points);
+        errors += n != MIN(left, _countof(points));
+        if(!n) break;
+        for(size_t i = 0; i < n; i++) errors += !fixture_window_point(&expected, &points[i]);
+    }
+    return errors + (rrdeng_reader_more(reader, replay, 1, NULL, points) != 0);
 }
 
 static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_CONTROL *control) {
@@ -843,14 +941,20 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_CONTR
             for(size_t i = 0; i < acquired; i++)
                 errors += !fixture_pin_state(section, id, pages[i].first, !collision_case || i != 1);
             time_t from = first + 2, until = pages[2].first + 1, expected = from;
-            errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
+            errors += !fixture_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
             errors += expected != until + 1;
             STORAGE_POINT point = STORAGE_POINT_UNSET;
             errors += !rrdeng_reader_point(reader, 0, &point, &operation, &error) || point.end_time_s != pages[2].first;
             if(exits[n] == RRDENG_READ_OK) {
+                errors += fixture_reader_run(reader, false, pages[2].first + 1, pages[2].entries - 1, &operation);
+                // The replay ends inside of its last page.
+                errors += !rrdeng_reader_window_begin(reader, pages[1].last, pages[1].last + 31, &operation, &error);
+                errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY || rrdeng_reader_more(reader, true, 1, NULL, &point);
+                errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY;
+                errors += fixture_reader_run(reader, true, pages[1].last + 2, 30, &operation);
                 WINDOW_POLL_TEST probe = {0};
                 RRDENG_READ_OPERATION counting = {.context = &probe, .poll = fixture_window_poll};
-                errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_count, &probe, &counting, &error);
+                errors += !fixture_window_visit(reader, from, until, fixture_window_count, &probe, &counting, &error);
                 errors += probe.points != (size_t)(until - from + 1) || probe.polls > acquired + 1;
                 // Every consumed position drops out of replay immediately. The pin
                 // survives through the last eligible slot and no further.
@@ -865,13 +969,8 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_CONTR
                 rrdeng_reader_window_trim(reader, pages[1].first);
                 errors += !fixture_pin_state(section, id, pages[1].first, !collision_case);
                 expected = pages[1].first;
-                errors += !rrdeng_reader_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
+                errors += !fixture_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
                 errors += expected != until + 1;
-                // Cancellation during the final page must discard even a visitor-limited batch.
-                probe = (WINDOW_POLL_TEST){.cancel_at = 3, .stop_at = collision_case ? 0 : 5};
-                time_t end = pages[1].first + 7;
-                errors += rrdeng_reader_window_visit(reader, pages[1].first, end, fixture_window_count, &probe, &counting, &error);
-                errors += error.code != RRDENG_READ_CANCELLED || probe.points != (probe.stop_at ? probe.stop_at : 8);
                 rrdeng_reader_window_trim(reader, pages[2].last + 1);
                 errors += !fixture_pin_state(section, id, pages[2].first, false);
             }
@@ -880,7 +979,7 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_CONTR
                     control->cancelled = true;
                 else
                     __atomic_store_n(&promise.expired, true, __ATOMIC_RELEASE);
-                errors += rrdeng_reader_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
+                errors += fixture_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
                 errors += error.code != exits[n];
             }
         }
@@ -966,11 +1065,11 @@ static int fixture_reader_anchor_window(struct rrdengine_instance *ctx, READ_TES
             while(expected <= until) {
                 STORAGE_POINT point = STORAGE_POINT_UNSET;
                 if(expected == clipped + 1) {
-                    errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_END;
+                    errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_END;
                     if(!collision) errors += !fixture_pin_state(section, id, pages[1].first, false);
                     errors += !rrdeng_reader_window_extend(reader, until, &error);
                 }
-                if(rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+                if(fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
                    !fixture_window_point(&expected, &point)) {
                     errors++;
                     break;
@@ -1037,7 +1136,7 @@ static int fixture_shared_pin(struct rrdengine_instance *ctx, METRIC *metric, bo
     if(pages[1].data) {
         STORAGE_POINT point = STORAGE_POINT_UNSET;
         errors += !rrdeng_reader_window_begin(readers[1], first + 1, last, op, &err) ||
-            rrdeng_reader_window_read(readers[1], &point, op, &err) != RRDENG_DEMAND_READY ||
+            fixture_window_read(readers[1], &point, op, &err) != RRDENG_DEMAND_READY ||
             point.end_time_s != first + 1 || point.sum != 2 || point.counter != 132;
     }
     rrdeng_reader_close(readers[1], op);
@@ -1102,25 +1201,20 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_CONT
         errors += rrdeng_reader_window_next(reader, first, &op, &page, &error) != RRDENG_DEMAND_READY || page.first != first;
         errors += rrdeng_reader_work(reader).main_lookups != 1;
         errors += rrdeng_reader_window_next(reader, first, &op, &page, &error) != RRDENG_DEMAND_READY || page.first != first + 4;
-        time_t expected = first;
-        errors += !rrdeng_reader_window_visit(reader, first, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
         // A replay over overlapping retained pages never re-delivers an already delivered time.
         errors += !rrdeng_reader_window_begin(reader, first, last, &op, &error);
-        time_t previous = first - 1;
-        unsigned replayed = 0;
+        time_t expected = first;
         for(;;) {
             STORAGE_POINT replayed_point = STORAGE_POINT_UNSET;
-            RRDENG_DEMAND_STATUS replay_status = rrdeng_reader_window_read(reader, &replayed_point, &op, &error);
+            RRDENG_DEMAND_STATUS replay_status = fixture_window_read(reader, &replayed_point, &op, &error);
             if(replay_status == RRDENG_DEMAND_END) break;
             if(replay_status != RRDENG_DEMAND_READY) { errors++; break; }
-            errors += replayed_point.end_time_s <= previous;
-            previous = replayed_point.end_time_s;
-            replayed++;
+            if(!fixture_overlap_point(&expected, &replayed_point)) { errors++; break; }
         }
-        errors += replayed != (unsigned)(last - first + 1);
+        errors += expected != last + 1;
         rrdeng_reader_window_trim(reader, first + 8);
         expected = first + 8;
-        errors += !rrdeng_reader_window_visit(reader, expected, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
+        errors += !fixture_window_visit(reader, expected, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
         errors += !rrdeng_reader_window_release(reader, first + 4, &op, &error);
         errors += rrdeng_reader_window_begin(reader, first + 4, last, &op, &error) || error.code != RRDENG_READ_DESCRIPTOR;
         rrdeng_reader_close(reader, &op);
@@ -1162,9 +1256,9 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_CONT
         errors += !rrdeng_reader_window_release(boundary_reader, from, &op, &boundary_error);
         errors += !rrdeng_reader_window_begin(boundary_reader, from, from, &op, &boundary_error);
         STORAGE_POINT boundary_point = STORAGE_POINT_UNSET;
-        errors += rrdeng_reader_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_READY ||
+        errors += fixture_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_READY ||
             !isnan(boundary_point.sum) || boundary_point.end_time_s != from;
-        errors += rrdeng_reader_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_END;
+        errors += fixture_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_END;
         rrdeng_reader_close(boundary_reader, &op);
     }
     RRDENG_READER *gap_reader = NULL;
@@ -1179,7 +1273,7 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_CONT
         unsigned bounded = 0;
         for(;;) {
             STORAGE_POINT point = STORAGE_POINT_UNSET;
-            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(gap_reader, &point, &op, &error);
+            RRDENG_DEMAND_STATUS status = fixture_window_read(gap_reader, &point, &op, &error);
             if(status == RRDENG_DEMAND_END) break;
             if(status != RRDENG_DEMAND_READY) { errors++; break; }
             bounded++;
@@ -1190,7 +1284,7 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_CONT
         time_t last_delivered = first + 3;
         for(;;) {
             STORAGE_POINT point = STORAGE_POINT_UNSET;
-            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(gap_reader, &point, &op, &error);
+            RRDENG_DEMAND_STATUS status = fixture_window_read(gap_reader, &point, &op, &error);
             if(status == RRDENG_DEMAND_END) break;
             if(status != RRDENG_DEMAND_READY) { errors++; break; }
             if(isnan(point.sum)) marker_seen = true;
@@ -1340,20 +1434,135 @@ static int fixture_hot_anchor_window(struct rrdengine_instance *ctx, READ_TEST_C
         errors += !rrdeng_reader_window_begin(reader, first + 2, last, &operation, &error);
         for(time_t expected = first + 2; !errors && expected <= last; expected++) {
             STORAGE_POINT point = STORAGE_POINT_UNSET;
-            errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+            errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
                       point.end_time_s != expected || (expected == first + 4 ? !isnan(point.sum) : point.sum != 2);
         }
         rrdeng_reader_window_reset(reader);
         errors += !rrdeng_reader_window_release(reader, last, &operation, &error);
         errors += !rrdeng_reader_window_begin(reader, last, last, &operation, &error);
         STORAGE_POINT point = STORAGE_POINT_UNSET;
-        errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+        errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
                   point.end_time_s != last || point.sum != 2;
     }
     if(reader) rrdeng_reader_close(reader, &operation);
     rrdeng_read_unfreeze_metric(&promise);
     mrg_metric_release(main_mrg, metric);
     fixture_json("{\"anchor_hot_window\":true,\"errors\":%d}\n", errors);
+    return errors;
+}
+
+static void fixture_grow(STORAGE_COLLECT_HANDLE *collector, unsigned from, unsigned to, SN_FLAGS flags) {
+    for(unsigned i = from; i < to; i++)
+        rrdeng_store_metric_next(collector, (usec_t)(FIXTURE_START + i) * USEC_PER_SEC, i, i, i, 1, 0, SN_FLAG_NOT_ANOMALOUS | flags);
+}
+
+// The slots `from` to `to` come next, and no more. Each has its number as its value.
+static bool fixture_run_is(RRDENG_READER *reader, bool replay, bool counter, unsigned from, unsigned to) {
+    STORAGE_POINT points[8] = {0};
+    double values[_countof(points)] = {0};
+    if(rrdeng_reader_more(reader, replay, _countof(points), counter ? NULL : values, counter ? points : NULL) != to - from) return false;
+    for(unsigned i = from; i < to; i++)
+        if((counter ? (double)points[i - from].sum : values[i - from]) != i) return false;
+    return true;
+}
+
+// Collection adds slots to a page that a reader has already. The decoder sees them when it starts again, but for the reader the
+// page is as long as before.
+static int fixture_grown_page(struct rrdengine_instance *ctx, READ_TEST_CONTROL *control, bool counter) {
+    enum { PAGE = 4, GROWN = 7 };
+    const SN_FLAGS flags = counter ? SP_FLAG_COUNTER_SOURCE : SP_FLAG_ORDINARY_SOURCE;
+    const time_t first = FIXTURE_START + 1, last = FIXTURE_START + GROWN;
+    nd_uuid_t uuid;
+    fixture_uuid(254 + counter, &uuid);
+    METRIC *metric = mrg_metric_add_and_acquire(main_mrg, (MRG_ENTRY){.uuid = &uuid, .section = (Word_t)ctx}, NULL);
+    STORAGE_COLLECT_HANDLE *collector = metric ? rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)metric, 1, NULL) : NULL;
+    if(!collector) {
+        if(metric) mrg_metric_release(main_mrg, metric);
+        return 1;
+    }
+    fixture_grow(collector, 1, PAGE + 1, flags);
+    RRDENG_READ_PROMISE promise;
+    rrdeng_read_freeze_metric(metric, &promise, first, last);
+    // Let the reader see the new slots as its next page.
+    promise.last = last;
+    RRDENG_READ_ERROR error = {0};
+    RRDENG_READ_OPERATION operation = {.context = control, .poll = read_test_poll};
+    RRDENG_READER *reader = NULL;
+    RRDENG_DEMAND_PAGE page = {0};
+    STORAGE_POINT point = STORAGE_POINT_UNSET;
+    bool good = rrdeng_reader_open(metric, &promise, first, last, &operation, &reader, &error) &&
+                rrdeng_reader_window_next(reader, first, &operation, &page, &error) == RRDENG_DEMAND_READY && page.entries == PAGE &&
+                rrdeng_reader_point(reader, 0, &point, &operation, &error) && point.sum == 1 &&
+                fixture_run_is(reader, false, counter, 2, PAGE + 1);
+    fixture_grow(collector, PAGE + 1, GROWN + 1, flags);
+    if(good) rrdeng_reader_unread(reader, false, PAGE - 1);
+    good = good && fixture_run_is(reader, false, counter, 2, PAGE + 1);
+    // The replay goes over both: the page as it was, and then the page with the new slots.
+    good = good && rrdeng_reader_window_next(reader, first, &operation, &page, &error) == RRDENG_DEMAND_READY && page.entries == GROWN &&
+           rrdeng_reader_window_begin(reader, first, last, &operation, &error) &&
+           fixture_window_read(reader, &point, &operation, &error) == RRDENG_DEMAND_READY && point.sum == 1 &&
+           fixture_run_is(reader, true, counter, 2, PAGE + 1) &&
+           fixture_window_read(reader, &point, &operation, &error) == RRDENG_DEMAND_READY && point.sum == PAGE + 1 &&
+           fixture_run_is(reader, true, counter, PAGE + 2, GROWN + 1);
+    if(reader) rrdeng_reader_close(reader, &operation);
+    rrdeng_read_unfreeze_metric(&promise);
+    rrdeng_store_metric_finalize(collector);
+    mrg_metric_release(main_mrg, metric);
+    fixture_json("{\"grown_page\":\"%s\",\"errors\":%d}\n", counter ? "counter" : "gauge", !good);
+    return !good;
+}
+
+// Each extent that has no page of a peer offers the peer again. Only the first one may search the disk for its next page,
+// and the peer's own extent must still bring that page. This runs after fixture_hot_anchor_window(), whose pages have extents
+// of their own.
+static int fixture_peer_note(struct rrdengine_instance *ctx, READ_TEST_CONTROL *control) {
+    enum { OTHER, HEAD, PEER };
+    const unsigned numbers[] = {[OTHER] = 253, [HEAD] = 300, [PEER] = 301};
+    const time_t pages[] = {FIXTURE_START + 1000, FIXTURE_START + 1002, FIXTURE_START + 1005}, last = FIXTURE_START + 5;
+    METRIC *metrics[_countof(numbers)] = {0};
+    int errors = 0;
+    for(unsigned i = 0; i < _countof(numbers); i++) {
+        nd_uuid_t uuid;
+        fixture_uuid(numbers[i], &uuid);
+        metrics[i] = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+        errors += !metrics[i];
+    }
+    unsigned polls[_countof(pages) + 1] = {0};
+    if(!errors) {
+        RRDENG_READ_PROMISE promise = {0};
+        RRDENG_PEER_NOTE note = {0};
+        RRDENG_PEER_RANGE peer = {
+            .metric = metrics[PEER], .promise = &promise, .first = FIXTURE_START, .last = last, .note = &note,
+        };
+        errors += !rrdeng_read_freeze_metric(peer.metric, &promise, FIXTURE_START, last);
+        for(unsigned i = HEAD; i <= PEER; i++)
+            errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, metrics[i]), FIXTURE_START);
+        RRDENG_READ_OPERATION op = {.context = control, .poll = read_test_poll, .read_ahead = fixture_offer_peers};
+        control->peers = &peer;
+        control->peer_count = 1;
+        control->peer_through = last;
+        const unsigned offers = control->offers;
+        for(unsigned i = 0; i < _countof(pages); i++) {
+            errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, metrics[OTHER]), pages[i]);
+            errors += fixture_load_first(metrics[OTHER], pages[i], pages[i], &op);
+            polls[i] = control->offer_polls;
+        }
+        errors += fixture_page_cached(ctx, peer.metric, FIXTURE_START);
+        errors += fixture_load_first(metrics[HEAD], FIXTURE_START, last, &op);
+        polls[_countof(pages)] = control->offer_polls;
+        errors += !fixture_page_cached(ctx, peer.metric, FIXTURE_START);
+        errors += control->offers != offers + _countof(polls);
+        // One poll starts the walk over the peer's pages and one ends the offer. The others belong to a search.
+        errors += polls[0] <= 2;
+        for(unsigned i = 1; i < _countof(polls); i++) errors += polls[i] != 2;
+        control->peers = NULL;
+        control->peer_count = 0;
+        rrdeng_read_unfreeze_metric(&promise);
+    }
+    for(unsigned i = 0; i < _countof(metrics); i++)
+        if(metrics[i]) mrg_metric_release(main_mrg, metrics[i]);
+    if(errors)
+        fprintf(stderr, "repeated offers of a peer: %u, %u, %u and %u polls, errors %d\n", polls[0], polls[1], polls[2], polls[3], errors);
     return errors;
 }
 
@@ -1420,6 +1629,85 @@ static int fixture_journal_order(struct rrdengine_instance *ctx, READ_TEST_CONTR
         fixture_json("{\"journal_order_case\":\"demand\",\"errors\":%d}\n", failed);
     }
     if(target) mrg_metric_release(main_mrg, target);
+    return errors;
+}
+
+// Leave the three pages of fixture_journal_ahead() only on disk.
+static int fixture_evict_all(struct rrdengine_instance *ctx, METRIC *const *metrics, size_t count, time_t first) {
+    int errors = 0;
+    for(size_t i = 0; i < count; i++) {
+        Word_t id = mrg_metric_id(main_mrg, metrics[i]);
+        for(time_t t = first; t <= first + 4; t += 2)
+            errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, t) + fixture_evict_clean(open_cache, (Word_t)ctx, id, t);
+    }
+    return errors;
+}
+
+// A peer has two pages in the head's file and one in the next file. The first search for the peer has to check both journals,
+// and the search for its second page only the first journal, which has that page.
+static int fixture_journal_ahead(struct rrdengine_instance *ctx, READ_TEST_CONTROL *control) {
+    enum { HEAD, PEER };
+    const time_t first = FIXTURE_START + 1000;
+    METRIC *metrics[2] = {0};
+    int errors = 0;
+    for(unsigned part = 0; !errors && part < 2; part++) {
+        errors += create_new_datafile_pair(ctx) != 0;
+        for(unsigned i = part; !errors && i < _countof(metrics); i++) {
+            if(!part) {
+                nd_uuid_t uuid;
+                fixture_uuid(210 + i, &uuid);
+                bool added;
+                metrics[i] = mrg_metric_add_and_acquire(main_mrg, (MRG_ENTRY){.uuid = &uuid, .section = (Word_t)ctx}, &added);
+            }
+            STORAGE_COLLECT_HANDLE *collector = metrics[i] ?
+                rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)metrics[i], 1, NULL) : NULL;
+            if(!collector) { errors++; break; }
+            for(unsigned k = part ? 4 : 0; k < (part ? 6 : 4); k++) {
+                rrdeng_store_metric_next(collector, (usec_t)(first + k) * USEC_PER_SEC, k, k, k, 1, 0,
+                                        SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
+                if(k == 1) rrdeng_store_metric_flush_current_page(collector);
+            }
+            rrdeng_store_metric_finalize(collector);
+        }
+        struct rrdengine_datafile *file = errors ? NULL : fixture_index_last(ctx);
+        if(file) datafile_release(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
+        else errors++;
+    }
+    // The first use of a journal also verifies its directory. Keep that out of the counts.
+    const RRDENG_READ_OPERATION plain = {.context = control, .poll = read_test_poll};
+    if(!errors) {
+        errors += fixture_evict_all(ctx, metrics, _countof(metrics), first);
+        errors += fixture_load_first(metrics[PEER], first, first + 5, &plain);
+    }
+    // The end of the peer's range, with and without the next file, and the number of pages to look ahead for.
+    unsigned polls[2][2] = {0};
+    for(unsigned next_file = 0; next_file < 2; next_file++) {
+        for(unsigned pages = 0; !errors && pages < 2; pages++) {
+            errors += fixture_evict_all(ctx, metrics, _countof(metrics), first);
+            RRDENG_READ_PROMISE promise = {0};
+            RRDENG_PEER_NOTE note = {0};
+            RRDENG_PEER_RANGE peer = {
+                .metric = metrics[PEER], .promise = &promise, .first = first, .last = first + (next_file ? 5 : 3), .note = &note,
+            };
+            errors += !rrdeng_read_freeze_metric(peer.metric, &promise, peer.first, peer.last);
+            RRDENG_READ_OPERATION op = {.context = control, .poll = read_test_poll, .read_ahead = fixture_offer_peers};
+            control->peers = &peer;
+            control->peer_count = 1;
+            control->peer_through = first + 1 + 2 * pages;
+            errors += fixture_load_first(metrics[HEAD], first, first + 1, &op);
+            polls[next_file][pages] = control->offer_polls;
+            for(unsigned k = 0; k < 2; k++) errors += fixture_page_cached(ctx, peer.metric, first + 2 * k) != (k <= pages);
+            control->peers = NULL;
+            control->peer_count = 0;
+            rrdeng_read_unfreeze_metric(&promise);
+        }
+    }
+    errors += polls[1][0] <= polls[0][0] || polls[1][1] - polls[0][1] != polls[1][0] - polls[0][0];
+    for(unsigned i = 0; i < _countof(metrics); i++)
+        if(metrics[i]) mrg_metric_release(main_mrg, metrics[i]);
+    if(errors)
+        fprintf(stderr, "look-ahead with one journal: %u and %u polls, with two: %u and %u, errors %d\n",
+                polls[0][0], polls[0][1], polls[1][0], polls[1][1], errors);
     return errors;
 }
 
@@ -1656,6 +1944,7 @@ int promql_dbengine_storage_fixture(void) {
     bool reading_fixture = !strcmp(phase, "read");
     unsigned last = !strcmp(phase, "append") ? FIXTURE_POINTS + 1 : FIXTURE_POINTS;
     if(!errors && journal_order) errors += fixture_journal_order(contexts[0], &control);
+    if(!errors && journal_order) errors += fixture_journal_ahead(contexts[0], &control);
     if(!errors && journal_order) errors += fixture_journal_pages(contexts[0], &control);
     if(!errors && census) errors += census_inputs(contexts);
     if(!errors && (!strcmp(phase, "write") || reading_fixture))
@@ -1672,8 +1961,10 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && reading_fixture)
         errors += fixture_singleton_geometry();
     if(!errors && reading_fixture)
-        for(unsigned tier = 0; tier < initialized; tier++)
+        for(unsigned tier = 0; tier < initialized; tier++) {
+            errors += fixture_singleton_peer(contexts[tier], &control);
             errors += fixture_singletons_read(contexts[tier], tier, &control);
+        }
     if(!errors && reading_fixture)
         errors += fixture_reader_window(contexts[0], &control);
     if(!errors && reading_fixture)
@@ -1685,6 +1976,9 @@ int promql_dbengine_storage_fixture(void) {
         errors += promql_dbengine_collection_fixture();
         errors += fixture_same_page_readers(contexts[0], &control);
         errors += fixture_hot_anchor_window(contexts[0], &control);
+        errors += fixture_peer_note(contexts[0], &control);
+        errors += fixture_grown_page(contexts[0], &control, false);
+        errors += fixture_grown_page(contexts[0], &control, true);
     }
     // Keep the static tier contexts live until their caches and retained file references are destroyed.
     bool saved_unittest = unittest_running;

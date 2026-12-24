@@ -58,13 +58,16 @@ impl<'a> Row<'a> {
         (result, (through > 0).then_some(through))
     }
 
-    /// Where a cursor that releases what it returns puts the time, which is positive. Null when it must not.
-    pub(crate) fn release_slot(&self) -> *mut i64 {
-        if self.released.get() == Self::KEEP {
-            std::ptr::null_mut()
-        } else {
-            self.released.as_ptr()
-        }
+    /// Whether a cursor may release each point as it returns it.
+    #[inline]
+    pub(crate) fn is_releasing(&self) -> bool {
+        self.released.get() != Self::KEEP
+    }
+
+    /// A cursor released everything through this time, which is positive.
+    #[inline]
+    pub(crate) fn set_released(&self, time_ms: i64) {
+        self.released.set(time_ms);
     }
 
     pub(crate) fn released_through(&self, time_ms: i64) -> bool {

@@ -58,6 +58,16 @@ void rrdlabels_mark_source_as_old(RRDLABELS *labels, RRDLABEL_SRC src_match);
 
 int rrdlabels_walkthrough_read(RRDLABELS *labels, int (*callback)(const char *name, const char *value, RRDLABEL_SRC ls, void *data), void *data);
 int rrdlabels_walkthrough_read_string(RRDLABELS *labels, int (*callback)(STRING *name, STRING *value, RRDLABEL_SRC ls, void *data), void *data);
+
+// Takes references on the names and the values of all labels, in one lock hold, and returns the number of labels.
+// `pairs` has room for `capacity` labels, 2 * capacity pointers: name, value, name, value, ... It is not used when the
+// capacity is 0. When the result is not larger than `capacity`, the caller owns one reference on each string of that
+// many labels (string_freez()). Otherwise nothing is written and nothing is taken: ask again with more room.
+size_t rrdlabels_pairs_dup(RRDLABELS *labels, STRING **pairs, size_t capacity);
+
+// The value of the label whose name has these bytes, or NULL without one. The caller owns one reference (string_freez()).
+STRING *rrdlabels_value_dup(RRDLABELS *labels, const char *name, size_t length);
+
 void rrdlabels_log_to_buffer(RRDLABELS *labels, BUFFER *wb);
 bool rrdlabels_match_simple_pattern(RRDLABELS *labels, const char *simple_pattern_txt);
 

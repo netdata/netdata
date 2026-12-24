@@ -93,9 +93,8 @@ type promExpected struct {
 }
 
 // Class A window arithmetic uses the submitted samples. The Netdata input is
-// Class B: this branch @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc,
-// src/web/api/promql/provider.c:274-281,
-// 292-305 and 321-338, src/libnetdata/storage-point.h:46-66. Empty slots mark
+// Class B: src/libnetdata/storage-point.h:46-66 @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc,
+// and value_of in src/database/engine/demand-rust.c on this branch. Empty slots mark
 // staleness. Each dense counter slot contributes its stored rate after any reset.
 // In a W-second window, W samples span W-1 seconds. The left extrapolation
 // is one second and the right is zero, including after the specified reset.
@@ -201,9 +200,10 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 	}
 }
 
-// The generated labels follow the Class B Netdata mapping on this branch
-// @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc: src/plugins.d/pluginsd_parser.c:195-208,813-834,
-// src/database/rrdset-index-id.c:23-27, src/web/api/promql/metadata.c:191-211,320-367.
+// The generated labels follow the Class B Netdata mapping:
+// src/plugins.d/pluginsd_parser.c:195-208,813-834 and src/database/rrdset-index-id.c:23-27
+// @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc, and ChartLabels in
+// src/crates/promql-engine/src/agent/labels.rs on this branch.
 func promLabels(c promChild, ch fixture.Chart, metricName string) map[string]any {
 	dim := ch.Dimensions[0].ID
 	labels := map[string]any{

@@ -3,11 +3,10 @@
 #include "api.h"
 #include "body.h"
 #include "operations.h"
-#include "provider.h"
+#include "netdata-promql.h"
 #include "daemon/config/netdata-conf-profile.h"
 
 static netdata_promql_settings_t settings;
-static bool pin_window_pages;
 
 static int64_t configured_duration_ms(const char *name, time_t fallback) {
     time_t value = inicfg_get_duration_seconds(&netdata_config, "promql", name, fallback);
@@ -31,21 +30,19 @@ static void read_configuration(void) {
         .delayed_name_removal = configured_switch("delayed metric name removal"),
         .lookback_ms = configured_duration_ms("lookback delta", 5 * 60),
         .subquery_step_ms = configured_duration_ms("default subquery step", 60),
+        .pin_window_pages = inicfg_get_boolean(&netdata_config, "promql", "pin window pages", netdata_conf_is_parent()),
     };
-    pin_window_pages = inicfg_get_boolean(&netdata_config, "promql", "pin window pages", netdata_conf_is_parent());
 }
 
 typedef struct {
     PROMQL_BODY *body;
     bool gzip;
-    PROMQL_READ_FRAME frame;
 } RESPONSE_BODY;
 
-static bool response_write(void *context, netdata_promql_bytes_t text, uint64_t timeout_us) {
+static bool response_write(void *context, netdata_promql_bytes_t text, const nd_agent_poll_t *poll) {
     RESPONSE_BODY *response = context;
-    promql_read_limit(&response->frame, timeout_us);
     response->body = response->gzip ?
-        promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy, promql_read_poll, &response->frame) :
+        promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy, poll->go_on, poll->context) :
         promql_body_create(text.data, text.len);
     return response->body != NULL;
 }
@@ -59,11 +56,15 @@ static uint64_t time_left(struct web_client *client) {
     return elapsed < limit ? limit - elapsed : 0;
 }
 
+static netdata_promql_bytes_t text_bytes(const char *text) {
+    return (netdata_promql_bytes_t){(const uint8_t *)text, text ? strlen(text) : 0};
+}
+
 static netdata_promql_bytes_t buffer_bytes(BUFFER *buffer) {
     return (netdata_promql_bytes_t){(const uint8_t *)buffer_tostring(buffer), buffer_strlen(buffer)};
 }
 
-// Returns the HTTP status, or 0 without a body.
+// Returns the HTTP status, also when there is no body.
 static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint, const bool *stop,
                   RESPONSE_BODY *response) {
     static pthread_once_t configured = PTHREAD_ONCE_INIT;
@@ -73,27 +74,34 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
         .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_METHOD_GET :
                   client->mode == HTTP_REQUEST_MODE_POST ? NETDATA_PROMQL_METHOD_POST : NETDATA_PROMQL_METHOD_OTHER,
         .url = buffer_bytes(client->url_as_received),
-        .content_type = promql_bytes(client->request_content_type),
+        .content_type = text_bytes(client->request_content_type),
         .body = client->payload ? buffer_bytes(client->payload) : (netdata_promql_bytes_t){0},
         .settings = settings,
+        .host = client->promql_scoped ? text_bytes(client->promql_host_guid) : (netdata_promql_bytes_t){0},
         .tiers = (uint32_t)nd_profile.storage_tiers,
         .timeout_us = time_left(client),
         .stop = stop,
     };
-    PROMQL_PROVIDER provider = {
-        .host = client->promql_scoped ? client->promql_host_guid : NULL,
-        .anchor_pins = !pin_window_pages,
-        .frame = {.stop = stop},
-    };
-    netdata_promql_reader_t reader = promql_provider(&provider);
     netdata_promql_response_t output = {.context = response, .write = response_write};
-    return (int)netdata_promql_respond(&request, &reader, &output);
+    return (int)netdata_promql_respond(&request, &output);
+}
+
+// For an answer without a body: the Agent stops, the request ended during the compression, or there was no memory.
+static const char *small_error(int code) {
+    switch(code) {
+        case HTTP_RESP_CLIENT_CLOSED_REQUEST:
+            return "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}";
+        case HTTP_RESP_SERVICE_UNAVAILABLE:
+            return "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"query deadline exceeded\"}";
+        default:
+            return "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"PromQL response construction failed\"}";
+    }
 }
 
 static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint) {
     PROMQL_OPERATION operation;
-    RESPONSE_BODY response = {.gzip = client->response.zoutput, .frame = {.stop = &operation.stop}};
-    int code = 0;
+    RESPONSE_BODY response = {.gzip = client->response.zoutput};
+    int code = HTTP_RESP_CLIENT_CLOSED_REQUEST;
     bool begun = promql_operation_begin(&operation,
         web_client_check_conn_tcp(client) || web_client_check_conn_unix(client) ? client->fd : -1);
     if(begun) {
@@ -106,27 +114,11 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
     buffer_flush(client->response.data);
     client->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(client->response.data);
-    if(code)
+    if(response.body)
         web_client_attach_promql_body(client, response.body);
-    else {
-        // The Agent stops, the request ended during the compression, or there was no memory for a body.
-        // These small errors fit the web client's own buffer.
-        promql_body_release(response.body);
-        const char *error;
-        if(!begun || __atomic_load_n(&operation.stop, __ATOMIC_RELAXED)) {
-            code = HTTP_RESP_CLIENT_CLOSED_REQUEST;
-            error = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}";
-        }
-        else if(response.frame.interrupted == NETDATA_PROMQL_STATUS_DEADLINE) {
-            code = HTTP_RESP_SERVICE_UNAVAILABLE;
-            error = "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"query deadline exceeded\"}";
-        }
-        else {
-            code = HTTP_RESP_INTERNAL_SERVER_ERROR;
-            error = "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"PromQL response construction failed\"}";
-        }
-        buffer_strcat(client->response.data, error);
-    }
+    else
+        // It fits the web client's own buffer.
+        buffer_strcat(client->response.data, small_error(code));
 
     if(client->promql_operation_hook) client->promql_operation_hook(client->promql_operation_hook_data, 0);
     client->promql_operation_id = 0;

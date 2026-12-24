@@ -1,13 +1,15 @@
 ---
-# The PromQL code inside the Agent: the C provider and API, the DBengine demand reader and the tests that need a
-# running Agent. A workflow of its own, because GitHub filters paths per workflow: the conformance run in
-# promql-conformance.yml does not read these files and stays on its own, narrower paths.
+# The PromQL code inside the Agent: the API, the C functions of the crate netdata-agent, the DBengine demand reader and
+# the tests that need a running Agent. A workflow of its own, because GitHub filters paths per workflow: the
+# conformance run in promql-conformance.yml does not read these files and stays on its own, narrower paths.
 name: PromQL in the Agent
 on:
   pull_request:
     paths:
       - '.github/workflows/promql-agent.yml'
+      - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -17,7 +19,14 @@ on:
       - 'src/aclk/aclk_query.c'
       - 'src/aclk/aclk_tx_msgs.*'
       - 'src/aclk/mqtt_websockets/**'
-      - 'src/database/contexts/rrdcontext-promql.*'
+      - 'src/libnetdata/dictionary/dictionary-traversal.c'
+      - 'src/libnetdata/sanitizers/sanitizers-labels.c'
+      - 'src/libnetdata/string/string.c'
+      - 'src/database/rrdhost.c'
+      - 'src/database/rrdhost-rust.c'
+      - 'src/database/rrdlabels.*'
+      - 'src/database/contexts/query_target.c'
+      - 'src/database/contexts/rrdcontext-rust*'
       - 'src/database/engine/demand*'
       - 'src/database/engine/collection-test.c'
       - 'src/database/engine/read-types.h'
@@ -31,7 +40,9 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/promql-agent.yml'
+      - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -41,7 +52,14 @@ on:
       - 'src/aclk/aclk_query.c'
       - 'src/aclk/aclk_tx_msgs.*'
       - 'src/aclk/mqtt_websockets/**'
-      - 'src/database/contexts/rrdcontext-promql.*'
+      - 'src/libnetdata/dictionary/dictionary-traversal.c'
+      - 'src/libnetdata/sanitizers/sanitizers-labels.c'
+      - 'src/libnetdata/string/string.c'
+      - 'src/database/rrdhost.c'
+      - 'src/database/rrdhost-rust.c'
+      - 'src/database/rrdlabels.*'
+      - 'src/database/contexts/query_target.c'
+      - 'src/database/contexts/rrdcontext-rust*'
       - 'src/database/engine/demand*'
       - 'src/database/engine/collection-test.c'
       - 'src/database/engine/read-types.h'

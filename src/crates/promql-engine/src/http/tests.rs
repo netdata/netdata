@@ -23,6 +23,7 @@ const SETTINGS: Settings = Settings {
     extended_range_selectors: false,
     start_timestamps: false,
     delayed_name_removal: false,
+    pin_window_pages: false,
 };
 
 struct Stored {

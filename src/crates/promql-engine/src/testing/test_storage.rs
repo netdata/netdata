@@ -268,7 +268,7 @@ thread_local! {
 /// A look of the test storage at the control. It does not count as one of the engine: a provider may
 /// have none.
 fn provider_check(control: &Control) -> Result<(), crate::storage::Interrupted> {
-    control.check_remaining().0
+    control.check_at(std::time::Instant::now)
 }
 
 thread_local! {

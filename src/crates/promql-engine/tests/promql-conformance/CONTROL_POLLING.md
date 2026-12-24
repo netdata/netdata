@@ -17,7 +17,8 @@ that. Between two checks the code computes and knows no control. Paths are relat
 
 | Place | Code |
 | --- | --- |
-| The start of a request, each selector of `match[]`, and the opening of the Agent's reader | `http/mod.rs`, `http/discovery.rs`, `agent/reader.rs` |
+| The start of a request, each selector of `match[]`, and the opening of a query over the Agent's data | `http/mod.rs`, `http/discovery.rs`, `agent/store.rs` |
+| The search for series: each host, context, chart and dimension that it looks at, and each millisecond that it waits for a host | `agent/selection.rs`, `agent/describe.rs` |
 | The start of the compilation | `CompiledQuery::compile_accounted`, `eval/execution/mod.rs` |
 | The start of an execution, before it opens the provider and after the selection | `eval/execution/mod.rs` |
 | Before each selection, each series taken from it and each cursor open | `storage/bounded.rs` |
@@ -51,11 +52,11 @@ a loop over all series that does expensive work for each of them outside a step.
   Agent shuts down; a cancel message of Netdata Cloud sets it too. The Agent also gives the time that the client still
   allows. For a query, the engine takes the earlier of that and the `timeout` parameter, or 2 minutes without either
   (`deadline`, `http/mod.rs`); discovery and metadata requests have only the client's limit.
-- The C reader polls the same flag and a deadline on its own clock, which it sets when it opens (`promql_read_status` and
-  `promql_read_poll`, `read-frame.h`): when it opens anything, for each series, in its metadata loops, and, through
-  dbengine's read operation, when a page is loaded (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`). A
-  point of the page that a cursor already holds is read without asking. The first interruption stays for the rest of the
-  request.
+- Reading the Agent's data has a check of its own over the same flag and deadline (`Stop`, crate `netdata-agent`). C
+  asks it with a `Poll` in work that can take long: when dbengine loads a page (`rrdeng_read_operation_poll` in
+  `src/database/engine/demand.c`), when SQLite loads the labels of an archived chart, and while C compresses the body.
+  A point of the page that a cursor already holds is read without asking. The first interruption stays for the rest of
+  the query.
 
 ## Tests
 
@@ -68,9 +69,8 @@ a loop over all series that does expensive work for each of them outside a step.
 - The other tests of that file cancel while work is counted and bound the work that still follows.
 - `a_stride_checks_once_per_1024_steps`, `a_row_checks_when_it_begins_and_once_per_1024_points` and
   `a_stopped_query_opens_no_cursor` (`storage/mod.rs`) pin the check itself, for a cancellation and for a deadline.
-- `control_snapshot_samples_one_clock_and_preserves_cancellation_precedence` (`storage/mod.rs`) covers the status and
-  the time left that the Agent's reader gets.
-- `the_flag_and_the_time_of_the_agent_stop_a_request` (`agent/tests.rs`) and
+- `a_cancellation_wins_over_the_deadline` (`storage/mod.rs`) covers the order of the two.
+- `the_flag_and_the_time_of_the_request_end_it` (`agent/tests/entry.rs`) and
   `an_answer_that_fails_late_is_replaced_by_the_error` (`http/tests.rs`) stop a request while it reads and while it
   writes.
 
