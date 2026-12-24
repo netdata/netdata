@@ -371,7 +371,7 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 
 	expectQueryHistoryDatabases(mock, "shop")
 	expectQueryHistoryColumns(mock, "count_executions")
-	const limit = queryHistoryPlanBatch + 1
+	const limit = queryStoreIDBatch + 1
 	queries := sqlmock.NewRows([]string{
 		"queryHash", "query", "database", "calls", "totalWait", "totalLockWait",
 		"implicitConversion", "lastPlan", "lastQuery", "capturesWaits",
@@ -395,7 +395,7 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 		}
 	}
 	mock.ExpectQuery("SELECT TOP").WillReturnRows(queries)
-	mock.ExpectQuery(fmt.Sprintf("query_plan.+@p%d\\)", queryHistoryPlanBatch)).WillReturnRows(plans)
+	mock.ExpectQuery(fmt.Sprintf("query_plan.+@p%d\\)", queryStoreIDBatch)).WillReturnRows(plans)
 	mock.ExpectQuery("query_plan").WithArgs(limit).WillReturnError(errReplica)
 
 	response := callQueryHistory(t.Context(), db, QueryHistoryConfig{Limit: limit}, funcapi.RawMethodRequest{

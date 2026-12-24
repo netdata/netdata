@@ -80,7 +80,7 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 
 // callFunction passes a request without parameters to a Function the way the framework does.
 func callFunction(ctx context.Context, handler funcapi.MethodHandler, method string) *funcapi.FunctionResponse {
-	if method == "query-history" || method == "deadlock-info" {
+	if method == "query-history" || method == "plan-history" || method == "deadlock-info" {
 		return handler.(funcapi.RawMethodHandler).HandleRaw(ctx, funcapi.RawMethodRequest{
 			Method: method,
 		})

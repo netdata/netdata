@@ -101,7 +101,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 		planHistoryLastChange,
 		"When a completed run last showed a change to the new plan",
 		true,
-		func(c planChange) any { return c.last },
+		func(c planChange) any { return c.last.UnixMilli() },
 	)
 	last.Type = funcapi.FieldTypeTimestamp
 	last.Transform = funcapi.FieldTransformDatetime
@@ -115,7 +115,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 		"How much longer all runs with the new plan took than the same number of runs with the previous plan. "+
 			"Negative when the new plan is faster.",
 		true,
-		func(c planChange) any { return nullable(c.extra) },
+		func(c planChange) any { return nullable(c.extra()) },
 	)
 	extra.sortLabel = "Queries that lost the most time after a plan change"
 	extra.Summary = funcapi.FieldSummarySum
@@ -137,40 +137,40 @@ var planHistoryColumns = func() []planHistoryColumn {
 			"Avg Duration Before",
 			"Average duration"+before,
 			true,
-			func(c planChange) any { return nullable(c.old.duration) },
+			func(c planChange) any { return c.old.average(c.old.duration) },
 		),
 		duration(
 			"Avg Duration After",
 			"Average duration"+after,
 			true,
-			func(c planChange) any { return nullable(c.new.duration) },
+			func(c planChange) any { return c.new.average(c.new.duration) },
 		),
 		duration(
 			"Avg CPU Before",
 			"Average CPU time"+before,
 			true,
-			func(c planChange) any { return nullable(c.old.cpu) },
+			func(c planChange) any { return c.old.average(c.old.cpu) },
 		),
 		duration(
 			"Avg CPU After",
 			"Average CPU time"+after,
 			true,
-			func(c planChange) any { return nullable(c.new.cpu) },
+			func(c planChange) any { return c.new.average(c.new.cpu) },
 		),
 		average(
 			"Avg Reads Before",
 			"Average logical reads (8 KB pages)"+before,
 			true,
-			func(c planChange) any { return nullable(c.old.reads) },
+			func(c planChange) any { return c.old.average(c.old.reads) },
 		),
 		average(
 			"Avg Reads After",
 			"Average logical reads (8 KB pages)"+after,
 			true,
-			func(c planChange) any { return nullable(c.new.reads) },
+			func(c planChange) any { return c.new.average(c.new.reads) },
 		),
-		average("Avg Rows Before", "Average rows"+before, true, func(c planChange) any { return nullable(c.old.rows) }),
-		average("Avg Rows After", "Average rows"+after, true, func(c planChange) any { return nullable(c.new.rows) }),
+		average("Avg Rows Before", "Average rows"+before, true, func(c planChange) any { return c.old.average(c.old.rows) }),
+		average("Avg Rows After", "Average rows"+after, true, func(c planChange) any { return c.new.average(c.new.rows) }),
 		number("Runs Before", "Runs with the previous plan", true, func(c planChange) any { return c.old.runs }),
 		number("Runs After", "Runs with the new plan", true, func(c planChange) any { return c.new.runs }),
 		number(
@@ -184,7 +184,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 			"Why runs are left out of the averages",
 			true,
 			func(c planChange) any {
-				if !c.mixed {
+				if !c.mixed() {
 					return nil
 				}
 				return planHistoryMixedNote
@@ -219,6 +219,14 @@ func nullable(value sql.Null[float64]) any {
 		return nil
 	}
 	return value.V
+}
+
+// average returns the average per run of one of the totals. There is none without runs.
+func (t planTotals) average(total float64) any {
+	if t.runs == 0 {
+		return nil
+	}
+	return total / float64(t.runs)
 }
 
 func emptyAsNil(text string) any {
@@ -276,7 +284,7 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 	var query planHistoryQuery
 	if !req.Info {
 		var err error
-		if query, err = parsePlanHistoryQuery(req, time.Now()); err != nil {
+		if query, err = parsePlanHistoryQuery(req, time.Now(), r.cfg.planHistoryLimit()); err != nil {
 			return funcapi.ErrorResponse(400, "%s", err)
 		}
 	}
@@ -292,10 +300,19 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 				RequiredParams: []funcapi.ParamConfig{sortParam},
 			}
 		}
-		reader := &planHistoryReader{
-			queryStoreReader: store,
+		var changes []planChange
+		var readErr error
+		err = r.deps.WithFunctionConnection(queryCtx, func(conn Queryer, _ ServerInfo) {
+			reader := &planHistoryReader{
+				queryStoreReader: store,
+				conn:             conn,
+				query:            query,
+			}
+			changes, readErr = reader.read(queryCtx)
+		})
+		if err == nil {
+			err = readErr
 		}
-		changes, err := reader.read(queryCtx, query, r.cfg.planHistoryLimit())
 		if err != nil {
 			return r.queryStoreErrorResponse(queryCtx, planHistoryMethodID, timeout, err)
 		}
@@ -303,7 +320,7 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 	})
 }
 
-func parsePlanHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (planHistoryQuery, error) {
+func parsePlanHistoryQuery(req funcapi.RawMethodRequest, now time.Time, limit int) (planHistoryQuery, error) {
 	params, err := funcapi.ParseRawParams(req)
 	if err != nil {
 		return planHistoryQuery{}, err
@@ -325,6 +342,7 @@ func parsePlanHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (planHis
 		sort:   sort,
 		after:  after,
 		before: before,
+		limit:  limit,
 	}, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -271,6 +272,40 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
 	mock.ExpectQuery("WHERE f.object_name").WillReturnError(driver.ErrBadConn)
 	resp := callFunction(t.Context(), handler, "deadlock-info")
+	assert.Equal(t, 500, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
+	assert.Zero(t, db.Stats().InUse)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The query IDs from the first statement for a database mean nothing on another server.
+func TestMSSQLFunctions_PlanHistoryDoesNotReconnectDuringRead(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	c := New()
+	c.functionDB = db
+	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+	server := func() {
+		mock.ExpectQuery("SERVERPROPERTY").
+			WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
+	}
+	server()
+	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("FROM sys.databases").
+		WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).AddRow("shop", true, false, true))
+	server()
+	change := time.Now().Add(-10 * time.Minute)
+	runs := sqlmock.NewRows(make([]string, 13))
+	for i, end := range []time.Time{change.Add(-time.Minute), change} {
+		runs.AddRow(1, fmt.Sprint("shape ", i), i, 1, end, end, 1, 1, 1, 1.0, 1.0, 1.0, 1.0)
+	}
+	mock.ExpectQuery("query_store_runtime_stats").WillReturnRows(runs)
+	mock.ExpectQuery("query_store_query_text").WillReturnError(driver.ErrBadConn)
+
+	resp := callFunction(t.Context(), handler, "plan-history")
+
 	assert.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
 	assert.Zero(t, db.Stats().InUse)

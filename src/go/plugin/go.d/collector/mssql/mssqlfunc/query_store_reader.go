@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,22 @@ FROM sys.databases WITH (READPAST)
 WHERE name NOT IN ('master', 'tempdb', 'model', 'msdb')
 ORDER BY name;
 `
+
+// queryStoreIDBatch is the most query or plan IDs in one statement. One batch is enough for the default limits. Larger
+// limits still stay below the 2100 parameters that SQL Server allows, even with one parameter per ID.
+const queryStoreIDBatch = 500
+
+// queryStoreIDParams returns the parameters of a statement that looks for a batch of IDs. The text of the statement
+// depends only on the size of the batch, so SQL Server can use the compiled statement again.
+func queryStoreIDParams(batch []int64) (params string, args []any) {
+	names := make([]string, len(batch))
+	args = make([]any, len(batch))
+	for i, id := range batch {
+		names[i] = "@p" + strconv.Itoa(i+1)
+		args[i] = id
+	}
+	return strings.Join(names, ","), args
+}
 
 type queryStoreDatabase struct {
 	name   string
