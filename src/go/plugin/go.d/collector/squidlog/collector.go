@@ -38,6 +38,7 @@ func New() *Collector {
 					TrimLeadingSpace: true,
 					Format:           nativeFormat,
 					CheckField:       checkCSVFormatField,
+					LazyQuotes:       true, // Squid does not escape quotes in URLs and MIME types
 				},
 			},
 		},
