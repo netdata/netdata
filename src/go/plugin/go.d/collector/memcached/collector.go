@@ -5,11 +5,10 @@ package memcached
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
 //go:embed "config_schema.json"
@@ -31,8 +30,7 @@ func New() *Collector {
 	return &Collector{
 		Config:  defaultConfig(),
 		store:   store,
-		metrics: newCollectorMetrics(store),
-		newConn: newMemcachedConn,
+		metrics: newServerMetrics(store),
 	}
 }
 
@@ -41,10 +39,9 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
+	metrics *serverMetrics
 
-	newConn func(Config) socket.Client
-	conn    socket.Client
+	conn *statsClient // nil while disconnected
 }
 
 func (c *Collector) Configuration() any {
@@ -60,23 +57,21 @@ func (c *Collector) ChartTemplateYAML() string {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: 'address' not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	return c.collect(ctx, false)
+	_, err := c.readStats(ctx)
+	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	return c.collect(ctx, true)
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		_ = c.conn.Disconnect()
-		c.conn = nil
-	}
+	c.disconnect()
 }

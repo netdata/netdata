@@ -3,51 +3,62 @@
 package memcached
 
 import (
-	"bytes"
+	"bufio"
 	"context"
-	"errors"
+	"io"
+	"net"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(
 		t,
-		New(),
+		&Collector{},
 		readFile(t, "testdata/config.json"),
 		readFile(t, "testdata/config.yaml"),
 	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	c.Cleanup(t.Context())
-	require.NoError(t, c.Init(t.Context()))
-	c.Address = ""
-	require.ErrorContains(t, c.Init(t.Context()), "address")
-	c.Cleanup(t.Context())
+	for name, tc := range map[string]struct {
+		address string
+		wantErr bool
+	}{
+		"defaults":   {address: New().Address},
+		"no address": {wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.Address = tc.address
+			if tc.wantErr {
+				assert.Error(t, c.Init(t.Context()))
+			} else {
+				assert.NoError(t, c.Init(t.Context()))
+			}
+			c.Cleanup(t.Context())
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	conn := &mockConn{
-		response: readFile(t, "testdata/stats.txt"),
-	}
-	c := newTestCollector(t, conn)
+	srv := newTestServer(t, string(readFile(t, "testdata/stats.txt")))
+	c := newTestCollector(t, srv.address)
+
 	require.NoError(t, c.Check(t.Context()))
-	assert.Empty(t, c.MetricStore().Read().HostScopes())
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
 	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]float64{
-		"avail":                67108831,
+		"available_bytes":      67108831,
 		"bytes":                33,
 		"bytes_read":           108662,
 		"bytes_written":        9761348,
@@ -76,217 +87,214 @@ func TestCollector_Collect(t *testing.T) {
 		"touch_misses":         0,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	assert.Equal(t, 1, conn.connects)
-	assert.Equal(t, 2, conn.commands)
-	assert.Zero(t, conn.disconnects)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-	assert.Equal(t, 1, conn.disconnects)
+
+	assert.EqualValues(t, 1, srv.connections.Load())
 }
 
-func TestCollector_PartialStats(t *testing.T) {
-	for name, test := range map[string]struct {
-		response string
-		want     map[string]float64
+func TestCollector_AvailableMemory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stats []string
+		want  map[string]float64
 	}{
-		"zero used": {
-			response: "STAT bytes 0\r\nSTAT limit_maxbytes 500\r\nEND\r\n",
-			want:     map[string]float64{"bytes": 0, "avail": 500},
+		"empty cache": {
+			stats: []string{"bytes 0", "limit_maxbytes 500"},
+			want:  map[string]float64{"bytes": 0, "available_bytes": 500},
 		},
 		"full cache": {
-			response: "STAT limit_maxbytes 500\nSTAT bytes 500\nEND\n",
-			want:     map[string]float64{"bytes": 500, "avail": 0},
+			stats: []string{"bytes 500", "limit_maxbytes 500"},
+			want:  map[string]float64{"bytes": 500, "available_bytes": 0},
 		},
-		"limit alone is recognized but cannot measure free space": {
-			response: "STAT limit_maxbytes 500\nEND\n",
-			want:     map[string]float64{},
+		// The used bytes include the items on flash.
+		"flash storage": {
+			stats: []string{"extstore_limit_maxbytes 9000", "limit_maxbytes 500", "bytes 1200"},
+			want:  map[string]float64{"bytes": 1200},
 		},
-		"missing limit": {
-			response: "STAT bytes 72\nSTAT cmd_get 11\nEND\n",
-			want:     map[string]float64{"bytes": 72, "cmd_get": 11},
+		"no limit": {
+			stats: []string{"bytes 72"},
+			want:  map[string]float64{"bytes": 72},
 		},
-		"malformed usage and unrelated fields": {
-			response: "STAT limit_maxbytes 500\nSTAT bytes bad\nSTAT broken\nSTAT pid 77\nSTAT curr_items 3\nEND\n",
-			want:     map[string]float64{"curr_items": 3},
+		"no used bytes": {
+			stats: []string{"limit_maxbytes 500", "curr_items 3"},
+			want:  map[string]float64{"curr_items": 3},
+		},
+		// More than an int64 holds.
+		"invalid used bytes": {
+			stats: []string{"limit_maxbytes 500", "bytes 18446744073709551615", "curr_items 3"},
+			want:  map[string]float64{"curr_items": 3},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &mockConn{
-				response: []byte(test.response),
-			})
-			require.NoError(t, c.Check(t.Context()))
+			c := newTestCollector(t, newTestServer(t, statsReply(tc.stats...)).address)
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func TestCollector_StatsErrors(t *testing.T) {
-	for name, test := range map[string]struct {
-		response    string
-		connectErr  error
-		commandErr  error
-		wantErr     string
-		disconnects int
+func TestCollector_FailedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply   string
+		wantErr string
 	}{
-		"connect": {connectErr: errors.New("connection failed"), wantErr: "connection failed"},
-		"read after a valid field": {
-			response:    "STAT bytes 42\n",
-			commandErr:  errors.New("read failed"),
-			wantErr:     "read failed",
-			disconnects: 1,
+		"authentication required": {
+			reply:   "CLIENT_ERROR unauthenticated\r\n",
+			wantErr: `command 'stats': unexpected reply: "CLIENT_ERROR unauthenticated"`,
 		},
-		"empty":            {wantErr: "incomplete", disconnects: 1},
-		"truncated":        {response: "STAT cmd_get 99\n", wantErr: "incomplete", disconnects: 1},
-		"protocol error":   {response: "STAT cmd_set 11\nERROR\r\n", wantErr: "ERROR"},
-		"unexpected":       {response: "unexpected response\nEND\n", wantErr: "no recognized"},
-		"no usable fields": {response: "STAT bytes bad\nSTAT uptime 42\nEND\n", wantErr: "no recognized"},
+		"connection limit": {
+			reply:   "ERROR Too many open connections\r\n",
+			wantErr: `command 'stats': unexpected reply: "ERROR Too many open connections"`,
+		},
+		"another server": {
+			reply:   "HTTP/1.1 400 Bad Request\r\n\r\n",
+			wantErr: `command 'stats': unexpected reply: "HTTP/1.1 400 Bad Request"`,
+		},
+		"no reply": {
+			wantErr: "command 'stats': connection closed before the end of the reply",
+		},
+		"incomplete reply": {
+			reply:   "STAT bytes 42\r\nSTAT curr_",
+			wantErr: "command 'stats': connection closed before the end of the reply",
+		},
+		"no known statistics": {
+			reply:   statsReply("uptime 5028", "version 1.6.24"),
+			wantErr: "command 'stats': the reply has none of the statistics",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, probe := range []bool{true, false} {
-				conn := &mockConn{
-					response:   []byte(test.response),
-					connectErr: test.connectErr,
-					commandErr: test.commandErr,
-				}
-				c := newTestCollector(t, conn)
-				var err error
-				if probe {
-					err = c.Check(t.Context())
-				} else {
-					_, err = collecttest.CollectScalarSeries(c)
-				}
-				require.ErrorContains(t, err, test.wantErr)
-				assert.Empty(t, c.MetricStore().Read().HostScopes())
-				assert.Equal(t, test.disconnects, conn.disconnects)
-				c.Cleanup(t.Context())
-				if test.connectErr != nil {
-					assert.Zero(t, conn.disconnects)
-				} else {
-					assert.Equal(t, 1, conn.disconnects)
-				}
-			}
+			srv := newTestServer(t, tc.reply)
+			c := newTestCollector(t, srv.address)
+
+			assert.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, c.MetricStore().Read().HostScopes())
+
+			// Each failed query closed its connection, and the next one works again.
+			srv.setReply(statsReply("curr_items 8"))
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]float64{"curr_items": 8}, got)
+			assert.EqualValues(t, 3, srv.connections.Load())
 		})
 	}
 }
 
-func TestCollector_ReconnectAfterAbort(t *testing.T) {
-	conn := &mockConn{
-		response: []byte("STAT bytes 4\nEND\n"),
-	}
-	c := newTestCollector(t, conn)
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	require.NoError(t, c.Collect(t.Context()))
-	require.NoError(t, cycle.CommitCycleSuccess())
-
-	conn.response = []byte("STAT bytes 12\n")
-	cycle.BeginCycle()
-	require.Error(t, c.Collect(t.Context()))
-	cycle.AbortCycle()
-	value, ok := store.Read(metrix.ReadRaw()).Value("bytes", nil)
-	require.True(t, ok)
-	assert.Equal(t, 4.0, value)
-	assert.Equal(t, 1, conn.disconnects)
-
-	conn.response = []byte("STAT bytes 8\nEND\n")
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{"bytes": 8}, got)
-	assert.Equal(t, 2, conn.connects)
-}
-
-func TestCollector_StatsGaps(t *testing.T) {
-	data := readFile(t, "testdata/stats.txt")
-	conn := &mockConn{
-		response: data,
-	}
-	c := newTestCollector(t, conn)
-	engine := collecttest.NewChartEngine(t, c)
-	first := collecttest.CollectPlan(t, c, engine)
-	var initialUpdates []chartengine.EngineAction
-	for _, action := range first.Actions {
-		if action.Kind() == chartengine.ActionUpdateChart {
-			initialUpdates = append(initialUpdates, action)
-		}
-	}
-	require.NotEmpty(t, initialUpdates)
-
-	// Keep polling beyond both chart expiry and store retention with just one reported field.
-	conn.response = []byte("STAT curr_items 17\nEND\n")
-	for range 12 {
-		plan := collecttest.CollectPlan(t, c, engine)
-		var values []int64
-		for _, action := range plan.Actions {
-			update, ok := action.(chartengine.UpdateChartAction)
-			require.True(t, ok, "unexpected action %T", action)
-			for _, v := range update.Values {
-				if !v.IsEmpty {
-					values = append(values, v.Int64)
-				}
-			}
-		}
-		assert.Equal(t, []int64{17}, values)
-	}
-	conn.response = data
-	recovered := collecttest.CollectPlan(t, c, engine)
-	assert.ElementsMatch(t, initialUpdates, recovered.Actions)
+func TestCollector_FailedConnection(t *testing.T) {
+	c := newTestCollector(t, unusedAddress(t))
+	assert.ErrorContains(t, c.Check(t.Context()), "connect to Memcached")
+	assert.ErrorContains(t, c.Collect(t.Context()), "connect to Memcached")
 }
 
 func TestCollector_Canceled(t *testing.T) {
-	conn := &mockConn{}
-	c := newTestCollector(t, conn)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.Zero(t, conn.connects)
+	t.Run("before the query", func(t *testing.T) {
+		srv := newTestServer(t, statsReply("curr_items 8"))
+		c := newTestCollector(t, srv.address)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+		assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+		assert.Zero(t, srv.connections.Load())
+	})
+
+	for name, reply := range map[string]string{
+		"during a query that completes": statsReply("curr_items 8"),
+		"during a query that fails":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			srv := newTestServer(t, reply)
+			srv.onCommand = cancel
+			c := newTestCollector(t, srv.address)
+			assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+		})
+	}
 }
 
-func readFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	return data
-}
-
-func newTestCollector(t *testing.T, conn *mockConn) *Collector {
+func newTestCollector(t *testing.T, address string) *Collector {
 	t.Helper()
 	c := New()
-	c.newConn = func(Config) socket.Client { return conn }
+	c.Address = address
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
 }
 
-type mockConn struct {
-	response                        []byte
-	connectErr, commandErr          error
-	connects, commands, disconnects int
+// testServer sends the reply to each stats command. It closes the connection after a reply without the final END.
+type testServer struct {
+	address     string
+	reply       atomic.Pointer[string]
+	connections atomic.Int32
+	onCommand   func() // set it before the first connection
 }
 
-func (m *mockConn) Connect() error {
-	m.connects++
-	return m.connectErr
-}
+func newTestServer(t *testing.T, reply string) *testServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
 
-func (m *mockConn) Disconnect() error {
-	m.disconnects++
-	return nil
-}
-
-func (m *mockConn) Command(command string, process socket.Processor) error {
-	m.commands++
-	if command != "stats\r\n" {
-		return errors.New("unexpected command")
+	srv := &testServer{
+		address: listener.Addr().String(),
 	}
-	for line := range bytes.Lines(m.response) {
-		more, err := process(bytes.TrimSuffix(line, []byte("\n")))
-		if err != nil || !more {
-			return err
+	srv.setReply(reply)
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			srv.connections.Add(1)
+			go srv.serve(conn)
+		}
+	}()
+
+	return srv
+}
+
+func (s *testServer) setReply(reply string) {
+	s.reply.Store(&reply)
+}
+
+func (s *testServer) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+
+	for sc := bufio.NewScanner(conn); sc.Scan(); {
+		if s.onCommand != nil {
+			s.onCommand()
+		}
+		reply := *s.reply.Load()
+		if sc.Text() != "stats" {
+			reply = "ERROR\r\n"
+		}
+		if _, err := io.WriteString(conn, reply); err != nil || !strings.HasSuffix(strings.TrimSpace(reply), "END") {
+			return
 		}
 	}
-	return m.commandErr
+}
+
+// statsReply returns a complete reply with the given statistics, each a name and a value.
+func statsReply(stats ...string) string {
+	var sb strings.Builder
+	for _, stat := range stats {
+		sb.WriteString("STAT " + stat + "\r\n")
+	}
+	return sb.String() + "END\r\n"
+}
+
+func unusedAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return address
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

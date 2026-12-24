@@ -4,32 +4,43 @@ package memcached
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-type collectorMetrics struct {
-	gauges    map[string]metrix.SnapshotGauge
-	counters  map[string]metrix.SnapshotCounter
-	available metrix.SnapshotGauge
+type serverMetrics struct {
+	gauges         map[string]metrix.SnapshotGauge   // by statistic
+	counters       map[string]metrix.SnapshotCounter // by statistic
+	availableBytes metrix.SnapshotGauge
 }
 
-func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
+// newServerMetrics creates a metric for each charted statistic, with the same name.
+func newServerMetrics(store metrix.CollectorStore) *serverMetrics {
 	meter := store.Write().SnapshotMeter("")
-	m := collectorMetrics{
-		gauges:    make(map[string]metrix.SnapshotGauge),
-		counters:  make(map[string]metrix.SnapshotCounter),
-		available: meter.Gauge("avail"),
+
+	m := &serverMetrics{
+		gauges:         make(map[string]metrix.SnapshotGauge, len(chartedGauges)),
+		counters:       make(map[string]metrix.SnapshotCounter, len(chartedCounters)),
+		availableBytes: meter.Gauge("available_bytes"),
 	}
-	for _, key := range []string{"bytes", "curr_items", "curr_connections"} {
-		m.gauges[key] = meter.Gauge(key)
+	for _, name := range chartedGauges {
+		m.gauges[name] = meter.Gauge(name)
 	}
-	for _, key := range []string{
-		"bytes_read", "bytes_written", "rejected_connections", "total_connections",
-		"total_items", "evictions", "reclaimed",
-		"cmd_get", "cmd_set", "cmd_touch",
-		"get_hits", "get_misses", "delete_hits", "delete_misses",
-		"cas_hits", "cas_misses", "cas_badval",
-		"incr_hits", "incr_misses", "decr_hits", "decr_misses",
-		"touch_hits", "touch_misses",
-	} {
-		m.counters[key] = meter.Counter(key)
+	for _, name := range chartedCounters {
+		m.counters[name] = meter.Counter(name)
 	}
 	return m
+}
+
+// observe skips the statistics that Memcached did not report.
+func (m *serverMetrics) observe(stats serverStats) {
+	for name, gauge := range m.gauges {
+		if v, ok := stats[name]; ok {
+			gauge.Observe(float64(v))
+		}
+	}
+	for name, counter := range m.counters {
+		if v, ok := stats[name]; ok {
+			counter.ObserveTotal(float64(v))
+		}
+	}
+	if v, ok := stats.availableBytes(); ok {
+		m.availableBytes.Observe(float64(v))
+	}
 }

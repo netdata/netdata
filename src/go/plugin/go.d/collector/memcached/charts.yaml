@@ -1,11 +1,11 @@
 version: v1
 context_namespace: memcached
 
-# Keep the original chart IDs and priorities. A missing stat leaves a gap in its static chart.
+# Keep the chart IDs, which stored data uses, and the order of the charts.
 groups:
   - family: cache
     metrics:
-      - avail
+      - available_bytes
       - bytes
     charts:
       - id: cache
@@ -13,10 +13,8 @@ groups:
         title: Cache Size
         units: MiB
         type: stacked
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
-          - selector: avail
+          - selector: available_bytes
             name: avail
             options:
               divisor: 1048576
@@ -36,8 +34,6 @@ groups:
         units: kilobits/s
         type: area
         priority: 70001
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: bytes_read
             name: in
@@ -61,10 +57,8 @@ groups:
         title: Connections
         units: connections/s
         priority: 70002
-        # Keep the original rate algorithm even for the current connection count.
+        # Also shows the number of current connections as a rate.
         algorithm: incremental
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: curr_connections
             name: current
@@ -86,8 +80,6 @@ groups:
         units: items
         priority: 70003
         algorithm: absolute
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: curr_items
             name: current
@@ -99,8 +91,6 @@ groups:
         units: items
         priority: 70004
         algorithm: absolute
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: reclaimed
             name: reclaimed
@@ -120,8 +110,6 @@ groups:
         type: stacked
         priority: 70005
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: get_hits
             name: hits
@@ -132,8 +120,6 @@ groups:
         title: Get Request Rate
         units: requests/s
         priority: 70006
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: cmd_get
             name: rate
@@ -147,8 +133,6 @@ groups:
         title: Set Request Rate
         units: requests/s
         priority: 70007
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: cmd_set
             name: rate
@@ -165,8 +149,6 @@ groups:
         type: stacked
         priority: 70008
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: delete_hits
             name: hits
@@ -186,8 +168,6 @@ groups:
         type: stacked
         priority: 70009
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: cas_hits
             name: hits
@@ -208,8 +188,6 @@ groups:
         type: stacked
         priority: 70010
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: incr_hits
             name: hits
@@ -228,8 +206,6 @@ groups:
         type: stacked
         priority: 70011
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: decr_hits
             name: hits
@@ -249,8 +225,6 @@ groups:
         type: stacked
         priority: 70012
         algorithm: percentage-of-absolute-row
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: touch_hits
             name: hits
@@ -261,8 +235,6 @@ groups:
         title: Touch Requests Rate
         units: requests/s
         priority: 70013
-        lifecycle:
-          expire_after_cycles: 0
         dimensions:
           - selector: cmd_touch
             name: rate
