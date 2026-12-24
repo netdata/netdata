@@ -412,54 +412,23 @@ impl State {
                 }
             }
             Kind::Quantile { plan, descriptors } => {
-                let mut step = crate::functions::aggregate::quantile_aggregate::Step::new_current(
-                    plan,
+                let note = plan.evaluate(
                     descriptors,
-                    options,
                     parameter,
+                    options.time_ms,
+                    self.clock.one_step(),
+                    present.iter().map(|sample| {
+                        crate::functions::aggregate::quantile_aggregate::Input {
+                            ordinal: sample.ordinal,
+                            value: sample.value.as_ref(),
+                            drop_name: sample.drop_name,
+                        }
+                    }),
                     account,
+                    |sample| output.samples.push(TickSample::computed(sample)),
                 );
-                if self.clock.one_step() {
-                    step.follow_presence();
-                }
-                loop {
-                    let action = step.advance_in_order(present.len(), ordinal, account)?;
-                    match action {
-                        crate::functions::aggregate::quantile_aggregate::Action::Continue => {}
-                        crate::functions::aggregate::quantile_aggregate::Action::Child {
-                            ordinal,
-                        } => {
-                            if let Some(input) = input {
-                                Self::feed(
-                                    &self.positions,
-                                    input,
-                                    ordinal,
-                                    |ordinal| {
-                                        plan.input_labels(ordinal).ok_or_else(|| {
-                                            EvaluationError::Invalid("quantile input is missing")
-                                                .into()
-                                        })
-                                    },
-                                    |sample| {
-                                        step.receive(sample, account);
-                                        Ok(())
-                                    },
-                                    account,
-                                )?;
-                            }
-                        }
-                        crate::functions::aggregate::quantile_aggregate::Action::Sample(sample) => {
-                            output.samples.push(TickSample::computed(sample));
-                        }
-                        crate::functions::aggregate::quantile_aggregate::Action::Done(
-                            annotation,
-                        ) => {
-                            if let Some(kind) = annotation {
-                                run.group_annotation(node, kind, b"");
-                            }
-                            break;
-                        }
-                    }
+                if let Some(kind) = note {
+                    run.group_annotation(node, kind, b"");
                 }
             }
             Kind::CountValues {

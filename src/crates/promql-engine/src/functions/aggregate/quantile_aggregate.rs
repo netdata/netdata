@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ordinal replay follows pinned promql/engine.go and quantile.go; see NOTICE.
+// The ranks follow pinned promql/engine.go and quantile.go; see NOTICE.
 use crate::{
-    base::accounting::QueryAccounting,
+    base::{
+        accounting::QueryAccounting,
+        statistics::{OwnedSamples, weight},
+    },
     frontend::ast::{Expr, NodeId, ParsedExpression},
     functions::aggregate::StepGroups,
     model::annotations::AnnotationKind,
     model::result::OwnedValue,
     model::sample_labels::SampleLabels,
+    model::value::SampleValueRef,
     plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
-    plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
+    plan::rules::EvaluatedSample,
     support::position_index::PositionIndex,
 };
 use go_std::math::{floor, source_add, source_mul};
-use go_std::sort::{Operation, Program, physical_index};
-use std::sync::Arc;
+use go_std::sort::sort_by_with;
+use std::cmp::Ordering;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 
 pub(crate) struct Plan {
-    inputs: Vec<Descriptor>,
+    /// By input: its group, or `usize::MAX` if it never has a sample.
     bindings: Vec<usize>,
     index: PositionIndex,
 }
@@ -26,7 +30,6 @@ pub(crate) struct Plan {
 impl Plan {
     pub(crate) fn new() -> Self {
         Self {
-            inputs: Vec::new(),
             bindings: Vec::new(),
             index: PositionIndex::new(),
         }
@@ -34,13 +37,6 @@ impl Plan {
 
     pub(crate) fn input_group(&self, ordinal: usize) -> usize {
         self.bindings[ordinal]
-    }
-
-    pub(crate) fn input_labels(
-        &self,
-        ordinal: usize,
-    ) -> Option<&crate::model::result::OwnedLabels> {
-        self.inputs.get(ordinal).map(|row| &row.labels)
     }
 
     fn append_rows(
@@ -60,7 +56,6 @@ impl Plan {
         for row in rows {
             account.work(1);
             if !row.available() {
-                self.inputs.push(row);
                 self.bindings.push(usize::MAX);
                 continue;
             }
@@ -86,13 +81,11 @@ impl Plan {
                     .insert_new(hash, position, |prior| groups[prior].hash, account);
                 position
             };
-            self.inputs.push(row);
             self.bindings.push(position);
         }
     }
 
     fn clear_prepared(&mut self) {
-        self.inputs = Vec::new();
         self.bindings = Vec::new();
         self.index = PositionIndex::new();
     }
@@ -122,357 +115,106 @@ impl Plan {
     }
 }
 
+/// One input of a step.
+pub(crate) struct Input<'v> {
+    pub(crate) ordinal: usize,
+    pub(crate) value: SampleValueRef<'v>,
+    pub(crate) drop_name: bool,
+}
+
 struct Group {
-    indices: Vec<usize>,
+    values: Vec<f64>,
     drop_name: bool,
 }
 
-struct Snapshot {
-    /// Each with its ordinal.
-    groups: Vec<(usize, Group)>,
-    ignored: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Stage {
-    Scan,
-    Sort,
-    Program,
-    Emit,
-    Done,
-}
-
-struct Comparison {
-    inputs: [usize; 2],
-    values: [f64; 2],
-    position: usize,
-    samples: [Option<crate::base::statistics::OwnedSamples>; 2],
-}
-
-enum Pending {
-    Empty,
-    Float(f64),
-    Histogram,
-}
-
-pub(crate) enum Action<'a> {
-    Continue,
-    Child { ordinal: &'a usize },
-    Sample(EvaluatedSample<'a>),
-    Done(Option<AnnotationKind>),
-}
-
-pub(crate) struct Step<'a> {
-    plan: &'a Plan,
-    descriptors: &'a [GroupDescriptor],
-    options: EvaluationOptions,
-    stage: Stage,
-    groups: StepGroups<Group>,
-    snapshot: Option<Arc<Snapshot>>,
-    parameter: f64,
-    input: usize,
-    group: usize,
-    waiting: bool,
-    expected: Option<usize>,
-    pending: Pending,
-    pending_drop_name: bool,
-    pending_samples: Option<crate::base::statistics::OwnedSamples>,
-    // Held for its count: the step's parameter is one sample while the step lives.
-    _parameter_samples: crate::base::statistics::OwnedSamples,
-    program: Option<Program>,
-    comparison: Option<Comparison>,
-    reply: Option<bool>,
-    weight: f64,
-    ignored: bool,
-    follow_presence: bool,
-}
-
-impl<'a> Step<'a> {
-    pub(crate) fn new_current(
-        plan: &'a Plan,
+impl Plan {
+    /// Gives `emit` the quantile of each group with a number, and returns the note of the step. The groups come in
+    /// the order of their first inputs if `follow_presence`, as a one-step evaluation must publish them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate<'a, 'v>(
+        &self,
         descriptors: &'a [GroupDescriptor],
-        options: EvaluationOptions,
         parameter: f64,
+        time_ms: i64,
+        follow_presence: bool,
+        inputs: impl Iterator<Item = Input<'v>>,
         account: &QueryAccounting,
-    ) -> Self {
-        // The caller supplies this tick's already validated parameter and owns all current values.
-        Self {
-            plan,
-            descriptors,
-            options,
-            stage: Stage::Scan,
-            groups: StepGroups::new(),
-            snapshot: None,
-            parameter,
-            input: 0,
-            group: 0,
-            waiting: false,
-            expected: None,
-            pending: Pending::Empty,
-            pending_drop_name: false,
-            pending_samples: None,
-            _parameter_samples: crate::base::statistics::OwnedSamples::new(account, 1),
-            program: None,
-            comparison: None,
-            reply: None,
-            weight: 0.0,
-            ignored: false,
-            follow_presence: false,
-        }
-    }
-
-    /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
-    pub(crate) fn follow_presence(&mut self) {
-        self.follow_presence = true;
-    }
-
-    fn request(&mut self, input: usize) -> Action<'a> {
-        self.waiting = true;
-        self.expected = Some(input);
-        self.pending = Pending::Empty;
-        self.pending_samples = None;
-        Action::Child {
-            ordinal: &self.plan.inputs[input].ordinal,
-        }
-    }
-
-    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) {
-        account.work(1);
-        let input = self.expected.expect("requested quantile input");
-        self.plan.inputs[input].debug_assert_own_sample(&sample);
-        if matches!(self.pending, Pending::Empty) {
-            self.pending_drop_name = sample.drop_name;
-            self.pending = match sample.value {
-                OwnedValue::Float(value) => Pending::Float(value),
-                OwnedValue::Histogram(_) => Pending::Histogram,
-            };
-            self.pending_samples = sample.float_samples;
-        }
-    }
-
-    fn float(&mut self) -> Result<f64, EvaluationError> {
-        match std::mem::replace(&mut self.pending, Pending::Empty) {
-            Pending::Float(value) => Ok(value),
-            _ => Err(EvaluationError::Invalid(
-                "quantile operand changed during replay",
-            )),
-        }
-    }
-
-    fn publish(&mut self, account: &QueryAccounting) {
-        let groups = std::mem::replace(&mut self.groups, StepGroups::new())
-            .finish(self.follow_presence, account);
-        let snapshot = Arc::new(Snapshot {
-            groups,
-            ignored: self.ignored,
-        });
-        self.snapshot = Some(snapshot);
-        self.group = 0;
-        self.stage = Stage::Emit;
-    }
-
-    fn emit(&mut self, value: f64, account: &QueryAccounting) -> Action<'a> {
-        let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
-        let (ordinal, ref group) = snapshot.groups[self.group];
-        let step_flag = group.drop_name;
-        self.group += 1;
-        let descriptor = &self.descriptors[ordinal];
-        Action::Sample(EvaluatedSample {
-            ordinal,
-            labels: SampleLabels::Borrowed(&descriptor.labels),
-            float_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
-            value: OwnedValue::Float(value),
-            source_time_ms: self.options.time_ms,
-            source_start_time_ms: 0,
-            drop_name: step_flag,
-        })
-    }
-
-    #[cfg(test)]
-    fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
-        let count = self.plan.inputs.len();
-        self.advance_in_order(count, |position| position, account)
-    }
-
-    /// Scan `count` inputs in the order `ordinal` gives them (an input vector's order).
-    pub(crate) fn advance_in_order(
-        &mut self,
-        count: usize,
-        ordinal: impl Fn(usize) -> usize,
-        account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
-        account.work(1);
-        match self.stage {
-            Stage::Scan => {
-                if self.input == count {
-                    self.stage = Stage::Sort;
-                    return Ok(Action::Continue);
-                }
-                let candidate = ordinal(self.input);
-                if !self.plan.inputs[candidate].available() {
-                    self.input += 1;
-                    return Ok(Action::Continue);
-                }
-                if !self.waiting {
-                    return Ok(self.request(candidate));
-                }
-                self.waiting = false;
-                let _pending_samples = self.pending_samples.take();
-                match std::mem::replace(&mut self.pending, Pending::Empty) {
-                    Pending::Empty => (),
-                    value => {
-                        let place = self.groups.reach(self.plan.bindings[candidate], || Group {
-                            indices: Vec::new(),
-                            drop_name: false,
-                        });
-                        let group = &mut self.groups[place];
-                        let flag = self.pending_drop_name;
-                        if group.indices.is_empty() {
-                            group.drop_name = flag;
-                        } else {
-                            group.drop_name |= flag;
-                        }
-                        match value {
-                            Pending::Float(_) => group.indices.push(candidate),
-                            Pending::Histogram => self.ignored = true,
-                            Pending::Empty => unreachable!(),
-                        }
-                    }
-                }
-                self.input += 1;
+        mut emit: impl FnMut(EvaluatedSample<'a>),
+    ) -> Option<AnnotationKind> {
+        // Held for its count: the parameter is one sample of the step.
+        let _parameter = OwnedSamples::new(account, 1);
+        let mut groups = StepGroups::new();
+        let mut ignored = false;
+        for input in inputs {
+            account.work(1);
+            let binding = self.bindings[input.ordinal];
+            if binding == usize::MAX {
+                continue;
             }
-            Stage::Sort => {
-                // Invalid q still consumes every body head, flag and ignored histogram first.
-                if self.parameter.is_nan()
-                    || !(0.0..=1.0).contains(&self.parameter)
-                    || self.group == self.groups.len()
-                {
-                    self.publish(account);
-                } else if self.groups[self.group].indices.len() > 1 {
-                    self.program =
-                        Some(Program::sort(self.groups[self.group].indices.len() as u64));
-                    self.stage = Stage::Program;
-                } else {
-                    self.group += 1;
-                }
-            }
-            Stage::Program => {
-                if self.comparison.is_some() {
-                    if self.waiting {
-                        self.waiting = false;
-                        let value = self.float()?;
-                        let comparison = self.comparison.as_mut().expect("quantile comparison");
-                        comparison.values[comparison.position] = value;
-                        comparison.samples[comparison.position] = self.pending_samples.take();
-                        comparison.position += 1;
-                    }
-                    let comparison = self.comparison.as_ref().expect("quantile comparison");
-                    if comparison.position < 2 {
-                        return Ok(self.request(comparison.inputs[comparison.position]));
-                    }
-                    let [left, right] = comparison.values;
-                    self.reply = Some(left.is_nan() || left < right);
-                    self.comparison = None;
-                    return Ok(Action::Continue);
-                }
-                match self
-                    .program
-                    .as_mut()
-                    .expect("quantile sort program")
-                    .next(self.reply.take())
-                {
-                    Operation::Step => (),
-                    Operation::Swap(left, right) => {
-                        let indices = &mut self.groups[self.group].indices;
-                        let (left, right) = (
-                            physical_index(left, indices.len()),
-                            physical_index(right, indices.len()),
-                        );
-                        indices.swap(left, right);
-                    }
-                    Operation::Less(left, right) => {
-                        let indices = &self.groups[self.group].indices;
-                        let (left, right) = (
-                            physical_index(left, indices.len()),
-                            physical_index(right, indices.len()),
-                        );
-                        self.comparison = Some(Comparison {
-                            inputs: [indices[left], indices[right]],
-                            values: [0.0; 2],
-                            samples: [None, None],
-                            position: 0,
-                        });
-                    }
-                    Operation::Done => {
-                        self.program = None;
-                        self.group += 1;
-                        self.stage = Stage::Sort;
-                    }
-                }
-            }
-            Stage::Emit => {
-                let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
-                let Some((_, group)) = snapshot.groups.get(self.group) else {
-                    self.stage = Stage::Done;
-                    return Ok(Action::Continue);
-                };
-                if group.indices.is_empty() {
-                    self.group += 1;
-                    return Ok(Action::Continue);
-                }
-                if self.parameter.is_nan() {
-                    return Ok(self.emit(NAN, account));
-                }
-                if self.parameter < 0.0 {
-                    return Ok(self.emit(f64::NEG_INFINITY, account));
-                }
-                if self.parameter > 1.0 {
-                    return Ok(self.emit(f64::INFINITY, account));
-                }
-                if self.comparison.is_none() {
-                    let last = (group.indices.len() - 1) as f64;
-                    let rank = self.parameter * last;
-                    let lower = floor(rank).max(0.0);
-                    let upper = (lower + 1.0).min(last);
-                    self.weight = rank - floor(rank);
-                    self.comparison = Some(Comparison {
-                        inputs: [group.indices[lower as usize], group.indices[upper as usize]],
-                        values: [0.0; 2],
-                        samples: [None, None],
-                        position: 0,
-                    });
-                }
-                if self.waiting {
-                    self.waiting = false;
-                    let value = self.float()?;
-                    let comparison = self.comparison.as_mut().expect("quantile endpoints");
-                    comparison.values[comparison.position] = value;
-                    comparison.samples[comparison.position] = self.pending_samples.take();
-                    comparison.position += 1;
-                }
-                let comparison = self.comparison.as_ref().expect("quantile endpoints");
-                if comparison.position < 2 {
-                    return Ok(self.request(comparison.inputs[comparison.position]));
-                }
-                let [lower, upper] = self.comparison.take().expect("quantile endpoints").values;
-                let lower_product = source_mul(1.0 - self.weight, lower);
-                let upper_product = source_mul(upper, self.weight);
-                return Ok(self.emit(source_add(upper_product, lower_product), account));
-            }
-            Stage::Done => {
-                let ignored = self
-                    .snapshot
-                    .as_ref()
-                    .map_or(self.ignored, |snapshot| snapshot.ignored);
-                return Ok(Action::Done(ignored.then_some(
-                    AnnotationKind::HistogramIgnoredInAggregation(
-                        crate::frontend::token::TokenKind::QUANTILE,
-                    ),
-                )));
+            let place = groups.reach(binding, || Group {
+                values: Vec::new(),
+                drop_name: false,
+            });
+            let group = &mut groups[place];
+            // The flags of histograms count only from the first number on.
+            group.drop_name = input.drop_name || (group.drop_name && !group.values.is_empty());
+            if let SampleValueRef::Float(value) = input.value {
+                group.values.push(value);
+            } else {
+                // Held for its count: the histogram that is read.
+                let _histogram = OwnedSamples::new(account, weight(input.value));
+                ignored = true;
             }
         }
-        Ok(Action::Continue)
+        for (ordinal, mut group) in groups.finish(follow_presence, account) {
+            if group.values.is_empty() {
+                continue;
+            }
+            let value = quantile(parameter, &mut group.values, account);
+            emit(EvaluatedSample {
+                ordinal,
+                labels: SampleLabels::Borrowed(&descriptors[ordinal].labels),
+                float_samples: Some(OwnedSamples::new(account, 1)),
+                value: OwnedValue::Float(value),
+                source_time_ms: time_ms,
+                source_start_time_ms: 0,
+                drop_name: group.drop_name,
+            });
+        }
+        ignored.then_some(AnnotationKind::HistogramIgnoredInAggregation(
+            crate::frontend::token::TokenKind::QUANTILE,
+        ))
     }
+}
+
+fn quantile(parameter: f64, values: &mut [f64], account: &QueryAccounting) -> f64 {
+    if parameter.is_nan() {
+        return NAN;
+    }
+    if parameter < 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if parameter > 1.0 {
+        return f64::INFINITY;
+    }
+    // Go's swaps decide which of the equal numbers, such as +0 and -0 or two NaNs, stands at a rank.
+    let less = |left: &f64, right: &f64| match left.is_nan() || left < right {
+        true => Ordering::Less,
+        false => Ordering::Equal,
+    };
+    let mut steps = 0;
+    sort_by_with(values, less, || steps += 1);
+    account.work(steps);
+    // Held for their count: the two numbers around the rank.
+    let _ends = OwnedSamples::new(account, 2);
+    let last = (values.len() - 1) as f64;
+    let rank = parameter * last;
+    let lower = floor(rank).max(0.0);
+    let upper = (lower + 1.0).min(last);
+    let weight = rank - floor(rank);
+    let lower = source_mul(1.0 - weight, values[lower as usize]);
+    let upper = source_mul(values[upper as usize], weight);
+    source_add(upper, lower)
 }
 
 #[cfg(test)]
@@ -481,13 +223,10 @@ mod tests {
     use crate::storage::Control;
 
     use crate::testing::test_storage::group_preparation as fixture;
-    use crate::{
-        base::accounting::QueryAccounting, model::label_hash, model::result::OwnedLabels,
-        storage::LabelRef,
-    };
+    use crate::{base::accounting::QueryAccounting, histogram::FloatHistogram, model::label_hash};
 
     #[test]
-    fn preparation_preserves_full_inputs_and_the_labels_of_every_group() {
+    fn preparation_preserves_the_labels_of_every_group() {
         for count in [1, 32] {
             for unique in [false, true] {
                 for fields in [4, 63, 64, 65, 128] {
@@ -499,7 +238,6 @@ mod tests {
                                 &account,
                             );
                             let rows = fixture::population(count, width, fields, unique, &account);
-                            let expected = fixture::identities(&rows);
                             let expected_labels: Vec<_> = rows
                                 .iter()
                                 .map(|row| vec![(b"job".to_vec(), row.labels.0[2].value.to_vec())])
@@ -507,7 +245,6 @@ mod tests {
                             let mut plan = Plan::new();
                             let groups =
                                 plan.prepare_rows(rows, &expression, expression.root, &account);
-                            assert_eq!(fixture::identities(&plan.inputs), expected);
                             assert_eq!(groups.len(), if unique { count } else { 1 });
                             assert_eq!(
                                 &*plan.bindings,
@@ -536,12 +273,10 @@ mod tests {
                 let account = QueryAccounting::default();
                 let (rows, expected_groups, bindings, grouping) =
                     fixture::raw_case(case, reverse, &account);
-                let expected = fixture::identities(&rows);
                 let expression =
                     fixture::expression(&format!("quantile {grouping}(0.5,m)"), &account);
                 let mut plan = Plan::new();
                 let groups = plan.prepare_rows(rows, &expression, expression.root, &account);
-                assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(&*plan.bindings, bindings);
                 assert_eq!(groups.len(), expected_groups.len());
                 for (group, (hash, labels)) in groups.iter().zip(expected_groups) {
@@ -572,10 +307,8 @@ mod tests {
                     raw[0][63].1 = b"first".to_vec();
                 }
                 let rows = fixture::rows(raw, &account);
-                let expected = fixture::identities(&rows);
                 let mut plan = Plan::new();
                 let groups = plan.prepare_rows(rows, &expression, expression.root, &account);
-                assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(plan.bindings.len(), count);
                 let distinct = count == 2 && fields >= 64;
                 assert_eq!(
@@ -620,75 +353,158 @@ mod tests {
         let mut plan = Plan::new();
         control.cancellation.cancel();
         let groups = plan.prepare_rows(Vec::new(), &expression, expression.root, &account);
-        assert!(groups.is_empty() && plan.inputs.is_empty() && plan.bindings.is_empty());
+        assert!(groups.is_empty() && plan.bindings.is_empty());
     }
 
-    fn published<'a>(
-        plan: &'a Plan,
-        descriptors: &'a [GroupDescriptor],
-        drop_name: bool,
-        account: &QueryAccounting,
-    ) -> Step<'a> {
-        let mut step = Step::new_current(
-            plan,
-            descriptors,
-            EvaluationOptions {
-                time_ms: 3000,
-                start_ms: 1000,
-                end_ms: 3000,
-                step_ms: 1000,
-                lookback_ms: 1,
-                delayed_name_removal: false,
-            },
-            -1.0,
-            account,
-        );
-        let indices = vec![0];
-        step.groups.reach(0, || Group { indices, drop_name });
-        step.publish(account);
-        step
+    fn plan(groups: &[usize]) -> (Plan, Vec<GroupDescriptor>, QueryAccounting) {
+        let account = QueryAccounting::default();
+        let expression = fixture::expression("quantile by(job)(0.5,m)", &account);
+        let rows = groups
+            .iter()
+            .map(|group| vec![(b"job".to_vec(), group.to_string().into_bytes())])
+            .collect();
+        let mut plan = Plan::new();
+        let rows = fixture::rows(rows, &account);
+        let descriptors = plan.prepare_rows(rows, &expression, expression.root, &account);
+        (plan, descriptors, QueryAccounting::default())
+    }
+
+    fn inputs<'v>(values: &[SampleValueRef<'v>]) -> impl Iterator<Item = Input<'v>> {
+        values.iter().enumerate().map(|(ordinal, &value)| Input {
+            ordinal,
+            value,
+            drop_name: false,
+        })
     }
 
     #[test]
-    fn quantile_emission_borrows_group_descriptor_labels() {
-        for named in [false, true] {
-            for drop_name in [false, true] {
-                let account = QueryAccounting::default();
-                let bytes = vec![0xff; 65_536];
-                let mut refs = vec![
-                    LabelRef {
-                        name: b"__name__",
-                        value: b"m",
+    fn a_result_borrows_the_labels_of_its_group_and_keeps_the_flags_of_its_numbers() {
+        // One histogram before the numbers and one after them.
+        for (flags, expected) in [
+            ([false; 4], false),
+            ([true, false, false, false], false),
+            ([false, true, false, false], true),
+            ([false, false, true, false], true),
+            ([false, false, false, true], true),
+        ] {
+            let (plan, descriptors, account) = plan(&[0; 4]);
+            let histogram = FloatHistogram::default();
+            let histogram = SampleValueRef::FloatHistogram(histogram.as_ref());
+            let float = SampleValueRef::Float;
+            let values = [histogram, float(1.0), float(2.0), histogram];
+            let mut results = Vec::new();
+            let note = plan.evaluate(
+                &descriptors,
+                -1.0,
+                3000,
+                false,
+                inputs(&values).map(|input| Input {
+                    drop_name: flags[input.ordinal],
+                    ..input
+                }),
+                &account,
+                |sample| results.push(sample),
+            );
+            assert!(matches!(
+                note,
+                Some(AnnotationKind::HistogramIgnoredInAggregation(_))
+            ));
+            let [sample] = &results[..] else {
+                panic!("one group has one result")
+            };
+            assert_eq!((sample.ordinal, sample.drop_name), (0, expected));
+            assert_eq!(
+                (sample.source_time_ms, sample.source_start_time_ms),
+                (3000, 0)
+            );
+            assert!(matches!(sample.value, OwnedValue::Float(f64::NEG_INFINITY)));
+            assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
+                if std::ptr::eq(labels, &descriptors[0].labels)));
+            // The parameter and the histogram that is read.
+            assert_eq!(
+                account.snapshot().statistics.samples.peak_samples,
+                1 + weight(histogram)
+            );
+        }
+    }
+
+    #[test]
+    fn the_swaps_of_go_choose_among_equal_numbers() {
+        let nan = |payload: u64| f64::from_bits(0x7ff8_0000_0000_0000 + payload);
+        let pool = [0.0, -0.0, nan(1), nan(2), nan(3), -1.0, 1.0];
+        let mut pairs = 0;
+        let mut seen = std::collections::HashSet::new();
+        for count in [1, 2, 3, 12, 13, 50, 200] {
+            for salt in 0..20 {
+                let values: Vec<f64> = (0..count)
+                    .map(|i| pool[(i * i + salt * 7 + i * salt) % pool.len()])
+                    .collect();
+                // Go sorts the samples themselves; here their places stand for them.
+                let mut places: Vec<usize> = (0..count).collect();
+                sort_by_with(
+                    &mut places,
+                    |&a, &b| match values[a].is_nan() || values[a] < values[b] {
+                        true => Ordering::Less,
+                        false => Ordering::Equal,
                     },
-                    LabelRef {
-                        name: b"id",
-                        value: &bytes,
-                    },
-                ];
-                if !named {
-                    refs.clear();
+                    || (),
+                );
+                let mut sorted = values.clone();
+                let value = quantile(0.5, &mut sorted, &QueryAccounting::default());
+                // Of two NaNs around the rank, the upper one is the result.
+                let ends = [(count - 1) / 2, ((count + 1) / 2).min(count - 1)].map(|at| sorted[at]);
+                if ends.iter().all(|end| end.is_nan()) {
+                    assert_eq!(value.to_bits(), ends[1].to_bits());
+                    pairs += usize::from(ends[0].to_bits() != ends[1].to_bits());
                 }
-                let descriptors = [GroupDescriptor {
-                    hash: 0,
-                    labels: OwnedLabels::copy_from(&refs),
-                }];
-                let plan = Plan::new();
-                let mut step = published(&plan, &descriptors, drop_name, &account);
-                let Action::Sample(sample) = step.advance(&account).unwrap() else {
-                    panic!("published quantile group must emit");
-                };
-                assert_eq!(sample.ordinal, 0);
-                assert_eq!(sample.source_time_ms, 3000);
-                assert_eq!(sample.source_start_time_ms, 0);
-                assert_eq!(sample.drop_name, drop_name);
-                let OwnedValue::Float(value) = sample.value else {
-                    panic!("quantile emits a float");
-                };
-                assert_eq!(value.to_bits(), f64::NEG_INFINITY.to_bits());
-                assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
-                    if std::ptr::eq(labels, &descriptors[0].labels)));
-                drop((sample.labels, sample.float_samples, step));
+                let expected: Vec<u64> = places.iter().map(|&p| values[p].to_bits()).collect();
+                let actual: Vec<u64> = sorted.iter().map(|value| value.to_bits()).collect();
+                assert_eq!(actual, expected);
+                seen.insert(actual.iter().position(|bits| *bits == 0));
             }
+        }
+        assert!(seen.len() > 5 && pairs > 5, "{} {pairs}", seen.len());
+    }
+
+    #[test]
+    fn a_step_reads_each_input_once_and_holds_its_samples() {
+        for (parameter, sorts, ends) in [
+            (0.9, true, 2),
+            (-0.0, true, 2),
+            (-1.0, false, 0),
+            (f64::NAN, false, 0),
+        ] {
+            let (plan, descriptors, account) = plan(&(0..900).map(|i| i % 3).collect::<Vec<_>>());
+            let values: Vec<_> = (0..900).map(|i| ((i * 7919) % 1000) as f64).collect();
+            let mut steps = 0;
+            for group in 0..3 {
+                let mut values: Vec<_> = values.iter().skip(group).step_by(3).collect();
+                sort_by_with(
+                    &mut values,
+                    |a, b| a.partial_cmp(b).expect("no NaN"),
+                    || steps += 1,
+                );
+            }
+            let values: Vec<_> = values.into_iter().map(SampleValueRef::Float).collect();
+            let mut results = Vec::new();
+            plan.evaluate(
+                &descriptors,
+                parameter,
+                3000,
+                false,
+                inputs(&values),
+                &account,
+                |sample| results.push(sample),
+            );
+            let expected = 900 + if sorts { steps } else { 0 };
+            assert_eq!(account.snapshot().work, expected);
+            // The parameter, the results before the last one, and what the last one needs.
+            assert_eq!(results.len(), 3);
+            assert_eq!(
+                account.snapshot().statistics.samples.peak_samples,
+                (1 + 2 + ends).max(1 + 3)
+            );
+            assert_eq!(account.current_samples(), 3);
         }
     }
 }
