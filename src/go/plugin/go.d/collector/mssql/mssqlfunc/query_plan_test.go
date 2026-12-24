@@ -150,13 +150,15 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 		{id: 9, queryID: 72, compiled: at(5), forced: true, forceFailures: 2, forceReason: "NO_INDEX"},
 	}, shape.plans)
 	assert.Equal(t, planRuntime{
-		runs:     3,
-		duration: 70,
-		cpu:      30,
-		reads:    9,
-		rows:     7,
-		first:    at(1),
-		last:     at(9),
+		planTotals: planTotals{
+			runs:     3,
+			duration: 70,
+			cpu:      30,
+			reads:    9,
+			rows:     7,
+		},
+		first: at(1),
+		last:  at(9),
 	}, shape.planRuntime)
 	options := planOptions(stmt.plans, 0)
 	ids, _ := planOptionNames(funcapi.ParamConfig{
@@ -541,7 +543,7 @@ func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
-			mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns))
+			expectPlanRuns(mock, "shop")
 
 			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
 

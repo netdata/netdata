@@ -11,7 +11,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -33,10 +32,6 @@ const (
 
 	// missingWaits is a reason of missingData.
 	missingWaits = "No wait statistics from databases that have the wait capture of Query Store turned off"
-
-	// One batch for the default limit. Larger limits still stay below SQL Server's
-	// 2100 parameters per statement, even with one parameter per plan.
-	queryHistoryPlanBatch = 500
 )
 
 // queryHistoryReader answers one request.
@@ -258,7 +253,7 @@ func (r *queryHistoryReader) addConversions(ctx context.Context, rows []queryHis
 	}
 	var errs error
 	for _, db := range databases {
-		for batch := range slices.Chunk(byDatabase[db], queryHistoryPlanBatch) {
+		for batch := range slices.Chunk(byDatabase[db], queryStoreIDBatch) {
 			if err := ctx.Err(); err != nil {
 				return errors.Join(errs, err)
 			}
@@ -280,13 +275,12 @@ func (r *queryHistoryReader) readConversions(
 	index int,
 ) error {
 	rowOf := make(map[int64]queryHistoryRow, len(batch))
-	params := make([]string, len(batch))
-	args := make([]any, len(batch))
+	plans := make([]int64, len(batch))
 	for i, row := range batch {
 		rowOf[row.planID] = row
-		params[i] = "@p" + strconv.Itoa(i+1)
-		args[i] = row.planID
+		plans[i] = row.planID
 	}
+	params, args := queryStoreIDParams(plans)
 	query := fmt.Sprintf(`
 SELECT p.plan_id,
   CASE
@@ -304,7 +298,7 @@ FROM (
 ) AS p
 CROSS APPLY (
   SELECT CHARINDEX(N'<PlanAffectingConvert', p.plan_text) AS first
-) AS w;`, db.prefix, strings.Join(params, ","))
+) AS w;`, db.prefix, params)
 	result, err := r.store.deps.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -148,9 +148,10 @@ modules:
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
             transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
             `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
-            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan` and
-            `plan-history` aggregate everything that Query Store keeps, and `error-info` and `deadlock-info` read Extended
-            Events files, which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
+            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan`
+            aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of all queries with
+            multiple plans to the Agent, and `error-info` and `deadlock-info` read Extended Events files, which for the
+            built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
             compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
             `functions.<name>.disabled: yes` for Functions you do not need.
 
@@ -1928,7 +1929,8 @@ modules:
 
             Query Store does not record plan changes. Netdata finds them from the times when each plan was used. The
             history therefore goes back as far as Query Store does, 30 days by default, also to the time before Netdata
-            was installed.
+            was installed. If the first runs with two plans overlap, Netdata can infer the wrong order. A return to a
+            previous plan can go undetected when Query Store lacks precise start times.
 
             - Before and after are averages over the whole time that each plan was in use, also outside the timeframe. A
               change in the last few minutes has few runs yet.
@@ -1981,7 +1983,7 @@ modules:
               - name: Last Change
                 type: timestamp
                 unit: ""
-                description: "When the first recorded run with the new plan finished. If a plan returns within one interval, Netdata uses the completion that shows it returned. Query Store can miss earlier runs with that plan."
+                description: "When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan."
               - name: Query
                 type: string
                 unit: ""
@@ -2033,7 +2035,7 @@ modules:
               - name: Runs Before
                 type: integer
                 unit: ""
-                description: "Runs with the previous plan, up to the change. See Note for runs that are not counted."
+                description: "Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted."
               - name: Runs After
                 type: integer
                 unit: ""
@@ -2077,7 +2079,12 @@ modules:
                 visibility: hidden
                 description: "ID of the new plan in Query Store."
           performance: |
-            One query per database with Query Store on. It reads all retained runtime statistics for queries with multiple plans, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
+            For each database with Query Store on, Netdata checks the server version and edition, then reads all retained
+            runtime statistics for queries with multiple plans. These statistics go to the Agent even for a short timeframe.
+            Netdata reads the statistics once per database and fetches query texts in batches of up to 500 query IDs.
+            If Query Store removes a query during the read, Netdata fills the gaps from the remaining candidates.
+            If several queries disappear, some changes may be missing from the results. Plan History reads no plan
+            XML. The timeout is `functions.plan_history.timeout`.
           security: |
             Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
           prerequisites:

@@ -224,12 +224,25 @@ type queryPlanShape struct {
 }
 
 type planRuntime struct {
-	runs        int64
-	duration    float64 // of all runs together, in milliseconds
-	cpu         float64
-	reads       float64
-	rows        float64
+	planTotals
 	first, last time.Time // executions
+}
+
+// planTotals adds up runs.
+type planTotals struct {
+	runs     int64
+	duration float64 // in milliseconds
+	cpu      float64
+	reads    float64
+	rows     float64
+}
+
+func (t *planTotals) add(other planTotals) {
+	t.runs += other.runs
+	t.duration += other.duration
+	t.cpu += other.cpu
+	t.reads += other.reads
+	t.rows += other.rows
 }
 
 // label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
@@ -281,9 +294,5 @@ func (s *queryPlanShape) add(plan storedPlan, usage planRuntime) {
 	if usage.last.After(s.last) {
 		s.last = usage.last
 	}
-	s.runs += usage.runs
-	s.duration += usage.duration
-	s.cpu += usage.cpu
-	s.reads += usage.reads
-	s.rows += usage.rows
+	s.planTotals.add(usage.planTotals)
 }
