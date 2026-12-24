@@ -6,50 +6,143 @@ modules:
       module_name: nginxplus
       monitored_instance:
         name: NGINX Plus
-        description: "Monitor NGINX Plus connections, requests, traffic, SSL, server zones, location zones, and upstreams."
-        link: https://www.nginx.com/products/nginx/
+        description: "Monitor NGINX Plus connections, requests, traffic, response codes, TLS handshakes, caches, and the health of upstream servers through the NGINX Plus API."
+        link: https://www.f5.com/products/nginx
         icon_filename: nginxplus.svg
         categories:
           - data-collection.web-servers-and-proxies
       keywords:
         - nginxplus
+        - nginx plus
         - nginx
-        - web
+        - ngx_http_api_module
+        - web server
         - webserver
-        - http
-        - proxy
+        - http server
+        - reverse proxy
+        - load balancer
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: nginx
+            - plugin_name: go.d.plugin
+              module_name: web_log
+            - plugin_name: go.d.plugin
+              module_name: httpcheck
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors NGINX Plus servers.
-        method_description: ""
+          Monitor the traffic and health of NGINX Plus web servers, reverse proxies, and load balancers.
+
+          You see how many connections and requests NGINX handles, and how many TLS handshakes fail and why. For each site, location, cache, and upstream that you name in the NGINX configuration, you also see its traffic and response codes, and which upstream servers are down or slow.
+
+          For the time and size of single requests, also monitor the access log with the [web server log collector](/src/go/plugin/go.d/collector/weblog/integrations/web_server_log_files.md). Open-source NGINX does not have this API. For it, use the [NGINX collector](/src/go/plugin/go.d/collector/nginx/integrations/nginx.md).
+        method_description: |
+          Every time Netdata collects data, it reads the [NGINX Plus API](https://nginx.org/en/docs/http/ngx_http_api_module.html), usually at `/api/`. You must enable the API once. It uses the latest API version that your NGINX Plus supports.
+
+          Netdata only sends `GET` requests and changes nothing in NGINX, so the API can stay read-only. It can authenticate with a user name and password, a bearer token, or a TLS client certificate.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The `netdata` user needs read access to the files you set in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key`.
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            Netdata does not detect NGINX Plus. Add a job to `go.d/nginxplus.conf`, as the examples show.
         limits:
           description: |
-            Netdata builds chart IDs from cache, zone, upstream, and server names or addresses.
-            Names such as `app.one` and `app_one` can produce the same ID because Netdata replaces dots with underscores.
-            If two instances share a chart ID, their values can appear together on one chart.
+            - The API shows only the sites, locations, upstreams, and resolvers that have a zone in the NGINX configuration. Prerequisites shows how to add one.
+            - Netdata does not collect the other data of the API, such as connection and request limits, key-value zones, cluster synchronization, workers, and the license.
+            - When a zone, a cache, an upstream, or an upstream server disappears from the API, its charts show gaps for two data collections, and then they end.
+            - Dots in names become underscores in chart IDs. If two names differ only in this way, such as `app.one` and `app_one`, their values can appear together on one chart.
         performance_impact:
-          description: ""
+          description: |
+            Every second by default, Netdata reads up to 11 parts of the API in parallel. It keeps these connections open. The answers grow with the number of zones and upstream servers. To send fewer requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Config API
+          - title: Enable the NGINX Plus API
             description: |
-              To configure API, see the [official documentation](https://docs.nginx.com/nginx/admin-guide/monitoring/live-activity-monitoring/#configuring-the-api).
+              NGINX Plus includes the API, but does not enable it by default. These steps add it on its own port, 8080, so your sites are not affected.
+
+              1. Create the file `/etc/nginx/conf.d/netdata.conf`. If NGINX or another program already uses port 8080, choose another port.
+
+                 ```nginx
+                 server {
+                     listen 127.0.0.1:8080;
+
+                     location /api/ {
+                         api;
+                         access_log off;
+                         allow 127.0.0.1;
+                         deny all;
+                     }
+                 }
+                 ```
+
+                 The API accepts only requests from the same host. If Netdata runs on another host, or NGINX runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from.
+
+                 If you already have a location with the directive `api`, for example for the NGINX Plus dashboard, you can use it instead. Its path must end in `/api` or `/api/`.
+
+              2. Check the configuration and reload NGINX. The reload does not interrupt requests in progress:
+
+                 ```bash
+                 sudo nginx -t && sudo nginx -s reload
+                 ```
+
+                 With the error `unknown directive "api"`, you have open-source NGINX. Use the [NGINX collector](/src/go/plugin/go.d/collector/nginx/integrations/nginx.md) instead.
+
+              3. Request the API from the Netdata host:
+
+                 ```bash
+                 curl http://127.0.0.1:8080/api/
+                 ```
+
+                 The answer is a list of API versions, such as `[1,2,3,4,5,6,7,8,9]`. If it is not, search the NGINX error log for `bind()`. The message `Address already in use` means that another program uses the port, and NGINX still runs with its previous configuration.
+
+              4. Add a job with the address of the API, without `/api/`, to `go.d/nginxplus.conf`, as the examples show. Then restart Netdata.
+          - title: Name the sites and upstreams to monitor
+            description: |
+              The charts for all of NGINX and for its caches need no further setup. Everything else appears only if it has a zone in the NGINX configuration:
+
+              | To monitor | Add the line | To the block |
+              |---|---|---|
+              | A site | `status_zone my_site;` | `server` in `http` |
+              | A location of a site | `status_zone my_location;` | `location` |
+              | A TCP or UDP server | `status_zone my_tcp_server;` | `server` in `stream` |
+              | An upstream and its servers | `zone my_upstream 64k;` | `upstream` in `http` or `stream` |
+
+              For the DNS requests of NGINX, add the parameter `status_zone=my_resolver` to the `resolver` line.
+
+              For example:
+
+              ```nginx
+              upstream app {
+                  zone app_servers 64k;
+                  server 192.0.2.11:8080;
+                  server 192.0.2.12:8080;
+              }
+
+              server {
+                  listen 80;
+                  server_name www.example.com;
+                  status_zone www.example.com;
+
+                  location / {
+                      proxy_pass http://app;
+                      status_zone app_requests;
+                  }
+              }
+              ```
+
+              Servers or locations with the same zone name share one set of charts. Reload NGINX after a change. Netdata shows the new charts within a minute, without a restart.
       configuration:
         file:
           name: go.d/nginxplus.conf
@@ -60,109 +153,122 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: Base URL of the NGINX server that provides the NGINX Plus API. Netdata adds `/api/` to it.
               default_value: http://127.0.0.1
               required: true
               group: Target
+              detailed_description: |
+                If the API has another location, such as `/status/api/`, set the part before `/api/`: `http://127.0.0.1:8080/status`. The path must end in `/api/`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: headers
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                A map of header names and values. `Host` replaces the host name that the request asks for. Use it when only one of your sites has the API:
+
+                ```yaml
+                headers:
+                  Host: api.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
+            - name: not_follow_redirects
+              description: Treat a redirect as an error instead of following it.
+              default_value: no
+              required: false
+              group: Request
+            - name: force_http2
+              description: Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. NGINX must have HTTP/2 enabled.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                By default, requests use HTTP/1.1. To accept HTTP/2, NGINX 1.25.1 or later needs the line [`http2 on`](https://nginx.org/en/docs/http/ngx_http_v2_module.html), and earlier versions need the `http2` parameter in the `listen` line. If `url` starts with `http://`, put `http2 on` in the default server block of the port, because NGINX ignores it in the other ones.
+
+                HTTP/2 requests always go directly to NGINX, even if you set `proxy_url` or the proxy environment variables.
+
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set it if NGINX can start later than Netdata. Without retries, a job that cannot read the API when Netdata starts stays off until you restart Netdata.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -179,25 +285,35 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: NGINX Plus on the same host, with the API from Prerequisites.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1
+                    url: http://127.0.0.1:8080
             - name: HTTP authentication
-              description: Basic HTTP authentication.
+              description: The API requires a login. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1
-                    username: username
-                    password: password
+                    url: http://127.0.0.1:8080
+                    username: netdata
+                    password: ${env:NGINX_API_PASSWORD}
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://nginx.example.com
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: HTTPS with self-signed certificate
-              description: NGINX Plus with enabled HTTPS and self-signed certificate.
+              description: |
+                Do not validate server certificate chain and hostname.
               config: |
                 jobs:
                   - name: local
-                    url: https://127.0.0.1
+                    url: https://127.0.0.1:8443
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
@@ -207,22 +323,171 @@ modules:
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1
+                    url: http://127.0.0.1:8080
 
                   - name: remote
-                    url: http://192.0.2.1
+                    url: http://192.0.2.1:8080
     troubleshooting:
+      errors:
+        list:
+          - error: "Charts of sites, locations, upstreams, or resolvers are missing"
+            cause: |
+              The API shows only the parts of the NGINX configuration that have a zone.
+            fix: |
+              See which sites the API shows. For locations or upstreams, replace `server_zones` with `location_zones` or `upstreams`:
+
+              ```bash
+              curl http://127.0.0.1:8080/api/9/http/server_zones
+              ```
+
+              If the answer does not include your site, add a zone, as Prerequisites shows, and reload NGINX.
+          - error: "NGINX Plus API not found; check the URL and that NGINX has a location with the 'api' directive: GET '`url`/api/' returned HTTP status code: 404"
+            cause: |
+              - The API is not enabled, has another path, or belongs to another site of the same NGINX.
+              - The server is open-source NGINX, which does not have this API.
+              - `url` already ends in `/api/`, so the message shows this path twice.
+            fix: |
+              Search the NGINX configuration for the API:
+
+              ```bash
+              sudo nginx -T | grep -B 5 -E '^\s*api[ ;]'
+              ```
+
+              - If nothing is found, follow the steps under Prerequisites.
+              - Set `url` to the address of the API without `/api/` at the end.
+              - If only one of your sites has the API, set the `Host` header to the name of that site in `headers`.
+
+              Then restart Netdata.
+          - error: "NGINX denied access to the API; check the 'allow' and 'deny' rules of the API location: GET '`url`/api/' returned HTTP status code: 403"
+            cause: |
+              NGINX does not allow requests for the API from the address of Netdata. `allow 127.0.0.1` accepts only requests from the same host, so it also rejects Netdata when NGINX runs in a container.
+            fix: |
+              In the location of the API, add an `allow` line with the address that the requests come from, above `deny all`. The NGINX error log shows this address next to the message `access forbidden by rule`. Reload NGINX, and restart Netdata.
+          - error: "NGINX rejected the login; check the credentials: GET '`url`/api/' returned HTTP status code: 401"
+            cause: |
+              The API requires a login, and the job has no credentials or wrong ones. If the job uses a secret reference such as `${env:NGINX_API_PASSWORD}`, the message ends after `check the credentials`.
+            fix: |
+              Set `username` and `password`, or `bearer_token_file` if NGINX expects a token. Then restart Netdata.
+          - error: "error on parsing response from '`url`/api/': invalid character `'<'` looking for beginning of value"
+            cause: |
+              NGINX answered with a web page of one of your sites. Single-page applications do this: they return their start page for every path that does not exist.
+            fix: |
+              If you already have the API, correct its address in `url`. Otherwise, follow the steps under Prerequisites. The API then has its own port, where the rules of your sites do not apply. Then restart Netdata.
+          - error: "no metrics collected"
+            cause: |
+              Netdata found the API, but could not read any of its parts. Netdata logs the reason for each part in a separate line, at most once per hour.
+            fix: |
+              Follow the entry on this page for the error in the other lines. If they say `Client.Timeout exceeded`, raise `timeout`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. NGINX is down or uses another port. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Find the port of NGINX on its host, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep nginx
+              ```
+
+              If NGINX starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              NGINX did not answer within `timeout`. The message can also be `context deadline exceeded`.
+
+              If the message contains `while waiting for connection` or `i/o timeout`, Netdata could not even connect. The address is wrong, or a firewall drops the requests.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' http://127.0.0.1:8080/api/
+              ```
+
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of NGINX. If several sites share this address, also set the `Host` header in `headers`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              NGINX uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the NGINX certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of NGINX.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate of NGINX is valid only for host names. With a host name that the certificate does not include, the message is ``certificate is valid for `name`, not `host` ``.
+            fix: |
+              Use a host name from the certificate in `url`, such as `https://www.example.com`. The Netdata host must be able to resolve it.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but NGINX uses plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port of NGINX.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http2: failed reading the frame payload: `reason`"
+            cause: |
+              The option `force_http2` is set, but NGINX does not accept HTTP/2 at this address. With an `https://` address, the message is `remote error: tls: no application protocol`.
+            fix: |
+              Remove `force_http2` from the job. NGINX accepts HTTP/1.1 at the same address. If you need HTTP/2, see the option `force_http2` for how to enable it in NGINX.
+          - error: "GET '`url`' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `http://`, but NGINX uses HTTPS on this port.
+            fix: |
+              Start `url` with `https://`, or use the HTTP port of NGINX.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8080`. If it contains a user name and password, the message is `the URL must start with 'http://' or 'https://'`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:8080`.
+          - error: "create '/api/' request: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:NGINX_API_PASSWORD}`. Netdata hides the details of most errors of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the API requires a login, the status code 401 is normal for the copy. Remove the copy when you have the reason.
       problems:
         list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        An upstream server is in one of these states:
+
+        - `up`: it gets requests.
+        - `down`: the NGINX configuration or the API takes it out of use.
+        - `draining`: it gets only requests of clients that already have a session with it. Only HTTP upstreams have this state.
+        - `unavail`: NGINX pauses it after too many failed requests, as `max_fails` defines.
+        - `checking`: it waits for its first health check.
+        - `unhealthy`: its health checks fail.
+
+        The downtime is the total time in the states `unavail`, `checking`, and `unhealthy`.
+
+        A cache is `cold` while NGINX loads its data from disk after a start, and `warm` afterwards. The cache charts divide the responses by their source:
+
+        - `served`: from the cache.
+        - `bypassed`: from an upstream server, because the cache had no valid copy or the request skipped the cache.
+        - `written`: from an upstream server, and also saved to the cache.
+
+        `Zombies` are servers that you removed from an upstream, but that still have open connections.
+
+        The requests and connections of Netdata are part of the values of all of NGINX.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: All of the NGINX server that a job monitors.
           labels: []
           metrics:
             - name: nginxplus.client_connections_rate
@@ -290,10 +555,10 @@ modules:
               dimensions:
                 - name: uptime
         - name: http server zone
-          description: These metrics refer to the HTTP server zone.
+          description: One or more sites with the same `status_zone` in their `server` block.
           labels:
             - name: http_server_zone
-              description: HTTP server zone name
+              description: Name of the zone, from `status_zone`.
           metrics:
             - name: nginxplus.http_server_zone_requests_rate
               description: HTTP Server Zone requests rate
@@ -331,10 +596,10 @@ modules:
               dimensions:
                 - name: discarded
         - name: http location zone
-          description: These metrics refer to the HTTP location zone.
+          description: One or more locations with the same `status_zone` in their `location` block.
           labels:
             - name: http_location_zone
-              description: HTTP location zone name
+              description: Name of the zone, from `status_zone`.
           metrics:
             - name: nginxplus.http_location_zone_requests_rate
               description: HTTP Location Zone requests rate
@@ -366,12 +631,12 @@ modules:
               dimensions:
                 - name: discarded
         - name: http upstream
-          description: These metrics refer to the HTTP upstream.
+          description: An `upstream` block in `http`.
           labels:
             - name: http_upstream_name
-              description: HTTP upstream name
+              description: Name of the upstream.
             - name: http_upstream_zone
-              description: HTTP upstream zone name
+              description: Shared memory zone of the upstream, from `zone`.
           metrics:
             - name: nginxplus.http_upstream_peers_count
               description: HTTP Upstream peers
@@ -392,16 +657,16 @@ modules:
               dimensions:
                 - name: keepalive
         - name: http upstream server
-          description: These metrics refer to the HTTP upstream server.
+          description: A server of an `upstream` block in `http`.
           labels:
             - name: http_upstream_name
-              description: HTTP upstream name
+              description: Name of the upstream.
             - name: http_upstream_zone
-              description: HTTP upstream zone name
+              description: Shared memory zone of the upstream, from `zone`.
             - name: http_upstream_server_address
-              description: HTTP upstream server address (e.g. 127.0.0.1:81)
+              description: IP address and port of the server, or its Unix socket, for example `192.0.2.11:8080`.
             - name: http_upstream_server_name
-              description: HTTP upstream server name
+              description: Name of the server, as in the NGINX configuration, for example `app1.example.com:8080`.
           metrics:
             - name: nginxplus.http_upstream_server_requests_rate
               description: HTTP Upstream Server requests
@@ -462,10 +727,10 @@ modules:
               dimensions:
                 - name: downtime
         - name: http cache
-          description: These metrics refer to the HTTP cache.
+          description: A cache from `proxy_cache_path` or a similar directive.
           labels:
             - name: http_cache
-              description: HTTP cache name
+              description: Name of the cache, from `keys_zone`.
           metrics:
             - name: nginxplus.http_cache_state
               description: HTTP Cache state
@@ -497,10 +762,10 @@ modules:
               dimensions:
                 - name: size
         - name: stream server zone
-          description: These metrics refer to the Stream server zone.
+          description: One or more TCP or UDP servers with the same `status_zone` in their `server` block.
           labels:
             - name: stream_server_zone
-              description: Stream server zone name
+              description: Name of the zone, from `status_zone`.
           metrics:
             - name: nginxplus.stream_server_zone_connections_rate
               description: Stream Server Zone connections rate
@@ -536,12 +801,12 @@ modules:
               dimensions:
                 - name: discarded
         - name: stream upstream
-          description: These metrics refer to the Stream upstream.
+          description: An `upstream` block in `stream`.
           labels:
             - name: stream_upstream_name
-              description: Stream upstream name
+              description: Name of the upstream.
             - name: stream_upstream_zone
-              description: Stream upstream zone name
+              description: Shared memory zone of the upstream, from `zone`.
           metrics:
             - name: nginxplus.stream_upstream_peers_count
               description: Stream Upstream peers
@@ -556,16 +821,16 @@ modules:
               dimensions:
                 - name: zombie
         - name: stream upstream server
-          description: These metrics refer to the Stream upstream server.
+          description: A server of an `upstream` block in `stream`.
           labels:
             - name: stream_upstream_name
-              description: Stream upstream name
+              description: Name of the upstream.
             - name: stream_upstream_zone
-              description: Stream upstream zone name
+              description: Shared memory zone of the upstream, from `zone`.
             - name: stream_upstream_server_address
-              description: Stream upstream server address (e.g. 127.0.0.1:12346)
+              description: IP address and port of the server, or its Unix socket, for example `192.0.2.21:5432`.
             - name: stream_upstream_server_name
-              description: Stream upstream server name
+              description: Name of the server, as in the NGINX configuration, for example `db1.example.com:5432`.
           metrics:
             - name: nginxplus.stream_upstream_server_connections_rate
               description: Stream Upstream Server connections
@@ -603,10 +868,10 @@ modules:
               dimensions:
                 - name: active
         - name: resolver zone
-          description: These metrics refer to the resolver zone.
+          description: One or more `resolver` lines with the same `status_zone`.
           labels:
             - name: resolver_zone
-              description: resolver zone name
+              description: Name of the zone, from `status_zone`.
           metrics:
             - name: nginxplus.resolver_zone_requests_rate
               description: Resolver requests rate
