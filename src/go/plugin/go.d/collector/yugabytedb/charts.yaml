@@ -1,0 +1,272 @@
+version: v1
+context_namespace: yugabytedb
+
+# Every chart sets expire_after_cycles: 0, so it has a gap when a scrape has none of its metrics, instead of
+# disappearing.
+#
+# The rpc and consensus groups describe one RPC service. The collector copies them for each service of a master or a
+# tablet server, and puts the server and the service in front of the IDs, the contexts and the titles.
+groups:
+  - family: master client ops
+    metrics:
+      - master_client_operations
+      - master_client_latency
+    chart_defaults:
+      instances:
+        by_labels:
+          - operation
+    charts:
+      - id: master_client_operations
+        context: master_client_operations
+        title: Master Client Operations
+        units: ops/s
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_client_operations
+            name: operations
+      - id: master_client_latency
+        context: master_client_operations_latency
+        title: Master Client Operation Latency
+        units: microseconds
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_client_latency
+            name: latency
+
+  - family: ddl ops
+    metrics:
+      - master_ddl_operations
+      - master_ddl_latency
+    chart_defaults:
+      instances:
+        by_labels:
+          - operation
+    charts:
+      - id: master_ddl_operations
+        context: master_ddl_operations
+        title: Master DDL Operations
+        units: ops/s
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_ddl_operations
+            name: operations
+      - id: master_ddl_latency
+        context: master_ddl_operations_latency
+        title: Master DDL Operations Latency
+        units: microseconds
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_ddl_latency
+            name: latency
+
+  - family: svc operations
+    metrics:
+      - rpc_operations
+      - rpc_latency
+      - rpc_received
+      - rpc_sent
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels:
+          - operation
+    charts:
+      - id: operations
+        context: operations
+        title: Operations
+        units: ops/s
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_operations
+            name: operations
+      - id: latency
+        context: operations_latency
+        title: Operation Latency
+        units: microseconds
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_latency
+            name: latency
+      - id: traffic
+        context: traffic
+        title: Traffic
+        units: bytes/s
+        type: area
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_received
+            name: received
+          - selector: rpc_sent
+            name: sent
+
+  - family: consensus operations
+    metrics:
+      - rpc_operations
+      - rpc_latency
+      - rpc_received
+      - rpc_sent
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels:
+          - operation
+    charts:
+      - id: operations
+        context: operations
+        title: Operations
+        units: ops/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_operations
+            name: operations
+      - id: latency
+        context: operations_latency
+        title: Operation Latency
+        units: microseconds
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_latency
+            name: latency
+      - id: traffic
+        context: traffic
+        title: Traffic
+        units: bytes/s
+        type: area
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_received
+            name: received
+          - selector: rpc_sent
+            name: sent
+
+  - family: ycql statements
+    metrics:
+      - ycql_statements
+      - ycql_latency
+    chart_defaults:
+      instances:
+        by_labels:
+          - statement
+    charts:
+      - id: ycql_sql_statements
+        context: ycql_sql_statements
+        title: YCQL SQL Statements
+        units: statements/s
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ycql_statements
+            name: statements
+      - id: ycql_sql_latency
+        context: ycql_sql_statements_latency
+        title: YCQL SQL Statements Latency
+        units: microseconds
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ycql_latency
+            name: latency
+
+  - family: connections
+    metrics:
+      - ysql_connections_available
+      - ysql_connections_used
+      - ysql_connections_active
+      - ysql_connections_established
+      - ysql_connections_over_limit
+    charts:
+      - id: ysql_connections_usage
+        context: ysql_connection_usage
+        title: YSQL Connections Usage
+        units: connections
+        type: stacked
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_connections_available
+            name: available
+          - selector: ysql_connections_used
+            name: used
+      - id: ysql_active_connections
+        context: ysql_active_connections
+        title: YSQL Active Connections
+        units: connections
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_connections_active
+            name: active
+      # The chart shows the total since the server start, not a rate: the collector writes this total as a gauge.
+      - id: ysql_established_connections
+        context: ysql_established_connections
+        title: YSQL Established Connections
+        units: connections/s
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_connections_established
+            name: established
+      - id: ysql_over_limit_connections
+        context: ysql_over_limit_connections
+        title: YSQL Rejected Over Limit Connections
+        units: rejects/s
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_connections_over_limit
+            name: over_limit
+
+  - family: ysql statements
+    metrics:
+      - ysql_statements
+      - ysql_latency
+    chart_defaults:
+      instances:
+        by_labels:
+          - statement
+    charts:
+      - id: ysql_sql_statements
+        context: ysql_sql_statements
+        title: YSQL SQL Statements
+        units: statements/s
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_statements
+            name: statements
+      - id: ysql_sql_latency
+        context: ysql_sql_statements_latency
+        title: YSQL SQL Statements Latency
+        units: microseconds
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ysql_latency
+            name: latency
