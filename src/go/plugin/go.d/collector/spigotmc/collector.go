@@ -5,7 +5,7 @@ package spigotmc
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -36,17 +36,7 @@ func New() *Collector {
 		},
 		store:   store,
 		metrics: newCollectorMetrics(store),
-		newConn: newRconConn,
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Password           string           `yaml:"password"                      json:"password"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
 }
 
 type Collector struct {
@@ -54,46 +44,33 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
+	metrics *collectorMetrics
 
-	newConn func(Config) rconConn
-	conn    rconConn
+	client *rconClient
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: 'address' required but not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	if c.Password == "" {
-		return errors.New("config: 'password' required but not set")
-	}
+	c.client = newRCONClient(c.Config)
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
+	_, err := c.queryServerStats(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(stats)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		if err := c.conn.disconnect(); err != nil {
-			c.Warningf("error on disconnect: %s", err)
-		}
-		c.conn = nil
+	if c.client != nil {
+		c.client.disconnect()
 	}
 }
 

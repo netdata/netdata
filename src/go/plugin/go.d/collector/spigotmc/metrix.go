@@ -8,6 +8,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// tpsPrecision keeps two decimals of the averages. charts.yaml divides by it.
+const tpsPrecision = 100
+
 type collectorMetrics struct {
 	players  metrix.SnapshotGauge
 	tps1min  metrix.SnapshotGauge
@@ -17,9 +20,9 @@ type collectorMetrics struct {
 	memAlloc metrix.SnapshotGauge
 }
 
-func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
+func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
-	return collectorMetrics{
+	return &collectorMetrics{
 		players:  meter.Gauge("players"),
 		tps1min:  meter.Gauge("tps_1min"),
 		tps5min:  meter.Gauge("tps_5min"),
@@ -29,16 +32,11 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	}
 }
 
-func (m *collectorMetrics) observe(s serverStats) {
-	const (
-		precision = 100 // The TPS chart uses integer hundredths.
-		mib       = 1024 * 1024
-	)
-
-	m.players.Observe(s.players)
-	m.tps1min.Observe(math.Trunc(s.tps1min * precision))
-	m.tps5min.Observe(math.Trunc(s.tps5min * precision))
-	m.tps15min.Observe(math.Trunc(s.tps15min * precision))
-	m.memUsed.Observe(s.memUsed * mib)
-	m.memAlloc.Observe(s.memAlloc * mib)
+func (m *collectorMetrics) write(stats *serverStats) {
+	m.players.Observe(stats.players)
+	m.tps1min.Observe(math.Trunc(stats.tps1min * tpsPrecision))
+	m.tps5min.Observe(math.Trunc(stats.tps5min * tpsPrecision))
+	m.tps15min.Observe(math.Trunc(stats.tps15min * tpsPrecision))
+	m.memUsed.Observe(stats.memoryUsed)
+	m.memAlloc.Observe(stats.memoryAllocated)
 }

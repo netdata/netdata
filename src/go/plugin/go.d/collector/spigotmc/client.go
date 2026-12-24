@@ -3,73 +3,77 @@
 package spigotmc
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
 	"time"
 
 	"github.com/gorcon/rcon"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-type rconConn interface {
-	connect() error
-	disconnect() error
-	queryTps() (string, error)
-	queryList() (string, error)
+// rconClient runs commands of a Minecraft server over one RCON connection. It opens the connection for the first
+// command and keeps it, because the server writes a line to its log for every new one.
+type rconClient struct {
+	address  string
+	password string
+	timeout  time.Duration
+
+	conn *rcon.Conn // nil while disconnected
 }
 
-const (
-	cmdTPS  = "tps"
-	cmdList = "list"
-)
-
-func newRconConn(cfg Config) rconConn {
+func newRCONClient(cfg Config) *rconClient {
 	return &rconClient{
-		addr:     cfg.Address,
+		address:  cfg.Address,
 		password: cfg.Password,
 		timeout:  cfg.Timeout.Duration(),
 	}
 }
 
-type rconClient struct {
-	conn     *rcon.Conn
-	addr     string
-	password string
-	timeout  time.Duration
-}
-
-func (c *rconClient) queryTps() (string, error) {
-	return c.query(cmdTPS)
-}
-
-func (c *rconClient) queryList() (string, error) {
-	return c.query(cmdList)
-}
-
-func (c *rconClient) query(cmd string) (string, error) {
-	resp, err := c.conn.Execute(cmd)
-	if err != nil {
+// execute returns the reply to a command. After a failed command, the next one opens a new connection.
+func (c *rconClient) execute(ctx context.Context, command string) (string, error) {
+	if err := c.connect(ctx); err != nil {
 		return "", err
 	}
-	return resp, nil
-}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
-func (c *rconClient) connect() error {
-	_ = c.disconnect()
-
-	conn, err := rcon.Dial(c.addr, c.password, rcon.SetDialTimeout(c.timeout), rcon.SetDeadline(c.timeout))
+	reply, err := c.conn.Execute(command)
 	if err != nil {
-		return err
+		c.disconnect()
+		return "", fmt.Errorf("command '%s': %w", command, err)
+	}
+	return reply, nil
+}
+
+func (c *rconClient) connect(ctx context.Context) error {
+	if c.conn != nil {
+		return nil
 	}
 
-	c.conn = conn
+	dialer := net.Dialer{Timeout: c.timeout}
+	tcpConn, err := dialer.DialContext(ctx, "tcp", c.address)
+	if err != nil {
+		return fmt.Errorf("connect to the RCON port: %w", err)
+	}
 
+	conn, err := rcon.Open(tcpConn, c.password, rcon.SetDeadline(c.timeout))
+	if errors.Is(err, rcon.ErrAuthFailed) {
+		return dyncfg.NewPublicError("the server rejected the RCON password", err)
+	}
+	if err != nil {
+		return fmt.Errorf("log in to RCON: %w", err)
+	}
+	c.conn = conn
 	return nil
 }
 
-func (c *rconClient) disconnect() error {
+func (c *rconClient) disconnect() {
 	if c.conn != nil {
-		err := c.conn.Close()
+		_ = c.conn.Close()
 		c.conn = nil
-		return err
 	}
-
-	return nil
 }
