@@ -3,361 +3,346 @@
 package openvpn_status_log
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	pathNonExistentFile         = "testdata/v2.5.1/non-existent.txt"
-	pathEmptyFile               = "testdata/v2.5.1/empty.txt"
-	pathStaticKey               = "testdata/v2.5.1/static-key.txt"
-	pathStatusVersion1          = "testdata/v2.5.1/version1.txt"
-	pathStatusVersion1NoClients = "testdata/v2.5.1/version1-no-clients.txt"
-	pathStatusVersion2          = "testdata/v2.5.1/version2.txt"
-	pathStatusVersion2NoClients = "testdata/v2.5.1/version2-no-clients.txt"
-	pathStatusVersion3          = "testdata/v2.5.1/version3.txt"
-	pathStatusVersion3NoClients = "testdata/v2.5.1/version3-no-clients.txt"
-)
+const fixtureDir = "testdata/v2.5.1/"
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
+var allUsers = matcher.SimpleExpr{Includes: []string{"* *"}}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	configYAML, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
+}
+
+func TestCollector_Artifacts(t *testing.T) {
+	creator := collectorapi.DefaultRegistry["openvpn_status_log"]
+	c := New()
+	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config)
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"default config": {
-			config: New().Config,
-		},
-		"unset 'log_path'": {
-			wantFail: true,
-			config: Config{
-				LogPath: "",
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() *Collector
-		wantFail bool
-	}{
-		"status version 1":                 {prepare: prepareCaseStatusVersion1},
-		"status version 1 with no clients": {prepare: prepareCaseStatusVersion1NoClients},
-		"status version 2":                 {prepare: prepareCaseStatusVersion2},
-		"status version 2 with no clients": {prepare: prepareCaseStatusVersion2NoClients},
-		"status version 3":                 {prepare: prepareCaseStatusVersion3},
-		"status version 3 with no clients": {prepare: prepareCaseStatusVersion3NoClients},
-		"empty file":                       {prepare: prepareCaseEmptyFile, wantFail: true},
-		"non-existent file":                {prepare: prepareCaseNonExistentFile, wantFail: true},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	tests := map[string]struct {
-		prepare       func() *Collector
-		wantNumCharts int
-	}{
-		"status version 1 with user stats": {
-			prepare:       prepareCaseStatusVersion1WithUserStats,
-			wantNumCharts: len(charts) + len(userCharts)*2,
-		},
-		"status version 2 with user stats": {
-			prepare:       prepareCaseStatusVersion2WithUserStats,
-			wantNumCharts: len(charts) + len(userCharts)*2,
-		},
-		"status version 3 with user stats": {
-			prepare:       prepareCaseStatusVersion2WithUserStats,
-			wantNumCharts: len(charts) + len(userCharts)*2,
-		},
-		"status version with static key": {
-			prepare:       prepareCaseStatusStaticKey,
-			wantNumCharts: len(charts),
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-			_ = collr.Check(context.Background())
-			_ = collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantNumCharts, len(*collr.Charts()))
-		})
-	}
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.LogPath = ""
+	require.Error(t, c.Init(t.Context()))
+	c.LogPath = "status.log"
+	c.PerUserStats.Includes = []string{"~ ["}
+	require.Error(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	local := time.Date(2022, 7, 8, 15, 14, 42, 0, time.Local).Unix()
 	tests := map[string]struct {
-		prepare  func() *Collector
-		expected map[string]int64
+		clients, in, out float64
+		users            map[string]float64
 	}{
-		"status version 1": {
-			prepare: prepareCaseStatusVersion1,
-			expected: map[string]int64{
-				"bytes_in":  6168,
-				"bytes_out": 6369,
-				"clients":   2,
+		"version1": {
+			clients: 2,
+			in:      6168,
+			out:     6369,
+			users: map[string]float64{
+				`user_received_bytes_total{username="vpnclient"}`:     3084,
+				`user_sent_bytes_total{username="vpnclient"}`:         3185,
+				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - local),
+				`user_received_bytes_total{username="vpnclient2"}`:    3084,
+				`user_sent_bytes_total{username="vpnclient2"}`:        3184,
+				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - local + 1),
 			},
 		},
-		"status version 1 with user stats": {
-			prepare: prepareCaseStatusVersion1WithUserStats,
-			expected: map[string]int64{
-				"bytes_in":                   6168,
-				"bytes_out":                  6369,
-				"clients":                    2,
-				"vpnclient2_bytes_in":        3084,
-				"vpnclient2_bytes_out":       3184,
-				"vpnclient2_connection_time": 63793143069,
-				"vpnclient_bytes_in":         3084,
-				"vpnclient_bytes_out":        3185,
-				"vpnclient_connection_time":  63793143069,
+		"version2": {
+			clients: 2,
+			in:      6241,
+			out:     6369,
+			users: map[string]float64{
+				`user_received_bytes_total{username="vpnclient"}`:     3084,
+				`user_sent_bytes_total{username="vpnclient"}`:         3185,
+				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - 1657281910),
+				`user_received_bytes_total{username="vpnclient2"}`:    3157,
+				`user_sent_bytes_total{username="vpnclient2"}`:        3184,
+				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - 1657281909),
 			},
 		},
-		"status version 1 with no clients": {
-			prepare: prepareCaseStatusVersion1NoClients,
-			expected: map[string]int64{
-				"bytes_in":  0,
-				"bytes_out": 0,
-				"clients":   0,
+		"version3": {
+			clients: 2,
+			in:      7308,
+			out:     7235,
+			users: map[string]float64{
+				`user_received_bytes_total{username="vpnclient"}`:     3654,
+				`user_sent_bytes_total{username="vpnclient"}`:         3618,
+				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - 1657281058),
+				`user_received_bytes_total{username="vpnclient2"}`:    3654,
+				`user_sent_bytes_total{username="vpnclient2"}`:        3617,
+				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - 1657281056),
 			},
 		},
-		"status version 2": {
-			prepare: prepareCaseStatusVersion2,
-			expected: map[string]int64{
-				"bytes_in":  6241,
-				"bytes_out": 6369,
-				"clients":   2,
-			},
-		},
-		"status version 2 with user stats": {
-			prepare: prepareCaseStatusVersion2WithUserStats,
-			expected: map[string]int64{
-				"bytes_in":                   6241,
-				"bytes_out":                  6369,
-				"clients":                    2,
-				"vpnclient2_bytes_in":        3157,
-				"vpnclient2_bytes_out":       3184,
-				"vpnclient2_connection_time": 264610,
-				"vpnclient_bytes_in":         3084,
-				"vpnclient_bytes_out":        3185,
-				"vpnclient_connection_time":  264609,
-			},
-		},
-		"status version 2 with no clients": {
-			prepare: prepareCaseStatusVersion2NoClients,
-			expected: map[string]int64{
-				"bytes_in":  0,
-				"bytes_out": 0,
-				"clients":   0,
-			},
-		},
-		"status version 3": {
-			prepare: prepareCaseStatusVersion3,
-			expected: map[string]int64{
-				"bytes_in":  7308,
-				"bytes_out": 7235,
-				"clients":   2,
-			},
-		},
-		"status version 3 with user stats": {
-			prepare: prepareCaseStatusVersion3WithUserStats,
-			expected: map[string]int64{
-				"bytes_in":                   7308,
-				"bytes_out":                  7235,
-				"clients":                    2,
-				"vpnclient2_bytes_in":        3654,
-				"vpnclient2_bytes_out":       3617,
-				"vpnclient2_connection_time": 265498,
-				"vpnclient_bytes_in":         3654,
-				"vpnclient_bytes_out":        3618,
-				"vpnclient_connection_time":  265496,
-			},
-		},
-		"status version 3 with no clients": {
-			prepare: prepareCaseStatusVersion3NoClients,
-			expected: map[string]int64{
-				"bytes_in":  0,
-				"bytes_out": 0,
-				"clients":   0,
-			},
-		},
-		"status with static key": {
-			prepare: prepareCaseStatusStaticKey,
-			expected: map[string]int64{
-				"bytes_in":  19265,
-				"bytes_out": 261631,
-				"clients":   0,
-			},
-		},
-		"empty file": {
-			prepare:  prepareCaseEmptyFile,
-			expected: nil,
-		},
-		"non-existent file": {
-			prepare:  prepareCaseNonExistentFile,
-			expected: nil,
-		},
+		"version1-no-clients": {},
+		"version2-no-clients": {},
+		"version3-no-clients": {},
+		"static-key":          {in: 19265, out: 261631},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-			_ = collr.Check(context.Background())
-
-			collected := collr.Collect(context.Background())
-
-			copyConnTime(collected, test.expected)
-			assert.Equal(t, test.expected, collected)
+			synctest.Test(t, func(t *testing.T) {
+				// Move the virtual clock past the fixture dates.
+				time.Sleep(time.Until(time.Unix(now, 0)))
+				path := fixtureDir + name + ".txt"
+				for _, selector := range []matcher.SimpleExpr{{}, allUsers} {
+					want := map[string]float64{
+						"active_clients":  test.clients,
+						"bytes_in_total":  test.in,
+						"bytes_out_total": test.out,
+					}
+					c := newTestCollector(t, path, selector)
+					require.NoError(t, c.Check(t.Context()))
+					assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+					got, err := collecttest.CollectScalarSeries(c)
+					require.NoError(t, err)
+					if !selector.Empty() {
+						maps.Copy(want, test.users)
+					}
+					assert.Equal(t, want, got)
+					if !selector.Empty() && test.clients > 0 {
+						collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+					}
+				}
+			})
 		})
 	}
 }
 
-func prepareCaseStatusVersion1() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion1
-	return collr
+func TestCollector_CommonNameSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.log")
+	writeStatus(t, path, "TITLE,OpenVPN\n"+
+		"CLIENT_LIST,vpn.one,,,,11,12,,123,ignored,0,1,none\n"+
+		"CLIENT_LIST,vpn.skip,,,,21,22,,123,vpn.one,0,2,none\n"+
+		"CLIENT_LIST,other,,,,31,32,,123,vpn.one,0,3,none\n"+
+		"CLIENT_LIST,UNDEF,,,,41,42,,123,vpn.one,0,4,none\n"+
+		"CLIENT_LIST,,,,,51,52,,123,vpn.one,0,5,none\n"+
+		"CLIENT_LIST,vpn.one,,,,61,62,,bad,ignored,0,6,none\n")
+	c := newTestCollector(t, path, matcher.SimpleExpr{
+		Includes: []string{"* vpn.*"},
+		Excludes: []string{"* vpn.skip"},
+	})
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"active_clients":  4,
+		"bytes_in_total":  216,
+		"bytes_out_total": 222,
+		`user_received_bytes_total{username="vpn:2Eone"}`: 61,
+		`user_sent_bytes_total{username="vpn:2Eone"}`:     62,
+	}, got)
 }
 
-func prepareCaseStatusVersion1WithUserStats() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion1
-	collr.PerUserStats = matcher.SimpleExpr{
-		Includes: []string{"* *"},
-	}
-	return collr
-}
-
-func prepareCaseStatusVersion1NoClients() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion1NoClients
-	return collr
-}
-
-func prepareCaseStatusVersion2() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion2
-	return collr
-}
-
-func prepareCaseStatusVersion2WithUserStats() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion2
-	collr.PerUserStats = matcher.SimpleExpr{
-		Includes: []string{"* *"},
-	}
-	return collr
-}
-
-func prepareCaseStatusVersion2NoClients() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion2NoClients
-	return collr
-}
-
-func prepareCaseStatusVersion3() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion3
-	return collr
-}
-
-func prepareCaseStatusVersion3WithUserStats() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion3
-	collr.PerUserStats = matcher.SimpleExpr{
-		Includes: []string{"* *"},
-	}
-	return collr
-}
-
-func prepareCaseStatusVersion3NoClients() *Collector {
-	collr := New()
-	collr.LogPath = pathStatusVersion3NoClients
-	return collr
-}
-
-func prepareCaseStatusStaticKey() *Collector {
-	collr := New()
-	collr.LogPath = pathStaticKey
-	return collr
-}
-
-func prepareCaseEmptyFile() *Collector {
-	collr := New()
-	collr.LogPath = pathEmptyFile
-	return collr
-}
-
-func prepareCaseNonExistentFile() *Collector {
-	collr := New()
-	collr.LogPath = pathNonExistentFile
-	return collr
-}
-
-func copyConnTime(dst, src map[string]int64) {
-	for k, v := range src {
-		if !strings.HasSuffix(k, "connection_time") {
-			continue
+func TestCollector_ConnectionTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "status.log")
+		c := newTestCollector(t, path, allUsers)
+		now := time.Now()
+		legacy := now.Add(-time.Minute).In(time.Local).Format("Mon Jan 2 15:04:05 2006")
+		future := now.Add(time.Hour).In(time.Local).Format(time.DateTime)
+		for _, stamp := range []string{legacy, "bad", future, legacy} {
+			writeStatus(t, path, "OpenVPN CLIENT LIST\nCommon Name\nvpn,,5,6,"+stamp+"\nROUTING TABLE\n")
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, 5.0, got[`user_received_bytes_total{username="vpn"}`])
+			assert.Equal(t, 6.0, got[`user_sent_bytes_total{username="vpn"}`])
+			const key = `user_connection_time_seconds{username="vpn"}`
+			if stamp == legacy {
+				assert.Equal(t, 60.0, got[key])
+			} else {
+				assert.NotContains(t, got, key)
+			}
 		}
-		if _, ok := dst[k]; !ok {
-			continue
-		}
-		dst[k] = v
+	})
+}
+
+func TestCollector_InvalidStatus(t *testing.T) {
+	for name, path := range map[string]string{"empty": "testdata/empty.txt", "missing": filepath.Join(t.TempDir(), "missing"), "unknown header": "testdata/config.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, path, allUsers)
+			require.Error(t, c.Check(t.Context()))
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			collecttest.AssertErrorOmits(t, err, path)
+		})
 	}
+}
+
+func TestCollector_Canceled(t *testing.T) {
+	c := newTestCollector(t, fixtureDir+"version1.txt", allUsers)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
+func TestCollector_UserChartLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.log")
+	c := newTestCollector(t, path, allUsers)
+	engine := collecttest.NewChartEngine(t, c)
+	const header = "TITLE,OpenVPN\n"
+	const row = "CLIENT_LIST,vpn,,,,11,12,,123,ignored,0,1,none\n"
+	created := func(plan chartengine.Plan) []string {
+		var ids []string
+		for _, action := range plan.Actions {
+			if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["username"] == "vpn" {
+				ids = append(ids, a.ChartID)
+			}
+		}
+		return ids
+	}
+	writeStatus(t, path, header+row)
+	require.NoError(t, c.Check(t.Context()))
+	writeStatus(t, path, header)
+	assert.Empty(t, created(collecttest.CollectPlan(t, c, engine)))
+	writeStatus(t, path, header+row)
+	initial := created(collecttest.CollectPlan(t, c, engine))
+	require.NotEmpty(t, initial)
+
+	// An oversized line after a valid record must abort the whole cycle.
+	writeStatus(t, path, header+row+strings.Repeat("x", bufio.MaxScanTokenSize+1))
+	require.Error(t, c.Check(t.Context()))
+	_, err := collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+	meta := c.MetricStore().Read().CollectMeta()
+	assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+	assert.EqualValues(t, 2, meta.LastSuccessSeq)
+
+	writeStatus(t, path, header)
+	for missing := 1; missing <= 12; missing++ {
+		plan := collecttest.CollectPlan(t, c, engine)
+		var removed []string
+		for _, action := range plan.Actions {
+			switch a := action.(type) {
+			case chartengine.RemoveChartAction:
+				removed = append(removed, a.ChartID)
+			case chartengine.UpdateChartAction:
+				assert.NotContains(t, initial, a.ChartID)
+			}
+		}
+		if missing == 5 {
+			assert.ElementsMatch(t, initial, removed)
+		} else {
+			assert.Empty(t, removed)
+		}
+	}
+	writeStatus(t, path, header+row)
+	assert.ElementsMatch(t, initial, created(collecttest.CollectPlan(t, c, engine)))
+}
+
+func TestCollector_UsernameLabels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.log")
+	var input strings.Builder
+	input.WriteString("TITLE,OpenVPN\n")
+	names := []string{
+		"team.a",
+		"team_a",
+		"team:2Ea",
+		"team'one",
+		"teamone",
+		"_",
+		"__",
+		"user_traffic",
+		"vpn_user_connection_time",
+		"UNDEF",
+		"",
+	}
+	for _, name := range names {
+		fmt.Fprintf(&input, "CLIENT_LIST,%s,,,,11,12,,123,ignored,0,1,none\n", name)
+	}
+	writeStatus(t, path, input.String())
+	c := newTestCollector(t, path, allUsers)
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	labels := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["username"] != "" {
+			name := a.Labels["username"]
+			labels[name] = append(labels[name], a.Meta.Context)
+			// Reusing a legacy ID would attach samples to another common name's history.
+			assert.False(t, strings.HasSuffix(a.ChartID, "_user_traffic"), a.ChartID)
+			assert.False(t, strings.HasSuffix(a.ChartID, "_user_connection_time"), a.ChartID)
+		}
+	}
+	want := []string{
+		"team:2Ea",
+		"team_a",
+		"team:3A2Ea",
+		"team:27one",
+		"teamone",
+		":5F",
+		":5F:5F",
+		"user:5Ftraffic",
+		"vpn_user_connection:5Ftime",
+		"UNDEF",
+		":empty",
+	}
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	module, err := collecttest.DecodeMetadataModule(metadata, "")
+	require.NoError(t, err)
+	var contexts []string
+	for _, metric := range module.Metrics {
+		if metric.Scope == "user" {
+			contexts = append(contexts, metric.Name)
+		}
+	}
+	require.NotEmpty(t, contexts)
+	require.Len(t, labels, len(want))
+	for _, label := range want {
+		assert.ElementsMatch(t, contexts, labels[label], label)
+	}
+}
+
+func TestUsernameLabel_AgentLimit(t *testing.T) {
+	prefix := strings.Repeat("a", 799)
+	assert.Equal(t, prefix, usernameLabel(prefix))
+	for _, name := range []string{prefix, strings.Repeat(".", 267)} {
+		a, b := usernameLabel(name+"1"), usernameLabel(name+"2")
+		assert.LessOrEqual(t, len(a), 799)
+		assert.NotEqual(t, a, b)
+	}
+}
+
+func newTestCollector(t *testing.T, path string, selector matcher.SimpleExpr) *Collector {
+	t.Helper()
+	c := New()
+	c.LogPath = path
+	c.PerUserStats = selector
+	require.NoError(t, c.Init(t.Context()))
+	return c
+}
+
+func writeStatus(t *testing.T, path, contents string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 }

@@ -4,13 +4,13 @@ package openvpn_status_log
 
 import (
 	"bytes"
-	"context"
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,18 +18,20 @@ import (
 func TestCollectorRejectedUserDiagnostics(t *testing.T) {
 	const marker = "SYNTHETIC_SOURCE_MARKER"
 	path := filepath.Join(t.TempDir(), "status.log")
-	input := "OpenVPN CLIENT LIST\nCommon Name,Real Address,Bytes Received,Bytes Sent,Connected Since\n" + marker + " invalid,192.0.2.1:1234,5,6,Mon Jan 2 15:04:05 2006\nROUTING TABLE\n"
-	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+	writeStatus(
+		t,
+		path,
+		"OpenVPN CLIENT LIST\nCommon Name\n"+marker+" invalid,,5,6,Mon Jan 2 15:04:05 2006\nROUTING TABLE\n",
+	)
 	var output bytes.Buffer
-	collector := New()
+	collector := newTestCollector(t, path, allUsers)
 	collector.Logger = logger.NewWithWriter(&output)
-	collector.LogPath = path
-	collector.PerUserStats = matcher.SimpleExpr{
-		Includes: []string{"* *"},
+	require.NoError(t, collector.Check(t.Context()))
+	for range 2 {
+		got, err := collecttest.CollectScalarSeries(collector)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]float64{"active_clients": 1, "bytes_in_total": 5, "bytes_out_total": 6}, got)
 	}
-	require.NoError(t, collector.Init(context.Background()))
-	require.NoError(t, collector.Check(context.Background()))
-	assert.Equal(t, int64(1), collector.Collect(context.Background())["clients"])
-	assert.Contains(t, output.String(), "level=warn")
+	assert.Equal(t, 1, strings.Count(output.String(), "level=warn"))
 	assert.NotContains(t, output.String(), marker)
 }

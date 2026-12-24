@@ -4,6 +4,8 @@ package openvpn_status_log
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,27 +20,44 @@ type clientInfo struct {
 	connectedSince int64
 }
 
-func parse(path string) ([]clientInfo, error) {
+func parse(ctx context.Context, path string) ([]clientInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, statusFileError("open", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	sc := bufio.NewScanner(f)
-	_ = sc.Scan()
+	if !sc.Scan() && sc.Err() != nil {
+		return nil, statusFileError("read", sc.Err())
+	}
 	line := sc.Text()
+	var clients []clientInfo
+	switch {
+	case line == "OpenVPN CLIENT LIST":
+		clients = parseV1(sc)
+	case strings.HasPrefix(line, "TITLE,OpenVPN"), strings.HasPrefix(line, "TITLE\tOpenVPN"):
+		clients = parseV2V3(sc)
+	case line == "OpenVPN STATISTICS":
+		clients = parseStaticKey(sc)
+	default:
+		return nil, errors.New("invalid OpenVPN status log header")
+	}
+	if err := sc.Err(); err != nil {
+		return nil, statusFileError("read", err)
+	}
+	return clients, ctx.Err()
+}
 
-	if line == "OpenVPN CLIENT LIST" {
-		return parseV1(sc), nil
+func statusFileError(op string, err error) error {
+	// Keep the underlying cause without exposing the configured path.
+	if e, ok := err.(*os.PathError); ok {
+		err = e.Err
 	}
-	if strings.HasPrefix(line, "TITLE,OpenVPN") || strings.HasPrefix(line, "TITLE\tOpenVPN") {
-		return parseV2V3(sc), nil
-	}
-	if line == "OpenVPN STATISTICS" {
-		return parseStaticKey(sc), nil
-	}
-	return nil, fmt.Errorf("the status log file is invalid (%s)", path)
+	return fmt.Errorf("%s OpenVPN status log: %w", op, err)
 }
 
 func parseV1(sc *bufio.Scanner) []clientInfo {
@@ -58,7 +77,10 @@ func parseV1(sc *bufio.Scanner) []clientInfo {
 			name := parts[0]
 			bytesRx, _ := strconv.ParseInt(parts[2], 10, 64)
 			bytesTx, _ := strconv.ParseInt(parts[3], 10, 64)
-			connSince, _ := time.Parse("Mon Jan 2 15:04:05 2006", parts[4])
+			connSince, err := time.ParseInLocation(time.DateTime, parts[4], time.Local)
+			if err != nil {
+				connSince, _ = time.ParseInLocation("Mon Jan 2 15:04:05 2006", parts[4], time.Local)
+			}
 
 			clients = append(clients, clientInfo{
 				commonName:     name,

@@ -20,7 +20,7 @@
       },
       "per_user_stats": {
         "title": "User selector",
-        "description": "Configuration for monitoring specific users. If left empty, no user stats will be collected.",
+        "description": "Select clients by common name. Leave empty to disable per-user metrics.",
         "type": [
           "object",
           "null"
@@ -28,26 +28,26 @@
         "properties": {
           "includes": {
             "title": "Include",
-            "description": "Include users whose usernames match any of the specified inclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme).",
+            "description": "Include clients whose common names match any of the specified inclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Username pattern",
+              "title": "Common name pattern",
               "type": "string"
             },
             "uniqueItems": true
           },
           "excludes": {
             "title": "Exclude",
-            "description": "Exclude users whose usernames match any of the specified exclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme).",
+            "description": "Exclude clients whose common names match any of the specified exclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Username pattern",
+              "title": "Common name pattern",
               "type": "string"
             },
             "uniqueItems": true

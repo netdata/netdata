@@ -22,10 +22,9 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors OpenVPN server.
-
-          It parses server log files and provides summary and per user metrics.
-        method_description: ""
+          Monitor connected clients and traffic on an OpenVPN server. Enable per-user metrics to track traffic and connection duration by certificate common name.
+        method_description: |
+          The collector reads the OpenVPN status file on each poll. It supports status versions 1, 2 and 3. In static key mode it reports TCP/UDP traffic and zero active clients.
       supported_platforms:
         include: []
         exclude: []
@@ -34,9 +33,16 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The default job looks for a status file at `/var/log/openvpn/status.log`.
         limits:
-          description: ""
+          description: |
+            Status version 1 records timestamps without a time zone. The collector uses the local time zone of the Netdata Agent.
+            Invalid connection times leave a gap in the duration chart. Traffic is still collected.
+
+            For repeated common names, the last matching row supplies the per-user metrics. All rows contribute to total traffic.
+            Common names containing whitespace are excluded from per-user charts.
+            A disconnected user's charts stop receiving samples and disappear after five successful polls without that user.
         performance_impact:
           description: ""
     setup:
@@ -53,23 +59,27 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
+              group: Base
               default_value: 1
               required: false
             - name: autodetection_retry
+              group: Base
               description: Recheck interval in seconds. Zero means no recheck will be scheduled.
               default_value: 0
               required: false
             - name: log_path
-              description: Path to status log.
+              description: Path to the status log file.
+              group: Base
               default_value: /var/log/openvpn/status.log
               required: true
             - name: per_user_stats
-              description: User selector. Determines which user metrics will be collected.
+              description: Select clients by common name. Leave empty to disable per-user metrics.
+              group: User stats
               default_value: ""
               required: false
               detailed_description: |
-                Metrics of users matching the selector will be collected. When unset, no per-user metrics are collected.
+                Patterns match the original certificate common name in the status file, even when the file contains a separate username field.
 
                 - Logic: (pattern1 OR pattern2) AND !(pattern3 OR pattern4)
                 - Pattern syntax: [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).
@@ -112,23 +122,26 @@ modules:
           labels: []
           metrics:
             - name: openvpn.active_clients
-              description: Total Number Of Active Clients
-              unit: clients
+              description: Active Clients
+              unit: active clients
               chart_type: line
               dimensions:
                 - name: clients
             - name: openvpn.total_traffic
-              description: Total Traffic
+              description: Traffic
               unit: kilobits/s
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
         - name: user
-          description: These metrics refer to the VPN user.
+          description: These metrics refer to each common name selected by `per_user_stats`.
           labels:
             - name: username
-              description: VPN username
+              description: |
+                OpenVPN common name. The label escapes special characters, for example `team.a` becomes `team:2Ea`.
+                An empty name appears as `:empty`. The final underscore is escaped as `:5F` if a chart ID would otherwise match a legacy user chart.
+                Names that exceed 799 bytes after escaping appear as `::` followed by a SHA-256 digest.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic

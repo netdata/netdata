@@ -3,63 +3,52 @@
 package openvpn_status_log
 
 import (
+	"context"
+	"strings"
 	"time"
+	"unicode"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	clients, err := parse(c.LogPath)
+func (c *Collector) collect(ctx context.Context) error {
+	clients, err := parse(ctx, c.LogPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	mx := make(map[string]int64)
-
-	collectTotalStats(mx, clients)
-
-	if c.perUserMatcher != nil && numOfClients(clients) > 0 {
-		c.collectUsers(mx, clients)
+	var active, in, out int64
+	for _, client := range clients {
+		in += client.bytesReceived
+		out += client.bytesSent
+		if client.commonName != "" && client.commonName != "UNDEF" {
+			active++
+		}
 	}
+	c.metrics.clients.Observe(float64(active))
+	c.metrics.bytesIn.ObserveTotal(float64(in))
+	c.metrics.bytesOut.ObserveTotal(float64(out))
 
-	return mx, nil
+	if c.perUserMatcher != nil && active > 0 {
+		c.collectUsers(clients)
+	}
+	return ctx.Err()
 }
 
-func collectTotalStats(mx map[string]int64, clients []clientInfo) {
-	var in, out int64
-	for _, c := range clients {
-		in += c.bytesReceived
-		out += c.bytesSent
-	}
-	mx["clients"] = numOfClients(clients)
-	mx["bytes_in"] = in
-	mx["bytes_out"] = out
-}
-
-func (c *Collector) collectUsers(mx map[string]int64, clients []clientInfo) {
+func (c *Collector) collectUsers(clients []clientInfo) {
+	// The last row for a common name supplies all its samples, even if its time is missing.
 	now := time.Now().Unix()
-
-	for _, user := range clients {
+	seen := make(map[string]bool)
+	for i := len(clients) - 1; i >= 0; i-- {
+		user := clients[i]
 		name := user.commonName
-		if !c.perUserMatcher.MatchString(name) {
+		if seen[name] || !c.perUserMatcher.MatchString(name) {
 			continue
 		}
-		if !c.collectedUsers[name] {
-			c.collectedUsers[name] = true
-			if err := c.addUserCharts(name); err != nil {
-				c.Warning("could not add per-user charts: invalid or duplicate chart identity")
-			}
+		seen[name] = true
+		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+			c.Limit("invalid-common-name", 1, time.Hour).
+				Warning("skipping per-user charts for common names containing whitespace")
+			continue
 		}
-		mx[name+"_bytes_in"] = user.bytesReceived
-		mx[name+"_bytes_out"] = user.bytesSent
-		mx[name+"_connection_time"] = now - user.connectedSince
+		c.observeUser(user, now)
 	}
-}
-
-func numOfClients(clients []clientInfo) int64 {
-	var num int64
-	for _, v := range clients {
-		if v.commonName != "" && v.commonName != "UNDEF" {
-			num++
-		}
-	}
-	return num
 }
