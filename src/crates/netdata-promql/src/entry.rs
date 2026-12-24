@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One request of the Agent: C calls `interface` once for each, and the answer goes back through its callback.
-use crate::storage::{Control, StorageError};
 use crate::{
     agent::{Description, Provider, Reading, Store, usage::Usage},
     http, interface as c,
 };
 use netdata_agent::{Agent, Interrupted, Stop};
+use netdata_promql_engine::storage::{Control, StorageError};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::AtomicBool,

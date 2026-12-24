@@ -44,10 +44,11 @@ members = [
     # NetFlow plugin.
     "netflow-plugin",
 
-    # PromQL engine, a static library linked into the daemon, and the crates that reproduce Go for it.
+    # PromQL: the crates that reproduce Go, the engine, and the static library of the daemon with the HTTP API.
     "go-compat/go-regex",
     "go-compat/go-std",
     "promql-engine",
+    "netdata-promql",
 
     # The Agent's data for Rust code that is linked into the daemon, and the C headers of such crates.
     "c-header",
@@ -106,6 +107,7 @@ netdata-agent = { path = "netdata-agent" }
 # Internal crates: PromQL.
 go-regex = { path = "go-compat/go-regex" }
 go-std = { path = "go-compat/go-std" }
+netdata-promql-engine = { path = "promql-engine" }
 
 # External crates used by more than one group (plugin SDK, OTel, NetFlow,
 # netipc).

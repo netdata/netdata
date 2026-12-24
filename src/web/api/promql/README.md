@@ -209,10 +209,10 @@ no temporary files. DBengine page formats are unchanged.
 ## Building and scope
 
 PromQL is enabled by default with DBengine. Source builds need Rust 1.91 or newer and the locked Cargo dependencies.
-The complete engine source and conformance suite are included under `src/crates/promql-engine`; no separate PromQL
-repository is required. Custom builds can opt out with
-`--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. An ordinary Rust panic in the
-engine gives an error response and does not stop the Agent.
+The complete engine source and conformance suite are included under `src/crates/promql-engine`. The crate that connects
+the engine to the Agent is under `src/crates/netdata-promql`. No separate PromQL repository is required. Custom builds
+can opt out with `--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. An ordinary Rust panic
+in the engine gives an error response and does not stop the Agent.
 
 The [Agent integration design](DESIGN.md) explains storage and ownership.
 The [library design](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md) records expression

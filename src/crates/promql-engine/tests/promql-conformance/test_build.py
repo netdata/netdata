@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How build.py selects and runs tools, the panic setting that the crate refuses, and public functions without a user."""
+"""How build.py selects and runs tools, the refused panic setting, and public functions without a user."""
 import json
 import os
 from pathlib import Path
@@ -48,8 +48,8 @@ def test_panic_abort_does_not_compile(toolbox):
     toolbox.need("cargo")
     # A target directory of its own neither needs nor disturbs another build.
     env = dict(os.environ, CARGO_TARGET_DIR=str(scratch_root("panic-abort-target")), CARGO_PROFILE_DEV_PANIC="abort")
-    done = subprocess.run(["cargo", "check", "--locked", "--lib"], cwd=layout.CRATE, env=env, capture_output=True,
-                          text=True, timeout=1800)
+    done = subprocess.run(["cargo", "check", "--locked", "--lib"], cwd=layout.AGENT_CRATE, env=env,
+                          capture_output=True, text=True, timeout=1800)
     assert done.returncode != 0
     assert "requires panic=unwind" in done.stderr
 
@@ -62,10 +62,11 @@ EXAMPLE = "in_memory"  # the other user of the engine: a Rust program with a sto
 def archive_crates():
     """The crates of this repository whose code gets into the Agent's archive, as Rust names them in symbols."""
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"],
-                                                  cwd=layout.CRATE, stderr=subprocess.DEVNULL, timeout=600))
+                                                  cwd=layout.AGENT_CRATE, stderr=subprocess.DEVNULL, timeout=600))
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    waiting = [name for name, package in packages.items() if Path(package["manifest_path"]).parent == layout.CRATE]
+    waiting = [name for name, package in packages.items()
+               if Path(package["manifest_path"]).parent == layout.AGENT_CRATE]
     found = set()
     while waiting:
         crate = waiting.pop()
@@ -112,12 +113,12 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     # Without optimisation no function is inlined, and so missing from the archive.
     env = dict(os.environ, CARGO_PROFILE_DEV_OPT_LEVEL="0", RUSTFLAGS="-Csymbol-mangling-version=v0")
     build.run(["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib", "--target-dir", target],
-              layout.CRATE, env)
+              layout.AGENT_CRATE, env)
     archive = target / "debug/libnetdata_promql.a"
     exported, linked = tmp_path / "exported", tmp_path / "linked.so"
     exported.write_text(f"{{ global: {ENTRY}; local: *; }};\n")
     build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={exported},--unresolved-symbols=ignore-all",
-               f"-Wl,-u,{ENTRY}", archive, "-o", linked], layout.CRATE, env)
+               f"-Wl,-u,{ENTRY}", archive, "-o", linked], layout.AGENT_CRATE, env)
 
     # Its own build uses the same compiled engine, so the names are the same.
     build.run(["cargo", "build", "--locked", "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)

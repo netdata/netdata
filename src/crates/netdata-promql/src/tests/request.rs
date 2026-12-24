@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A request to a fake Agent.
 use crate::agent::store::Store;
-use crate::storage::Control;
 use netdata_agent::fake::Fake;
+use netdata_promql_engine::storage::Control;
 use std::{
     sync::atomic::AtomicBool,
     time::{Duration, Instant},

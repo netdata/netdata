@@ -248,7 +248,8 @@ class Toolbox:
             if shutil.which("cargo") is None:
                 return Missing("cargo is not installed and --promql-helpers was not given")
             build = subprocess.run(
-                ["cargo", "build", "--locked", "--features", "fixtures", "--bins",
+                ["cargo", "build", "--locked", "-p", "netdata-promql-engine", "-p", "netdata-promql",
+                 "--features", "netdata-promql/fixtures", "--bins",
                  "--message-format=json-render-diagnostics"],
                 cwd=layout.CRATE, capture_output=True, text=True, timeout=1800)
             if build.returncode:

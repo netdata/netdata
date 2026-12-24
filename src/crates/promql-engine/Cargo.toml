@@ -11,26 +11,18 @@ autobins = false
 workspace = true
 
 [features]
-# The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
-agent-tests = ["netdata-agent/agent-tests"]
 fixtures = ["dep:serde_json", "go-regex/fixtures", "go-std/fixtures"]
 
 [dependencies]
 go-regex = { workspace = true }
 go-std = { workspace = true }
-netdata-agent = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
-[build-dependencies]
-c-header.workspace = true
-
 [dev-dependencies]
-netdata-agent = { workspace = true, features = ["fake"] }
 serde_json.workspace = true
 
 [lib]
 path = "src/lib.rs"
-crate-type = ["rlib", "staticlib"]
 
 [[bin]]
 name = "promql-frontend-fixture"
@@ -45,9 +37,4 @@ required-features = ["fixtures"]
 [[bin]]
 name = "promql-query-fixture"
 path = "src/bin/query_fixture.rs"
-required-features = ["fixtures"]
-
-[[bin]]
-name = "promql-protocol-fixture"
-path = "src/bin/protocol_fixture.rs"
 required-features = ["fixtures"]

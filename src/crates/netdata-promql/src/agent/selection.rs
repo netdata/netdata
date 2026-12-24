@@ -8,11 +8,11 @@ use super::{
     series::Series,
     store::Query,
 };
-use crate::storage::{self, Control, StorageError};
 use netdata_agent::{
     Agent, Context, Host, HostEntry, Hosts, Instance, InstanceKey, Instances, Metric, Metrics,
     Stop, Text, Unavailable, Uuid,
 };
+use netdata_promql_engine::storage::{self, Control, StorageError};
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},

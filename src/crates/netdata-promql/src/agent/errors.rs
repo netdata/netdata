@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the engine says when the Agent cannot give its data.
-use crate::storage::{self, StorageError};
 use netdata_agent::{CursorError, Interrupted, LabelsError, ReadCause, ReadError, Stop};
+use netdata_promql_engine::storage::{self, StorageError};
 
 pub(super) fn stopped(why: Interrupted) -> StorageError {
     StorageError::Interrupted(match why {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{form::Form, *};
 use crate::tests::memory::{Memory, Sample, Value, counter};
-use crate::{
+use netdata_promql_engine::{
     histogram::{FloatHistogram, Span},
     storage::TimeBounds,
 };
@@ -938,7 +938,7 @@ fn strings_are_escaped_as_the_three_encoders_of_prometheus_do() {
     json::string_result(&mut result, b"\x08\x0c\x01");
     assert_eq!(result, b"\"\\b\\f\\u0001\"");
     let mut labels = Vec::new();
-    let label = crate::storage::LabelRef {
+    let label = netdata_promql_engine::storage::LabelRef {
         name: b"a\0",
         value: input,
     };
@@ -951,10 +951,11 @@ fn strings_are_escaped_as_the_three_encoders_of_prometheus_do() {
 
 #[test]
 fn label_keys_have_the_order_of_the_label_sets() {
-    let label = |name: &'static str, value: &'static str| crate::storage::LabelRef {
-        name: name.as_bytes(),
-        value: value.as_bytes(),
-    };
+    let label =
+        |name: &'static str, value: &'static str| netdata_promql_engine::storage::LabelRef {
+            name: name.as_bytes(),
+            value: value.as_bytes(),
+        };
     let sets = [
         vec![],
         vec![label("a", "")],

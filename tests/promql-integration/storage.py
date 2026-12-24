@@ -314,9 +314,10 @@ def source_binding():
         sources += sources_below(REPO / directory, {".c", ".h", ".cc"})
     crates = REPO / "src/crates"
     sources += [crates / "Cargo.toml", crates / "Cargo.lock"]
-    for crate in ("promql-engine", "netdata-agent", "c-header", "go-compat/go-regex", "go-compat/go-std"):
+    for crate in ("promql-engine", "netdata-promql", "netdata-agent", "c-header", "go-compat/go-regex",
+                  "go-compat/go-std"):
         sources += [crates / crate / "Cargo.toml", *sources_below(crates / crate / "src", {".rs"}, recursive=True)]
-    sources += [crates / crate / "build.rs" for crate in ("promql-engine", "netdata-agent")]
+    sources += [crates / crate / "build.rs" for crate in ("netdata-promql", "netdata-agent")]
     sources += [
         REPO / name
         for name in [

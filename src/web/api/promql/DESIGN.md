@@ -7,7 +7,8 @@ identities and extraction provenance are preserved.
 
 The Agent owns contexts metadata, dbengine page formats, configuration, access rules and delivery. The crate
 `src/crates/netdata-agent` gives Rust safe types over this data, with retained-data projection and counter
-reconstruction. The engine answers the whole HTTP request, from the parameters to the JSON
+reconstruction. The crate `src/crates/netdata-promql` answers the whole HTTP request with the engine, from the
+parameters to the JSON
 ([the boundary](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent)). The
 [operator guide](README.md) describes the public API.
 Generic expression qualification and Agent integration qualification establish different contracts.
@@ -15,9 +16,11 @@ Alertmanager remains outside this work.
 
 ## Source and build ownership
 
-- The engine lives in `src/crates/promql-engine` as ordinary tracked files. It is a member of the Cargo workspace in
-  `src/crates`, so it shares the other crates' dependency lock, toolchain minimum, profiles and CI.
-- `api.c` calls the engine once for each request, and `body.c` takes the answer. The engine reads the Agent's data
+- The engine lives in `src/crates/promql-engine` as ordinary tracked files, and knows neither HTTP nor the Agent. The
+  crate `netdata-promql` has the HTTP API and the Agent's data as a data source of the engine, and is the library that
+  the Agent links. Both are members of the Cargo workspace in `src/crates`, so they share the other crates' dependency
+  lock, toolchain minimum, profiles and CI. Paths such as `src/agent/store.rs` below are those of `netdata-promql`.
+- `api.c` calls `netdata-promql` once for each request, and `body.c` takes the answer. That crate reads the Agent's data
   through the crate `netdata-agent`, whose C functions are in the files `*-rust.c` beside the code of their area. The
   build makes the headers of both, `netdata-promql.h` and `netdata-agent.h`, from the crates, so the two sides cannot
   differ.
@@ -146,7 +149,7 @@ A float `rate` window needs its first value and the shared last value. For exact
   cancellation watcher observes socket retirement without retaining web-client or SSL pointers; a request leaves the
   list before its descriptor can be reused.
   Caller and explicit URI deadlines preserve the earlier deadline. A query with neither gets the 2 minutes of
-  Prometheus (`DEFAULT_TIMEOUT`, `src/http/mod.rs` of the crate); an explicit `timeout` can be longer, which Prometheus
+  Prometheus (`DEFAULT_TIMEOUT`, `src/http/mod.rs`); an explicit `timeout` can be longer, which Prometheus
   does not allow.
   Blocking native SQL is not claimed to have fixed cancellation latency.
 - Shutdown closes admission, cancels outstanding work and drains transport/query owners before DBengine closes.

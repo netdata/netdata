@@ -2,13 +2,13 @@
 //! Queries over the samples of a fake Agent.
 use super::request::{TestRequest, request, text};
 use crate::agent::{Reading, labels::NAME, series, store::Query};
-use crate::{
+use netdata_agent::fake::{Fake, FakeInstance, FakeMetric};
+use netdata_promql_engine::{
     ParserOptions, Selector,
     storage::{
         LabelRef, Provider, QueryProvider, Series, SeriesSelection, StorageError, TimeBounds,
     },
 };
-use netdata_agent::fake::{Fake, FakeInstance, FakeMetric};
 
 pub(super) trait StoredMetric {
     /// Adds a metric that has a sample at each second from 1 to 20, whose value is the second.

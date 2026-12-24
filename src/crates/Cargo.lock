@@ -2412,13 +2412,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "netdata-promql-engine"
+name = "netdata-promql"
 version = "0.1.0"
 dependencies = [
  "c-header",
  "go-regex",
  "go-std",
  "netdata-agent",
+ "netdata-promql-engine",
+ "serde_json",
+]
+
+[[package]]
+name = "netdata-promql-engine"
+version = "0.1.0"
+dependencies = [
+ "go-regex",
+ "go-std",
  "serde_json",
 ]
 

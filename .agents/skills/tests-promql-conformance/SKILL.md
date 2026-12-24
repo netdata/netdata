@@ -11,8 +11,8 @@ Keep the engine's answers equal to the pinned Prometheus, and keep the evidence 
 Paths below are relative to the repository root. Run Cargo and conformance commands from the crate directory,
 `src/crates/promql-engine`. Root instructions govern authorization and review.
 
-- Use for `src/crates/promql-engine/src/`, `src/crates/go-compat/`, Cargo profiles and
-  `src/crates/promql-engine/tests/promql-conformance/`.
+- Use for `src/crates/promql-engine/src/`, `src/crates/netdata-promql/` (the HTTP API, the call from C and the Agent's
+  data source), `src/crates/go-compat/`, Cargo profiles and `src/crates/promql-engine/tests/promql-conformance/`.
 - Netdata metadata, dbengine formats, the delivery of answers and rule scheduling are caller integration work
   (`tests/promql-integration/`).
 
@@ -25,8 +25,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | the compatibility contract (profiles, tolerance, approved exceptions); engine decisions and contracts, one section each, with the code and tests that pin them |
 | `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | the places where the engine checks its control, and their tests |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
-| `src/crates/promql-engine/src/agent/interface.rs` | what C and Rust share; the build makes the C header from it |
-| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/agent/` | provider, ownership and control contracts |
+| `src/crates/netdata-promql/src/interface.rs` | what C and Rust share; the build makes the C header from it |
+| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/netdata-promql/src/agent/` | provider, ownership and control contracts |
 
 ## Task router
 
@@ -51,9 +51,9 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
   the current window in passes over its float bits, which they hold in RAM up to 1 MiB; a larger window is replayed.
   Only when ranks cannot select the value do they sort its float bits in active-window RAM.
-- The Agent answers a request with one call into the crate. `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent`
+- The Agent answers a request with one call into `src/crates/netdata-promql`. `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent`
   owns the rules of that boundary and how to change it.
-- Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness
+- Ordinary C-boundary panics MUST unwind. `src/crates/netdata-promql/src/lib.rs` rejects an abort build; the harness
   test `test_panic_abort_does_not_compile` checks it.
 - Row order at the map boundaries Prometheus leaves unspecified is first-insertion order
   (`src/crates/promql-engine/tests/promql-conformance/DESIGN.md#9-define-deterministic-order-only-where-upstream-leaves-it-unspecified`).
@@ -117,7 +117,7 @@ Rules with no code owner:
    the repository root. Their contracts hold unless the user approves a change.
    - Keep `DESIGN.md` true in the same change:
      `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#keeping-this-document-true`.
-2. Trace the affected core and the owners of the Agent's data (`src/crates/promql-engine/src/agent/`, and the handles of
+2. Trace the affected core and the owners of the Agent's data (`src/crates/netdata-promql/src/agent/`, and the handles of
    the crate `src/crates/netdata-agent`), including error and cancellation cleanup.
 3. Keep these properties on every evaluator path:
    - Callback, error and control phases: a returned provider failure keeps precedence; cancellation is checked
@@ -128,12 +128,12 @@ Rules with no code owner:
      value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
    - Statistics: they describe actual paged ownership, in sample units.
-4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p netdata-agent -p c-header -p go-regex -p
-   go-std` from the crate directory for owned core behavior.
+4. Run `cargo test --locked --features netdata-promql/fixtures -p netdata-promql-engine -p netdata-promql -p
+   netdata-agent -p c-header -p go-regex -p go-std` from the crate directory for owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
-6. When `src/crates/promql-engine/src/agent/` or `src/crates/netdata-agent/` changes, build the Agent and run the tests
-   of `tests/promql-integration/` too: the conformance run has no C code.
+6. When `src/crates/netdata-promql/` or `src/crates/netdata-agent/` changes, build the Agent and run the tests of
+   `tests/promql-integration/` too: the conformance run has no C code.
 7. Keep a run's evidence with `--promql-keep` when you need it for a report.
 
 ## Path invariants

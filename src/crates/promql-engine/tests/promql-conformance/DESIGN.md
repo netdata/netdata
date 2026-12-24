@@ -1,13 +1,15 @@
 # PromQL engine design
 
-This crate is a Rust implementation of PromQL and of the Prometheus HTTP API over it. The Netdata Agent links it and
-gives it each request ([The boundary with the Agent](#the-boundary-with-the-agent)); the Agent's side (names, labels,
-counter pages, paged dbengine reads, delivery) is described in
-[the Agent's integration design](../../../../web/api/promql/DESIGN.md).
+This crate is a Rust implementation of PromQL over the data of its caller. The crate
+[netdata-promql](../../../netdata-promql) is that caller in the Netdata Agent: it has the Prometheus HTTP API, and the
+Agent gives it each request ([The boundary with the Agent](#the-boundary-with-the-agent)). The conformance suite tests
+both crates, so this document owns the decisions of both. The Agent's side (names, labels, counter pages, paged
+dbengine reads, delivery) is described in [the Agent's integration design](../../../../web/api/promql/DESIGN.md).
 
 Each section below states a decision or a contract, the reason for it, and the code and the tests that pin it.
-Paths are relative to the crate directory, `src/crates/promql-engine`, unless they start with `src/web` or `tests/`
-of the repository.
+Paths are relative to `src/` of the engine, `src/crates/promql-engine`. Paths that begin with `agent/`, `http/` or
+`tests/` (`.rs`), and `entry.rs`, `interface.rs` and `agent_tests.rs`, are in `src/` of `src/crates/netdata-promql`. Paths
+that begin with `src/web`, `src/crates` or `tests/query-corpus` are those of the repository.
 
 ## Keeping this document true
 
@@ -26,14 +28,16 @@ of the repository.
 | The workflow and rules for an engine change | [the conformance workflow](../../../../../.agents/skills/tests-promql-conformance/SKILL.md) |
 | The pinned reference, the profiles and the rules of comparison | [Compatibility contract](#compatibility-contract) |
 | Where the engine checks its control | [CONTROL_POLLING.md](CONTROL_POLLING.md) |
-| What C and Rust share, each type and function | the comments of `src/agent/interface.rs` |
+| How a Rust program uses the engine | the documentation of `src/lib.rs`, and the program `examples/in_memory.rs` |
+| What C and Rust share, each type and function | the comments of `interface.rs` in the crate `src/crates/netdata-promql` |
 | The Agent's provider and storage decisions | [the Agent's integration design](../../../../web/api/promql/DESIGN.md) |
 | Change records, measurements, earlier qualification runs | git history. The earlier 6,186-line version of this file holds them: `git show 716d5007da:src/crates/promql-engine/tests/promql-conformance/DESIGN.md` |
 
 ## How a query runs
 
-1. **Compile** (`CompiledQuery::compile_accounted`, `eval/execution/mod.rs`). `frontend::parser::parse_in` lexes, parses and
-   validates the source and compiles each regex matcher (`go_regex::Selector`, the crate `src/crates/go-compat/go-regex`).
+1. **Compile** (`CompiledQuery::new`, `api/mod.rs`; `compile_in`, `eval/execution/mod.rs`). `frontend::parser::parse_in`
+   lexes, parses and validates the source and compiles each regex matcher (`go_regex::Selector`, the crate
+   `src/crates/go-compat/go-regex`).
    `histogram::stats::configure` marks the selectors under `histogram_count`, `histogram_sum` or `histogram_avg`
    whose histogram buckets need not be decoded (`skip_histogram_buckets`).
    `plan::preprocess::preprocess` resolves the evaluation scope of each node as Prometheus's preprocessing does. The
@@ -170,7 +174,7 @@ The user approved both.
 - **UTF-8 validation** runs in 1,024-byte batches; a scalar that crosses a batch edge is decoded whole, and malformed
   input charges work up to its first invalid byte (`frontend/work.rs`, `Work::valid_utf8`). Pinned by the
   `utf8_validation_*` tests in that file.
-- **Printability.** Messages quote text as Go does (`frontend/quote.rs`), with the generated Go 1.27.1
+- **Printability.** Messages quote text as Go does (`go_regex::quote`), with the generated Go 1.27.1
   `strconv.IsPrint` table (`go_regex::is_print`). `refresh.py unicode-print-ranges` makes the table again. Its limits
   are not pinned by a test.
 
@@ -409,7 +413,7 @@ The user approved both.
   deadline the 2 minutes of Prometheus (`DEFAULT_TIMEOUT`, `http/mod.rs`). Pinned by `the_earlier_of_two_deadlines_counts`.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
     set no limits.
-- **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`; `Writer::step` and
+- **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`api/answer.rs`; `Writer::step` and
   `Writer::room`, `http/json.rs`): when the system refuses the memory, the answer is 500, "not enough memory for the
   answer". Any other refused allocation ends the process, as everywhere in the Agent. The exceptions are small: the
   value of a string query and the text of an error, which the size of a request limits, and the JSON of one histogram,
@@ -444,9 +448,9 @@ The user approved both.
 - **Rule.** The sink (`OutputSink`, `model/result.rs`) gets `begin` and `chunk` while the query runs, on the same
   thread, and `commit` at the end. What it gets before `commit` is provisional: a query that fails never commits, and
   returns the error (`execute_accounted`).
-- **The HTTP API** keeps the points until `commit`, then writes the JSON (`http/output.rs`). An error after that replaces
-  the text, and the Agent gets the body once, complete (`Response::write`). A client never gets a part of an answer.
-  Pinned by
+- **The public API** keeps the points until `commit`, and gives them only in a complete `Answer` (`api/answer.rs`). The
+  HTTP API then writes the JSON (`http/output.rs`). An error after that replaces the text, and the Agent gets the body
+  once, complete (`Response::write`). A client never gets a part of an answer. Pinned by
   `an_answer_that_fails_late_is_replaced_by_the_error`.
 - **Pinned by:**
   - `grouped_raw_selector_failure_drains_every_remaining_tick` (a provider failure) and
@@ -461,12 +465,13 @@ The user approved both.
 - **Rule.** An ordinary Rust panic MUST NOT unwind into C.
   - A panic of the engine or of the HTTP API becomes the answer 500, "internal PromQL error" (`execute_accounted`;
     `respond`, `http/mod.rs`).
-  - The one exported function runs inside `contain` (`agent/mod.rs`), which catches what is left and drops its payload.
+  - The one exported function runs inside `contain` (`entry.rs`), which catches what is left and drops its payload.
     The code is 500 then.
   - C calls Rust back only to ask whether long work goes on (`Poll`, crate `netdata-agent`). That function reads a flag
     and the clock, and does not panic.
-- **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` refuses to compile with `panic=abort`. The
-  workspace's `release-min` profile aborts, so a `release-min` build MUST set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
+- **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` of `netdata-promql` refuses to compile with
+  `panic=abort`. The workspace's `release-min` profile aborts, so a `release-min` build MUST set
+  `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - **Upstream runtime errors.** A fault that Prometheus recovers from a Go panic keeps its runtime-error form
   (`EvaluationError::Runtime`, `WrappedRuntime`) and is not reported as an engine bug. Pinned by
   `literal_rate_preparation_keeps_late_input_errors_before_duplicates` (Go's recovered "runtime error: negative
@@ -481,33 +486,35 @@ The user approved both.
 - **One call.** The Agent answers a request with one call of `netdata_promql_respond(request, response)`, on the thread
   of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, also when C has no body; the
   Agent then answers with a short error of its own. The body goes to C in one piece at the end, and C copies it. Nothing
-  outlives the call. Pinned by `the_code_says_why_there_is_no_body` (`agent/tests/entry.rs`).
+  outlives the call. Pinned by `the_code_says_why_there_is_no_body` (`tests/entry.rs`).
 - **The Agent's data.** Rust reads hosts, contexts, charts, labels and samples through the safe types of the crate
-  [netdata-agent](../../../netdata-agent), which owns the C functions behind them. The engine names no C function and no
-  C type of the Agent.
+  [netdata-agent](../../../netdata-agent), which owns the C functions behind them. The engine knows nothing of the Agent:
+  no C function, no HTTP, and not the crates `netdata-promql` and `netdata-agent`.
 - **Who does what.**
 
   | Side | Owns |
   |---|---|
   | C, `src/web/api/promql` | configuration, access rules, the web client and the ACLK, the list of running requests, the body and its gzip |
-  | Rust, `src/http` | the Prometheus HTTP API: form, parameters, evaluation, sort, limit, statistics, JSON, error texts |
-  | Rust, `src/agent` | the types and the call, the search for series, their names and labels, the Agent as the engine's storage |
+  | Rust, crate `netdata-promql`, `http` | the Prometheus HTTP API: form, parameters, limit, statistics, JSON, status codes |
+  | Rust, crate `netdata-promql`, `agent` | the search for series, their names and labels, the Agent as the engine's storage |
+  | Rust, crate `netdata-promql`, `entry.rs` | the call, and what joins the two modules above |
+  | Rust, crate `netdata-promql-engine` | PromQL: parser, evaluation, the order of an answer, kinds and texts of the errors |
   | Rust, crate `netdata-agent` | handles that keep the Agent's data valid, the read position of a cursor, counters, replay |
 
-  `src/http` takes only plain types from `src/agent`, `Settings`, `Usage`, `Endpoint` and `Method`, and otherwise works
-  over the trait `Store`, so Rust tests reach all of it.
+  `agent` does not use `http`. `http` takes only plain types from `agent` (`Reading`, `Description`, `Usage`), and
+  otherwise works over the trait `Store`, so Rust tests reach all of it.
 - **Lifetimes.** C owns the bytes that it gives with a request, and they stay valid as the comments in
-  `agent/interface.rs` say. What Rust opens in the Agent is a value that gives it back when it is dropped, also after a
+  `interface.rs` say. What Rust opens in the Agent is a value that gives it back when it is dropped, also after a
   failure or a panic. The fake Agent of the tests fails a test that leaves something open. Everything of a query is
   closed before the body is made. Pinned by `every_failure_of_the_agent_ends_the_request` and
   `nothing_of_the_agent_is_open_when_the_body_is_made`.
 - **Stop.** `Request::stop` is a flag of the Agent that another thread sets. Rust reads it atomically
-  (`Cancellation::from_ptr`, `storage/mod.rs`; `Stop`, crate `netdata-agent`).
+  (`respond`, `entry.rs`; `Cancellation`, `storage/mod.rs`; `Stop`, crate `netdata-agent`).
 - **Deadline.** The time crosses the boundary as the time that is left, `Request::timeout_us`. Rust then applies the
   parameter `timeout` or its default. Long work of C asks Rust whether to go on, with a `Poll`: C has no clock of its
   own for a request. The body has a poll of its own (`Response::write`), and that of an error has no limit. Stop and
   deadline are pinned by `the_flag_and_the_time_of_the_request_end_it` and `the_code_says_why_there_is_no_body`.
-- **The header.** `src/agent/interface.rs` holds every type of the call and the exported function. `build.rs` makes
+- **The header.** `interface.rs` holds every type of the call and the exported function. `build.rs` makes
   `netdata-promql.h` from it with `cbindgen`, in Cargo's output directory and in `NETDATA_RUST_HEADER_DIR`, which the
   Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake
   copies the header only when its content changed, and then compiles the C files that include it
@@ -518,13 +525,13 @@ The user approved both.
      an `expect(dead_code)`. C MUST give an enum only the values that it lists: Rust does not check them, and another
      value is undefined behaviour.
   2. Fill it in `answer` (`api.c`). The C compiler does not report a field that you forget. It is zero.
-  3. Use it in `src/agent`, and test it in `agent/tests/entry.rs`.
+  3. Use it in `entry.rs`, and test it in `tests/entry.rs`.
 - **To read more of the Agent's data,** add it to the crate `netdata-agent`, as
-  [its rules](../../../netdata-agent/AGENTS.md) say, and use it in `src/agent`. You MUST NOT declare a C function in the
-  engine.
+  [its rules](../../../netdata-agent/AGENTS.md) say, and use it in `agent`. You MUST NOT declare a C function in
+  `netdata-promql` or in the engine.
 - **Tests inside the Agent.** With the feature `agent-tests`, which only a Debug build of the Agent with
-  `ENABLE_UNITTESTS` turns on, the crate also exports the functions of `agent/agent_tests.rs`. C tests call them.
-- **Metadata discovery** visits one series at a time and opens no cursor (`visit_series`, `http/discovery.rs`). Not pinned
+  `ENABLE_UNITTESTS` turns on, the crate also exports the functions of `agent_tests.rs`. C tests call them.
+- **Metadata discovery** visits one series at a time and opens no cursor (`visit_series`, `api/mod.rs`). Not pinned
   by a test.
 
 ## Annotations
@@ -554,7 +561,7 @@ The user approved both.
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
 | `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases; one form of `info()` can differ (see below) |
-| `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
+| `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size`. The samples of the series of the answer count, as in Prometheus; a scalar and a string do not | no: the engine owns its samples in its own way |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting.rs`. The harness
   rules are in [the harness guide](README.md#sample-statistics); `known_differences.json` (`statistics`) records a
@@ -595,11 +602,11 @@ The user approved both.
 - **The timestamp selector.** `timestamp()` of a selector holds one unit of `peak_samples` for the point it selects,
   also for a native histogram, as pinned Go does (`ClockMember`, `eval/series/selector.rs`). Pinned by
   `a_timestamp_selector_holds_one_unit_for_a_histogram_of_any_size`.
-- **Timings.** The engine reports five of Prometheus's six timing fields; `exec_queue_time` is always 0 because there
-  is no admission queue. The sixth, `resultSortTime`, is the sort of a matrix result, which the HTTP API does and
-  adds to both totals (`http/output.rs`). The observations are taken before the output commits. Pinned by
-  `primary_logical_windows_exclude_output_replay_and_compose_subqueries` (queue time 0, the committed statistics
-  equal the reported ones).
+- **Timings.** The engine reports four of Prometheus's six timing fields. The HTTP API writes 0 for `execQueueTime`,
+  because there is no admission queue. The sixth, `resultSortTime`, is the sort of a matrix result, which the public
+  API does and adds to both totals (`api/mod.rs`). The observations are taken before the output commits. Pinned by
+  `primary_logical_windows_exclude_output_replay_and_compose_subqueries` (the committed statistics equal the reported
+  ones).
 - **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
   `weights_use_admitted_slice_lengths_and_conversion_fields`.
 - **Float predecessors.** A float that replaces a float takes over the predecessor's sample units instead of adding
@@ -611,9 +618,9 @@ The user approved both.
 
 ## The order of a matrix
 
-- **Rule.** The HTTP API sorts the series of a matrix by their label sets with the pinned Go sort program
+- **Rule.** The public API sorts the series of a matrix by their label sets with the pinned Go sort program
   (`go_std::sort`, the crate `src/crates/go-compat/go-std`): the same comparisons and swaps as Go, so series with equal
-  label sets keep their Go order (`Sink::write`, `http/output.rs`). The limit applies after the sort.
+  label sets keep their Go order (`Collected::commit`, `api/answer.rs`). The limit of the HTTP API applies after the sort.
 - **Reason.** A result can have several series with equal labels. A stable order, or another sort, changes which of them
   comes first.
 - **Pinned by** the group `go_sort`, `label_keys_have_the_order_of_the_label_sets` and
@@ -633,7 +640,7 @@ The user approved both.
 
 ## Requests and time
 
-- Samples and evaluation run on a millisecond grid. A precise request (`PreciseQueryRequest`, `plan/time.rs`)
-  carries seconds and nanoseconds and a nanosecond step and lookback; the engine projects them onto the millisecond
-  grid as pinned Go does.
+- Samples and evaluation run on a millisecond grid. A request (`QueryTime`, `plan/time.rs`) carries seconds and
+  nanoseconds and a nanosecond step, and `EngineOptions` a nanosecond lookback; the engine projects them onto the
+  millisecond grid as pinned Go does.
 - Pinned by the groups `precision` and `protocol_primitives`.

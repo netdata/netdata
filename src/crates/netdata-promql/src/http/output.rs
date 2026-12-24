@@ -4,8 +4,10 @@ use super::{
     Failure, Usage,
     json::{self, Notes, Writer, no_memory},
 };
-use crate::{Answer, AnswerSeries, Histogram, Point, QueryObservations, Value, storage::Control};
 use go_regex::quote::quoted;
+use netdata_promql_engine::{
+    Answer, AnswerSeries, Histogram, Point, QueryObservations, Value, storage::Control,
+};
 use std::io::Write;
 
 /// `[time,{"count":…,"sum":…,"buckets":[[boundaries,lower,upper,count],…]}]`.

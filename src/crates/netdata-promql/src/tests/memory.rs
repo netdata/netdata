@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Series in memory, for the tests of the HTTP API that need no Agent.
-use crate::{
+use netdata_promql_engine::{
     histogram::FloatHistogram,
     storage::{
         self, Control, CursorNext, LabelRef, Matcher, QueryProvider, Row, SampleRef,

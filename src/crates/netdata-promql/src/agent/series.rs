@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One series of a selection, and its samples as the engine reads them.
 use super::{errors, labels, selection::Dimension, store::Query};
-use crate::storage::{
-    self, Control, CursorNext, LabelRef, Row, SampleRef, StorageError, TierPlan, TimeBounds,
-    VectorCursor,
-};
 use netdata_agent::{
     CursorError, CursorOptions, Host, Next, Resolution, Sample, SeriesRequest, Uuid,
+};
+use netdata_promql_engine::storage::{
+    self, Control, CursorNext, LabelRef, Row, SampleRef, StorageError, TierPlan, TimeBounds,
+    VectorCursor,
 };
 use std::rc::Rc;
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
-use crate::Timestamp;
 use go_regex::quote;
+use netdata_promql_engine::Timestamp;
 
 pub const MIN_TIME: Timestamp = Timestamp {
     unix_seconds: -9_223_309_901_257_974,
@@ -47,7 +47,7 @@ pub fn parse_duration(input: &[u8]) -> Result<i64, Vec<u8>> {
         }
         return Ok(go_std::math::go_i64(duration));
     }
-    if let Some(value) = crate::parse_duration(input) {
+    if let Some(value) = netdata_promql_engine::parse_duration(input) {
         return Ok(value.as_nanos() as i64);
     }
     Err(format!("cannot parse {} to a valid duration", quote::quoted(input)).into_bytes())

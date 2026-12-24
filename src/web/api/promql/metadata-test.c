@@ -40,7 +40,7 @@ static bool http_answers(const char *target, const char *expected) {
 }
 
 #ifdef NETDATA_RUST_AGENT_TESTS
-// In src/crates/promql-engine/src/agent/agent_tests.rs.
+// In src/crates/netdata-promql/src/agent_tests.rs.
 bool netdata_promql_agent_cases(void (*report)(netdata_promql_bytes_t name, bool passed));
 int64_t netdata_promql_agent_search(netdata_promql_bytes_t selector, int64_t start_ms, int64_t end_ms,
                                     void (*found)(void *data, netdata_promql_bytes_t labels), void *data);

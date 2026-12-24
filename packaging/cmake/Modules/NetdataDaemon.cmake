@@ -264,20 +264,20 @@ if(ENABLE_PROMQL)
                     "${NETDATA_RUST_HEADER_DIR}/netdata-promql.h" "${_nd_rust_include}/netdata-promql.h"
             BYPRODUCTS "${_nd_rust_include}/netdata-agent.h" "${_nd_rust_include}/netdata-promql.h"
             VERBATIM)
-    add_dependencies(rust-headers cargo-build_netdata_promql_engine)
+    add_dependencies(rust-headers cargo-build_netdata_promql)
     add_dependencies(netdata rust-headers)
     target_include_directories(netdata PRIVATE "${_nd_rust_include}")
 
     # The Rust test cases that run inside the Agent, and the macro for the C code that calls them. NETDATA_INTERNAL_CHECKS
     # cannot stand for this: other builds than Debug set it too.
     if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ENABLE_UNITTESTS)
-        corrosion_set_features(netdata_promql_engine FEATURES agent-tests)
+        corrosion_set_features(netdata_promql FEATURES agent-tests)
         target_compile_definitions(netdata PRIVATE NETDATA_RUST_AGENT_TESTS=1)
     endif()
 
     # Rust calls functions of libnetdata by name. GNU ld reads the libraries once and in order, so libnetdata must also
     # come after the archive; mold does not need it, and hides a mistake here.
-    corrosion_link_libraries(netdata_promql_engine libnetdata)
+    corrosion_link_libraries(netdata_promql libnetdata)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
        AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
@@ -285,16 +285,16 @@ if(ENABLE_PROMQL)
         # Strip only the link copy so Cargo's archive and C/C++ LTO remain intact.
         set(_nd_promql_native "${CMAKE_CURRENT_BINARY_DIR}/libnetdata_promql_native.a")
         add_custom_command(OUTPUT "${_nd_promql_native}"
-                COMMAND "${CMAKE_OBJCOPY}" -R .llvmbc "$<TARGET_FILE:netdata_promql_engine-static>" "${_nd_promql_native}"
-                DEPENDS netdata_promql_engine-static
+                COMMAND "${CMAKE_OBJCOPY}" -R .llvmbc "$<TARGET_FILE:netdata_promql-static>" "${_nd_promql_native}"
+                DEPENDS netdata_promql-static
                 VERBATIM)
         add_custom_target(promql-native-archive DEPENDS "${_nd_promql_native}")
         add_dependencies(netdata promql-native-archive)
         target_link_libraries(netdata PRIVATE "${_nd_promql_native}"
-                "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_LIBRARIES>")
-        target_link_options(netdata PRIVATE "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_OPTIONS>")
+                "$<TARGET_PROPERTY:netdata_promql-static,INTERFACE_LINK_LIBRARIES>")
+        target_link_options(netdata PRIVATE "$<TARGET_PROPERTY:netdata_promql-static,INTERFACE_LINK_OPTIONS>")
     else()
-        target_link_libraries(netdata PRIVATE netdata_promql_engine)
+        target_link_libraries(netdata PRIVATE netdata_promql)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "MSYS")
         # MSYS startup lacks the PE TLS directory used by native UCRT Rust.

@@ -25,8 +25,7 @@ derive from promql/value.go:598-650 and promql/engine.go:1645-1753,4032-4261.
 Unsigned label-hash ratio normalization and membership derive from promql/engine.go:4835-4885.
 Request-context duration evaluation derives from promql/durations.go and engine.go's preprocessing.
 INFO reference inference, identifying-label selection, signatures and enrichment derive from promql/info.go.
-HTTP time/duration parsing and scalar/sample JSON number projections derive from web/api/v1/api.go,
-util/jsonutil/marshal.go and promql/value.go. Discovery uses the parser's metric-selector start rule.
+A selector without an expression uses the parser's metric-selector start rule, as web/api/v1/api.go does.
 Statistics-only histogram decoding, memoized selection and buffered access epochs derive from
 promql/histogram_stats_iterator.go, storage/memoized_iterator.go and storage/buffer.go.
 Classic bucket interpolation, coalescing and monotonicity derive from promql/quantile.go;
@@ -64,7 +63,6 @@ Go BSD license; see LICENSE-GO-BSD.
 
 Binary search derives from Go 1.27.1 sort/search.go. Precise request timestamp projection, UTC wall-clock comparison and duration subtraction
 follow Go 1.27.1 time/time.go's Unix, UnixMilli, UnixNano, Before, Add and Sub algorithms.
-HTTP RFC3339 parsing follows time/format.go and time/format_rfc3339.go's accepted fallback syntax.
 Copyright 2009, 2022 The Go Authors. Licensed under the Go BSD license; see LICENSE-GO-BSD.
 
 Integer duration parsing is derived from prometheus/common v0.71.0,
@@ -81,7 +79,8 @@ conditions and disclaimer follow the current Go notice in LICENSE-GO-BSD.
 
 The regexes, the label matcher and quoted text (crate go-regex) and Go's math, number text, sorting
 and dates (crate go-std) are in src/crates/go-compat; the NOTICE there states what they
-derive from.
+derive from. The Prometheus HTTP API over this engine, with its parsing of times and its JSON numbers, is in
+src/crates/netdata-promql, which has a NOTICE of its own.
 
 Natural label comparison derives from github.com/facette/natsort,
 v0.0.0-20181210072756-2cd4dd1e2dcb, natsort.go.

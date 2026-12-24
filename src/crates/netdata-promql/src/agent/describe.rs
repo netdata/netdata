@@ -6,8 +6,8 @@ use super::{
     labels::{Names, can_be_alias},
     selection::{HostWalk, KnownHosts},
 };
-use crate::storage::StorageError;
 use netdata_agent::{Agent, Instance, Stop};
+use netdata_promql_engine::storage::StorageError;
 use std::rc::Rc;
 
 /// Visits the descriptions of one metric, or of all metrics when `wanted` is empty. What had no data when the Agent

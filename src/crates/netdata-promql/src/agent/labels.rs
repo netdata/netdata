@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The labels of a series: what its chart, its host and its dimension give to it, and in which order.
-use crate::storage::LabelRef;
 use netdata_agent::{
     Context, Host, Instance, InstanceInfo, Instances, Label, Labels, Text, prometheus_name,
 };
+use netdata_promql_engine::storage::LabelRef;
 use std::{cell::OnceCell, rc::Rc};
 
 pub(crate) const NAME: &[u8] = b"__name__";

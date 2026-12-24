@@ -30,10 +30,12 @@ cd netdata-promql
 
 git submodule update --init --depth 1 src/aclk/aclk-schemas
 test -f src/crates/promql-engine/Cargo.toml
+test -f src/crates/netdata-promql/Cargo.toml
 ```
 
 The source contains the complete Rust engine and conformance suite as ordinary files.
-The library is a member of the Cargo workspace in `src/crates`; a separate PromQL repository or repository access is not required.
+The engine and the library that connects it to the Agent are members of the Cargo workspace in `src/crates`. A separate
+PromQL repository or repository access is not required.
 The existing ACLK schemas still need the submodule command above. Downloading only the Netdata GitHub ZIP omits
 those schemas.
 
@@ -45,6 +47,7 @@ From the checkout root:
 PROMQL_SOURCE_DIR="$(pwd -P)"
 test -f "$PROMQL_SOURCE_DIR/CMakeLists.txt"
 test -f "$PROMQL_SOURCE_DIR/src/crates/promql-engine/Cargo.toml"
+test -f "$PROMQL_SOURCE_DIR/src/crates/netdata-promql/Cargo.toml"
 PROMQL_TRIAL_DIR="$PROMQL_SOURCE_DIR/.tmp/promql-demo"
 PROMQL_PREFIX="$PROMQL_TRIAL_DIR/install"
 

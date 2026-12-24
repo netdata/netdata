@@ -5,8 +5,8 @@ use super::{
     labels::{self, ChartField, HostField, can_be_alias},
     usage::Counters,
 };
-use crate::storage::{MatchType, Matcher, SelectionRequest};
 use netdata_agent::Text;
+use netdata_promql_engine::storage::{MatchType, Matcher, SelectionRequest};
 
 pub(super) struct Matching<'a> {
     /// Where the compared bytes count, when the request wants to know them.
@@ -158,11 +158,11 @@ impl<'a> Matching<'a> {
 mod tests {
     use super::*;
     use crate::tests::random::Random;
-    use crate::{
+    use go_regex::quote::quoted;
+    use netdata_promql_engine::{
         ParserOptions, Selector,
         storage::{LabelRef, TimeBounds},
     };
-    use go_regex::quote::quoted;
     use std::io::Write;
 
     const KINDS: [&str; 4] = ["=", "!=", "=~", "!~"];

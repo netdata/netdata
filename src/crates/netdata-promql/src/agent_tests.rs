@@ -2,13 +2,6 @@
 //! What the C tests run inside the Agent: the shared cases of the crate `netdata-agent`, and a search during which C
 //! changes the data. No request can show the second one, because nothing calls C in the middle of it.
 use crate::{
-    CompiledQuery, EngineOptions, Error, QueryTime, Timestamp, Value,
-    storage::{
-        Control, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
-        TimeBounds,
-    },
-};
-use crate::{
     agent::{Reading, Store},
     entry::contain,
     interface::Bytes,
@@ -16,6 +9,13 @@ use crate::{
 use netdata_agent::{
     Agent,
     cases::{Outcome, names, run},
+};
+use netdata_promql_engine::{
+    CompiledQuery, EngineOptions, Error, QueryTime, Timestamp, Value,
+    storage::{
+        Control, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
+        TimeBounds,
+    },
 };
 use std::{cell::RefCell, ffi::c_void};
 

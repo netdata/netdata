@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON text as Prometheus writes it.
 use super::Failure;
-use crate::storage::Control;
 use go_std::strconv::{FloatTextStyle, append_fixed, float_text};
+use netdata_promql_engine::storage::Control;
 use std::{collections::TryReserveError, io::Write, time::Instant};
 
 /// How much text is written between two looks at the stop flag and the memory.
@@ -184,7 +184,7 @@ pub(super) fn labels<'a>(out: &mut Vec<u8>, labels: impl Iterator<Item = (&'a [u
 pub(super) struct LabelKey;
 
 impl LabelKey {
-    pub(super) fn encode(labels: crate::storage::LabelsRef<'_>) -> Box<[u8]> {
+    pub(super) fn encode(labels: netdata_promql_engine::storage::LabelsRef<'_>) -> Box<[u8]> {
         let length = labels
             .iter()
             .map(|label| label.name.len() + label.value.len() + 4)

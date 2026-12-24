@@ -7,6 +7,7 @@ on:
       - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
       - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-promql/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -17,6 +18,7 @@ on:
       - 'src/crates/c-header/**'
       - 'src/crates/go-compat/**'
       - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-promql/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -104,8 +106,8 @@ jobs:
         id: unit
         # The features of the helper programs that the run below builds: the run reuses this library build.
         run: >-
-          cargo test --locked --features fixtures
-          -p netdata-promql-engine -p netdata-agent -p c-header -p go-regex -p go-std
+          cargo test --locked --features netdata-promql/fixtures
+          -p netdata-promql-engine -p netdata-promql -p netdata-agent -p c-header -p go-regex -p go-std
       - name: Every unsafe block of the crate over the Agent has its reason
         # The crate denies this lint, but only Clippy knows it. Other findings of Clippy are warnings.
         if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}

@@ -6,7 +6,8 @@ Run every command in this guide from the crate directory, `src/crates/promql-eng
 ## What this harness is
 
 The harness gives the same queries and data to Prometheus and to the Rust engine of this crate. Then it compares
-the answers. It does not need a running Netdata Agent.
+the answers. It also tests the parameters and the number texts of the HTTP API in the crate `netdata-promql`. It does
+not need a running Netdata Agent.
 
 The Prometheus release is pinned in `oracle/go.mod`. The Go release that builds it is pinned in `build.py`
 (`GO_PROFILE`).
@@ -28,7 +29,7 @@ A passing run tells you this:
 | capture | A step that runs Prometheus code and stores its answers in the scratch directory. Most captures run the oracle; some run a Go program of `capture/` against the pinned Prometheus module. |
 | stored reference | A reference that is kept in a file: in `data/`, or in the [test data](#getting-the-reference). |
 | replay | A step that gives the inputs of a capture or a stored reference to the engine through a helper program, and compares the answers. |
-| helper program | One of the four engine programs that the harness talks to: `promql-query-fixture`, `promql-kernel-fixture`, `promql-frontend-fixture` and `promql-protocol-fixture`. Cargo builds them from this crate. |
+| helper program | One of the four Rust programs that the harness talks to: `promql-query-fixture`, `promql-kernel-fixture`, `promql-frontend-fixture` and `promql-protocol-fixture`. Cargo builds the last one from the crate `netdata-promql` and the others from this crate. |
 | test group | One entry in the table `GROUPS` of `test_conformance.py`: a check, and often a capture. |
 | case list | One row of the table `ROWS` of `case_lists.py`: query cases made by a Python module (most are in `cases/`), captured with the oracle and replayed with the query helper. |
 | producer | A function of that module that returns cases. The row names its producers. |
@@ -55,7 +56,8 @@ python3 -m pytest tests/promql-conformance
 
 The run builds what it needs:
 
-- the helper programs, with `cargo build --locked --features fixtures --bins`;
+- the helper programs, with `cargo build --locked -p netdata-promql-engine -p netdata-promql
+  --features netdata-promql/fixtures --bins`;
 - the oracle, with `build.py`, when its sources changed since the last build.
 
 All of these use the dev Cargo profile. A complete run takes several times longer without
@@ -76,7 +78,7 @@ When an input is present but cannot be prepared (for example, a build fails), it
 | `go` | the pinned Go release | a `go` command on `PATH` (any release): it is the pinned release, or it names the module cache that holds the pinned release |
 | `prometheus` | the pinned Prometheus module, and the oracle built from it | the Go module cache |
 | `testdata` | the PromQL test data | `NETDATA_PROMQL_TESTDATA_DIR`, else `src/go/testdata/promql` |
-| `cargo` | Cargo, for the check that the crate refuses `panic=abort` | `cargo` on `PATH` |
+| `cargo` | Cargo, for the check that `netdata-promql` refuses `panic=abort` | `cargo` on `PATH` |
 | `rustfmt` | the Rust formatter, for the generated Rust files | `rustfmt` on `PATH` |
 
 [Getting the reference](#getting-the-reference) tells you how to get `go`, `prometheus` and `testdata`.
@@ -137,11 +139,11 @@ python3 -m pytest tests/promql-conformance --collect-only -q
 
 The workflow `.github/workflows/promql-conformance.yml` does the complete run with `--promql-require all` and four
 workers (`-n 4`). It uses the dev Cargo profile. It runs on each pull request, and on each push to `master`, that
-changes this crate, the workspace's `Cargo.toml` or `Cargo.lock`, or the workflow.
+changes this crate, the crates that it is tested with, the workspace's `Cargo.toml` or `Cargo.lock`, or the workflow.
 
 Before the run, the job installs the pinned Go release, downloads the Go modules (see [Prometheus](#prometheus))
 and fetches the test data at the pinned commit. It checks that the runner has cargo, rustc, rustfmt and go. It also
-runs the unit tests of the engine, `go-regex` and `go-std` with `--features fixtures`.
+runs the unit tests of the engine and of the crates around it with `--features netdata-promql/fixtures`.
 
 A skipped test fails the job: the job counts the skipped tests in the JUnit report of the run.
 
@@ -219,7 +221,7 @@ The run has four kinds of test.
 | `test_group[NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group. |
 | `test_group_by_page_size[pageN-NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group that replays queries, at page size N. |
 | `test_case_list[pageN-ROW]` | `ROWS`, `case_lists.py` | Replays one case list at page size N. |
-| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that the crate does not build with `panic=abort`, and that the Agent reaches every public function of the crates in the archive. |
+| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that `netdata-promql` does not build with `panic=abort`, and that each public function of the crates in its archive has a user: the Agent or the example of the engine. |
 
 ### Test groups
 
@@ -242,7 +244,7 @@ Notes on some groups:
 - `numerical_bits`, `classic_mutation`, `classic_replay`, `portable_arithmetic`, `public_hour`,
   `netdata_composition` and `netdata_nesting` use strict bits.
 - `protocol_primitives` does not run the `time_param` and selector `batch` cases of its reference. The unit tests of
-  `src/http` test the parameters and the answers of the HTTP API.
+  `http` in the crate `netdata-promql` test the parameters and the answers of the HTTP API.
 - `netdata_nesting` compares with answers of a changed oracle. That oracle reads every Go map that builds a
   result in first-insertion order, which is the engine's rule (see
   [How answers are compared](#how-answers-are-compared)).

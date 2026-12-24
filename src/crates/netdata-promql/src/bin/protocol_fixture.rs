@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic fixture for the parameters, selectors and number texts of the HTTP API.
-use netdata_promql_engine::fixtures::{
+use netdata_promql::fixtures::{
     parse_duration, parse_limit, parse_time, sample_time_text, scalar_time_text, scalar_value_text,
     value_text,
 };

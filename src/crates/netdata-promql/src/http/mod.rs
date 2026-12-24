@@ -8,17 +8,17 @@ pub(crate) mod parameters;
 #[cfg(test)]
 mod tests;
 
-use crate::{
-    CompiledQuery, EngineOptions, Error, ErrorKind, ParserOptions, QueryObservations, QueryTime,
-    Timestamp, ValueType,
-    storage::{Control, Interrupted, Provider, StorageError},
-};
 pub(crate) use crate::{
     agent::{Description, Reading, usage::Usage},
     interface::{Endpoint, Method, Settings},
 };
 use form::Form;
 use json::Writer;
+use netdata_promql_engine::{
+    CompiledQuery, EngineOptions, Error, ErrorKind, ParserOptions, QueryObservations, QueryTime,
+    Timestamp, ValueType,
+    storage::{Control, Interrupted, Provider, StorageError},
+};
 use std::{
     fmt::Write,
     panic::{AssertUnwindSafe, catch_unwind},

@@ -2,7 +2,8 @@
 //! The samples of a series, as the engine reads them.
 use super::{query::*, request::request};
 use crate::agent::{Reading, store::Query};
-use crate::{
+use netdata_agent::{ReadCause, ReadError, fake::Fake};
+use netdata_promql_engine::{
     base::accounting::QueryAccounting,
     model::value::STALE_NAN_BITS,
     storage::{
@@ -11,7 +12,6 @@ use crate::{
     },
     testing::helper_api::{releasing, row},
 };
-use netdata_agent::{ReadCause, ReadError, fake::Fake};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const GAPS: [(i64, Option<f64>); 6] = [

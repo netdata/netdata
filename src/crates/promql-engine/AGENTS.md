@@ -6,35 +6,36 @@ workspace state is private and does not define another source authority.
 
 ## Scope
 
-This crate owns the PromQL frontend and evaluator, the Prometheus HTTP API over them, the call that the Agent's C code
-makes, and the conformance suite. The Agent supplies contexts metadata, paged retained samples and the delivery of the
-answer.
+This crate owns PromQL, its frontend and its evaluator, for any Rust program that has data, and the conformance suite.
+It MUST NOT know a user: no HTTP, no C, no name of the Agent, and no dependency on `netdata-agent` or `netdata-promql`.
+The Prometheus HTTP API, the call from C and the Agent's data are in [netdata-promql](../netdata-promql).
 
-The [boundary with the Agent](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent) is one call. Keep it one:
-the crate exports `netdata_promql_respond` and nothing else. The one exception is `src/agent/agent_tests.rs`, for tests
-inside the Agent, which exists only with the feature `agent-tests`.
+The public API is `storage`, which a data source implements, and the exports in `src/lib.rs`, which are in `api`.
 
-- You MUST define every type of this call in `src/agent/interface.rs` only. The build makes the C header from it: never
-  write or edit a header.
-- You MUST read the Agent's data through the crate [netdata-agent](../netdata-agent), and MUST NOT declare a C function
-  here. What the crate lacks belongs there, by [its rules](../netdata-agent/AGENTS.md).
-- You MUST keep every use of that crate inside `src/agent`, and the HTTP API (form, status codes, JSON) inside
-  `src/http`. `frontend/http.rs` only parses the text of a time, a duration or a limit.
+- A function or a type MUST NOT become public without a use of it in `netdata-promql` or in `examples/in_memory.rs`. The
+  example is the user that is not the Agent: a small program with its own data. The check `test_build.py` finds a public
+  function that neither calls.
+- `netdata-promql` MUST use the public API only. Its tests may use more, with the feature `fixtures`.
+- The name or the comment of what is public MUST be clear to a reader who does not know the inside of the engine, and
+  its signature MUST NOT show a type of a private module. What is public but not for users is `#[doc(hidden)]`.
+- Rules of PromQL that each user needs belong here, not in a user: the order of an answer, the kind of an error, its
+  place in the expression.
 
-Before changing the frontend, the evaluator, the HTTP API, the interface or the statistics, or claiming compatibility,
+Before changing the frontend, the evaluator, the public API or the statistics, or claiming compatibility,
 read [the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
 Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
 
 ## Code rules
 
 - What reproduces Go rather than PromQL belongs in [go-compat](../go-compat), in crates that must not depend on the
-  engine: `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
+  engine: `go-regex` (regexes, the label matcher built on them, and quoted text) and `go-std` (math, number text,
+  sorting, dates).
 - Each top-level module of `src/` says what it holds in the first line of its `mod.rs`. Keep that line true.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
-- Visibility: modules are private; `fixtures` (the helper programs) makes them public, except `agent` and `http`;
-  `testing` exists only in tests and with `fixtures`. A dev-profile build of the plain library fails on code that the
-  Agent's call does not reach, on unused imports or macros and on an unfulfilled `expect` (a release build only warns):
-  `src/lib.rs` turns those compiler lints into errors. Remove such code, or:
+- Visibility: `storage` is public and `api` through the exports of `src/lib.rs`. All other modules are private; `fixtures`
+  (the helper programs) makes them public, and `testing` exists only in tests and with `fixtures`. A dev-profile build of
+  the plain library fails on code that nothing public reaches, on unused imports or macros and on an unfulfilled `expect`
+  (a release build only warns): `src/lib.rs` turns those compiler lints into errors. Remove such code, or:
   - only unit tests use it: `#[cfg(test)]`. A whole function or type only tests and helpers use:
     `#[cfg(any(test, feature = "fixtures"))]` (never `expect` a function: the code it calls goes unchecked).
   - product code writes or matches a field or variant that only tests or helpers read or build:
@@ -42,6 +43,9 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
     private item a unit test reads, the condition is `not(test)`.
   - a function written before its caller: add the caller in the same change, or keep the function out of the
     tree until then. There is no escape hatch, on purpose.
+  - The guard counts everything public as used. For that there is `test_every_public_function_has_a_user`
+    (`tests/promql-conformance/test_build.py`): it links the Agent's library and the example, and reports each function
+    that is in neither. It cannot see generic and inlined functions, types, constants and fields.
   - The guard cannot see an impl of a trait that product code uses generically (the impl counts as used even if
     no product type reaches it), nor the code only such an impl calls. Gate a new impl that only tests or
     helpers instantiate like a function. To find such code, remove one impl at a time and run the plain check.
@@ -76,8 +80,11 @@ Other runtime rules:
 Run these from this directory:
 
 - Build: cargo build --locked.
-- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p netdata-agent -p c-header
-  -p go-regex -p go-std.
+- Fixture units: cargo test --locked --features netdata-promql/fixtures -p netdata-promql-engine -p netdata-promql
+  -p netdata-agent -p c-header -p go-regex -p go-std.
+- Units without fixtures: cargo test --locked -p netdata-promql-engine, and nothing else in the command: the tests of
+  `netdata-promql` turn `fixtures` on for the engine too.
+- Example: cargo run --locked --example in_memory.
 - Build profile: use the default dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
   test unless the user asks for one.
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.

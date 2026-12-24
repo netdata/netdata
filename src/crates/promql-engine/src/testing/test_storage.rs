@@ -714,7 +714,7 @@ impl GeneratedVector<'_> {
 
     /// Finding that no point follows within the opening bounds is a provider read too: it counts and fails
     /// as a page read at the forward position would. The position past the data is the page after the last.
-    /// A pinned page is not read again: the Agent's provider reuses a retained page that covers the position.
+    /// A pinned page is not read again: a provider can reuse a retained page that covers the position.
     fn probe_end(&self) -> Result<(), StorageError> {
         let (count, page_size) = (self.source.count, self.source.page_size);
         let page = if self.forward < count {

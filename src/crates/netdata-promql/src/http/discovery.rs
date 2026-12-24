@@ -7,7 +7,7 @@ use super::{
     limit, optional_time,
     parameters::{MAX_TIME, MIN_TIME},
 };
-use crate::{
+use netdata_promql_engine::{
     EngineOptions, Error, ErrorKind, ParserOptions, Selector,
     storage::{Control, LabelsRef, TimeBounds},
     visit_series,

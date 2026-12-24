@@ -2,11 +2,11 @@
 //! The search for series.
 use super::{query::*, random::Random, request::*};
 use crate::agent::{Reading, labels::NAME, usage::SelectionUsage};
-use crate::storage::{
+use netdata_agent::fake::{Fake, HostState, LabelState};
+use netdata_promql_engine::storage::{
     Interrupted, LabelRef, Provider, QueryProvider, Series, SeriesSelection, StorageError,
     TimeBounds,
 };
-use netdata_agent::fake::{Fake, HostState, LabelState};
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -607,7 +607,7 @@ fn a_time_range_without_a_second_has_no_series_and_no_walk() {
         request.query(COUNTING, bounds, |query| {
             let selector = selector("m");
             let request = selector.request(bounds);
-            let control = crate::storage::Control::default();
+            let control = netdata_promql_engine::storage::Control::default();
             let mut selection = query.select(request, &control).unwrap();
             assert!(selection.next(&control).unwrap().is_none());
         });

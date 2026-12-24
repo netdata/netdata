@@ -31,24 +31,15 @@
     )
 )]
 
-#[cfg(panic = "abort")]
-compile_error!("PromQL requires panic=unwind for containment at its C boundary");
-
-mod agent;
-#[cfg(feature = "agent-tests")]
-mod agent_tests;
 mod api;
 #[cfg(feature = "fixtures")]
 pub mod base;
 #[cfg(not(feature = "fixtures"))]
 mod base;
-mod entry;
 #[cfg(feature = "fixtures")]
 pub mod eval;
 #[cfg(not(feature = "fixtures"))]
 mod eval;
-#[cfg(feature = "fixtures")]
-pub mod fixtures;
 #[cfg(feature = "fixtures")]
 pub mod frontend;
 #[cfg(not(feature = "fixtures"))]
@@ -61,8 +52,6 @@ mod functions;
 pub mod histogram;
 #[cfg(not(feature = "fixtures"))]
 mod histogram;
-mod http;
-mod interface;
 #[cfg(feature = "fixtures")]
 pub mod model;
 #[cfg(not(feature = "fixtures"))]
@@ -78,8 +67,6 @@ pub mod support;
 mod support;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod testing;
-#[cfg(test)]
-mod tests;
 
 pub use api::{
     Answer, AnswerSeries, CompiledQuery, EngineOptions, Error, ErrorKind, Labels, ParserOptions,

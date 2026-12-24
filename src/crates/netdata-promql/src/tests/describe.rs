@@ -2,8 +2,8 @@
 //! The descriptions of the metrics.
 use super::request::{request, text};
 use crate::agent::Description;
-use crate::storage::{Interrupted, StorageError};
 use netdata_agent::fake::{Fake, HostState};
+use netdata_promql_engine::storage::{Interrupted, StorageError};
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},

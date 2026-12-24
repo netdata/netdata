@@ -8,8 +8,10 @@ use super::{
     series::has_seconds,
     usage::{Counters, SelectionUsage, Usage},
 };
-use crate::storage::{self, Control, SelectionRequest, StorageError, TierPlan, TimeBounds};
 use netdata_agent::{Agent, ReadGroup, Stop};
+use netdata_promql_engine::storage::{
+    self, Control, SelectionRequest, StorageError, TierPlan, TimeBounds,
+};
 use std::{cell::Cell, rc::Rc};
 
 /// What an endpoint reads, besides its time range.

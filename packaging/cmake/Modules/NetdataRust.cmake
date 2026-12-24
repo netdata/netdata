@@ -7,8 +7,9 @@
 include_guard()
 
 if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
-    if(ENABLE_PROMQL AND NOT EXISTS "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/Cargo.toml")
-        message(FATAL_ERROR "The PromQL engine source is missing from src/crates/promql-engine. Use a complete Netdata source checkout, or pass -DENABLE_PROMQL=Off for a custom build without the PromQL API.")
+    if(ENABLE_PROMQL AND NOT (EXISTS "${CMAKE_SOURCE_DIR}/src/crates/netdata-promql/Cargo.toml"
+                              AND EXISTS "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/Cargo.toml"))
+        message(FATAL_ERROR "The PromQL source is missing from src/crates/netdata-promql or src/crates/promql-engine. Use a complete Netdata source checkout, or pass -DENABLE_PROMQL=Off for a custom build without the PromQL API.")
     endif()
     # Check for the toolchain before fetching Corrosion: without this, a missing
     # rustc surfaces as an error deep inside Corrosion's FindRust with no hint of
@@ -88,19 +89,19 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
     if(ENABLE_PROMQL)
         corrosion_import_crate(
                 MANIFEST_PATH src/crates/Cargo.toml
-                CRATES netdata-promql-engine
+                CRATES netdata-promql
                 CRATE_TYPES staticlib
                 PROFILE "$<IF:$<CONFIG:MinSizeRel>,release-min,$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:>>,dev,release>>"
                 LOCKED)
         # This crate contains panics before returning through the C interface. The flag overrides the
         # workspace's release-min profile, which aborts on panic.
-        corrosion_add_target_rustflags(netdata_promql_engine "-C" "panic=unwind")
-        # The build scripts of the engine and of netdata-agent write their C headers here. `ninja clean` removes them
+        corrosion_add_target_rustflags(netdata_promql "-C" "panic=unwind")
+        # The build scripts of this crate and of netdata-agent write their C headers here. `ninja clean` removes them
         # together with Cargo's record of the runs, so the next build writes them again.
         set(NETDATA_RUST_HEADER_DIR "${CMAKE_BINARY_DIR}/cargo/headers")
-        corrosion_set_env_vars(netdata_promql_engine "NETDATA_RUST_HEADER_DIR=${NETDATA_RUST_HEADER_DIR}")
+        corrosion_set_env_vars(netdata_promql "NETDATA_RUST_HEADER_DIR=${NETDATA_RUST_HEADER_DIR}")
         if(STATIC_BUILD)
-            corrosion_add_target_rustflags(netdata_promql_engine "-C" "target-feature=+crt-static")
+            corrosion_add_target_rustflags(netdata_promql "-C" "target-feature=+crt-static")
         endif()
     endif()
 
@@ -133,11 +134,11 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
         list(APPEND _nd_rust_link_flags "${_nd_a53_alignment}")
         if(ENABLE_PROMQL)
             # The daemon links the archive with the workaround already, but its Rust sections need alignment too.
-            corrosion_add_target_rustflags(netdata_promql_engine "${_nd_a53_alignment}")
+            corrosion_add_target_rustflags(netdata_promql "${_nd_a53_alignment}")
         endif()
     endif()
 
-    # Cargo release-profile overrides, applied to the PromQL engine and every Rust
+    # Cargo release-profile overrides, applied to the PromQL library and every Rust
     # plugin below. The workspace release profile (src/crates/Cargo.toml) uses fat
     # LTO with one codegen unit.
     set(_nd_rust_release_env "")
@@ -163,7 +164,7 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
     endif()
 
     if(ENABLE_PROMQL AND _nd_rust_release_env)
-      corrosion_set_env_vars(netdata_promql_engine ${_nd_rust_release_env})
+      corrosion_set_env_vars(netdata_promql ${_nd_rust_release_env})
     endif()
 
     # otel-plugin and netflow-plugin share most of their dependencies. Give them identical RUSTFLAGS: when both build
