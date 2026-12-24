@@ -195,7 +195,7 @@ GROUP BY database_id;
 // until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
 // A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
-SELECT database_id, name, state, is_read_only
+SELECT name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 

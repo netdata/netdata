@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -47,9 +46,6 @@ func timesWithoutBackup(t *testing.T, c *Collector) map[string]time.Duration {
 	c.MetricStore().
 		Read(metrix.ReadFlatten()).
 		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
-			if math.IsNaN(value) {
-				return
-			}
 			database, _ := labels.Get("database")
 			kind := strings.TrimPrefix(metric, "database_time_without_backup_")
 			got[database+" "+kind] = time.Duration(value) * time.Second
@@ -205,7 +201,7 @@ func TestCollector_BackupHistoryTimeout(t *testing.T) {
 	}
 }
 
-func TestCollector_BackupHistoryFailureLeavesGap(t *testing.T) {
+func TestCollector_BackupHistoryFailureOmitsMeasurements(t *testing.T) {
 	c, m := mockCollector(t)
 	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
 	assert.Empty(t, timesWithoutBackup(t, c))
@@ -216,46 +212,45 @@ func TestCollector_BackupHistoryFailureLeavesGap(t *testing.T) {
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
 }
 
-func TestCollector_BackupChartGaps(t *testing.T) {
+func TestCollector_BackupChartsOnlyUpdateForReadableDatabases(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
-	started := serverStart
-	for i, mode := range []string{
-		"open", "closed", "open", "locked", "open", "closed", "closed", "open",
-		"hidden", "locked", "open", "restart", "open",
-	} {
-		if mode == "restart" {
-			started = started.Add(time.Hour)
-		}
-		expectRequiredSnapshot(m, "16.0", started, mode != "hidden")
-		if mode == "open" {
-			expectOptional(m)
+	for i, mode := range []string{"locked", "open", "closed", "closed", "open", "locked", "open"} {
+		expectRequired(m)
+		expectLoad(m)
+		expectTempdb(m)
+		var want []int64
+		if mode == "locked" {
+			m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))
 		} else {
-			expectLoad(m)
-			expectTempdb(m)
-			if mode == "closed" || mode == "hidden" {
-				m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
-			} else {
-				m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))
+			now := backupNowUTC.Add(time.Duration(i) * time.Second)
+			rows := backupRows().AddRow(6, "other", "B", appCreated, false, backupNowLocal, now, 7,
+				backupNowUTC.Add(-time.Minute), nil, nil)
+			want = append(want, 60+int64(i))
+			if mode == "open" {
+				rows.AddRow(5, "AppDB", "A", appCreated, false, backupNowLocal, now, 7,
+					backupNowUTC.Add(-time.Hour), nil, nil)
+				want = append(want, 3600+int64(i))
 			}
+			expectBackups(m, 0, rows)
 		}
 		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 		expectReplication(m)
 		plan := collecttest.CollectPlan(t, c, engine)
-		seen := false
+		var got []int64
 		for _, action := range plan.Actions {
 			update, ok := action.(chartengine.UpdateChartAction)
 			if !ok || !strings.Contains(update.ChartID, "database_time_without_backup") {
 				continue
 			}
-			seen = true
-			require.Len(t, update.Values, 3)
-			for _, v := range update.Values {
-				assert.Equal(t, mode != "open", v.IsEmpty, "sample %d, dimension %s", i, v.Name)
-			}
+			require.Len(t, update.Values, 1)
+			full := update.Values[0]
+			assert.Equal(t, "full", full.Name)
+			assert.False(t, full.IsEmpty, "sample %d, chart %s", i, update.ChartID)
+			got = append(got, full.Int64)
 		}
-		assert.True(t, seen, "backup update at sample %d (%s)", i, mode)
+		assert.ElementsMatch(t, want, got, "backup updates at sample %d (%s)", i, mode)
 	}
 }
 

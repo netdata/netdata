@@ -112,8 +112,10 @@ modules:
               still exists; if the history is purged before collection, it is reported as `ok`.
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
             - The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
-              happened between two collections. If a query for these charts or tempdb space fails, its charts show
-              a gap. CPU usage is calculated from counters and can span a missed sample.
+              happened between two collections. CPU usage is calculated from counters and can span a missed sample.
+            - If a query for active sessions, waiting tasks, worker threads, tempdb space or backup history fails,
+              the collector skips the affected readings. When collection resumes, the Netdata Agent can fill a short
+              gap by interpolating between readings. This also applies to backup ages while a database is closed.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -148,10 +150,11 @@ modules:
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-              With `AUTO_CLOSE`, the chart has a gap while the database is closed. Collection resumes when it opens.
+              With `AUTO_CLOSE`, the collector skips closed databases and resumes reading backup ages when they open.
             - `mssql.worker_thread_utilization` divides active workers by the limit at each collection, even when the
               limit changes while the server runs. SQL Server can exceed its configured limit.
-              The worker thread alert checks whether all available samples in the last minute exceed 90%.
+              The worker thread alert checks whether all stored values in the last minute exceed 90%.
+              These can include interpolated values.
               The collector also needs a worker. If blocked sessions take the last workers, collection can fail
               before the alert sees high utilization. A gap does not clear an existing alert. The blocking alert
               can also help identify this condition.

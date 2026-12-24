@@ -49,7 +49,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
 			switch metric {
-			case "user_connections", "memory_total", "worker_threads_limit", "tempdb_space_free":
+			case "user_connections", "memory_total":
 				assert.Positive(t, value, metric)
 			}
 		}
@@ -65,6 +65,10 @@ func TestIntegration_FullCollection(t *testing.T) {
 			values, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			require.NotEmpty(t, values.Values, name)
+			if name == "worker_threads" {
+				require.Len(t, values.Values, 3)
+				assert.Positive(t, values.Values[1], "worker thread limit")
+			}
 			for _, v := range values.Values {
 				assert.GreaterOrEqual(t, v, 0.0, name)
 			}
@@ -78,7 +82,8 @@ func TestIntegration_FullCollection(t *testing.T) {
 		reads, ok := reader.MeasureSet("database_io_operations", metrix.Labels{
 			"database": "tempdb",
 		})
-		assert.True(t, ok, "I/O of tempdb")
+		require.True(t, ok, "I/O of tempdb")
+		require.NotEmpty(t, reads.Values)
 		if i == 0 {
 			assert.True(t, math.IsNaN(reads.Values[0]), "first read has no rate")
 		} else {

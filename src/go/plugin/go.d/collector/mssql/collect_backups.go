@@ -6,10 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 const (
@@ -54,7 +51,6 @@ func (c *Collector) collectBackups(ctx context.Context) {
 	}
 
 	if time.Now().Before(c.backups.retryAt) {
-		c.writeBackupGaps(nil)
 		return
 	}
 	after := max(0, c.backups.lastID-backupHistoryOverlap)
@@ -69,7 +65,6 @@ func (c *Collector) collectBackups(ctx context.Context) {
 				c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
 			}
 			c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
-			c.writeBackupGaps(nil)
 		}
 		return
 	}
@@ -77,35 +72,11 @@ func (c *Collector) collectBackups(ctx context.Context) {
 	if c.backups.byID == nil {
 		c.backups.byID = make(map[int64]databaseBackups)
 	}
-	if c.backupCharts == nil {
-		c.backupCharts = make(map[string]bool)
-	}
-	c.writeBackupGaps(dbs)
 	for i := range dbs {
 		db := &dbs[i]
 		c.backups.lastID = db.backups.through
 		c.backups.byID[db.id] = db.backups
-		c.backupCharts[db.backups.identity.name] = false
 		c.writeTimeWithoutBackup(db)
-	}
-}
-
-// The Agent can interpolate across a missing update. Send an explicit gap while a
-// charted database is in the catalog and once more when it disappears.
-func (c *Collector) writeBackupGaps(dbs []backupDatabase) {
-	charts := c.backupCharts
-	for i := range dbs {
-		delete(charts, dbs[i].backups.identity.name)
-	}
-	for name, present := range charts {
-		c.metrics.database.withoutBackup.full.ObservePoint(metrix.MeasureSetPoint{
-			Values: []float64{math.NaN()},
-		}, c.metrics.databaseLabels(name))
-		if present {
-			charts[name] = false
-		} else {
-			delete(charts, name)
-		}
 	}
 }
 
@@ -166,9 +137,7 @@ func (c *Collector) writeTimeWithoutBackup(db *backupDatabase) {
 		}
 		return max(0, age.Truncate(time.Second).Seconds())
 	}
-	m.full.ObservePoint(metrix.MeasureSetPoint{
-		Values: []float64{seconds(db.backups.full)},
-	}, labels)
+	m.full.Observe(seconds(db.backups.full), labels)
 	if !db.backups.differential.IsZero() {
 		m.differential.Observe(seconds(db.backups.differential), labels)
 	}

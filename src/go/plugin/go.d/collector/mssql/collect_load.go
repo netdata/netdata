@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
 
@@ -81,16 +82,12 @@ func activityOf(waitType string) activity {
 	return activityOther
 }
 
-// collectLoad reads what the server does at this moment. A read that fails leaves a gap in its
-// charts and does not fail the cycle.
+// The two load queries can succeed independently.
 func (c *Collector) collectLoad(ctx context.Context) {
 	if err := c.collectActiveSessions(ctx); err != nil && ctx.Err() == nil {
-		c.metrics.instance.activeSessions.gap()
 		c.Limit("mssql:active-sessions", 1, time.Hour).Warningf("%v", err)
 	}
 	if err := c.collectSchedulers(ctx); err != nil && ctx.Err() == nil {
-		c.metrics.instance.tasksWaiting.gap()
-		c.metrics.instance.workers.gap()
 		c.Limit("mssql:schedulers", 1, time.Hour).Warningf("%v", err)
 	}
 }
@@ -128,7 +125,7 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 			counts[s.activity]++
 		}
 	}
-	c.metrics.instance.activeSessions.observe(counts[:]...)
+	c.metrics.instance.activeSessions.ObservePoint(metrix.MeasureSetPoint{Values: counts[:]})
 	return nil
 }
 
@@ -150,12 +147,12 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 		m.cpuUser.ObserveTotal(float64(userMS.Int64))
 		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64))
 	}
-	m.tasksWaiting.observe(float64(runnable), float64(queued))
+	m.tasksWaiting.ObservePoint(metrix.MeasureSetPoint{Values: []float64{float64(runnable), float64(queued)}})
 	// The limit can change online. The alert needs the percentage at each sample.
 	used := math.NaN()
 	if maxWorkers > 0 {
 		used = 100 * float64(workers) / float64(maxWorkers)
 	}
-	m.workers.observe(float64(workers), float64(maxWorkers), used)
+	m.workers.ObservePoint(metrix.MeasureSetPoint{Values: []float64{float64(workers), float64(maxWorkers), used}})
 	return nil
 }

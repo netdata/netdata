@@ -111,7 +111,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 	}
 }
 
-func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
+func TestCollector_OptionalFailureOmitsMeasurements(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	expectRequired(m)
@@ -135,7 +135,7 @@ func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 	assert.True(t, ok)
 }
 
-func TestCollector_OptionalGaugeGaps(t *testing.T) {
+func TestCollector_OptionalChartsOmitFailedPolls(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
@@ -168,10 +168,10 @@ func TestCollector_OptionalGaugeGaps(t *testing.T) {
 					assert.Equal(t, 100.0*95/576, used.Float64)
 				}
 				for _, v := range update.Values {
-					assert.Equal(t, !available, v.IsEmpty, "sample %d, chart %s dimension %s", i, chart, v.Name)
+					assert.False(t, v.IsEmpty, "sample %d, chart %s dimension %s", i, chart, v.Name)
 				}
 			}
-			assert.Equal(t, i > 0, seen, "sample %d, chart %s", i, chart)
+			assert.Equal(t, available, seen, "sample %d, chart %s", i, chart)
 		}
 	}
 }
