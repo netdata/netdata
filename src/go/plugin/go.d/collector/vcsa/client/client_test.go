@@ -180,6 +180,12 @@ func TestClient_Errors(t *testing.T) {
 			body:      `{"value":"error"}`,
 			wantError: urlPathLogin + "' returned HTTP status code: 500 (Internal Server Error)",
 		},
+		"server error with an empty message": {
+			path:      urlPathLogin,
+			status:    http.StatusInternalServerError,
+			body:      `{"type":"com.vmware.vapi.std.errors.error","value":{"messages":[{"default_message":""}]}}`,
+			wantError: urlPathLogin + "' returned HTTP status code: 500 (Internal Server Error)",
+		},
 		"no permission": {
 			path:       urlPathSystem,
 			status:     http.StatusForbidden,

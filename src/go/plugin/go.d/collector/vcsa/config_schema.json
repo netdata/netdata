@@ -145,7 +145,6 @@
       },
       "bearer_token_file": {
         "title": "Bearer token file",
-        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
         "type": "string"
       },
       "force_http2": {

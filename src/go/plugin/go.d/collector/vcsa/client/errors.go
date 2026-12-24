@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,13 +52,13 @@ func readStatusError(resp *http.Response) (bool, error) {
 			} `json:"messages"`
 		} `json:"value"`
 	}
-	reason := http.StatusText(resp.StatusCode)
+	var reason string
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil && len(body.Value.Messages) > 0 {
 		reason = body.Value.Messages[0].Text
 	}
 	return false, &statusError{
 		code:   resp.StatusCode,
-		reason: reason,
+		reason: cmp.Or(reason, http.StatusText(resp.StatusCode)),
 	}
 }
 

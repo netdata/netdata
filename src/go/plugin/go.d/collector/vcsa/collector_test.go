@@ -3,6 +3,7 @@
 package vcsa
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"math"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -253,6 +255,26 @@ func TestCollector_Collect(t *testing.T) {
 			assert.ElementsMatch(t, test.wantMissing, missing)
 		})
 	}
+}
+
+func TestCollector_WarnsOncePerFailedComponent(t *testing.T) {
+	failed := map[string]bool{"load": true}
+	c := newTestCollector(t, &fakeAppliance{
+		failHealth: func(component string) bool { return failed[component] },
+	})
+	var log bytes.Buffer
+	c.Logger = logger.NewWithWriter(&log)
+
+	for range 3 {
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+	}
+	failed["mem"] = true
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, strings.Count(log.String(), "no health data for 'load'"))
+	assert.Equal(t, 1, strings.Count(log.String(), "no health data for 'mem'"))
 }
 
 func TestCollector_CollectRecoversFromFailure(t *testing.T) {
