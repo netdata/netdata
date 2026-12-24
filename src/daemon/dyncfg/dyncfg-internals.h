@@ -141,6 +141,7 @@ void dyncfg_pending_disable(const char *id, DYNCFG *df, BUFFER *command, BUFFER 
 struct dyncfg_delivery *dyncfg_restore_begin(const char *id, DYNCFG *df, DYNCFG *parent, bool retry);
 DYNCFG *dyncfg_lookup(const char *id);
 DYNCFG *dyncfg_parent(DYNCFG *df);
+bool dyncfg_waiting_for_template(DYNCFG *df);
 
 void dyncfg_load_all(void);
 bool dyncfg_file_save(const char *id, DYNCFG *df);

@@ -1087,12 +1087,100 @@ static struct dyncfg_add_spec restore_test_spec(struct restore_test_plugin *plug
     };
 }
 
-static void restore_test_call(const char *cmd, BUFFER *wb, BUFFER *payload) {
-    nrpc_call(&(struct nrpc_call_spec){
+static int restore_test_call(const char *cmd, BUFFER *wb, BUFFER *payload) {
+    return nrpc_call(&(struct nrpc_call_spec){
         .owner = rrdhost_nrpc_owner(localhost),
         .result_wb = wb, .cmd = cmd, .source = "fixture", .user_access = HTTP_ACCESS_ALL,
         .timeout_s = 10, .wait = false, .payload = payload,
     });
+}
+
+// Reenter the config API on the first template delivery. The other saved
+// child is still on disk only, independent of dictionary traversal order.
+static int restore_test_inspect_during_scan(struct nrpc_request *req, void *data) {
+    struct restore_test_plugin *plugin = data;
+    int rc = restore_test_handler(req, plugin);
+    if(plugin->count != 1)
+        return rc;
+
+    DYNCFG *one = dyncfg_lookup("unittest:scan:one");
+    if(!one) {
+        dyncfg_unittest_register_error("unittest:scan:one", "missing saved child");
+        return rc;
+    }
+    const char *child = one->registration.parent ? "unittest:scan:two" : "unittest:scan:one";
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    char command[128];
+    const struct {
+        const char *action;
+        BUFFER *payload;
+        int expected;
+    } actions[] = {
+        { "get", NULL, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "test candidate", payload, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "userconfig candidate", payload, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "remove", NULL, HTTP_RESP_NOT_FOUND },
+    };
+    for(size_t i = 0; i < _countof(actions); i++) {
+        snprintfz(command, sizeof(command), "config %s %s", child, actions[i].action);
+        int status = restore_test_call(command, wb, actions[i].payload);
+        dyncfg_status_unittest_check(status == actions[i].expected && plugin->count == 1, child, command);
+    }
+    dyncfg_status_unittest_check(dyncfg_lookup(child) && dyncfg_file_present(child), child,
+                                 "inspection cannot remove the child awaiting registration");
+    return rc;
+}
+
+static void dyncfg_restore_scan_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:scan";
+    const char *names[] = { "one", "two" };
+    for(size_t i = 0; i < _countof(names); i++) {
+        char file[128], record[512];
+        snprintfz(file, sizeof(file), "unittest%%3Ascan%%3A%s.dyncfg", names[i]);
+        int len = snprintfz(record, sizeof(record),
+                            "id=%s:%s\ntype=job\nuser_disabled=false\nsource_type=dyncfg\n"
+                            "cmds=get test userconfig remove\ncontent_type=application/json\ncontent_length=2\n---\n{}",
+                            id, names[i]);
+        dyncfg_file_unittest_check(dyncfg_file_unittest_write(file, record, len), "saved scan child");
+    }
+    dyncfg_file_unittest_reload();
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    parent.handler = restore_test_inspect_during_scan;
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(plugin.count == 2, id, "one restore per child after inspection");
+    for(size_t i = 0; i < _countof(names); i++)
+        restore_test_answer(&plugin.calls[i], 202);
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    for(size_t i = 0; i < _countof(names); i++) {
+        char child[128], command[160], generation[DYNCFG_GENERATION_SIZE];
+        snprintfz(child, sizeof(child), "%s:%s", id, names[i]);
+        DYNCFG *df = dyncfg_lookup(child);
+        if(!df) {
+            dyncfg_unittest_register_error(child, "saved child lost during registration");
+            continue;
+        }
+        strncpyz(generation, df->registration.generation, sizeof(generation) - 1);
+        struct dyncfg_add_spec job = restore_test_spec(&plugin, child, generation, DYNCFG_TYPE_JOB);
+        job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+        job.restore_role = "publish";
+        dyncfg_add_low_level(&job);
+        snprintfz(command, sizeof(command), "config %s get", child);
+        size_t n = plugin.count;
+        int status = restore_test_call(command, wb, NULL);
+        dyncfg_status_unittest_check(status == HTTP_RESP_OK && plugin.count == n + 1 &&
+                                     strstr(plugin.calls[n].command, " get restore-v1 "), child,
+                                     "published job handles inspection");
+        if(plugin.count == n + 1)
+            restore_test_answer(&plugin.calls[n], 200);
+        dyncfg_plugin_delete(localhost, child, NULL, generation);
+        dyncfg_file_unittest_remove(child);
+    }
+    dyncfg_plugin_delete(localhost, id, NULL, "t1");
 }
 
 // Match the unnegotiated monitored-directories registration. This owner is
@@ -1783,6 +1871,7 @@ int dyncfg_unittest(void) {
     dyncfg_saved_state_unittest();
     dyncfg_status_unittest();
     dyncfg_legacy_single_unittest();
+    dyncfg_restore_scan_unittest();
     dyncfg_restore_single_unittest();
     dyncfg_restore_policy_unittest();
     dyncfg_restore_policy_retry_unittest();

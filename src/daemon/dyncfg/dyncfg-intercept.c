@@ -751,6 +751,22 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
     // 4. execute the command
 
     if(make_the_call_to_plugin) {
+        // Check the route before reserving an edit. Pin the selected transport
+        // under the node's leaf lock so it survives a concurrent re-registration.
+        nrpc_handler_cb_t handler = NULL;
+        void *handler_data = NULL;
+        struct nrpc_transport *transport_pin = NULL;
+        if(!dyncfg_waiting_for_template(df))
+            transport_pin = dyncfg_node_execute_snapshot(route, &handler, &handler_data);
+
+        if(!handler) {
+            nrpc_transport_entry_release(transport_pin);
+            dyncfg_unlock(&guard);
+            dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+            return dyncfg_intercept_early_error(req, HTTP_RESP_SERVICE_UNAVAILABLE,
+                                                "configuration is not registered yet, retry the command");
+        }
+
         CLEAN_BUFFER *command = NULL;
         CLEAN_BUFFER *replacement = NULL;
         uint64_t revision = 0;
@@ -767,6 +783,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             }
             if(child) {
                 if(!dyncfg_reserve_add(df, child, req, revision)) {
+                    nrpc_transport_entry_release(transport_pin);
                     dyncfg_unlock(&guard);
                     dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                     return dyncfg_intercept_early_error(req, HTTP_RESP_SERVICE_UNAVAILABLE, "could not reserve job");
@@ -800,15 +817,6 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
 
         req->result.cb = dyncfg_function_intercept_result_cb;
         req->result.data = dc;
-
-        // snapshot the execute pair and pin the transport under the node's
-        // leaf lock: without the pin, a concurrent conflict-transfer (plugin
-        // restart re-CREATE) could release the displaced transport between
-        // our read and the callback's own acquire-or-503
-        nrpc_handler_cb_t handler;
-        void *handler_data;
-        struct nrpc_transport *transport_pin =
-            dyncfg_node_execute_snapshot(route, &handler, &handler_data);
 
         dyncfg_unlock(&guard);
         const char *function = req->function;

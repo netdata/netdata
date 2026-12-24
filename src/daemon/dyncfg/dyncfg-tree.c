@@ -13,12 +13,8 @@ struct tree_item {
 };
 
 static bool dyncfg_orphan(RRDHOST *host, DYNCFG *df) {
-    if(dyncfg_registration_busy(df) || (df->registration.via_template && !df->registration.published))
+    if(dyncfg_registration_busy(df) || dyncfg_waiting_for_template(df))
         return false;
-    DYNCFG *parent = dyncfg_parent(df);
-    if(parent && parent->registration.published && df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG &&
-       df->registration.parent != parent->registration.binding)
-        return false; // template registration has not yet reached this saved child
     return !nrpc_method_available(rrdhost_nrpc_owner(host), string2str(df->function));
 }
 

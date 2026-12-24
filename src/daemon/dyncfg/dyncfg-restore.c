@@ -66,6 +66,16 @@ static bool has_replacement(DYNCFG *df) {
     return df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG || df->dyncfg.invalid_payload;
 }
 
+// A new template protects saved jobs from orphan removal before its scan
+// reserves them. Until then the child has no handler or an old binding.
+bool dyncfg_waiting_for_template(DYNCFG *df) {
+    if(!has_replacement(df))
+        return false;
+
+    DYNCFG *parent = dyncfg_parent(df);
+    return parent && parent->registration.published && df->registration.parent != parent->registration.binding;
+}
+
 void dyncfg_begin_add(DYNCFG *df, uint64_t parent, uint64_t revision, usec_t deadline) {
     df->registration = (struct dyncfg_registration){
         .phase = DYNCFG_ADDING, .parent = parent, .binding = dyncfg_revision(),

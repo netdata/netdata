@@ -42,6 +42,9 @@ transport reference protects the handler. Neither reference proves the registrat
 Snapshot the command and payload while holding the owner, release it before dispatch, and check
 the registration again on completion. A callback can run inline.
 
+While a template scans its saved jobs, the Agent protects them from orphan removal.
+Inspection returns HTTP 503 until the job has a current handler or a route through the template.
+
 ## Integration Approaches
 
 There are two main ways to integrate with DynCfg:
