@@ -47,7 +47,7 @@ type (
 )
 
 // validateCharts checks what the configured patterns and fields put into charts: names become chart IDs and dimension
-// names, and histogram bounds become dimensions.
+// names, histogram bounds become dimensions, and units are shown on the chart.
 func (c Config) validateCharts() error {
 	patternName := func(p userPattern) string { return p.Name }
 
@@ -60,6 +60,11 @@ func (c Config) validateCharts() error {
 	}
 	for _, f := range c.CustomFields {
 		errs = append(errs, validateNames(fmt.Sprintf("patterns of custom field '%s'", f.Name), f.Patterns, patternName))
+	}
+	for _, f := range c.CustomNumericFields {
+		if f.Units == "" {
+			errs = append(errs, fmt.Errorf("custom_numeric_fields: field '%s': 'units' not set", f.Name))
+		}
 	}
 	for _, f := range c.CustomTimeFields {
 		errs = append(errs, validateBounds(fmt.Sprintf("histogram of custom time field '%s'", f.Name), f.Histogram))

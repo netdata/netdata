@@ -81,7 +81,7 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("custom_time_fields: %w", err)
 	}
 	if err := c.initCustomNumericFields(); err != nil {
-		// Not fatal: the job collects everything else.
+		// Not returned: the job runs without custom charts. Check fails only if the log has another custom field.
 		c.Errorf("custom_numeric_fields: %v", err)
 	}
 	return nil

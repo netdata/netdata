@@ -16,7 +16,7 @@ import (
 // aggregate collects the values of log lines in memory. A poll can read thousands of lines, so the metric store gets one
 // value per series after the last line. Every poll writes all aggregates, because the store drops idle series.
 //
-// A nil aggregate belongs to a field that the log does not have. Adding to it does nothing.
+// A total, totalsByLabel or durationHistogram is nil when the log does not have its field. Adding to it does nothing.
 type aggregate interface {
 	write()
 }

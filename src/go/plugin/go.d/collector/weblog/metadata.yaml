@@ -58,9 +58,10 @@ modules:
             Add a job for each log in another place.
         limits:
           description: |
-            - The charts depend on one line that Netdata reads when the job starts. A field that is missing or `-` in that line has no chart, even if later lines have it. After you change the log format, restart the job.
+            - The charts depend on one line that Netdata reads when the job starts: the oldest of the last 100 lines that fits the format. A field that is missing or `-` in that line has no chart, even if later lines have it. After you change the log format, rotate the log and restart the job.
             - After a log rotation, it can take up to 60 collections, one minute by default, until Netdata opens the new file. It does not count the requests that were logged there in the meantime.
-            - Lines that do not fit the format count only as `unmatched` in the Excluded Requests chart.
+            - Lines that do not fit the format count in Total Requests and as `unmatched` in Excluded Requests, and in no other chart.
+            - In a JSON, LTSV or regexp log, Netdata reads up to 4 KB of a line. The rest counts as another line, which does not fit the format.
             - The number of unique clients is for one collection. You cannot add it up to get the visitors of an hour or a day.
             - Each virtual host in the log becomes a dimension. If the log has the host name that the client sent, such as `$http_host`, random names from scanners become dimensions too.
             - IIS logs the request time in milliseconds, but Netdata reads whole numbers as microseconds. Its processing times are 1000 times too low.
@@ -83,7 +84,7 @@ modules:
 
               ```text
               log_format netdata '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent '
-                                 '"$http_referer" "$http_user_agent" $request_length $request_time $upstream_response_time';
+                                 '"$http_referer" "$http_user_agent" $request_length $request_time "$upstream_response_time"';
 
               access_log /var/log/nginx/access.log netdata;
               ```
@@ -207,12 +208,13 @@ modules:
                 | `$bytes_sent`              | `%O`          | Sent bytes, with the headers                                                 |
                 | `$body_bytes_sent`         | `%B`, `%b`    | Sent bytes, without the headers                                              |
                 | `$request_time`            | `%D`          | Request processing time: seconds with a dot, or whole microseconds           |
-                | `$upstream_response_time`  |               | Time of the upstream servers. Several times in one field are added up        |
+                | `$upstream_response_time`  |               | Time of the upstream servers. Put it in quotation marks, see below           |
                 | `$ssl_protocol`            |               | TLS version, such as `TLSv1.3`                                               |
                 | `$ssl_cipher`              |               | TLS cipher suite                                                             |
 
                 - Log either `$request` or its parts, and only one of the fields with the sent bytes.
                 - A field must have no other text around it: `$request_time` is read, `rt=$request_time` is not. Use `log_type: regexp` for such a log.
+                - `$upstream_response_time` has several times, such as `0.100, 0.200`, when NGINX tries several servers for a request. Netdata adds them up if the log has quotation marks around the field, and reads only the first one if not.
                 - `[$time_local]` and `%t` stand for two fields, because the time has a space in it. With another delimiter than a space, write `-` instead of the time.
                 - Apache needs [`mod_logio`](https://httpd.apache.org/docs/2.4/mod/mod_logio.html) for `%I` and `%O`.
                 - With Apache's [`HostnameLookups`](https://httpd.apache.org/docs/2.4/mod/core.html#hostnamelookups), `%h` can be a host name. Netdata counts it as an IPv4 client, and cannot detect the format if none of the last 100 lines has an IP address. Use `%a`.
@@ -515,10 +517,10 @@ modules:
             cause: |
               There is no file at `path`, `exclude_path` skips it, or `go.d.plugin` may not list its directory. In a container, `path` must be the path inside the container.
             fix: |
-              Check that the file exists and that Netdata can see it:
+              Check that the file exists:
 
               ```bash
-              sudo -u netdata ls -l /var/log/nginx/access.log
+              sudo ls -l /var/log/nginx/access.log
               ```
 
               If the web server creates the log after Netdata starts, also set `autodetection_retry`.
@@ -557,6 +559,21 @@ modules:
               The format has no known field and none of your custom fields. With `log_type: auto`, it can also be a log whose lines all start with an IPv6 address or with a host name without dots, which Netdata takes for LTSV.
             fix: |
               Use the names of the [known fields](#option-parser-csv-config-format) in the format, the mapping or the groups of the regular expression. With `log_type: auto`, set `log_type: csv` and `csv_config.format` instead.
+          - error: "cannot parse the last lines of '`file`' (log_type '`log_type`'): failed to verify line: verify: bad req client"
+            cause: |
+              The client is a host name instead of an IP address, for example `%h` in Apache with `HostnameLookups`.
+            fix: |
+              Log the address: use `%a` instead of `%h`.
+          - error: "cannot parse the last lines of '`file`' (log_type '`log_type`'): failed to verify line: verify: bad vhost"
+            cause: |
+              The name of the virtual host has a character that Netdata does not accept in the line it reads at the start, such as an underscore.
+            fix: |
+              Set `log_type: csv` and write `-` instead of the virtual host in `csv_config.format`. The chart for virtual hosts is then missing.
+          - error: "url_patterns: pattern '`name`': match '`match`': invalid syntax"
+            cause: |
+              `match` does not start with the type of the pattern and a space. The custom fields give the same message with their own option.
+            fix: |
+              Add the type, for example `* /api/*` instead of `/api/*`. See the [pattern syntax](#option-url-patterns-url-patterns-match).
           - error: "url_patterns: name '`name`' is used more than once"
             cause: |
               Two patterns have the same name, so their charts would be the same. The custom fields and their patterns give the same message with their own option.
@@ -583,18 +600,20 @@ modules:
               - If the lines are harmless, raise the threshold of the `web_log_1m_unmatched` alert in `health.d/web_log.conf`, or silence it.
           - error: "read log: json parse: invalid JSON"
             cause: |
-              A line of the log is not a complete JSON object, for example because the web server does not escape the values. Netdata stops at the line until the next collection, which leaves gaps in the charts.
+              A line of the log is not a complete JSON object, for example because the web server does not escape the values, or it is longer than 4 KB. Netdata stops at the line until the next collection, which leaves gaps in the charts.
             fix: |
               Turn on JSON escaping. For NGINX, it is the `escape=json` parameter of `log_format`:
 
               ```text
               log_format netdata_json escape=json '{"remote_addr":"$remote_addr","request":"$request","status":$status}';
               ```
+
+              If the lines are too long, log fewer fields.
           - error: "Charts for bandwidth, processing time or upstream time are missing"
             cause: |
-              The log does not have the field, or had `-` for it in the line that Netdata read when the job started.
+              The log does not have the field, or has `-` for it in the line that decides about the charts: the oldest of the last 100 lines when the job starts.
             fix: |
-              [Add the fields to the log](#add-request-times-and-sizes-to-the-log). If they are already there, restart Netdata after some requests that have the value.
+              [Add the fields to the log](#add-request-times-and-sizes-to-the-log). If they are already there, rotate the log, send a request that has the value, and restart Netdata.
     metrics:
       folding:
         title: Metrics

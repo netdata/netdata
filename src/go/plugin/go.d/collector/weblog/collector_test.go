@@ -61,7 +61,7 @@ func TestCollector_Init(t *testing.T) {
 			setup:   func(c *Collector) { c.CustomTimeFields = []customTimeField{{}} },
 			wantErr: "custom_time_fields: ",
 		},
-		"custom numeric field without units is not fatal": {
+		"custom numeric field without units is left to Check": {
 			setup: func(c *Collector) { c.CustomNumericFields = []customNumericField{{Name: "size"}} },
 		},
 	}
@@ -141,6 +141,18 @@ func TestCollector_Check(t *testing.T) {
 			log:     jsonLine,
 			setup:   setupJSON(func(c *Collector) { c.CustomTimeFields = []customTimeField{{Name: "time"}, {Name: "a b"}} }),
 			wantErr: "custom_time_fields: name 'a b' is empty or has a space",
+		},
+		"custom numeric field without units": {
+			log:   jsonLine,
+			setup: setupJSON(func(c *Collector) { c.CustomNumericFields = []customNumericField{{Name: "size"}} }),
+		},
+		"custom numeric field without units next to another custom field": {
+			log: jsonLine,
+			setup: setupJSON(func(c *Collector) {
+				c.CustomTimeFields = []customTimeField{{Name: "time"}}
+				c.CustomNumericFields = []customNumericField{{Name: "size"}}
+			}),
+			wantErr: "custom_numeric_fields: field 'size': 'units' not set",
 		},
 		"histogram with an infinite bound": {
 			log:     jsonLine,
@@ -583,6 +595,70 @@ func TestCollector_Collect_firstMatchingPattern(t *testing.T) {
 		"url_pattern_1_req_proc_time_avg":         200000,
 		`custom_field_0_requests{pattern="dark"}`: 1,
 		`custom_field_0_requests{pattern="any"}`:  1,
+	})
+}
+
+func TestCollector_Collect_noURLPatternsWithoutURL(t *testing.T) {
+	collr := New()
+	collr.URLPatterns = []userPattern{{Name: "any", Match: "* *"}}
+	startLog(t, collr, `192.0.2.1 - - [22/Mar/2009:09:30:31 +0100] "-" 400 0`+"\n")
+	appendLog(t, collr, `192.0.2.1 - - [22/Mar/2009:09:30:31 +0100] "GET / HTTP/1.1" 200 100`+"\n")
+
+	series := collectSeries(t, collr)
+
+	assert.Equal(t, 1.0, series["requests"])
+	assert.NotContains(t, series, `req_url_ptn{pattern="any"}`)
+	assert.NotContains(t, series, `url_pattern_0_req_method{method="GET"}`)
+	assert.NotContains(t, series, `url_pattern_0_resp_code{code="200"}`)
+}
+
+func TestCollector_Collect_chartsOfPatternsAndFields(t *testing.T) {
+	const line = `{"request":"GET /api HTTP/1.1","status":200,"side":"dark","wait":"100","run":"200","size":"5"}` + "\n"
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	collr.URLPatterns = []userPattern{{Name: "api", Match: "* /api*"}}
+	collr.CustomFields = []customField{{Name: "side", Patterns: []userPattern{{Name: "any", Match: "* *"}}}}
+	collr.CustomTimeFields = []customTimeField{{Name: "wait"}, {Name: "run", Histogram: []float64{1}}}
+	collr.CustomNumericFields = []customNumericField{{Name: "size", Units: "pages", Divisor: 10}}
+	startLog(t, collr, line)
+	appendLog(t, collr, line)
+
+	type chart struct {
+		title, family, context, units string
+		priority, divisor             int
+	}
+	got := make(map[string]chart)
+	for _, action := range collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr)).Actions {
+		if dim, ok := action.(chartengine.CreateDimensionAction); ok {
+			meta := dim.ChartMeta
+			got[dim.ChartID] = chart{meta.Title, meta.Family, meta.Context, meta.Units, meta.Priority, dim.Divisor}
+		}
+	}
+
+	assert.Subset(t, got, map[string]chart{
+		"url_pattern_api_responses_by_status_code": {
+			"Responses By Status Code", "url ptn api", "web_log.url_pattern_status_code_responses", "responses/s", 70028, 1,
+		},
+		"custom_field_side_requests_by_pattern": {
+			"Custom Field side Requests By Pattern", "custom field ptn", "web_log.custom_field_pattern_requests",
+			"requests/s", 70024, 1,
+		},
+		"custom_time_field_wait_summary": {
+			`Custom Time Field "wait" Summary`, "custom time field", "web_log.custom_time_field_summary",
+			"milliseconds", 70025, 1000,
+		},
+		"custom_time_field_run_summary": {
+			`Custom Time Field "run" Summary`, "custom time field", "web_log.custom_time_field_summary",
+			"milliseconds", 70026, 1000,
+		},
+		"web_log_custom_time_field_histogram_run": {
+			`Custom Time Field "run" Histogram`, "custom time field", "web_log.custom_time_field_histogram",
+			"observations", 70027, 1,
+		},
+		"custom_numeric_field_size_summary": {
+			"Custom Numeric Field Summary", "custom numeric fields", "web_log.custom_numeric_field_size_summary",
+			"pages", 70029, 10,
+		},
 	})
 }
 

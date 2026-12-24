@@ -244,8 +244,10 @@ type urlPatternMetrics struct {
 
 func (s *aggregateSet) newURLPatternMetrics(prefix string, line *logLine) *urlPatternMetrics {
 	m := &urlPatternMetrics{
-		codes:   s.newTotalsByLabel(prefix+"resp_code", "code"),
 		traffic: s.newTrafficMetrics(prefix, line, nil),
+	}
+	if line.hasReqURL() {
+		m.codes = s.newTotalsByLabel(prefix+"resp_code", "code")
 	}
 	if line.hasReqMethod() {
 		m.methods = s.newTotalsByLabel(prefix+"req_method", "method")
