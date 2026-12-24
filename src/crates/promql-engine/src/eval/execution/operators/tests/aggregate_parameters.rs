@@ -208,12 +208,13 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_long;
-            // The kept matrix is one subquery window: the peak sample count does not grow with
-            // the number of request ticks.
+            // The kept matrix is one subquery window: without the answer, the peak sample count does
+            // not grow with the number of request ticks.
             let peak = |request| {
                 let (answer, work) = collect(&query, &provider, request);
-                assert!(!answer.series.is_empty(), "{source}");
-                work.statistics.samples.peak_samples
+                let points: usize = answer.series.iter().map(|series| series.points.len()).sum();
+                assert_ne!(points, 0, "{source}");
+                work.statistics.samples.peak_samples - points as u64
             };
             assert_eq!(
                 peak(range(3000, 5000, 1000)),
@@ -625,8 +626,9 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             provider.series[2].source.sample = p_long;
             let peak = |request| {
                 let (answer, work) = collect(&query, &provider, request);
-                assert!(!answer.series.is_empty(), "{source}");
-                work.statistics.samples.peak_samples
+                let points: usize = answer.series.iter().map(|series| series.points.len()).sum();
+                assert_ne!(points, 0, "{source}");
+                work.statistics.samples.peak_samples - points as u64
             };
             assert_eq!(
                 peak(range(3000, 5000, 1000)),

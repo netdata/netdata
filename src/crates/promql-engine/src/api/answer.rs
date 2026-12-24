@@ -3,7 +3,10 @@
 //! possible, until the evaluation ends.
 use super::Error;
 use crate::{
-    base::accounting::{QueryAccounting, QueryObservations},
+    base::{
+        accounting::{QueryAccounting, QueryObservations},
+        statistics::{OwnedSamples, weight},
+    },
     eval::execution::ExecutionError,
     frontend::ast::ValueType,
     histogram::{
@@ -181,6 +184,8 @@ pub(crate) struct Collected<'a> {
     positions: Vec<usize>,
     warnings: Vec<Vec<u8>>,
     infos: Vec<Vec<u8>>,
+    /// The samples of the series count in `peakSamples`, as in Prometheus.
+    held: OwnedSamples,
     pub(super) sorting: Duration,
 }
 
@@ -196,6 +201,7 @@ impl<'a> Collected<'a> {
             positions: Vec::new(),
             warnings: Vec::new(),
             infos: Vec::new(),
+            held: OwnedSamples::new(account, 0),
             sorting: Duration::ZERO,
         }
     }
@@ -274,6 +280,8 @@ impl OutputSink for Collected<'_> {
                 labels,
                 points,
             } => {
+                self.held
+                    .add(points.iter().map(|point| weight(point.value)).sum());
                 let account = self.account;
                 let series = self.series(series_id, labels);
                 for point in points {

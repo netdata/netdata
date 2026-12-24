@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_holds_no_samples_of_the_query() {
+    fn the_samples_of_an_answer_count_until_the_query_ends() {
         use crate::{
             eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
             storage::Control,
@@ -516,6 +516,7 @@ mod tests {
             &account,
         );
         assert!(report.result.is_ok());
+        assert!(report.observations.statistics.samples.peak_samples >= 6);
         assert_eq!(account.current_samples(), 0);
         provider.assert_closed();
     }
