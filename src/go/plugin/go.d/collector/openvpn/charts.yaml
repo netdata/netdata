@@ -1,0 +1,73 @@
+version: v1
+context_namespace: openvpn
+
+groups:
+  - family: clients
+    metrics:
+      - active_clients
+    charts:
+      - id: active_clients
+        context: active_clients
+        title: Total Number Of Active Clients
+        units: clients
+        dimensions:
+          - selector: active_clients
+            name: clients
+
+  - family: traffic
+    metrics:
+      - bytes_in_total
+      - bytes_out_total
+    charts:
+      - id: total_traffic
+        context: total_traffic
+        title: Total Traffic
+        units: kilobits/s
+        type: area
+        priority: 70001
+        dimensions:
+          - selector: bytes_in_total
+            name: in
+            options:
+              multiplier: 8
+              divisor: 1000
+          - selector: bytes_out_total
+            name: out
+            options:
+              multiplier: 8
+              divisor: -1000
+
+  - family: users
+    chart_defaults:
+      instances:
+        by_labels: [username]
+    metrics:
+      - user_received_bytes_total
+      - user_sent_bytes_total
+      - user_connection_time_seconds
+    charts:
+      - id: user_traffic
+        context: user_traffic
+        title: User Traffic
+        units: kilobits/s
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: user_received_bytes_total
+            name: received
+            options:
+              multiplier: 8
+              divisor: 1000
+          - selector: user_sent_bytes_total
+            name: sent
+            options:
+              multiplier: 8
+              divisor: -1000
+      - id: user_connection_time
+        context: user_connection_time
+        title: User Connection Time
+        units: seconds
+        priority: 70003
+        dimensions:
+          - selector: user_connection_time_seconds
+            name: time

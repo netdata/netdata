@@ -34,22 +34,23 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            When the collector is enabled, `net_listeners` automatically creates a local job for an `openvpn` process listening on port `7505`.
+            The rule is in `go.d/sd/net_listeners.conf`.
         limits:
-          description: ""
+          description: |
+            If several clients use the same username, the per-user charts show the last matching session reported by OpenVPN.
+            A disconnected user's charts stop receiving samples and disappear after five successful polls without that user.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: Enable in go.d.conf.
+          - title: Check access to the OpenVPN management interface
             description: |
-              This collector is disabled by default. You need to explicitly enable it in [go.d.conf](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/config/go.d.conf).
+              OpenVPN accepts only one management client at a time. If another tool needs exclusive access, disable `openvpn` in [go.d.conf](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/config/go.d.conf).
 
-              From the documentation for the OpenVPN Management Interface:
-              > Currently, the OpenVPN daemon can at most support a single management client any one time.
-
-              It is disabled to not break other tools which use `Management Interface`.
+              If the module is disabled and the interface is available, set `openvpn: yes` under `modules` in `go.d.conf`.
       configuration:
         file:
           name: go.d/openvpn.conf
@@ -176,18 +177,21 @@ modules:
                 - name: in
                 - name: out
         - name: user
-          description: These metrics refer to the VPN user.
+          description: These metrics are collected for each connected user selected by `per_user_stats`.
           labels:
             - name: username
-              description: VPN username
+              description: |
+                OpenVPN username or the certificate common name when the username is `UNDEF`.
+                Match the original name in `per_user_stats`. The label escapes special characters, for example `team.a` becomes `team:2Ea`.
+                Names that exceed 799 bytes after escaping appear as `::` followed by a SHA-256 digest.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic
               unit: kilobits/s
               chart_type: area
               dimensions:
-                - name: in
-                - name: out
+                - name: received
+                - name: sent
             - name: openvpn.user_connection_time
               description: User Connection Time
               unit: seconds
