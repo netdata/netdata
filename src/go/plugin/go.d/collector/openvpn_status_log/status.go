@@ -4,12 +4,14 @@ package openvpn_status_log
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // vpnStatus is the content of a status file.
@@ -38,18 +40,54 @@ func (s *vpnStatus) addSession(session *clientSession) {
 	}
 }
 
-func readStatusFile(path string) (*vpnStatus, error) {
+// readStatusFile reads the status file while OpenVPN does not write to it.
+//
+// OpenVPN rewrites the file in place, line by line, and cuts off the rest of the previous content at the end. A read in
+// the middle gets a mix of both, which can look valid but miss a client. The whole rewrite takes a few milliseconds, so
+// the content is complete if the last write was some time before the read.
+func readStatusFile(ctx context.Context, path string) (*vpnStatus, error) {
+	const (
+		settleTime = 50 * time.Millisecond
+		maxReads   = 5
+	)
+
+	for reads := 1; ; reads++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		start := time.Now()
+		status, modTime, err := readStatusFileOnce(path)
+		// The last read counts in any case: the clock of a network file system can be ahead of this host.
+		if start.Sub(modTime) >= settleTime || reads == maxReads {
+			return status, err
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(settleTime):
+		}
+	}
+}
+
+// readStatusFileOnce also returns the time of the last write to the file, as seen after the read.
+func readStatusFileOnce(path string) (*vpnStatus, time.Time, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer func() { _ = file.Close() }()
 
-	status, err := parseStatus(file)
+	status, parseErr := parseStatus(file)
+
+	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, time.Time{}, err
 	}
-	return status, nil
+	if parseErr != nil {
+		return nil, info.ModTime(), fmt.Errorf("parse %s: %w", path, parseErr)
+	}
+	return status, info.ModTime(), nil
 }
 
 // parseStatus reads a status file in any format. Errors never contain text of the file, which can be any file that the
@@ -71,7 +109,6 @@ func parseStatus(r io.Reader) (*vpnStatus, error) {
 
 	for lines.Scan() {
 		line := lines.Text()
-		// OpenVPN rewrites the file in place, line by line. Without the last line, clients can be missing.
 		if line == "END" {
 			return status, nil
 		}

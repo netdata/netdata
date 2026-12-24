@@ -8,12 +8,12 @@ import (
 )
 
 func (c *Collector) check(ctx context.Context) error {
-	_, err := c.readStatus(ctx)
+	_, err := readStatusFile(ctx, c.LogPath)
 	return err
 }
 
 func (c *Collector) collect(ctx context.Context) error {
-	status, err := c.readStatus(ctx)
+	status, err := readStatusFile(ctx, c.LogPath)
 	if err != nil {
 		return err
 	}
@@ -23,13 +23,6 @@ func (c *Collector) collect(ctx context.Context) error {
 		c.writeUserMetrics(status.sessions)
 	}
 	return nil
-}
-
-func (c *Collector) readStatus(ctx context.Context) (*vpnStatus, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return readStatusFile(c.LogPath)
 }
 
 // writeUserMetrics writes the sessions of the selected users. If a user has several, the last one stays.

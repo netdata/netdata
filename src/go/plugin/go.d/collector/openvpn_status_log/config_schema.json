@@ -97,7 +97,7 @@
       "ui:help": "OpenVPN writes the file that its `status` option names, for example `status /var/log/openvpn/status.log 1`. The number is how often it rewrites the file, in seconds.\n\nThe systemd service `openvpn-server@server` writes `/run/openvpn-server/status-server.log` if its configuration has no `status` option."
     },
     "per_user_stats": {
-      "ui:help": "Each selected user adds two charts. A user is the common name in the certificate of a connected client.\n\nTo collect all users, add the include pattern `* *`.",
+      "ui:help": "Each selected user adds two charts. A user is the common name of a connected client: the one in its certificate, or its username if the server has the option `username-as-common-name`.\n\nTo collect all users, add the include pattern `* *`.",
       "includes": {
         "items": {
           "ui:placeholder": "* *"

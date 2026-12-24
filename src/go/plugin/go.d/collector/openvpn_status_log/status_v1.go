@@ -23,8 +23,6 @@ type statusV1Parser struct {
 
 func (p *statusV1Parser) parseLine(line string) error {
 	switch {
-	case strings.HasPrefix(line, "Common Name,"):
-		p.inClientList = true
 	case line == "ROUTING TABLE":
 		p.inClientList = false
 	case p.inClientList:
@@ -33,6 +31,8 @@ func (p *statusV1Parser) parseLine(line string) error {
 			return fmt.Errorf("client list: %w", err)
 		}
 		p.status.addSession(session)
+	case strings.HasPrefix(line, "Common Name,"):
+		p.inClientList = true
 	}
 	return nil
 }

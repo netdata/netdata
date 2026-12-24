@@ -4,6 +4,7 @@ package openvpn_status_log
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -248,16 +251,20 @@ const (
 		"Client ID,Peer ID,Data Channel Cipher\n"
 )
 
-func TestCollector_CollectCommonNamesWithCommas(t *testing.T) {
+func TestCollector_CollectCommonNames(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status   string
 		wantName string
 	}{
-		"version 1": {
+		"version 1, commas in the name": {
 			status:   v1Start + "Doe, John, Jr,192.0.2.1:50000,11,22,\n" + v1End,
 			wantName: "Doe, John, Jr",
 		},
-		"version 2, OpenVPN 2.3": {
+		"version 1, same name as the column": {
+			status:   v1Start + "Common Name,192.0.2.1:50000,11,22,\n" + v1End,
+			wantName: "Common Name",
+		},
+		"version 2, OpenVPN 2.3, comma in the name": {
 			status:   v2Start23 + "CLIENT_LIST,Doe, John,192.0.2.1:50000,10.8.0.2,11,22,time,0,UNDEF\nEND\n",
 			wantName: "Doe, John",
 		},
@@ -345,13 +352,121 @@ func TestCollector_CollectConnectionTime(t *testing.T) {
 }
 
 func TestCollector_CollectWhileOpenVPNWrites(t *testing.T) {
-	// The new list is shorter, and OpenVPN has not removed the rest of the previous one yet.
-	status := v1Start + "john,192.0.2.1:50000,11,22,\n" + v1End + "alice,192.0.2.2:50000,33,44,\n" + v1End
+	v1List := func(rows ...string) string { return v1Start + strings.Join(rows, "") + v1End }
+	v2List := func(rows ...string) string { return v2Start26 + strings.Join(rows, "") + "END\n" }
 
-	c := newTestCollector(t, writeStatusFile(t, status), matcher.SimpleExpr{})
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, totals(1, 11, 22), got)
+	// OpenVPN has written the part of the new content up to writtenTo. The rest of the file is the previous content.
+	for name, tc := range map[string]struct {
+		before, after string
+		writtenTo     string
+		want          map[string]float64
+	}{
+		"version 1, longer row": {
+			before:    v1List("john,192.0.2.1:50000,99,22,\n", "alice,192.0.2.2:50000,30,40,\n"),
+			after:     v1List("john,192.0.2.1:50000,100,22,\n", "alice,192.0.2.2:50000,30,40,\n"),
+			writtenTo: "100,22,\n",
+			want: map[string]float64{
+				"active_clients":                        2,
+				"bytes_received":                        130,
+				"bytes_sent":                            62,
+				`user_bytes_received{username="john"}`:  100,
+				`user_bytes_sent{username="john"}`:      22,
+				`user_bytes_received{username="alice"}`: 30,
+				`user_bytes_sent{username="alice"}`:     40,
+			},
+		},
+		"version 1, shorter list": {
+			before:    v1List("john,192.0.2.1:50000,11,22,\n", "alice,192.0.2.2:50000,30,40,\n"),
+			after:     v1List("john,192.0.2.1:50000,11,22,\n"),
+			writtenTo: "END\n",
+			want: map[string]float64{
+				"active_clients":                       1,
+				"bytes_received":                       11,
+				"bytes_sent":                           22,
+				`user_bytes_received{username="john"}`: 11,
+				`user_bytes_sent{username="john"}`:     22,
+			},
+		},
+		"version 2, longer row": {
+			before: v2List(
+				"CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,,99,22,time,0,UNDEF,3,4,none\n",
+				"CLIENT_LIST,alice,192.0.2.2:50000,10.8.0.3,,30,40,time,0,UNDEF,5,6,none\n",
+			),
+			after: v2List(
+				"CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,,100,22,time,0,UNDEF,3,4,none\n",
+				"CLIENT_LIST,alice,192.0.2.2:50000,10.8.0.3,,30,40,time,0,UNDEF,5,6,none\n",
+			),
+			writtenTo: "3,4,none\n",
+			want: map[string]float64{
+				"active_clients":                        2,
+				"bytes_received":                        130,
+				"bytes_sent":                            62,
+				`user_bytes_received{username="john"}`:  100,
+				`user_bytes_sent{username="john"}`:      22,
+				`user_bytes_received{username="alice"}`: 30,
+				`user_bytes_sent{username="alice"}`:     40,
+			},
+		},
+		"client or point-to-point tunnel, longer row": {
+			before:    "OpenVPN STATISTICS\nTCP/UDP read bytes,99\nTCP/UDP write bytes,22\nEND\n",
+			after:     "OpenVPN STATISTICS\nTCP/UDP read bytes,100\nTCP/UDP write bytes,22\nEND\n",
+			writtenTo: "read bytes,100\n",
+			want:      totals(0, 100, 22),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "status.log")
+				write := func(content string) {
+					assert.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+					assert.NoError(t, os.Chtimes(path, time.Now(), time.Now()))
+				}
+
+				written := strings.Index(tc.after, tc.writtenTo) + len(tc.writtenTo)
+				write(tc.after[:written] + tc.before[written:])
+
+				var writer sync.WaitGroup
+				defer writer.Wait()
+				writer.Go(func() {
+					time.Sleep(time.Millisecond)
+					write(tc.after)
+				})
+
+				c := newTestCollector(t, path, allUsers)
+				got, err := collecttest.CollectScalarSeries(c)
+				assert.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+			})
+		})
+	}
+}
+
+func TestCollector_CollectFileTimeInFuture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := writeStatusFile(t, v1Start+"john,192.0.2.1:50000,11,22,\n"+v1End)
+		future := time.Now().Add(time.Hour)
+		require.NoError(t, os.Chtimes(path, future, future))
+
+		c := newTestCollector(t, path, matcher.SimpleExpr{})
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, totals(1, 11, 22), got)
+	})
+}
+
+func TestCollector_CollectLogsNoFileContent(t *testing.T) {
+	const marker = "SYNTHETIC_FILE_CONTENT"
+	path := writeStatusFile(t, v1Start+marker+","+marker+",11,22,"+marker+"\n"+v1End)
+
+	var logs bytes.Buffer
+	c := newTestCollector(t, path, allUsers)
+	c.Logger = logger.NewWithWriter(&logs)
+	for range 2 {
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "skipping the connection time"))
+	assert.NotContains(t, logs.String(), marker)
 }
 
 func TestCollector_InvalidStatusFile(t *testing.T) {
@@ -462,10 +577,13 @@ func newTestCollector(t *testing.T, path string, selector matcher.SimpleExpr) *C
 	return c
 }
 
+// writeStatusFile creates a file that OpenVPN is not writing to.
 func writeStatusFile(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "status.log")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	written := time.Now().Add(-time.Minute)
+	require.NoError(t, os.Chtimes(path, written, written))
 	return path
 }
 

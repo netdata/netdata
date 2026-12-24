@@ -43,7 +43,7 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration, `go.d/openvpn_status_log.conf`, has a job named `local` that reads `/var/log/openvpn/status.log`. The job starts if the file exists when Netdata starts.
+            The stock configuration, `go.d/openvpn_status_log.conf`, has a job named `local` that reads `/var/log/openvpn/status.log`. The job starts if it can read the file when Netdata starts.
 
             OpenVPN does not write this file by default. Set it up as Prerequisites shows, or point the job to the status file that OpenVPN already writes.
         limits:
@@ -110,7 +110,7 @@ modules:
               required: false
               group: Users
               detailed_description: |
-                A user is the common name in the certificate of a connected client. It is collected when it matches any pattern in `includes` and no pattern in `excludes`. Without `includes`, every user that is not excluded is collected.
+                A user is the common name of a connected client: the one in its certificate, or its username if the server has the option `username-as-common-name`. It is collected when it matches any pattern in `includes` and no pattern in `excludes`. Without `includes`, every user that is not excluded is collected.
 
                 Patterns use the [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) syntax: `* *` matches every user, `* *@example.com` names that end with `@example.com`, and `= alice` the exact name.
 
@@ -196,8 +196,15 @@ modules:
 
               Changing the permissions of the file lasts only until something deletes the file, because OpenVPN then creates it again with the original ones.
           - error: "parse `log_path`: the file is empty"
-            cause: OpenVPN could not write to the file, usually because the disk was full. It then leaves the file empty until it restarts, even when the disk has free space again.
-            fix: Free some space on the disk, and restart OpenVPN.
+            cause: |
+              One of these:
+
+              - OpenVPN has just started, or it is a client that cannot connect to its server yet.
+              - OpenVPN could not write to the file, usually because the disk was full. It then leaves the file empty until it restarts, even when the disk has free space again.
+            fix: |
+              If OpenVPN can start or connect after Netdata starts, set `autodetection_retry`.
+
+              If the file stays empty while OpenVPN is connected, check the free space on the disk, and restart OpenVPN.
           - error: "parse `log_path`: not an OpenVPN status file"
             cause: The file does not start like a status file. Often `log_path` is the file in the `log` or `log-append` option of OpenVPN, which has its messages.
             fix: |
@@ -207,13 +214,8 @@ modules:
               sudo head -n 1 /var/log/openvpn/status.log
               ```
           - error: "parse `log_path`: the file is incomplete, it has no END line"
-            when: OpenVPN is rewriting the file at the moment of the collection.
-            cause: Netdata does not use a file without its last line, because clients can be missing from it.
-            fix: If the message appears once in a while, ignore it. The next collection reads the whole file. If it repeats, check that `log_path` is the file that OpenVPN writes, and not an incomplete copy of it.
-          - error: "parse `log_path`: client list: `details`"
-            when: OpenVPN is rewriting the file at the moment of the collection, or two OpenVPN servers write to the same file.
-            cause: Part of a line in the client list is missing or belongs to another line.
-            fix: If the message appears once in a while, ignore it. The next collection reads the whole file. If it repeats, set a different `status` file for each OpenVPN server.
+            cause: The end of the file is missing, so clients can be missing too. The file is an incomplete copy, or the disk was full when OpenVPN wrote it.
+            fix: Set `log_path` to the file that OpenVPN itself writes. If the disk is full, free some space and restart OpenVPN.
           - error: "Traffic is zero most of the time, with a regular spike"
             cause: Netdata collects more often than OpenVPN rewrites the file. The traffic of the whole interval appears in one collection.
             fix: Add an interval of 1 second to the `status` option of OpenVPN, as Prerequisites shows, or raise `update_every` to the interval that OpenVPN uses, 60 seconds by default.
@@ -251,7 +253,7 @@ modules:
           labels:
             - name: username
               description: |
-                Common name in the certificate of the client. A comma appears as a dot, and punctuation such as `!`, `#` or `$` appears as `_`. The patterns in `per_user_stats` match the original name.
+                Common name of the client: the one in its certificate, or its username if the server has the option `username-as-common-name`. A comma appears as a dot, and punctuation such as `!`, `#` or `$` appears as `_`. The patterns in `per_user_stats` match the original name.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic
