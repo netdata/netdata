@@ -3,50 +3,37 @@
 package uwsgi
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 )
 
-type statsResponse struct {
-	Workers []workerStats `json:"workers"`
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.readWorkers(ctx)
+	return err
 }
 
-type workerStats struct {
-	ID            int    `json:"id"`
-	Accepting     int64  `json:"accepting"`
-	Requests      int64  `json:"requests"`
-	DeltaRequests int64  `json:"delta_requests"`
-	Exceptions    int64  `json:"exceptions"`
-	HarakiriCount int64  `json:"harakiri_count"`
-	Status        string `json:"status"`
-	RSS           int64  `json:"rss"`
-	VSZ           int64  `json:"vsz"`
-	RespawnCount  int64  `json:"respawn_count"`
-	TX            int64  `json:"tx"`
-	AvgRT         int64  `json:"avg_rt"`
-}
-
-func (c *Collector) fetchWorkers(ctx context.Context) ([]workerStats, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	stats, err := c.conn.queryStats()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (c *Collector) collect(ctx context.Context) error {
+	workers, err := c.readWorkers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query stats: %w", err)
+		return err
 	}
 
-	var resp statsResponse
-	if err := json.Unmarshal(stats, &resp); err != nil {
-		return nil, fmt.Errorf("failed to decode stats response: %w", err)
+	c.writeMetrics(workers)
+
+	return nil
+}
+
+func (c *Collector) readWorkers(ctx context.Context) ([]workerStats, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	// A stats server with no workers sends an empty array.
-	if resp.Workers == nil {
-		return nil, fmt.Errorf("unexpected stats response: no workers found")
+
+	reply, err := c.client.readReply()
+	// When the job stops during the read, return the cancellation.
+	if err := cmp.Or(ctx.Err(), err); err != nil {
+		return nil, fmt.Errorf("read the uWSGI statistics: %w", err)
 	}
-	return resp.Workers, nil
+
+	return parseWorkers(reply)
 }

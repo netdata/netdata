@@ -3,17 +3,18 @@
 package uwsgi
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 )
 
 type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
+	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
+	Address            string           `yaml:"address"                       json:"address"`
+	Timeout            confopt.Duration `yaml:"timeout"                       json:"timeout"`
 }
 
 func defaultConfig() Config {
@@ -21,4 +22,11 @@ func defaultConfig() Config {
 		Address: "127.0.0.1:1717",
 		Timeout: confopt.Duration(time.Second),
 	}
+}
+
+func (c *Collector) validateConfig() error {
+	if c.Address == "" {
+		return errors.New("address is not set")
+	}
+	return nil
 }

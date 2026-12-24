@@ -1,39 +1,39 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "UWSGI collector configuration.",
+    "title": "uWSGI collector configuration.",
     "type": "object",
     "properties": {
+      "address": {
+        "title": "Address",
+        "description": "Address of the uWSGI Stats Server, as `host:port` or as the path of its Unix socket.",
+        "type": "string",
+        "default": "127.0.0.1:1717"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Connection and read/write timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "address": {
-        "title": "Address",
-        "description": "The IP address and port where the UWSGI [Stats Server](https://uwsgi-docs.readthedocs.io/en/latest/StatsServer.html) listens for connections.",
-        "type": "string",
-        "default": "127.0.0.1:1717"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for establishing a connection and communication (reading and writing) in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -105,8 +105,41 @@
     ]
   },
   "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "address",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
+    },
+    "address": {
+      "ui:help": "The value of the `stats` option in the uWSGI configuration, for example `127.0.0.1:1717` or `/run/uwsgi/stats.sock`. It is not the address that serves the application."
+    },
+    "timeout": {
+      "ui:help": "Applies to connecting and to reading the statistics. Accepts decimals, for example `1.5`."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "app-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -118,12 +151,6 @@
       "group": {
         "ui:placeholder": "dc1"
       }
-    },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
     }
   }
 }

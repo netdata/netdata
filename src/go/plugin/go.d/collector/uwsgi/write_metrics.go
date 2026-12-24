@@ -9,53 +9,66 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (m *metrics) write(workers []workerStats) {
-	var tx, requests, harakiris, exceptions, respawns int64
+func (c *Collector) writeMetrics(workers []workerStats) {
+	c.serverMetrics.write(workers)
+
 	for i := range workers {
-		w := &workers[i]
-		tx += w.TX
-		requests += w.Requests
-		harakiris += w.HarakiriCount
-		exceptions += w.Exceptions
-		respawns += w.RespawnCount
-
-		m.writeWorker(w)
+		c.workerMetrics.write(&workers[i])
 	}
-
-	m.workersTX.ObserveTotal(float64(tx))
-	m.workersRequests.ObserveTotal(float64(requests))
-	m.workersHarakiris.ObserveTotal(float64(harakiris))
-	m.workersExceptions.ObserveTotal(float64(exceptions))
-	m.workersRespawns.ObserveTotal(float64(respawns))
 }
 
-func (m *metrics) writeWorker(w *workerStats) {
-	// Reuse the variadic argument slice across all observations for this worker.
-	labels := []metrix.LabelSet{m.meter.LabelSet(metrix.Label{
-		Key:   "worker_id",
-		Value: strconv.Itoa(w.ID),
-	})}
-
-	m.workerTX.ObserveTotal(float64(w.TX), labels...)
-	m.workerRequests.ObserveTotal(float64(w.Requests), labels...)
-	m.workerDeltaRequests.ObserveTotal(float64(w.DeltaRequests), labels...)
-	m.workerAvgRequestTime.Observe(float64(w.AvgRT), labels...)
-	m.workerHarakiris.ObserveTotal(float64(w.HarakiriCount), labels...)
-	m.workerExceptions.ObserveTotal(float64(w.Exceptions), labels...)
-	m.workerRespawns.ObserveTotal(float64(w.RespawnCount), labels...)
-	m.workerMemoryRSS.Observe(float64(w.RSS), labels...)
-	m.workerMemoryVSZ.Observe(float64(w.VSZ), labels...)
-
-	// Unknown status or accepting values leave all states in the corresponding set inactive.
-	var status metrix.StateSetPoint
-	if slices.Contains(workerStatuses, w.Status) {
-		status.States = map[string]bool{w.Status: true}
+func (m *serverMetrics) write(workers []workerStats) {
+	var total workerStats
+	for i := range workers {
+		w := &workers[i]
+		total.TX += w.TX
+		total.Requests += w.Requests
+		total.HarakiriCount += w.HarakiriCount
+		total.Exceptions += w.Exceptions
+		total.RespawnCount += w.RespawnCount
 	}
-	m.workerStatus.ObserveStateSet(status, labels...)
-	m.workerRequestHandlingStatus.ObserveStateSet(metrix.StateSetPoint{
+
+	m.tx.ObserveTotal(float64(total.TX))
+	m.requests.ObserveTotal(float64(total.Requests))
+	m.harakiris.ObserveTotal(float64(total.HarakiriCount))
+	m.exceptions.ObserveTotal(float64(total.Exceptions))
+	m.respawns.ObserveTotal(float64(total.RespawnCount))
+}
+
+func (m *workerMetrics) write(w *workerStats) {
+	// One slice for all calls, instead of one that each variadic call allocates.
+	labels := []metrix.LabelSet{
+		m.meter.LabelSet(metrix.Label{Key: "worker_id", Value: strconv.Itoa(w.ID)}),
+	}
+
+	m.tx.ObserveTotal(float64(w.TX), labels...)
+	m.requests.ObserveTotal(float64(w.Requests), labels...)
+	m.deltaRequests.ObserveTotal(float64(w.DeltaRequests), labels...)
+	m.averageRequestTime.Observe(float64(w.AvgRT), labels...)
+	m.harakiris.ObserveTotal(float64(w.HarakiriCount), labels...)
+	m.exceptions.ObserveTotal(float64(w.Exceptions), labels...)
+	m.status.ObserveStateSet(statusPoint(w.statusName()), labels...)
+	m.requestHandlingStatus.ObserveStateSet(requestHandlingPoint(w.Accepting == 1), labels...)
+	m.respawns.ObserveTotal(float64(w.RespawnCount), labels...)
+	m.memoryRSS.Observe(float64(w.RSS), labels...)
+	m.memoryVSZ.Observe(float64(w.VSZ), labels...)
+}
+
+// statusPoint has no active state for a status that uWSGI does not have today: the metric store rejects unknown states.
+func statusPoint(status string) metrix.StateSetPoint {
+	if !slices.Contains(workerStatuses, status) {
+		return metrix.StateSetPoint{}
+	}
+	return metrix.StateSetPoint{
+		States: map[string]bool{status: true},
+	}
+}
+
+func requestHandlingPoint(accepting bool) metrix.StateSetPoint {
+	return metrix.StateSetPoint{
 		States: map[string]bool{
-			"accepting":     w.Accepting == 1,
-			"not_accepting": w.Accepting == 0,
+			"accepting":     accepting,
+			"not_accepting": !accepting,
 		},
-	}, labels...)
+	}
 }

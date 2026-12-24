@@ -1,6 +1,7 @@
 version: v1
 context_namespace: uwsgi
 
+# Keep the IDs of the server charts, which stored data uses, and the order of the charts.
 groups:
   - family: workers
     metrics: [workers_tx, workers_requests, workers_harakiris, workers_exceptions, workers_respawns]
@@ -61,6 +62,7 @@ groups:
     chart_defaults:
       instances:
         by_labels: [worker_id]
+    # uWSGI lists all its workers in each reply, so the charts of a missing worker go at once.
     charts:
       - context: worker_transmitted_data
         family: wrk transmitted data
@@ -131,16 +133,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: worker_status{worker_status="idle"}
-            name: idle
-          - selector: worker_status{worker_status="busy"}
-            name: busy
-          - selector: worker_status{worker_status="cheap"}
-            name: cheap
-          - selector: worker_status{worker_status="pause"}
-            name: pause
-          - selector: worker_status{worker_status="sig"}
-            name: sig
+          - selector: worker_status
       - context: request_handling_status
         family: wrk status
         title: UWSGI Worker Request Handling Status

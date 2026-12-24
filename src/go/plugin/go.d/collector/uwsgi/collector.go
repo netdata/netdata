@@ -5,7 +5,7 @@ package uwsgi
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -27,10 +27,12 @@ func init() {
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
+	meter := store.Write().SnapshotMeter("")
 	return &Collector{
-		Config:  defaultConfig(),
-		store:   store,
-		metrics: newMetrics(store),
+		Config:        defaultConfig(),
+		store:         store,
+		serverMetrics: newServerMetrics(meter),
+		workerMetrics: newWorkerMetrics(meter),
 	}
 }
 
@@ -38,38 +40,28 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store   metrix.CollectorStore
-	metrics metrics
-	conn    uwsgiConn
+	store         metrix.CollectorStore
+	serverMetrics serverMetrics
+	workerMetrics workerMetrics
+
+	client *statsClient
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: 'address' not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	c.conn = newUwsgiConn(c.Config)
+	c.client = newStatsClient(c.Config)
 
 	return nil
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.fetchWorkers(ctx)
-	return err
-}
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	workers, err := c.fetchWorkers(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.write(workers)
-	return ctx.Err()
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {}
 
