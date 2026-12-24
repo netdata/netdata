@@ -40,7 +40,7 @@ modules:
 
           The collector only reads the report. It never changes pools or volumes.
       supported_platforms:
-        include: [Linux, NetBSD]
+        include: [Linux]
         exclude: []
       multi_instance: false
       additional_permissions:
@@ -57,7 +57,7 @@ modules:
           description: |
             - Only thin pools have charts. Other logical volumes, including the thin volumes of a pool, do not.
             - A pool reports no usage while it is inactive, has failed, or is on physical volumes that cannot be read. Its charts have gaps, and its alerts clear.
-            - LVM 2.02.158 (2016) or later is required. Older versions, such as the one included in NetBSD, cannot print the report that the collector reads.
+            - LVM 2.02.158 (2016) or later is required. Older versions cannot print the report that the collector reads.
         performance_impact:
           description: |
             Each `lvs` run reads a small amount of data from every LVM physical volume, so disks that belong to a volume group do not stay in standby. Raise `update_every` to run it less often.
