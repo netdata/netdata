@@ -46,8 +46,9 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Monitoring is off by default. Once enabled, Netdata checks every five seconds for eligible JVMs,
-            including applications that were already running and future launches. It loads one agent at a time.
+            Monitoring is off by default. When enabled, Netdata scans for eligible JVMs at startup
+            and waits one minute between scans. It loads one agent at a time. Applications that
+            start and exit between scans can go undetected.
         limits:
           description: |
             One host can monitor up to six JVMs with up to 16 observed pools per JVM. Possible prior
@@ -125,7 +126,7 @@ modules:
             description: |
               Use a root-owned `java-activation.conf` readable by Netdata with mode `0644`. After editing,
               restart Netdata to enable monitoring. Check Java applications in Live for the result.
-              Netdata checks each new JVM after a ten-second startup grace period.
+              Netdata skips JVMs that started less than ten seconds ago and checks them again on the next scan.
               Enabling monitoring allows Netdata to contact candidate JVMs to verify the runtime and
               telemetry settings before deciding whether to load the agent. Exclude service accounts
               that must avoid this contact before enabling monitoring.

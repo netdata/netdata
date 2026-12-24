@@ -60,7 +60,7 @@ func New(runtime RuntimeConfig) *Collector {
 		listen:       net.Listen,
 		isTerminal:   terminal.IsTerminal,
 		readPolicy:   consent.Read,
-		scanInterval: 5 * time.Second,
+		scanInterval: time.Minute,
 		credentials:  make(map[[sha256.Size]byte]admission),
 		targets:      make(map[string]targetState),
 	}

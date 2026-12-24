@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -114,6 +115,33 @@ func (h *waitingHelper) attach(ctx context.Context, req protocol.AttachRequest) 
 	<-ctx.Done()
 	close(h.stopped)
 	return protocol.AttachResult{Status: protocol.Unknown}
+}
+
+func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &waitingHelper{fixtureHelper: &fixtureHelper{}}
+		c := New(RuntimeConfig{})
+		c.helper = h
+		c.readPolicy = enabledPolicy
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.monitor(ctx, &journal{}, nil) }()
+
+		synctest.Wait()
+		require.EqualValues(t, 1, h.scans.Load())
+		// The second scan fails. A failed discovery uses the same delay.
+		for scan := 2; scan <= 3; scan++ {
+			time.Sleep(59 * time.Second)
+			synctest.Wait()
+			require.EqualValues(t, scan-1, h.scans.Load())
+			time.Sleep(time.Second)
+			synctest.Wait()
+			require.EqualValues(t, scan, h.scans.Load())
+		}
+		cancel()
+		require.NoError(t, <-done)
+	})
 }
 
 func TestWithdrawalWhileAttaching(t *testing.T) {
