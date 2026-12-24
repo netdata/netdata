@@ -6,11 +6,12 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 )
 
 func (c *Collector) collect(ctx context.Context, publish bool) error {
 	var limit, used int64
-	var haveLimit, haveUsed, found bool
+	var haveLimit, haveUsed, found, malformed bool
 
 	err := c.queryStats(ctx, func(field, raw []byte) {
 		key := string(field)
@@ -21,6 +22,7 @@ func (c *Collector) collect(ctx context.Context, publish bool) error {
 		}
 		value, err := strconv.ParseInt(string(raw), 10, 64)
 		if err != nil {
+			malformed = true
 			return
 		}
 		found = true
@@ -46,6 +48,9 @@ func (c *Collector) collect(ctx context.Context, publish bool) error {
 	}
 	if !found {
 		return errors.New("no recognized Memcached stats")
+	}
+	if publish && malformed {
+		c.Limit("memcached:invalid-stat", 1, time.Hour).Warning("skipping non-integer Memcached stats")
 	}
 	// Missing cache inputs must leave a gap in the free-space signal used by health alerts.
 	if haveLimit && haveUsed {

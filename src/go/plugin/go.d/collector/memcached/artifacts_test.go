@@ -26,7 +26,7 @@ func TestArtifacts(t *testing.T) {
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i, alert := range alerts {
 		switch alert.Units {
-		case "%", "KB/hour", "hours":
+		case "%", "MiB/hour", "hours":
 			alerts[i].Units = "MiB"
 		}
 	}

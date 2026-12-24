@@ -97,6 +97,10 @@ func TestCollector_PartialStats(t *testing.T) {
 			response: "STAT limit_maxbytes 500\nSTAT bytes 500\nEND\n",
 			want:     map[string]float64{"bytes": 500, "avail": 0},
 		},
+		"limit alone is recognized but cannot measure free space": {
+			response: "STAT limit_maxbytes 500\nEND\n",
+			want:     map[string]float64{},
+		},
 		"missing limit": {
 			response: "STAT bytes 72\nSTAT cmd_get 11\nEND\n",
 			want:     map[string]float64{"bytes": 72, "cmd_get": 11},
@@ -110,6 +114,7 @@ func TestCollector_PartialStats(t *testing.T) {
 			c := newTestCollector(t, &mockConn{
 				response: []byte(test.response),
 			})
+			require.NoError(t, c.Check(t.Context()))
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
