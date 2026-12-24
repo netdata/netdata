@@ -105,6 +105,8 @@ groups:
         dimensions:
           - selector: worker_average_request_time
             name: avg
+            options:
+              divisor: 1000 # from microseconds
       - context: worker_harakiris
         family: wrk harakiris
         title: UWSGI Worker Dropped Requests
