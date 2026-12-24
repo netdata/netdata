@@ -103,6 +103,15 @@ const (
 	fieldHierarchy  = "hierarchy"
 )
 
+func isKnownField(name string) bool {
+	switch name {
+	case fieldRespTime, fieldClientAddr, fieldCacheCode, fieldHTTPCode, fieldRespSize, fieldReqMethod, fieldHierCode,
+		fieldServerAddr, fieldMimeType, fieldResultCode, fieldHierarchy:
+		return true
+	}
+	return false
+}
+
 func (l *logLine) Assign(field string, value string) (err error) {
 	if value == "" {
 		return
@@ -258,7 +267,7 @@ func (l *logLine) assignMimeType(mime string) error {
 	return nil
 }
 
-func (l logLine) verify() error {
+func (l *logLine) verify() error {
 	if l.empty() {
 		return fmt.Errorf("verify: %w", errEmptyLine)
 	}
@@ -292,25 +301,25 @@ func (l logLine) verify() error {
 	return nil
 }
 
-func (l logLine) empty() bool                { return l == emptyLogLine }
-func (l logLine) hasRespTime() bool          { return !isEmptyNumber(l.respTime) }
-func (l logLine) hasClientAddress() bool     { return !isEmptyString(l.clientAddr) }
-func (l logLine) hasCacheCode() bool         { return !isEmptyString(l.cacheCode) }
-func (l logLine) hasHTTPCode() bool          { return !isEmptyNumber(l.httpCode) }
-func (l logLine) hasRespSize() bool          { return !isEmptyNumber(l.respSize) }
-func (l logLine) hasReqMethod() bool         { return !isEmptyString(l.reqMethod) }
-func (l logLine) hasHierCode() bool          { return !isEmptyString(l.hierCode) }
-func (l logLine) hasServerAddress() bool     { return !isEmptyString(l.serverAddr) }
-func (l logLine) hasMimeType() bool          { return !isEmptyString(l.mimeType) }
-func (l logLine) isRespTimeValid() bool      { return isRespTimeValid(l.respTime) }
-func (l logLine) isClientAddressValid() bool { return reAddress.MatchString(l.clientAddr) }
-func (l logLine) isCacheCodeValid() bool     { return isCacheCodeValid(l.cacheCode) }
-func (l logLine) isHTTPCodeValid() bool      { return isHTTPCodeValid(l.httpCode) }
-func (l logLine) isRespSizeValid() bool      { return isRespSizeValid(l.respSize) }
-func (l logLine) isReqMethodValid() bool     { return isReqMethodValid(l.reqMethod) }
-func (l logLine) isHierCodeValid() bool      { return isHierCodeValid(l.hierCode) }
-func (l logLine) isServerAddressValid() bool { return reAddress.MatchString(l.serverAddr) }
-func (l logLine) isMimeTypeValid() bool      { return isMimeTypeValid(l.mimeType) }
+func (l *logLine) empty() bool                { return *l == emptyLogLine }
+func (l *logLine) hasRespTime() bool          { return !isEmptyNumber(l.respTime) }
+func (l *logLine) hasClientAddress() bool     { return !isEmptyString(l.clientAddr) }
+func (l *logLine) hasCacheCode() bool         { return !isEmptyString(l.cacheCode) }
+func (l *logLine) hasHTTPCode() bool          { return !isEmptyNumber(l.httpCode) }
+func (l *logLine) hasRespSize() bool          { return !isEmptyNumber(l.respSize) }
+func (l *logLine) hasReqMethod() bool         { return !isEmptyString(l.reqMethod) }
+func (l *logLine) hasHierCode() bool          { return !isEmptyString(l.hierCode) }
+func (l *logLine) hasServerAddress() bool     { return !isEmptyString(l.serverAddr) }
+func (l *logLine) hasMimeType() bool          { return !isEmptyString(l.mimeType) }
+func (l *logLine) isRespTimeValid() bool      { return isRespTimeValid(l.respTime) }
+func (l *logLine) isClientAddressValid() bool { return reAddress.MatchString(l.clientAddr) }
+func (l *logLine) isCacheCodeValid() bool     { return isCacheCodeValid(l.cacheCode) }
+func (l *logLine) isHTTPCodeValid() bool      { return isHTTPCodeValid(l.httpCode) }
+func (l *logLine) isRespSizeValid() bool      { return isRespSizeValid(l.respSize) }
+func (l *logLine) isReqMethodValid() bool     { return isReqMethodValid(l.reqMethod) }
+func (l *logLine) isHierCodeValid() bool      { return isHierCodeValid(l.hierCode) }
+func (l *logLine) isServerAddressValid() bool { return reAddress.MatchString(l.serverAddr) }
+func (l *logLine) isMimeTypeValid() bool      { return isMimeTypeValid(l.mimeType) }
 
 func (l *logLine) reset() {
 	l.respTime = emptyNumber

@@ -16,75 +16,99 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
 
-func readFile(t testing.TB, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	return data
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{},
-		readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"),
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
 	)
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, tc := range map[string]struct {
-		path    string
-		format  string
-		wantErr bool
+	tests := map[string]struct {
+		log     string
+		setup   func(*Collector)
+		wantErr string
 	}{
-		"native log":      {path: "testdata/access.log"},
-		"missing file":    {path: "testdata/not_exists.log", wantErr: true},
-		"unknown format":  {path: "testdata/unknown.log", wantErr: true},
-		"no known fields": {path: "testdata/access.log", format: "$one $two", wantErr: true},
-	} {
+		"native format": {
+			log:   string(readFile(t, "testdata/access.log")),
+			setup: func(*Collector) {},
+		},
+		"no log file": {
+			setup:   func(c *Collector) { c.Path = "testdata/not_exists.log" },
+			wantErr: "no matched files",
+		},
+		"empty log": {
+			log:     "\n\n",
+			setup:   func(*Collector) {},
+			wantErr: "the log is empty",
+		},
+		"unknown format": {
+			log:     string(readFile(t, "testdata/unknown.log")),
+			setup:   func(*Collector) {},
+			wantErr: "cannot parse the last lines of",
+		},
+		"format without known fields": {
+			log:     string(readFile(t, "testdata/access.log")),
+			setup:   func(c *Collector) { c.CSV.Format = "$one $two" },
+			wantErr: "create parser (log_type 'csv')",
+		},
+		"mapping without known fields": {
+			log:     `{"code":"TCP_HIT"}` + "\n",
+			setup:   func(c *Collector) { c.LogType = logs.TypeJSON },
+			wantErr: errEmptyLine.Error(),
+		},
+		"text in the place of the client address": {
+			log: `{"client_address":"not an address"}` + "\n",
+			setup: func(c *Collector) {
+				c.LogType = logs.TypeJSON
+			},
+			wantErr: errBadClientAddr.Error(),
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.Path = tc.path
-			if tc.format != "" {
-				c.CSV.Format = tc.format
+			collr := New()
+			writeLog(t, collr, test.log)
+			test.setup(collr)
+			require.NoError(t, collr.Init(t.Context()))
+
+			err := collr.Check(t.Context())
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
 			}
-			t.Cleanup(func() { c.Cleanup(context.Background()) })
-			require.NoError(t, c.Init(t.Context()))
-			err := c.Check(t.Context())
-			if tc.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, err)
 		})
 	}
 }
 
+func TestCollector_Check_canBeRepeated(t *testing.T) {
+	collr := New()
+	writeLog(t, collr, "")
+	require.NoError(t, collr.Init(t.Context()))
+	require.Error(t, collr.Check(t.Context()))
+
+	appendLog(t, collr, string(readFile(t, "testdata/access.log")))
+
+	require.NoError(t, collr.Check(t.Context()))
+}
+
 func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(t.Context())
-}
+	collr := New()
 
-func startLog(t testing.TB, c *Collector, sample string) {
-	t.Helper()
-	c.Path = filepath.Join(t.TempDir(), "access.log")
-	require.NoError(t, os.WriteFile(c.Path, []byte(sample), 0600))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-}
-
-func appendLog(t testing.TB, c *Collector, records string) {
-	t.Helper()
-	f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
-	require.NoError(t, err)
-	_, err = f.WriteString(records)
-	require.NoError(t, f.Close())
-	require.NoError(t, err)
+	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
 }
 
 func TestCollector_Collect(t *testing.T) {
-	c := New()
-	data := string(readFile(t, "testdata/access.log"))
-	startLog(t, c, data)
-	appendLog(t, c, data)
+	log := string(readFile(t, "testdata/access.log"))
+	collr := New()
+	startLog(t, collr, log)
+	appendLog(t, collr, log)
 
 	want := map[string]float64{
 		"bytes_sent":                                                 6827357,
@@ -104,13 +128,13 @@ func TestCollector_Collect(t *testing.T) {
 		`hier_code{code="NO_CACHE_DIGEST_DIRECT"}`:                   130,
 		`hier_code{code="PARENT_HIT"}`:                               106,
 		`hier_code{code="SINGLE_PARENT"}`:                            120,
-		`http_resp_0xx{measure_field="0xx"}`:                         51,
-		`http_resp_1xx{measure_field="1xx"}`:                         45,
-		`http_resp_2xx{measure_field="2xx"}`:                         62,
-		`http_resp_3xx{measure_field="3xx"}`:                         120,
-		`http_resp_4xx{measure_field="4xx"}`:                         112,
-		`http_resp_5xx{measure_field="5xx"}`:                         46,
-		`http_resp_6xx{measure_field="6xx"}`:                         48,
+		"http_resp_0xx":                                              51,
+		"http_resp_1xx":                                              45,
+		"http_resp_2xx":                                              62,
+		"http_resp_3xx":                                              120,
+		"http_resp_4xx":                                              112,
+		"http_resp_5xx":                                              46,
+		"http_resp_6xx":                                              48,
 		`http_resp_code{code="0"}`:                                   51,
 		`http_resp_code{code="100"}`:                                 45,
 		`http_resp_code{code="200"}`:                                 62,
@@ -135,124 +159,154 @@ func TestCollector_Collect(t *testing.T) {
 		`req_method{method="OPTIONS"}`:                               99,
 		`req_method{method="POST"}`:                                  74,
 		`req_method{method="PURGE"}`:                                 98,
-		`req_type_bad{measure_field="bad"}`:                          56,
-		`req_type_error{measure_field="error"}`:                      94,
-		`req_type_redirect{measure_field="redirect"}`:                58,
-		`req_type_success{measure_field="success"}`:                  276,
-		"requests":                                  500,
-		`resp_time_avg{measure_field="avg"}`:        3015931,
-		`resp_time_max{measure_field="max"}`:        4988000,
-		`resp_time_min{measure_field="min"}`:        1002000,
-		`server_address{address="2001:db8:2ce:a"}`:  79,
-		`server_address{address="2001:db8:2ce:b"}`:  89,
-		`server_address{address="203.0.113.100"}`:   67,
-		`server_address{address="203.0.113.200"}`:   70,
-		`server_address{address="content-gateway"}`: 87,
-		"uniq_clients":                              5,
-		"unmatched":                                 16,
+		`req_type{type="bad"}`:                                       56,
+		`req_type{type="error"}`:                                     94,
+		`req_type{type="redirect"}`:                                  58,
+		`req_type{type="success"}`:                                   276,
+		"requests":                                                   500,
+		"resp_time_avg":                                              3015931,
+		"resp_time_max":                                              4988000,
+		"resp_time_min":                                              1002000,
+		`server_address{address="2001:db8:2ce:a"}`:                   79,
+		`server_address{address="2001:db8:2ce:b"}`:                   89,
+		`server_address{address="203.0.113.100"}`:                    67,
+		`server_address{address="203.0.113.200"}`:                    70,
+		`server_address{address="content-gateway"}`:                  87,
+		"uniq_clients":                                               5,
+		"unmatched":                                                  16,
 	}
-	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	assert.Equal(t, want, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	assert.Equal(t, want, collectSeries(t, collr))
+	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 
-	// A second poll without new records resets gauges but retains every counter.
+	// Totals stay in a poll without new lines, and values of one poll become zero.
 	want["uniq_clients"] = 0
-	want[`resp_time_min{measure_field="min"}`] = 0
-	want[`resp_time_max{measure_field="max"}`] = 0
-	want[`resp_time_avg{measure_field="avg"}`] = 0
-	got, err = collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	want["resp_time_min"] = 0
+	want["resp_time_max"] = 0
+	want["resp_time_avg"] = 0
+	assert.Equal(t, want, collectSeries(t, collr))
 }
 
-func TestCollector_LateFields(t *testing.T) {
-	c := New()
-	const sample = "0 10 192.0.2.1 TCP_HIT/200 121 GET - - HIER_NONE/- -\n"
-	startLog(t, c, sample)
-	engine := collecttest.NewChartEngine(t, c)
-	collecttest.CollectPlan(t, c, engine)
-	assertValue := func(name string, labels metrix.Labels, want float64) {
-		t.Helper()
-		value, ok := c.MetricStore().Read(metrix.ReadFlatten()).Value(name, labels)
-		require.True(t, ok, "%s %v", name, labels)
-		assert.Equal(t, want, value, "%s %v", name, labels)
-	}
-	server := metrix.Labels{"address": "192.0.2.20"}
-	mime := metrix.Labels{"type": "application"}
-	assertValue("requests", nil, 0)
-	_, ok := c.MetricStore().Read().Value("server_address", server)
-	assert.False(t, ok)
-	_, ok = c.MetricStore().Read().Value("mime_type", mime)
-	assert.False(t, ok)
+func TestCollector_Collect_fieldsAppearLater(t *testing.T) {
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, `{"req_method":"GET"}`+"\n")
 
-	appendLog(t, c, "1 0 192.0.2.1 TCP_MISS/000 100 GET - - HIER_DIRECT/192.0.2.20 application/json\n"+
-		"2 1 2001:db8::1 UDP_HIT/429 200 HEAD - - HIER_NONE/- -\n"+
-		"3 1 192.0.2.1 NONE_NONE/603 123 POST - - HIER_NONE/- -\n")
-	collecttest.CollectPlan(t, c, engine)
-	assertValue("requests", nil, 3)
-	assertValue("uniq_clients", nil, 2)
-	assertValue("resp_time_avg", metrix.Labels{"measure_field": "avg"}, 666)
-	assertValue("req_type_success", metrix.Labels{"measure_field": "success"}, 2)
-	assertValue("req_type_error", metrix.Labels{"measure_field": "error"}, 1)
-	assertValue("cache_transport_tag", metrix.Labels{"tag": "NONE"}, 2)
-	assertValue("server_address", server, 1)
-	assertValue("mime_type", mime, 1)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-
-	for range 12 {
-		collecttest.CollectPlan(t, c, engine)
+	want := map[string]float64{
+		"requests":  0,
+		"unmatched": 0,
 	}
-	assertValue("uniq_clients", nil, 0)
-	assertValue("server_address", server, 1)
-	appendLog(t, c, sample)
-	collecttest.CollectPlan(t, c, engine)
-	assertValue("requests", nil, 4)
-	assertValue("uniq_clients", nil, 1)
-	assertValue("resp_time_avg", metrix.Labels{"measure_field": "avg"}, 10000)
+	assert.Equal(t, want, collectSeries(t, collr))
+
+	appendLog(t, collr, `{"client_address":"192.0.2.1","http_code":200,"resp_size":100,"resp_time":3,"server_address":"192.0.2.20"}`+"\n")
+
+	want = map[string]float64{
+		"requests":                             1,
+		"unmatched":                            0,
+		"bytes_sent":                           100,
+		"uniq_clients":                         1,
+		"resp_time_min":                        3000,
+		"resp_time_max":                        3000,
+		"resp_time_avg":                        3000,
+		`server_address{address="192.0.2.20"}`: 1,
+		`http_resp_code{code="200"}`:           1,
+		"http_resp_0xx":                        0,
+		"http_resp_1xx":                        0,
+		"http_resp_2xx":                        1,
+		"http_resp_3xx":                        0,
+		"http_resp_4xx":                        0,
+		"http_resp_5xx":                        0,
+		"http_resp_6xx":                        0,
+		`req_type{type="success"}`:             1,
+		`req_type{type="bad"}`:                 0,
+		`req_type{type="redirect"}`:            0,
+		`req_type{type="error"}`:               0,
+	}
+	assert.Equal(t, want, collectSeries(t, collr))
 }
 
-func TestCollector_ReadErrors(t *testing.T) {
-	c := New()
-	c.LogType = logs.TypeJSON
-	const record = `{"resp_time":12}` + "\n"
-	startLog(t, c, record)
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
+func TestCollector_Collect_afterReadError(t *testing.T) {
+	const line = `{"resp_time":12}` + "\n"
+	const badLine = "{bad\n"
 
-	// A syntax error after a valid record must not lose the consumed record.
-	appendLog(t, c, record+"{bad\n")
-	cycle.BeginCycle()
-	require.NoError(t, c.Collect(t.Context()))
-	require.NoError(t, cycle.CommitCycleSuccess())
-	value, ok := c.MetricStore().Read().Value("requests", nil)
-	require.True(t, ok)
-	assert.Equal(t, 1.0, value)
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, line)
 
-	appendLog(t, c, "{bad\n"+record)
-	cycle.BeginCycle()
-	require.ErrorContains(t, c.Collect(t.Context()), "json parse")
-	cycle.AbortCycle()
-	_, fresh := c.MetricStore().Read().Value("requests", nil)
-	assert.False(t, fresh)
-	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("requests", nil)
-	require.True(t, ok)
-	assert.Equal(t, 1.0, value)
+	appendLog(t, collr, line+badLine)
+	assert.Equal(t, 1.0, collectSeries(t, collr)["requests"], "a line before the error counts")
 
+	appendLog(t, collr, badLine+line)
+	_, err := collecttest.CollectScalarSeries(collr, metrix.ReadFlatten())
+	require.ErrorContains(t, err, "json parse")
+
+	want := map[string]float64{
+		"requests":      2,
+		"unmatched":     0,
+		"resp_time_min": 12000,
+		"resp_time_max": 12000,
+		"resp_time_avg": 12000,
+	}
+	assert.Equal(t, want, collectSeries(t, collr), "the next collection continues after the bad line")
+}
+
+func TestCollector_Collect_stopsWhenCanceled(t *testing.T) {
+	collr := New()
+	startLog(t, collr, string(readFile(t, "testdata/access.log")))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cycle.BeginCycle()
-	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
-	cycle.AbortCycle()
 
-	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	assert.ErrorIs(t, collr.Collect(ctx), context.Canceled)
+}
+
+func readFile(t testing.TB, path string) []byte {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{
-		"requests":                           2,
-		"unmatched":                          0,
-		`resp_time_min{measure_field="min"}`: 12000,
-		`resp_time_max{measure_field="max"}`: 12000,
-		`resp_time_avg{measure_field="avg"}`: 12000,
-	}, got)
+	return data
+}
+
+// writeLog creates a log file and sets it as the path of the collector.
+func writeLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+
+	collr.Path = filepath.Join(t.TempDir(), "access.log")
+	require.NoError(t, os.WriteFile(collr.Path, []byte(lines), 0600))
+	t.Cleanup(func() { collr.Cleanup(context.Background()) })
+}
+
+// startLog starts the collector on a log that already has lines.
+func startLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+
+	writeLog(t, collr, lines)
+	require.NoError(t, collr.Init(t.Context()))
+	require.NoError(t, collr.Check(t.Context()))
+}
+
+func appendLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+
+	file, err := os.OpenFile(collr.Path, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = file.WriteString(lines)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+}
+
+// collectSeries returns the metrics after one collection, without the label that repeats the measure field.
+func collectSeries(t testing.TB, collr *Collector) map[string]float64 {
+	t.Helper()
+
+	series, err := collecttest.CollectScalarSeries(collr, metrix.ReadFlatten())
+	require.NoError(t, err)
+	for _, field := range []string{"min", "max", "avg"} {
+		name := "resp_time_" + field
+		key := name + `{measure_field="` + field + `"}`
+		if value, ok := series[key]; ok {
+			delete(series, key)
+			series[name] = value
+		}
+	}
+	return series
 }

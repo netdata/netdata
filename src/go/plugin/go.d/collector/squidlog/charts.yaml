@@ -6,10 +6,7 @@ groups:
     metrics:
       - requests
       - unmatched
-      - req_type_success
-      - req_type_bad
-      - req_type_redirect
-      - req_type_error
+      - req_type
     charts:
       - id: requests
         context: requests
@@ -33,13 +30,13 @@ groups:
         type: stacked
         priority: 70002
         dimensions:
-          - selector: req_type_success
+          - selector: req_type{type="success"}
             name: success
-          - selector: req_type_bad
+          - selector: req_type{type="bad"}
             name: bad
-          - selector: req_type_redirect
+          - selector: req_type{type="redirect"}
             name: redirect
-          - selector: req_type_error
+          - selector: req_type{type="error"}
             name: error
 
   - family: http code
