@@ -3,54 +3,52 @@
 package yugabytedb
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/yugabytedb/yugabytedbfunc"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
-func yugabyteFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
+// funcDeps gives the Functions the job's SQL connection without exposing the collector to them.
+type funcDeps struct {
+	collector *Collector
+}
+
+func (d funcDeps) OpenDB(ctx context.Context) (*sql.DB, error) {
+	return d.collector.openDB(ctx)
+}
+
+// openDB connects to the YSQL API. Only the Functions need it: charts come from the HTTP endpoint.
+func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
+	if c.Functions.DSN == "" {
+		return nil, yugabytedbfunc.ErrDSNNotSet
 	}
-	return c.funcRouter
-}
 
-type functionDeps struct {
-	functions FunctionsConfig
-	timeout   time.Duration
-}
+	connector, err := pgdsn.OpenConnector(c.Functions.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("error opening SQL connection: %w", err)
+	}
 
-func (d functionDeps) Connection() (string, time.Duration) {
-	timeout := d.timeout
+	timeout := c.Timeout.Duration()
 	if timeout <= 0 {
 		timeout = time.Second
 	}
-	return d.functions.DSN, timeout
+
+	db := sqlpool.OpenSingle(connector, timeout)
+	if err := pingDB(ctx, db, timeout); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("error pinging SQL connection: %w", err)
+	}
+
+	return db, nil
 }
 
-func (d functionDeps) TopQueries() yugabytedbfunc.QueryConfig {
-	q := d.functions.TopQueries
-	return d.queryConfig(q.Disabled, q.Limit, q.Timeout.Duration())
-}
-
-func (d functionDeps) RunningQueries() yugabytedbfunc.QueryConfig {
-	q := d.functions.RunningQueries
-	return d.queryConfig(q.Disabled, q.Limit, q.Timeout.Duration())
-}
-
-func (d functionDeps) queryConfig(disabled bool, limit int, timeout time.Duration) yugabytedbfunc.QueryConfig {
-	if limit <= 0 {
-		limit = 500
-	}
-	if timeout == 0 {
-		timeout = d.timeout
-	}
-	return yugabytedbfunc.QueryConfig{
-		Disabled: disabled,
-		Limit:    limit,
-		Timeout:  timeout,
-	}
+func pingDB(ctx context.Context, db *sql.DB, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return db.PingContext(ctx)
 }

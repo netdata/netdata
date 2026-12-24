@@ -3,52 +3,73 @@
 package yugabytedb
 
 import (
-	"math"
+	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 )
 
-func (c *Collector) writeMetrics(families prometheus.MetricFamilies) {
-	// ObservePoint copies its input. Reuse one buffer in the field order declared
-	// in newCollectorMetrics, including gaps for previously discovered operations.
-	var values [4]float64
-	for count, op := range c.metrics.operations {
-		values[0], _ = sample(families[count])
-		values[1], _ = sample(families[op.sum])
-		fields := values[:2]
-		if op.received != "" {
-			values[2], _ = sample(families[op.received])
-			values[3], _ = sample(families[op.sent])
-			fields = values[:]
+// writeOperations publishes the totals of the operations and returns the RPC services they belong to.
+func (m *collectorMetrics) writeOperations(families prometheus.MetricFamilies) map[string]bool {
+	services := make(map[string]bool)
+	for name, family := range families {
+		value, ok := serverValue(family)
+		if !ok {
+			continue
 		}
-		op.gauge.ObservePoint(metrix.MeasureSetPoint{
-			Values: fields,
-		})
+		metric, ok := parseOperationMetric(name)
+		if !ok {
+			continue
+		}
+		switch metric.component {
+		case "consensus", "tserver":
+			services[metric.service] = true
+			m.rpc.observe(metric.reading, value, metric.service, metric.operation)
+		case "master":
+			switch metric.service {
+			case "MasterClient":
+				m.masterClient.observe(metric.reading, value, metric.operation)
+			case "MasterDdl":
+				m.masterDDL.observe(metric.reading, value, metric.operation)
+			}
+		case "cqlserver":
+			if isStatement(metric.operation) {
+				m.ycql.observe(metric.reading, value, metric.operation)
+			}
+		case "ysqlserver":
+			if isStatement(metric.operation) {
+				m.ysql.observe(metric.reading, value, metric.operation)
+			}
+		}
 	}
-	if c.srvType == srvTypeSQL {
-		c.metrics.writeConnections(families)
+	return services
+}
+
+func (c operationCounters) observe(reading operationReading, total float64, labels ...string) {
+	if vec, ok := c[reading]; ok {
+		vec.WithLabelValues(labels...).ObserveTotal(total)
 	}
 }
 
-func (m *collectorMetrics) writeConnections(families prometheus.MetricFamilies) {
-	used, _ := sample(families[metricSqlConnTotal])
-	active, _ := sample(families[metricSqlActiveConnTotal])
-	established, _ := sample(families[metricSqlNewConnTotal])
-	overLimit, _ := sample(families[metricSqlConnOverLimitTotal])
-	available := math.NaN()
-	if limit, ok := sample(families.GetGauge(metricSqlMaxConnTotal)); ok && limit > 0 {
-		// The original calculation subtracts only a reported gauge from the limit.
-		available = limit
-		if inUse, ok := sample(families.GetGauge(metricSqlConnTotal)); ok {
-			available -= inUse
-		}
+// isStatement tells statement types, such as SelectStmt and OtherStmts, from the other things a SQL processor measures.
+func isStatement(operation string) bool {
+	return strings.HasSuffix(operation, "Stmt") || strings.HasSuffix(operation, "Stmts")
+}
+
+func (m *connectionMetrics) write(families prometheus.MetricFamilies) {
+	used, ok := serverValue(families[metricYSQLConnections])
+	if ok {
+		m.used.Observe(used)
 	}
-	m.connections.ObserveFields(map[string]float64{
-		"available":   available,
-		"used":        used,
-		"active":      active,
-		"established": established,
-		"over_limit":  overLimit,
-	})
+	if limit, ok := serverValue(families[metricYSQLMaxConnections]); ok && limit > 0 {
+		m.available.Observe(limit - used)
+	}
+	if active, ok := serverValue(families[metricYSQLActiveConnections]); ok {
+		m.active.Observe(active)
+	}
+	if established, ok := serverValue(families[metricYSQLNewConnections]); ok {
+		m.established.Observe(established)
+	}
+	if rejected, ok := serverValue(families[metricYSQLOverLimitConnections]); ok {
+		m.overLimit.ObserveTotal(rejected)
+	}
 }

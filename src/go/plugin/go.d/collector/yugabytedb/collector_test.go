@@ -5,184 +5,242 @@ package yugabytedb
 import (
 	"context"
 	"fmt"
-	"math"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func readFixture(t testing.TB, path string) []byte {
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(t, New(),
+		readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"))
+}
+
+func TestCollector_Init(t *testing.T) {
+	tests := map[string]struct {
+		change   func(*Config)
+		wantFail bool
+	}{
+		"default config": {
+			change: func(*Config) {},
+		},
+		"URL is not set": {
+			change:   func(cfg *Config) { cfg.URL = "" },
+			wantFail: true,
+		},
+		"CA file does not exist": {
+			change:   func(cfg *Config) { cfg.TLSCA = "testdata/missing.pem" },
+			wantFail: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			test.change(&c.Config)
+
+			err := c.Init(t.Context())
+
+			if test.wantFail {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
+		})
+	}
+}
+
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() {
+		c.Cleanup(t.Context())
+		c.Cleanup(t.Context())
+	})
+}
+
+func TestCollector_Check(t *testing.T) {
+	c, _ := newTestCollector(t, metricLine("yb.ysqlserver", metricYSQLConnections, 1))
+
+	require.NoError(t, c.Check(t.Context()))
+
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq, "Check must not publish metrics")
+}
+
+func TestCollector_Collect(t *testing.T) {
+	tests := map[string]map[string]float64{
+		"master": {
+			`master_client_operations{operation="GetTableLocations"}`:                30392,
+			`master_client_latency{operation="GetTableLocations"}`:                   1556670,
+			`master_ddl_operations{operation="GetTableSchema"}`:                      30386,
+			`master_ddl_latency{operation="GetTableSchema"}`:                         2398868,
+			`rpc_operations{operation="GetNodeInstance",service="ConsensusService"}`: 1,
+			`rpc_latency{operation="GetNodeInstance",service="ConsensusService"}`:    570,
+			`rpc_received{operation="Read",service="TabletServerService"}`:           3010360,
+			`rpc_sent{operation="Read",service="TabletServerService"}`:               8118,
+		},
+		"tserver": {
+			`rpc_operations{operation="Write",service="TabletServerService"}`: 30245,
+			`rpc_latency{operation="Write",service="TabletServerService"}`:    514906289,
+			`rpc_received{operation="Write",service="TabletServerService"}`:   2267216,
+			`rpc_sent{operation="Write",service="TabletServerService"}`:       77026294,
+		},
+		"ycql": {
+			`ycql_statements{statement="SelectStmt"}`: 161,
+			`ycql_latency{statement="SelectStmt"}`:    241399,
+			`ycql_statements{statement="OtherStmts"}`: 0,
+		},
+		"ysql": {
+			`ysql_statements{statement="CommitStmt"}`: 0,
+			"ysql_connections_available":              299,
+			"ysql_connections_used":                   1,
+			"ysql_connections_active":                 0,
+			"ysql_connections_established":            1,
+			"ysql_connections_over_limit":             0,
+		},
+	}
+
+	for server, want := range tests {
+		t.Run(server, func(t *testing.T) {
+			c, _ := newTestCollector(t, string(readFile(t, "testdata/v2.23.1/"+server+"-metrics.txt")))
+
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			for name, value := range want {
+				if assert.Contains(t, got, name) {
+					assert.Equal(t, value, got[name], name)
+				}
+			}
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		})
+	}
+}
+
+func TestCollector_CollectSkipsMetrics(t *testing.T) {
+	const statement = "handler_latency_yb_ysqlserver_SQLProcessor_SelectStmt_count"
+	tests := map[string]struct {
+		metrics string
+		want    map[string]float64
+	}{
+		"values of single tables": {
+			metrics: statement + `{metric_id="t1"} 1` + "\n" + statement + `{metric_id="t2"} 2` + "\n",
+		},
+		"not a statement": {
+			metrics: metricLine("yb.ysqlserver", "handler_latency_yb_ysqlserver_SQLProcessor_Transactions_count", 3),
+		},
+		"available connections without a limit": {
+			metrics: metricLine("yb.ysqlserver", metricYSQLMaxConnections, 0),
+		},
+		"available connections with a limit": {
+			metrics: metricLine("yb.ysqlserver", metricYSQLMaxConnections, 300),
+			want: map[string]float64{
+				"ysql_connections_available": 299,
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newTestCollector(t, metricLine("yb.ysqlserver", metricYSQLConnections, 1)+test.metrics)
+			want := map[string]float64{
+				"ysql_connections_used": 1,
+			}
+			maps.Copy(want, test.want)
+
+			got, err := collecttest.CollectScalarSeries(c)
+
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestCollector_FailedScrapeIsNotPublished(t *testing.T) {
+	tests := map[string]struct {
+		change    func(*testServer)
+		wantError string
+	}{
+		"not YugabyteDB": {
+			change:    func(s *testServer) { s.metrics = "go_goroutines 7\n" },
+			wantError: "returned metrics aren't YugabyteDB metrics",
+		},
+		"metrics without a type": {
+			change: func(s *testServer) {
+				s.metrics = `handler_latency_yb_ysqlserver_SQLProcessor_SelectStmt_count{metric_id="yb.ysqlserver"} 1` + "\n"
+			},
+			wantError: "no metrics collected",
+		},
+		"not a metrics page": {
+			change:    func(s *testServer) { s.metrics = "hello and\n goodbye" },
+			wantError: "scrape YugabyteDB metrics",
+		},
+		"HTTP error": {
+			change:    func(s *testServer) { s.status = http.StatusNotFound },
+			wantError: "404",
+		},
+		"connection refused": {
+			change:    func(s *testServer) { s.server.Close() },
+			wantError: "connection refused",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, server := newTestCollector(t, "")
+			test.change(server)
+
+			require.ErrorContains(t, c.Check(t.Context()), test.wantError)
+			_, err := collecttest.CollectScalarSeries(c)
+
+			require.ErrorContains(t, err, test.wantError)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
+}
+
+func readFile(t testing.TB, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile("testdata/" + path)
+	data, err := os.ReadFile(name)
 	require.NoError(t, err)
 	require.NotEmpty(t, data)
 	return data
 }
 
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(
-		t,
-		&Collector{},
-		readFixture(t, "config.json"),
-		readFixture(t, "config.yaml"),
-	)
+func metricLine(metricID, name string, value float64) string {
+	return fmt.Sprintf("# TYPE %s gauge\n%s{metric_id=%q} %v\n", name, name, metricID, value)
 }
 
-func TestCollector_Init(t *testing.T) {
-	c := New()
-	c.Cleanup(t.Context())
-	c.URL = ""
-	require.Error(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-
-	c = New()
-	require.NoError(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
+type testServer struct {
+	server  *httptest.Server
+	status  int
+	metrics string
 }
 
-func newTestCollector(t testing.TB, response string) (*Collector, func(string)) {
+func newTestCollector(t testing.TB, metrics string) (*Collector, *testServer) {
 	t.Helper()
-	var current atomic.Value
-	current.Store(response)
-	server := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, current.Load()) }),
-	)
-	t.Cleanup(server.Close)
-	return initCollector(t, server.URL), func(body string) { current.Store(body) }
-}
-
-func initCollector(t testing.TB, url string) *Collector {
-	t.Helper()
-	c := New()
-	c.URL = url
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
-	return c
-}
-
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
-	for name, tc := range map[string]struct {
-		body   string
-		status int
-		close  bool
-	}{
-		"invalid exposition":   {body: "invalid data"},
-		"unknown server":       {body: sampleText("hybrid_clock_skew", "yb.unknown", 42)},
-		"untyped YSQL metrics": {body: `handler_latency_yb_ysqlserver_SQLProcessor_SelectStmt_count{metric_id="yb.ysqlserver"} 1` + "\n"},
-		"no selected metrics":  {body: sampleText("unrelated_metric", "yb.master", 1)},
-		"unavailable":          {status: http.StatusNotFound},
-		"connection refused":   {close: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if tc.status != 0 {
-					w.WriteHeader(tc.status)
-				}
-				fmt.Fprint(w, tc.body)
-			}))
-			t.Cleanup(s.Close)
-			if tc.close {
-				s.Close()
-			}
-			c := initCollector(t, s.URL)
-			require.Error(t, c.Check(t.Context()))
-			managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-			require.True(t, ok)
-			cycle := managed.CycleController()
-			cycle.BeginCycle()
-			err := c.Collect(t.Context())
-			cycle.AbortCycle()
-			assert.Error(t, err)
-		})
+	server := &testServer{
+		status:  http.StatusOK,
+		metrics: metrics,
 	}
-}
+	server.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(server.status)
+		_, _ = w.Write([]byte(server.metrics))
+	}))
+	t.Cleanup(server.server.Close)
 
-func sampleText(name, server string, value int) string {
-	return fmt.Sprintf("# TYPE %s gauge\n%s{metric_id=%q} %d\n", name, name, server, value)
-}
-
-func TestCollector_QueryFunctions(t *testing.T) {
 	c := New()
-	c.Functions.RunningQueries.Disabled = true
+	c.URL = server.server.URL
 	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
-	assert.Equal(t, http.StatusBadRequest, c.funcRouter.Handle(t.Context(), "top-queries", nil).Status)
-	assert.Equal(t, http.StatusServiceUnavailable, c.funcRouter.Handle(t.Context(), "running-queries", nil).Status)
-}
-
-func TestCollector_Collect(t *testing.T) {
-	const role = "yb.ysqlserver"
-	limit := sampleText(metricSqlMaxConnTotal, role, 100)
-	usage := sampleText(metricSqlConnTotal, role, 7)
-	for name, tc := range map[string]struct {
-		body            string
-		available, used float64
-	}{
-		"reported capacity": {body: limit + usage, available: 93, used: 7},
-		"zero limit":        {body: sampleText(metricSqlMaxConnTotal, role, 0) + usage, available: math.NaN(), used: 7},
-		"missing usage":     {body: limit, available: 100, used: math.NaN()},
-		"ambiguous usage": {
-			body:      limit + usage + metricSqlConnTotal + `{metric_id="yb.ysqlserver",table_name="another"} 8` + "\n",
-			available: 100,
-			used:      math.NaN(),
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c, _ := newTestCollector(t, tc.body)
-			newPoller(t, c)()
-			p, ok := c.MetricStore().Read().MeasureSet("connections", nil)
-			require.True(t, ok)
-			want := []float64{tc.available, tc.used, math.NaN(), math.NaN(), math.NaN()}
-			require.Len(t, p.Values, len(want))
-			for i, w := range want {
-				if math.IsNaN(w) {
-					assert.True(t, math.IsNaN(p.Values[i]), "field %d must be a gap", i)
-				} else {
-					assert.Equal(t, w, p.Values[i])
-				}
-			}
-		})
-	}
-}
-
-func TestCollector_AbortAndRecover(t *testing.T) {
-	const role = "yb.ysqlserver"
-	c, respond := newTestCollector(t, sampleText(metricSqlConnTotal, role, 3))
-	poll := newPoller(t, c)
-	poll()
-	before := c.MetricStore().Read().CollectMeta()
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	respond("not prometheus")
-	cycle.BeginCycle()
-	err := c.Collect(t.Context())
-	cycle.AbortCycle()
-	require.Error(t, err)
-	respond(sampleText(metricSqlConnTotal, role, 4))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	cycle.BeginCycle()
-	err = c.Collect(ctx)
-	cycle.AbortCycle()
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, before.LastSuccessSeq, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-	_, ok = c.MetricStore().Read().MeasureSet("connections", nil)
-	assert.False(t, ok)
-	old, ok := c.MetricStore().Read(metrix.ReadRaw()).MeasureSet("connections", nil)
-	require.True(t, ok)
-	assert.Equal(t, 3.0, old.Values[1])
-	poll()
-	fresh, ok := c.MetricStore().Read().MeasureSet("connections", nil)
-	require.True(t, ok)
-	assert.Equal(t, 4.0, fresh.Values[1])
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, server
 }

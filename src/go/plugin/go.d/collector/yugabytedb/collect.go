@@ -6,120 +6,93 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 )
 
+// Every server of a node has its own endpoint: the YB-Master, the YB-TServer, and the YCQL and YSQL API servers.
 const (
-	srvTypeMaster  = "master"
-	srvTypeTServer = "tserver"
-	srvTypeCQL     = "ycql"
-	srvTypeSQL     = "ysql"
+	serverMaster  = "master"
+	serverTServer = "tserver"
+	serverYCQL    = "ycql"
+	serverYSQL    = "ysql"
 )
 
-// Check and Collect both discover operations. Only Collect publishes readings.
+// Only these servers have RPC services.
+var serverTitles = map[string]string{
+	serverMaster:  "Master",
+	serverTServer: "TServer",
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	families, err := c.scrape(ctx)
+	if err != nil {
+		return err
+	}
+	services := c.metrics.writeOperations(families)
+	c.metrics.connections.write(families)
+	return c.addServiceCharts(services)
+}
+
 func (c *Collector) scrape(ctx context.Context) (prometheus.MetricFamilies, error) {
 	families, err := c.prom.ScrapeContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("scrape YugabyteDB metrics: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	role := c.srvType
-	if role == "" {
-		role = serverType(families)
-		if role == "" {
-			return nil, errors.New("could not determine server type")
+	if c.serverType == "" {
+		if c.serverType = findServerType(families); c.serverType == "" {
+			return nil, errors.New("returned metrics aren't YugabyteDB metrics")
 		}
 	}
-	if err := c.discover(families, role); err != nil {
-		return nil, err
+	if !hasServerValue(families) {
+		return nil, errors.New("no metrics collected")
 	}
-	c.srvType = role
 	return families, nil
 }
 
-// Publish new operations only after their service templates compile. On a
-// normal scrape all counts are already known and the template set stays put.
-func (c *Collector) discover(families prometheus.MetricFamilies, role string) error {
-	var hasSamples bool
-	operations := make(map[string]operation)
-	services := make(map[string]bool)
-	for name, mf := range families {
-		if len(mf.Metrics()) != 1 {
-			continue
-		}
-		if !hasSamples {
-			_, hasSamples = sample(mf)
-		}
-		base, ok := strings.CutSuffix(name, "_count")
-		if !ok {
-			continue
-		}
-		if _, known := c.metrics.operations[name]; known {
-			continue
-		}
-		op, service := c.metrics.bindOperation(base)
-		if op.gauge == nil {
-			continue
-		}
-		operations[name] = op
-		if service != "" && !c.metrics.services[service] {
-			services[service] = true
-		}
-	}
-	if !hasSamples {
-		return errors.New("no metrics collected")
-	}
-	if len(services) > 0 {
-		if err := c.addServiceTemplates(role, services); err != nil {
-			return err
-		}
-		maps.Copy(c.metrics.services, services)
-	}
-	maps.Copy(c.metrics.operations, operations)
-	return nil
-}
-
-func serverType(families prometheus.MetricFamilies) string {
-	for _, mf := range families {
-		for _, m := range mf.Metrics() {
-			switch m.Labels().Get("metric_id") {
+func findServerType(families prometheus.MetricFamilies) string {
+	for _, family := range families {
+		for _, metric := range family.Metrics() {
+			switch metric.Labels().Get("metric_id") {
 			case "yb.master":
-				return srvTypeMaster
+				return serverMaster
 			case "yb.tabletserver":
-				return srvTypeTServer
+				return serverTServer
 			case "yb.cqlserver":
-				return srvTypeCQL
+				return serverYCQL
 			case "yb.ysqlserver":
-				return srvTypeSQL
+				return serverYSQL
 			}
 		}
 	}
 	return ""
 }
 
-// Ignore per-table families and quantiles. The server-wide totals have one sample each.
-func sample(mf *prometheus.MetricFamily) (float64, bool) {
-	if mf == nil || len(mf.Metrics()) != 1 {
-		return math.NaN(), false
+func hasServerValue(families prometheus.MetricFamilies) bool {
+	for _, family := range families {
+		if _, ok := serverValue(family); ok {
+			return true
+		}
 	}
-	m := mf.Metrics()[0]
+	return false
+}
+
+// serverValue returns the value of a counter or a gauge that describes the whole server. Such a family has one sample.
+// Families with values of tables, tablets or quantiles have more.
+func serverValue(family *prometheus.MetricFamily) (float64, bool) {
+	if family == nil || len(family.Metrics()) != 1 {
+		return 0, false
+	}
 	var value float64
+	metric := family.Metrics()[0]
 	switch {
-	case m.Counter() != nil:
-		value = m.Counter().Value()
-	case m.Gauge() != nil:
-		value = m.Gauge().Value()
+	case metric.Counter() != nil:
+		value = metric.Counter().Value()
+	case metric.Gauge() != nil:
+		value = metric.Gauge().Value()
 	default:
-		return math.NaN(), false
+		return 0, false
 	}
-	if math.IsInf(value, 0) || math.IsNaN(value) {
-		return math.NaN(), false
-	}
-	return value, true
+	return value, !math.IsNaN(value) && !math.IsInf(value, 0)
 }

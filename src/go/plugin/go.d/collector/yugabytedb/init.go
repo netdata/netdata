@@ -3,69 +3,55 @@
 package yugabytedb
 
 import (
-	"net/http"
+	"context"
 
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus/selector"
+	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const (
-	metricPxMasterLatencyMasterClient           = "handler_latency_yb_master_MasterClient"
-	metricPxMasterLatencyMasterDdl              = "handler_latency_yb_master_MasterDdl"
-	metricPxTserverHandlerLatency               = "handler_latency_yb_tserver"
-	metricPxTserverResponseBytes                = "service_response_bytes_yb_tserver"
-	metricPxTserverRequestBytes                 = "service_request_bytes_yb_tserver"
-	metricPxServerLatencyConsensusService       = "handler_latency_yb_consensus_ConsensusService"
-	metricPxServerResponseBytesConsensusService = "service_response_bytes_yb_consensus_ConsensusService"
-	metricPxServerRequestBytesConsensusService  = "service_request_bytes_yb_consensus_ConsensusService"
-	metricPxYCQLLatencySQLProcessor             = "handler_latency_yb_cqlserver_SQLProcessor"
-	metricPxYSQLLatencySQLProcessor             = "handler_latency_yb_ysqlserver_SQLProcessor"
+	metricYSQLConnections          = "yb_ysqlserver_connection_total"
+	metricYSQLMaxConnections       = "yb_ysqlserver_max_connection_total"
+	metricYSQLActiveConnections    = "yb_ysqlserver_active_connection_total"
+	metricYSQLNewConnections       = "yb_ysqlserver_new_connection_total"
+	metricYSQLOverLimitConnections = "yb_ysqlserver_connection_over_limit_total"
 )
 
-const (
-	metricHybridClockSkew       = "hybrid_clock_skew"
-	metricSqlActiveConnTotal    = "yb_ysqlserver_active_connection_total"
-	metricSqlConnTotal          = "yb_ysqlserver_connection_total"
-	metricSqlMaxConnTotal       = "yb_ysqlserver_max_connection_total"
-	metricSqlConnOverLimitTotal = "yb_ysqlserver_connection_over_limit_total"
-	metricSqlNewConnTotal       = "yb_ysqlserver_new_connection_total"
-)
+// A server returns thousands of metrics, most of them for single tables and tablets.
+// https://docs.yugabyte.com/stable/launch-and-manage/monitor-and-alert/metrics/
+var scrapedMetrics = selector.Expr{
+	Allow: []string{
+		"handler_latency_yb_master_MasterClient_*",
+		"handler_latency_yb_master_MasterDdl_*",
 
-func (c *Collector) initPrometheusClient(httpClient *http.Client) (prometheus.Prometheus, error) {
-	// Frequently used metrics
-	// https://docs.yugabyte.com/preview/launch-and-manage/monitor-and-alert/metrics/#frequently-used-metrics
+		"handler_latency_yb_tserver_*",
+		"service_request_bytes_yb_tserver_*",
+		"service_response_bytes_yb_tserver_*",
 
-	se := selector.Expr{Allow: []string{
-		metricPxMasterLatencyMasterClient + "*",
-		metricPxMasterLatencyMasterDdl + "*",
+		"handler_latency_yb_consensus_ConsensusService_*",
+		"service_request_bytes_yb_consensus_ConsensusService_*",
+		"service_response_bytes_yb_consensus_ConsensusService_*",
 
-		metricPxTserverRequestBytes + "*",
-		metricPxTserverResponseBytes + "*",
-		metricPxTserverHandlerLatency + "*",
+		"handler_latency_yb_cqlserver_SQLProcessor_*",
+		"handler_latency_yb_ysqlserver_SQLProcessor_*",
 
-		metricPxServerLatencyConsensusService + "*",
-		metricPxServerResponseBytesConsensusService + "*",
-		metricPxServerRequestBytesConsensusService + "*",
+		metricYSQLConnections,
+		metricYSQLMaxConnections,
+		metricYSQLActiveConnections,
+		metricYSQLNewConnections,
+		metricYSQLOverLimitConnections,
+	},
+}
 
-		metricHybridClockSkew,
-
-		// https://docs.yugabyte.com/preview/launch-and-manage/monitor-and-alert/metrics/throughput/#ysql-query-processing
-		metricPxYSQLLatencySQLProcessor + "*",
-
-		// https://docs.yugabyte.com/preview/launch-and-manage/monitor-and-alert/metrics/connections/
-		metricSqlActiveConnTotal,
-		metricSqlConnTotal,
-		metricSqlMaxConnTotal,
-		metricSqlConnOverLimitTotal,
-		metricSqlNewConnTotal,
-
-		metricPxYCQLLatencySQLProcessor + "*",
-	}}
-
-	sr, err := se.Parse()
+func (c *Collector) initPrometheusClient(ctx context.Context) (prometheus.Prometheus, error) {
+	sr, err := scrapedMetrics.Parse()
 	if err != nil {
 		return nil, err
 	}
-
-	return prometheus.NewWithSelector(httpClient, c.RequestConfig, sr), nil
+	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	if err != nil {
+		return nil, err
+	}
+	return prometheus.NewWithSelector(client, c.RequestConfig, sr), nil
 }

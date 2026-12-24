@@ -5,9 +5,7 @@ package yugabytedb
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -29,10 +27,16 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 5,
 		},
-		SharedFunctions: yugabytedbfunc.Methods,
-		MethodHandler:   yugabyteFunctionHandler,
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
+		SharedFunctions: yugabytedbfunc.Methods,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.funcRouter
+		},
 	})
 }
 
@@ -48,17 +52,19 @@ func New() *Collector {
 					Timeout: confopt.Duration(time.Second),
 				},
 			},
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: 500,
+			Functions: yugabytedbfunc.FunctionsConfig{
+				TopQueries: yugabytedbfunc.QueryConfig{
+					Limit: yugabytedbfunc.DefaultQueryLimit,
 				},
-				RunningQueries: RunningQueriesConfig{
-					Limit: 500,
+				RunningQueries: yugabytedbfunc.QueryConfig{
+					Limit: yugabytedbfunc.DefaultQueryLimit,
 				},
 			},
 		},
-		store:   store,
-		metrics: newCollectorMetrics(store),
+
+		store:           store,
+		metrics:         newCollectorMetrics(store),
+		chartedServices: make(map[string]bool),
 	}
 }
 
@@ -66,14 +72,16 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store     metrix.CollectorStore
-	metrics   collectorMetrics
-	templates *chartengine.TemplateSet
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
 
-	httpClient *http.Client
-	prom       prometheus.Prometheus
+	charts          chartGroups
+	templates       *chartengine.TemplateSet
+	chartedServices map[string]bool
 
-	srvType string
+	prom prometheus.Prometheus
+
+	serverType string // found by the first successful scrape
 
 	funcRouter funcapi.MethodHandler
 }
@@ -83,34 +91,23 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("yugabytedb URL required but not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("validate config: %w", err)
 	}
 
-	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	prom, err := c.initPrometheusClient(ctx)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
-	}
-	c.httpClient = httpClient
-
-	prom, err := c.initPrometheusClient(httpClient)
-	if err != nil {
-		return fmt.Errorf("init Prometheus client: %v", err)
+		return fmt.Errorf("initialize Prometheus client: %w", err)
 	}
 	c.prom = prom
 
-	c.templates, err = chartengine.NewTemplateSet(
-		chartengine.TemplateSetSpec{
-			Entries: []chartengine.TemplateEntry{baseTemplate()},
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("init charts: %w", err)
+	if err := c.initCharts(); err != nil {
+		return fmt.Errorf("initialize charts: %w", err)
 	}
-	c.funcRouter = yugabytedbfunc.New(functionDeps{
-		functions: c.Functions,
-		timeout:   c.Timeout.Duration(),
-	})
+
+	funcCfg := c.Functions
+	funcCfg.Timeout = c.Timeout
+	c.funcRouter = yugabytedbfunc.NewRouter(funcDeps{c}, funcCfg)
 
 	return nil
 }
@@ -125,17 +122,12 @@ func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	families, err := c.scrape(ctx)
-	if err != nil {
-		return err
-	}
-	c.writeMetrics(families)
-	return ctx.Err()
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
-	if c.httpClient != nil {
-		c.httpClient.CloseIdleConnections()
+	if c.prom != nil && c.prom.HTTPClient() != nil {
+		c.prom.HTTPClient().CloseIdleConnections()
 	}
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
