@@ -54,6 +54,15 @@ func TestParseLVSReport(t *testing.T) {
 				{vg: "vg", lv: "pool"}: {state: stateHealthy, data: new(42.0), metadata: new(10.0)},
 			},
 		},
+		"inactive pool and thin volume with a missing disk": {
+			output: lvsOutput(
+				strings.Replace(inactivePoolRow("vg", "pool"), "twi---tz--", "twi---tzp-", 1),
+				`{"vg_name":"vg", "lv_name":"thin", "lv_attr":"Vwi---tzp-", "data_percent":"", "pool_lv":"pool"}`,
+			),
+			want: map[poolID]poolStatus{
+				{vg: "vg", lv: "pool"}: {state: statePartial},
+			},
+		},
 		"used pool and an inactive pool of the same name": {
 			output: lvsOutput(
 				inactivePoolRow("vg", "pool"),
@@ -64,7 +73,10 @@ func TestParseLVSReport(t *testing.T) {
 			},
 		},
 		"failed pool and an inactive pool of the same name": {
-			output: lvsOutput(failedPoolRow("vg", "pool"), inactivePoolRow("vg", "pool")),
+			output: lvsOutput(
+				inactivePoolRow("vg", "pool"),
+				strings.Replace(failedPoolRow("vg", "pool"), "twi-aotzF-", "twi---tzF-", 1),
+			),
 			want: map[poolID]poolStatus{
 				{vg: "vg", lv: "pool"}: {state: stateFailed},
 			},
