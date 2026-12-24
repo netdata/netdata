@@ -49,6 +49,12 @@ install_msys2_packages() {
     local -a pacman_root=(--root "${root}" --dbpath "${root}/var/lib/pacman")
     local -A pinned=()
 
+    # Nothing is pinned while the base bundles every fix netdata needs: ship it as it is.
+    if ! compgen -G "${pkgdir}/*.pkg.tar.zst" > /dev/null; then
+        echo "No MSYS2 packages are pinned over the base."
+        return 0
+    fi
+
     for pkg in "${pkgdir}"/*.pkg.tar.zst; do
         name="$(pacman -Qp "${pkg}")"
         version="${name#* }"
