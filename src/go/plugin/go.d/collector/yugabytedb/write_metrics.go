@@ -67,7 +67,7 @@ func (m *connectionMetrics) write(families prometheus.MetricFamilies) {
 		m.active.Observe(active)
 	}
 	if established, ok := serverValue(families[metricYSQLNewConnections]); ok {
-		m.established.Observe(established)
+		m.established.ObserveTotal(established)
 	}
 	if rejected, ok := serverValue(families[metricYSQLOverLimitConnections]); ok {
 		m.overLimit.ObserveTotal(rejected)

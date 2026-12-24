@@ -3,6 +3,7 @@
 package yugabytedb
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,6 +94,26 @@ func TestCollector_NewServiceGetsItsOwnCharts(t *testing.T) {
 
 	assert.Len(t, created, 1)
 	assert.Contains(t, created, "tserver_pgclientservice_operations_Read")
+}
+
+// Netdata turns a total into a rate only with the incremental algorithm.
+func TestCollector_RateUnitsHaveRates(t *testing.T) {
+	for _, server := range []string{"master", "tserver", "ycql", "ysql"} {
+		t.Run(server, func(t *testing.T) {
+			c, _ := newTestCollector(t, string(readFile(t, "testdata/v2.23.1/"+server+"-metrics.txt")))
+
+			rates := 0
+			for _, action := range newPoller(t, c)().Actions {
+				dim, ok := action.(chartengine.CreateDimensionAction)
+				if !ok || !strings.HasSuffix(dim.ChartMeta.Units, "/s") {
+					continue
+				}
+				rates++
+				assert.EqualValues(t, "incremental", dim.Algorithm, "%s of %s", dim.Name, dim.ChartID)
+			}
+			assert.NotZero(t, rates)
+		})
+	}
 }
 
 func createdCharts(plan chartengine.Plan) map[string]chartengine.ChartMeta {
