@@ -13,7 +13,6 @@ type collectorMetrics struct {
 	shutdown    metrix.SnapshotGauge
 	idle        metrix.SnapshotGauge
 	busy        metrix.SnapshotGauge
-	reloading   metrix.SnapshotGauge
 	preinit     metrix.SnapshotGauge
 	init        metrix.SnapshotGauge
 	initialized metrix.SnapshotGauge
@@ -27,7 +26,6 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		shutdown:    meter.Gauge("workers_shutdown"),
 		idle:        meter.Gauge("workers_idle"),
 		busy:        meter.Gauge("workers_busy"),
-		reloading:   meter.Gauge("workers_reloading"),
 		preinit:     meter.Gauge("workers_preinit"),
 		init:        meter.Gauge("workers_init"),
 		initialized: meter.Gauge("workers_initialized"),
@@ -36,11 +34,10 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 }
 
 func (m *collectorMetrics) observe(status *fullStatus, hasUptime bool) {
-	m.alive.Observe(float64(status.Alive))
+	m.alive.Observe(float64(status.Idle + status.Busy))
 	m.shutdown.Observe(float64(status.Shutdown))
 	m.idle.Observe(float64(status.Idle))
 	m.busy.Observe(float64(status.Busy))
-	m.reloading.Observe(float64(status.Reloading))
 	m.preinit.Observe(float64(status.Preinit))
 	m.init.Observe(float64(status.Init))
 	m.initialized.Observe(float64(status.Idle - status.Preinit - status.Init))

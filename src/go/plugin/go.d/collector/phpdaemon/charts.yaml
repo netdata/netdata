@@ -9,7 +9,6 @@ groups:
       - workers_shutdown
       - workers_idle
       - workers_busy
-      - workers_reloading
       - workers_preinit
       - workers_init
       - workers_initialized
@@ -35,8 +34,6 @@ groups:
             name: idle
           - selector: workers_busy
             name: busy
-          - selector: workers_reloading
-            name: reloading
       - id: idle_workers
         context: idle_workers
         title: Idle Workers State
