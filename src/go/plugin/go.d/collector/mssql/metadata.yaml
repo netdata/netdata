@@ -1982,7 +1982,7 @@ modules:
               - name: Last Change
                 type: timestamp
                 unit: ""
-                description: "When the first recorded run with the new plan finished. If the query used that plan before, Netdata uses the completion that shows it returned: that run started after a run with the other plan had finished. Query Store can miss earlier runs with that plan."
+                description: "When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan."
               - name: Query
                 type: string
                 unit: ""
@@ -2078,7 +2078,11 @@ modules:
                 visibility: hidden
                 description: "ID of the new plan in Query Store."
           performance: |
-            Two queries per database with Query Store on: one for the runs, one for the texts of the queries in the answer. The first reads all retained runtime statistics for queries with multiple plans and sends them to the Agent, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
+            For each database with Query Store on, Netdata checks the server version and edition, then reads all retained
+            runtime statistics for queries with multiple plans. These statistics go to the Agent even for a short timeframe.
+            Netdata fetches query texts only when needed, in batches of up to 500 query IDs. If Query Store removes a
+            query during the read, Netdata can repeat the statistics query once to recover a replacement. Plan History
+            reads no plan XML. The timeout is `functions.plan_history.timeout`.
           security: |
             Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
           prerequisites:

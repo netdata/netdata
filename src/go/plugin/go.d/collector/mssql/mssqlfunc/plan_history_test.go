@@ -403,22 +403,100 @@ func TestPlanHistory_MissingQueryTexts(t *testing.T) {
 	assert.Equal(t, []any{missingPermission + ": secret", "still there"}, []any{rows[0]["Query"], rows[1]["Query"]})
 }
 
+func TestPlanHistory_DisappearingQuery(t *testing.T) {
+	winner := changedPlan(1, 5000, 1, 5)
+	replacement := changedPlan(2, 4000, 1, 4)
+	text := []driver.Value{2, "0xAB", "replacement", ""}
+	for name, tc := range map[string]struct {
+		limit int
+		shop  func(sqlmock.Sqlmock)
+		want  []string
+	}{
+		"preserve the complete result from the previous database": {
+			limit: 1,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner)
+				expectChangedQueries(mock, "shop")
+			},
+			want: []string{"earlier database"},
+		},
+		"recover a local candidate below the cutoff": {
+			limit: 1,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, replacement)
+				expectChangedQueries(mock, "shop")
+				expectPlanRuns(mock, "shop", replacement)
+				expectChangedQueries(mock, "shop", text)
+			},
+			want: []string{"replacement"},
+		},
+		"retained candidates need only their texts": {
+			limit: 2,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, changedPlan(2, 2500, 1, 1))
+				expectChangedQueries(mock, "shop")
+				expectChangedQueries(mock, "shop", text)
+			},
+			want: []string{"earlier database", "replacement"},
+		},
+		"stop after one refresh even if cleanup continues": {
+			limit: 1,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, replacement)
+				expectChangedQueries(mock, "shop")
+				expectPlanRuns(mock, "shop", replacement, changedPlan(3, 3500, 1, 3))
+				expectChangedQueries(mock, "shop")
+			},
+			want: []string{"earlier database"},
+		},
+	} {
+		for _, order := range []string{planHistoryExtraTime, planHistoryLastChange} {
+			t.Run(name+"/"+order, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer db.Close()
+				expectQueryHistoryDatabases(mock, "sales", "shop")
+				expectPlanRuns(mock, "sales", changedPlan(1, 3000, 1, 2))
+				expectChangedQueries(mock, "sales", []driver.Value{1, "0xAA", "earlier database", ""})
+				tc.shop(mock)
+
+				rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{
+					PlanHistory: PlanHistoryConfig{Limit: tc.limit},
+				}, "__sort:"+order, "after:2", "before:6"))
+
+				require.NoError(t, mock.ExpectationsWereMet())
+				require.Len(t, rows, len(tc.want))
+				for i, want := range tc.want {
+					assert.Equal(t, want, rows[i]["Query"])
+				}
+			})
+		}
+	}
+}
+
 // The ranking keeps only the best changes while it reads.
 func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
 	defer db.Close()
 	expectQueryHistoryDatabases(mock, "shop")
-	const limit = queryStoreIDBatch + 1
+	const limit = 501
 	var queries []planRunsRows
-	var texts [][]driver.Value
+	// Spread the winners across the input. Each duration occurs exactly once.
+	byRank := make([]driver.Value, 3*limit)
 	for i := range int64(3 * limit) {
-		queries = append(queries, changedPlan(i+1, 4000, 1, float64(i*7%(3*limit))))
-		texts = append(texts, []driver.Value{i + 1, "0xAA", fmt.Sprint("query ", i+1), ""})
+		duration := i * 7 % (3 * limit)
+		queries = append(queries, changedPlan(i+1, 4000, 1, float64(duration)))
+		byRank[3*limit-1-duration] = i + 1
 	}
 	expectPlanRuns(mock, "shop", queries...)
-	expectChangedQueries(mock, "shop", texts...)
-	expectChangedQueries(mock, "shop", texts...)
+	for _, ids := range [][]driver.Value{byRank[:500], byRank[500:limit]} {
+		texts := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure"})
+		for _, id := range ids {
+			texts.AddRow(id, "0xAA", fmt.Sprint("query ", id), "")
+		}
+		mock.ExpectQuery("query_store_query_text").WithArgs(ids...).WillReturnRows(texts)
+	}
 
 	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{
 		PlanHistory: PlanHistoryConfig{

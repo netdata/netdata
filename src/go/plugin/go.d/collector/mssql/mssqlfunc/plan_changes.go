@@ -16,27 +16,28 @@ type planRuns struct {
 	shape    string // tells different plans apart
 	planID   int64
 
-	// The run that ended first. It took at most as long as the longest run, so this is its earliest possible start.
-	firstStart, firstEnd time.Time
-	// The run that ended last. Its start is exact.
-	lastStart, lastEnd time.Time
-
+	first, last planRun
 	planTotals
+}
+
+// A start belongs to the completion it was derived from. It is exact for the run
+// that ended last and the earliest possible start for the run that ended first.
+type planRun struct {
+	start, end time.Time
 }
 
 // add merges other runs with the same plan in the same interval.
 func (r *planRuns) add(other planRuns) {
 	r.planID = max(r.planID, other.planID)
-	if other.firstStart.Before(r.firstStart) {
-		r.firstStart = other.firstStart
-	}
-	if other.firstEnd.Before(r.firstEnd) {
-		r.firstEnd = other.firstEnd
+	// Only the fragment with the earliest completion bounds the start of that run. A long
+	// execution in a later fragment may have started before the change and finished after it.
+	if c := other.first.end.Compare(r.first.end); c < 0 || c == 0 && other.first.start.Before(r.first.start) {
+		r.first = other.first
 	}
 	// The latest start tells the most about the use of a plan. A slower run can end later than that one. When two runs
 	// have the same start, the earlier end shows first that the plan is in use.
-	if c := other.lastStart.Compare(r.lastStart); c > 0 || c == 0 && other.lastEnd.Before(r.lastEnd) {
-		r.lastStart, r.lastEnd = other.lastStart, other.lastEnd
+	if c := other.last.start.Compare(r.last.start); c > 0 || c == 0 && other.last.end.Before(r.last.end) {
+		r.last = other.last
 	}
 	r.planTotals.add(other.planTotals)
 }
@@ -135,66 +136,68 @@ func findPlanChanges(runs []planRuns, after, before time.Time) []planChange {
 //   - When the first runs with two plans overlap, the order of these two can be wrong.
 func planUses(runs []planRuns) []planUse {
 	runs = mergePlanRuns(runs)
-	ends := newPlanEnds(runs)
 
-	// Divide the runs of each plan where a run with another plan ended.
-	type part struct {
-		shape    string
-		inUse    time.Time // a time when the plan was surely in use
-		otherEnd time.Time // when the first run with another plan ended after the start of this part, zero when none did
-		use      int       // index of the use that it belongs to
-	}
-	var parts []*part
-	latest := make(map[string]*part)
-	partOf := func(shape string, start, inUse time.Time) *part {
-		p := latest[shape]
-		if p == nil || !p.otherEnd.IsZero() && p.otherEnd.Before(start) {
-			p = &part{
-				shape:    shape,
-				inUse:    inUse,
-				otherEnd: ends.nextOther(shape, start),
-			}
-			latest[shape] = p
-			parts = append(parts, p)
-		}
-		return p
-	}
-	first, last := make([]*part, len(runs)), make([]*part, len(runs))
-	for i, r := range runs {
-		// The start of the first run can be too early, but at its end the plan was in use.
-		inUse := r.firstEnd
-		if r.lastStart.Before(inUse) {
-			inUse = r.lastStart
-		}
-		first[i] = partOf(r.shape, r.firstStart, inUse)
-		last[i] = partOf(r.shape, r.lastStart, r.lastStart)
-	}
-
-	// Put the parts of all plans in order. Parts of a plan without another plan in between are one use.
-	slices.SortFunc(parts, func(a, b *part) int {
-		return cmp.Or(a.inUse.Compare(b.inUse), cmp.Compare(a.shape, b.shape))
-	})
+	// A late completion from an older use cannot establish a return. Only the current
+	// use can do so, and its first completion must strictly precede the returning start.
 	var uses []planUse
-	for i, p := range parts {
-		if i == 0 || parts[i-1].shape != p.shape {
-			uses = append(uses, planUse{
-				shape: p.shape,
-			})
+	latest := make(map[string]int)
+	firstUse := make([]int, len(runs))
+	for _, p := range planObservations(runs) {
+		i := p.point / 2
+		r := &runs[i]
+		run := r.first
+		first := p.point%2 == 0
+		if !first {
+			run = r.last
 		}
-		p.use = len(uses) - 1
-	}
-
-	for i, r := range runs {
-		from, to := &uses[first[i].use], &uses[last[i].use]
-		from.sawRun(r.planID, r.firstEnd)
-		to.sawRun(r.planID, r.lastEnd)
-		if from == to {
-			from.planTotals.add(r.planTotals)
+		use, seen := latest[r.shape]
+		current := len(uses) - 1
+		if !seen || use != current && uses[current].firstEnd.Before(run.start) {
+			use = len(uses)
+			uses = append(uses, planUse{shape: r.shape})
+			latest[r.shape] = use
+		}
+		uses[use].sawRun(r.planID, run.end)
+		if first {
+			firstUse[i] = use
+		} else if firstUse[i] == use {
+			uses[use].planTotals.add(r.planTotals)
 		} else {
-			from.mixed, to.mixed = true, true
+			uses[firstUse[i]].mixed, uses[use].mixed = true, true
 		}
 	}
 	return uses
+}
+
+type planObservation struct {
+	at    time.Time
+	point int // 2*i for the first run of runs[i], 2*i+1 for the last
+}
+
+// planObservations orders evidence across plans. A plan was in use by its first completion
+// or the exact start of its last run, whichever came first. The lower bound on the first
+// start can be far too early to use for ordering.
+func planObservations(runs []planRuns) []planObservation {
+	points := make([]planObservation, 0, 2*len(runs))
+	previous := make(map[string]time.Time)
+	for i, r := range runs {
+		// A long execution can finish in a later interval after its plan has returned.
+		// Keep it with that use, but retain its actual start for deciding returns.
+		last := r.last.start
+		if prev := previous[r.shape]; last.Before(prev) {
+			last = prev
+		}
+		previous[r.shape] = last
+		first := r.first.end
+		if last.Before(first) {
+			first = last
+		}
+		points = append(points, planObservation{first, 2 * i}, planObservation{last, 2*i + 1})
+	}
+	slices.SortFunc(points, func(a, b planObservation) int {
+		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.point, b.point))
+	})
+	return points
 }
 
 func (u *planUse) sawRun(planID int64, end time.Time) {
@@ -220,36 +223,4 @@ func mergePlanRuns(runs []planRuns) []planRuns {
 		}
 	}
 	return merged
-}
-
-// planEnds has the known ends of the runs of a query, in the order of time.
-type planEnds []planEnd
-
-type planEnd struct {
-	at    time.Time
-	shape string
-}
-
-func newPlanEnds(runs []planRuns) planEnds {
-	ends := make(planEnds, 0, 2*len(runs))
-	for _, r := range runs {
-		ends = append(
-			ends,
-			planEnd{at: r.firstEnd, shape: r.shape},
-			planEnd{at: r.lastEnd, shape: r.shape},
-		)
-	}
-	slices.SortFunc(ends, func(a, b planEnd) int { return a.at.Compare(b.at) })
-	return ends
-}
-
-// nextOther returns the first end at from or later of a run with another plan, or zero when there is none.
-func (e planEnds) nextOther(shape string, from time.Time) time.Time {
-	i, _ := slices.BinarySearchFunc(e, from, func(end planEnd, at time.Time) int { return end.at.Compare(at) })
-	for _, end := range e[i:] {
-		if end.shape != shape {
-			return end.at
-		}
-	}
-	return time.Time{}
 }

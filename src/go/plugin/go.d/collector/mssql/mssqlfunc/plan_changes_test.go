@@ -33,13 +33,11 @@ func madeUpRows(runs []madeUpRuns) []planRuns {
 		first, last := interval.Add(milliseconds(float64(r.first))), interval.Add(milliseconds(float64(r.last)))
 		count := float64(r.count)
 		rows[i] = planRuns{
-			interval:   int64(r.interval),
-			shape:      r.plan,
-			planID:     int64(i + 1),
-			firstStart: first.Add(-milliseconds(max(r.lastDuration, r.duration, r.longest))),
-			firstEnd:   first,
-			lastStart:  last.Add(-milliseconds(r.lastDuration)),
-			lastEnd:    last,
+			interval: int64(r.interval),
+			shape:    r.plan,
+			planID:   int64(i + 1),
+			first:    planRun{start: first.Add(-milliseconds(max(r.lastDuration, r.duration, r.longest))), end: first},
+			last:     planRun{start: last.Add(-milliseconds(r.lastDuration)), end: last},
 			planTotals: planTotals{
 				runs:     int64(r.count),
 				duration: r.duration * count,
@@ -312,6 +310,29 @@ func TestFindPlanChanges(t *testing.T) {
 				"B > A, 1 times, 1 runs 1.00 ms, 2 runs 1799975.50 ms, extra 3599949.00, mixed",
 			},
 		},
+		"a slow run from the old use ends after a proven return in another stats row": {
+			runs: []madeUpRuns{
+				{"A", 1, 3598000, 3598000, 1, 1, 1, 0},
+				{"B", 1, 3599000, 3599000, 1, 1, 1, 0},
+				{"A", 2, 100, 2000, 1, 2, 1, 0},
+				{"A", 2, 200, 200, 1500, 1, 1500, 0},
+			},
+			want: []string{
+				"A > B, 1 times, 1 runs 1.00 ms, 1 runs 1.00 ms, extra 0.00",
+				"B > A, 1 times, 1 runs 1.00 ms, 3 runs 500.67 ms, extra 1499.00",
+			},
+		},
+		"a late C completion does not prove a return from B": {
+			runs: []madeUpRuns{
+				{"C", 1, 1, 8, 6, 2, 3.5, 6},
+				{"A", 1, 6, 21, 1, 2, 1, 0},
+				{"B", 1, 25, 25, 15, 1, 15, 0},
+			},
+			want: []string{
+				"C > A, 1 times, 2 runs 3.50 ms, 2 runs 1.00 ms, extra -5.00",
+				"A > B, 1 times, 2 runs 1.00 ms, 1 runs 15.00 ms, extra 14.00",
+			},
+		},
 		"three plans": {
 			runs: []madeUpRuns{
 				{"A", 1, 100, 1000, 1, 100, 1, 0},
@@ -470,6 +491,16 @@ func TestFindPlanChanges_Timeframe(t *testing.T) {
 				{"B", "A", 3, 2, at(1, 500)},
 			},
 		},
+		"a later fragment cannot move a proven return outside the window": {
+			runs: []madeUpRuns{
+				{"A", 1, 3598000, 3598000, 1, 1, 1, 0},
+				{"B", 1, 3599000, 3599000, 1, 1, 1, 0},
+				{"A", 2, 100, 2000, 1, 2, 1, 0},
+				{"A", 2, 200, 200, 1500, 1, 1500, 0},
+			},
+			timeframe: [2]time.Time{at(2, 0), at(2, 1000)},
+			want:      []found{{"B", "A", 2, 4, at(2, 100)}},
+		},
 		"the latest of several changes": {
 			runs: []madeUpRuns{
 				{"A", 1, 0, 0, 1, 1, 1, 0},
@@ -492,6 +523,34 @@ func TestFindPlanChanges_Timeframe(t *testing.T) {
 				got = append(got, found{c.old.shape, c.new.shape, c.old.planID, c.new.planID, c.last})
 			}
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// The earlier B run crosses the change to A. Only the next use of B can establish a return to A.
+func TestFindPlanChanges_InterveningUse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end     int
+		changes []string
+	}{
+		"completed before the start": {9, []string{"A > B", "B > A"}},
+		"completed at the start":     {10, []string{"A > B"}},
+		"still running":              {15, []string{"A > B"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			duration := float64(tc.end - 1)
+			rows := madeUpRows([]madeUpRuns{
+				{"B", 1, 3599991, 3599998, 6, 2, 3.5, 6},
+				{"A", 1, 3599996, 3599996, 1, 1, 1, 0},
+				{"B", 2, tc.end, tc.end, duration, 1, duration, 0},
+				{"A", 2, 11, 11, 1, 1, 1, 0},
+			})
+			start := madeUpStart.Add(2 * time.Hour)
+			var got []string
+			for _, c := range findPlanChanges(rows, start, start.Add(time.Hour)) {
+				got = append(got, c.old.shape+" > "+c.new.shape)
+			}
+			assert.Equal(t, tc.changes, got)
 		})
 	}
 }

@@ -48,7 +48,7 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 	for _, db := range slices.Clone(r.databases) {
 		var merged []planChange
 		var readErr error
-		// Both statements for a database use one connection, because the query IDs mean nothing on another server. An
+		// All reads for a database use one connection, because the query IDs mean nothing on another server. An
 		// error in one database can end the connection, so the next database does not depend on it.
 		err := r.store.deps.WithFunctionConnection(ctx, func(conn Queryer, _ ServerInfo) {
 			merged, readErr = r.addDatabase(ctx, conn, db, changes)
@@ -75,31 +75,49 @@ func (r *planHistoryReader) addDatabase(
 	db queryStoreDatabase,
 	others []planChange,
 ) ([]planChange, error) {
-	found, err := r.findChanges(ctx, conn, db)
-	if err != nil {
-		return nil, err
+	missingText := func(c planChange) bool { return c.hash == "" }
+	for attempt := 0; ; attempt++ {
+		found, trimmed, err := r.findChanges(ctx, conn, db)
+		if err != nil {
+			return nil, err
+		}
+		// Keep the full sorted slice until the shortlisted changes have their texts.
+		ranked := slices.Concat(others, found)
+		best := r.query.best(ranked)
+		if err := r.addQueryTexts(ctx, conn, db, best); err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(best, missingText) {
+			return best, nil
+		}
+
+		// Query Store removed a query between statements. Only refresh if the local
+		// ranking discarded possible replacements. Never chase ongoing cleanup.
+		if trimmed && attempt == 0 {
+			continue
+		}
+		if err := r.addQueryTexts(ctx, conn, db, ranked[len(best):]); err != nil {
+			return nil, err
+		}
+		ranked = slices.DeleteFunc(ranked, missingText)
+		return ranked[:min(len(ranked), r.query.limit)], nil
 	}
-	changes := r.query.best(slices.Concat(others, found))
-	if err := r.addQueryTexts(ctx, conn, db, changes); err != nil {
-		return nil, err
-	}
-	// Query Store can remove a query between the two statements.
-	return slices.DeleteFunc(changes, func(c planChange) bool { return c.hash == "" }), nil
 }
 
-// findChanges returns the best changes of a database, without the texts of the queries. It keeps the runs of one query
+// findChanges returns the best changes without texts and whether any others were discarded. It keeps one query
 // at a time. Query Store has at most 200 plans per query by default, and its size limits the number of intervals.
 func (r *planHistoryReader) findChanges(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
-) ([]planChange, error) {
+) ([]planChange, bool, error) {
 	rows, err := conn.QueryContext(ctx, planRunsSQL(db))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 
+	var trimmed bool
 	var changes []planChange
 	var runs []planRuns
 	var queryID int64
@@ -109,6 +127,7 @@ func (r *planHistoryReader) findChanges(
 			changes = append(changes, c)
 		}
 		if len(changes) >= 2*r.query.limit {
+			trimmed = true
 			changes = r.query.best(changes)
 		}
 		runs = runs[:0]
@@ -117,13 +136,13 @@ func (r *planHistoryReader) findChanges(
 		var id, longest, last int64 // durations in microseconds
 		var run planRuns
 		if err := rows.Scan(
-			&id, &run.shape, &run.planID, &run.interval, &run.firstEnd, &run.lastEnd, &longest, &last,
+			&id, &run.shape, &run.planID, &run.interval, &run.first.end, &run.last.end, &longest, &last,
 			&run.runs, &run.duration, &run.cpu, &run.reads, &run.rows,
 		); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		run.firstStart = run.firstEnd.Add(-time.Duration(longest) * time.Microsecond)
-		run.lastStart = run.lastEnd.Add(-time.Duration(last) * time.Microsecond)
+		run.first.start = run.first.end.Add(-time.Duration(longest) * time.Microsecond)
+		run.last.start = run.last.end.Add(-time.Duration(last) * time.Microsecond)
 		if id != queryID {
 			finishQuery()
 			queryID = id
@@ -131,10 +150,10 @@ func (r *planHistoryReader) findChanges(
 		runs = append(runs, run)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	finishQuery()
-	return r.query.best(changes), nil
+	return r.query.best(changes), trimmed || len(changes) > r.query.limit, nil
 }
 
 // planRunsSQL reads the runs of all queries of a database that have plans with different operators, query by query.

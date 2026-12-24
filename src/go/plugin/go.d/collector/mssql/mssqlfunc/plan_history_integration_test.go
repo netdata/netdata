@@ -59,17 +59,20 @@ CREATE TABLE dbo.query_store_runtime_stats (
   count_executions BIGINT, avg_duration FLOAT, last_duration BIGINT, max_duration BIGINT, avg_cpu_time FLOAT,
   avg_logical_io_reads FLOAT, avg_rowcount FLOAT);
 INSERT dbo.query_store_query_text
-VALUES (10, N'several rows'), (20, N'equal times'), (30, N'100 ns later'), (40, N'long run'), (50, N'same operators');
+VALUES (10, N'several rows'), (20, N'equal times'), (30, N'100 ns later'), (40, N'long run'), (50, N'same operators'),
+       (60, N'late fragment'), (70, N'previous use'), (80, N'old run alone'),
+       (90, N'new plan continues'), (100, N'same interval');
 INSERT dbo.query_store_query SELECT query_text_id, query_text_id, query_text_id, 0 FROM dbo.query_store_query_text;
 INSERT dbo.query_store_plan
 SELECT query_id + n, query_id, 0, CONVERT(BINARY(8), CASE WHEN n = 2 THEN 11 ELSE 10 END), 0, 0, N'NONE', SYSDATETIMEOFFSET()
 FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 
 	const ms, day = time.Millisecond, 24 * time.Hour
+	const boundary = time.Hour
 	start := time.Now().UTC().Truncate(time.Hour).In(time.FixedZone("", 2*3600))
 	for _, r := range []struct {
 		plan            int64
-		first, last     time.Duration // when the first and the last run ended, since the start of the interval
+		first, last     time.Duration // when the first and the last run ended, relative to the start of the timeframe
 		runs            int
 		average         time.Duration
 		latest, longest time.Duration // how long the last and the longest run took
@@ -88,10 +91,31 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 		{42, 200 * ms, 300 * ms, 2, 3 * ms, 1 * ms, 3 * ms},
 		{51, 100 * ms, 100 * ms, 2, 1 * ms, 1 * ms, 1 * ms},
 		{53, 200 * ms, 200 * ms, 2, 3 * ms, 3 * ms, 3 * ms},
+		// In the new interval a slow old run ends after plan 61 has already come back.
+		{61, -2 * time.Second, -2 * time.Second, 1, ms, ms, ms},
+		{62, -time.Second, -time.Second, 1, ms, ms, ms},
+		{61, 100 * ms, 2 * time.Second, 2, ms, ms, ms},
+		{61, 200 * ms, 200 * ms, 1, 1500 * ms, 1500 * ms, 1500 * ms},
+		// The earlier use of 72 has a late completion. The next one is still running at +10 ms.
+		{72, -9 * ms, -2 * ms, 2, 3500 * time.Microsecond, 6 * ms, 6 * ms},
+		{71, -4 * ms, -4 * ms, 1, ms, ms, ms},
+		{72, 15 * ms, 15 * ms, 1, 14 * ms, 14 * ms, 14 * ms},
+		{71, 11 * ms, 11 * ms, 1, ms, ms, ms},
+		// The same overlap on either side of a boundary, with and without further new runs.
+		{81, boundary - 1000*ms, boundary - 1000*ms, 1, ms, ms, ms},
+		{82, boundary - 100*ms, boundary - 50*ms, 5, 10 * ms, 10 * ms, 10 * ms},
+		{81, boundary + 50*ms, boundary + 50*ms, 1, 200 * ms, 200 * ms, 200 * ms},
+		{91, boundary - 1000*ms, boundary - 1000*ms, 1, ms, ms, ms},
+		{92, boundary - 100*ms, boundary - 50*ms, 5, 10 * ms, 10 * ms, 10 * ms},
+		{91, boundary + 50*ms, boundary + 50*ms, 1, 200 * ms, 200 * ms, 200 * ms},
+		{92, boundary + 100*ms, boundary + 150*ms, 5, 10 * ms, 10 * ms, 10 * ms},
+		{101, 1000 * ms, 2050 * ms, 2, 100500 * time.Microsecond, 200 * ms, 200 * ms},
+		{102, 1900 * ms, 1950 * ms, 5, 10 * ms, 10 * ms, 10 * ms},
 	} {
-		exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, 1, @p2, @p3, @p4, @p5, @p6, @p7, 1000, 2, 3)",
+		interval := 1 + int((time.Hour+r.first)/time.Hour)
+		exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, @p8, @p2, @p3, @p4, @p5, @p6, @p7, 1000, 2, 3)",
 			r.plan, start.Add(r.first), start.Add(r.last), r.runs,
-			float64(r.average.Microseconds()), r.latest.Microseconds(), r.longest.Microseconds())
+			float64(r.average.Microseconds()), r.latest.Microseconds(), r.longest.Microseconds(), interval)
 	}
 	reader := planHistoryReader{
 		queryStoreReader: &queryStoreReader{
@@ -109,7 +133,7 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 		},
 		query: planHistoryQuery{
 			after:  start,
-			before: start.Add(time.Hour),
+			before: start.Add(2 * time.Hour),
 			limit:  100,
 		},
 	}
@@ -152,6 +176,21 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 		"100 ns later": {
 			{"0x000000000000001E", "A > B, 2 times, 0 runs -, 0 runs -, extra -, mixed", 31, 32, 300 * ms},
 			{"0x000000000000001E", "B > A, 1 times, 0 runs -, 0 runs -, extra -, mixed", 32, 31, 201*ms + 100},
+		},
+		"late fragment": {
+			{"0x000000000000003C", "B > A, 1 times, 1 runs 1.00 ms, 3 runs 500.67 ms, extra 1499.00", 62, 61, 100 * ms},
+		},
+		"previous use": {
+			{"0x0000000000000046", "A > B, 1 times, 2 runs 1.00 ms, 1 runs 14.00 ms, extra 13.00", 71, 72, 15 * ms},
+		},
+		"old run alone": {
+			{"0x0000000000000050", "A > B, 1 times, 2 runs 100.50 ms, 5 runs 10.00 ms, extra -452.50", 81, 82, boundary - 100*ms},
+		},
+		"new plan continues": {
+			{"0x000000000000005A", "A > B, 1 times, 2 runs 100.50 ms, 10 runs 10.00 ms, extra -905.00", 91, 92, boundary - 100*ms},
+		},
+		"same interval": {
+			{"0x0000000000000064", "A > B, 1 times, 2 runs 100.50 ms, 5 runs 10.00 ms, extra -452.50", 101, 102, 1900 * ms},
 		},
 		"long run": {
 			{"0x0000000000000028", "A > B, 1 times, 2 runs 1.00 ms, 2 runs 3.00 ms, extra 4.00", 41, 42, 200 * ms},
