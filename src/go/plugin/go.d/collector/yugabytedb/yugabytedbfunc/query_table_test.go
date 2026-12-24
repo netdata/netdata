@@ -3,6 +3,7 @@
 package yugabytedbfunc
 
 import (
+	"cmp"
 	"database/sql/driver"
 	"errors"
 	"strings"
@@ -93,10 +94,11 @@ func TestQueryTable_RowLimit(t *testing.T) {
 
 func TestQueryTable_Errors(t *testing.T) {
 	const slowQuery = time.Minute
-	short := confopt.Duration(10 * time.Millisecond)
+	const short = 10 * time.Millisecond
 
 	for name, test := range map[string]struct {
 		cfg         FunctionsConfig
+		jobTimeout  time.Duration
 		openErr     error
 		mock        func(sqlmock.Sqlmock)
 		wantStatus  int
@@ -124,7 +126,7 @@ func TestQueryTable_Errors(t *testing.T) {
 		"own timeout": {
 			cfg: FunctionsConfig{
 				RunningQueries: QueryConfig{
-					Timeout: short,
+					Timeout: confopt.Duration(short),
 				},
 			},
 			mock: func(m sqlmock.Sqlmock) {
@@ -134,9 +136,7 @@ func TestQueryTable_Errors(t *testing.T) {
 			wantMessage: "query timed out",
 		},
 		"job timeout": {
-			cfg: FunctionsConfig{
-				Timeout: short,
-			},
+			jobTimeout: short,
 			mock: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery("SELECT").WillDelayFor(slowQuery).WillReturnRows(sqlmock.NewRows(nil))
 			},
@@ -162,7 +162,7 @@ func TestQueryTable_Errors(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			router, mock, deps := newTestRouter(t, test.cfg)
+			router, mock, deps := newTestRouterWithTimeout(t, test.cfg, cmp.Or(test.jobTimeout, testTimeout))
 			deps.err = test.openErr
 			if test.mock != nil {
 				test.mock(mock)

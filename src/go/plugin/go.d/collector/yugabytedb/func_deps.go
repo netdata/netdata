@@ -33,11 +33,7 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 		return nil, fmt.Errorf("error opening SQL connection: %w", err)
 	}
 
-	timeout := c.Timeout.Duration()
-	if timeout <= 0 {
-		timeout = time.Second
-	}
-
+	timeout := c.sqlTimeout()
 	db := sqlpool.OpenSingle(connector, timeout)
 	if err := pingDB(ctx, db, timeout); err != nil {
 		_ = db.Close()
@@ -45,6 +41,14 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+// sqlTimeout is the job timeout. An HTTP request can go without a time limit, but SQL always has one.
+func (c *Collector) sqlTimeout() time.Duration {
+	if timeout := c.Timeout.Duration(); timeout > 0 {
+		return timeout
+	}
+	return time.Second
 }
 
 func pingDB(ctx context.Context, db *sql.DB, timeout time.Duration) error {

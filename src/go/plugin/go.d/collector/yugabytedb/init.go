@@ -41,6 +41,9 @@ var scrapedMetrics = selector.Expr{
 		metricYSQLActiveConnections,
 		metricYSQLNewConnections,
 		metricYSQLOverLimitConnections,
+
+		// It has no chart. A server that reports nothing else yet is still a YugabyteDB server.
+		"hybrid_clock_skew",
 	},
 }
 

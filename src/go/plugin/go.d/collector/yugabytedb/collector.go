@@ -105,9 +105,7 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("initialize charts: %w", err)
 	}
 
-	funcCfg := c.Functions
-	funcCfg.Timeout = c.Timeout
-	c.funcRouter = yugabytedbfunc.NewRouter(funcDeps{c}, funcCfg)
+	c.funcRouter = yugabytedbfunc.NewRouter(funcDeps{c}, c.Functions, c.sqlTimeout())
 
 	return nil
 }

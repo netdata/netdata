@@ -357,10 +357,10 @@
       "dsn": {
         "ui:widget": "password",
         "ui:placeholder": "postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte",
-        "ui:help": "Set it on one job of the node, for example the YSQL one. The Functions show the node that the DSN connects to. Examples:\n\n- `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte`: uses TLS if the server has it, without verifying the server.\n- `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte?sslmode=verify-full&sslrootcert=/etc/ssl/yugabytedb-ca.crt`: requires TLS and verifies the server.\n\nPercent-encode special characters in a password that you enter here (`@` as `%40`). `+urienc` does it for a secret reference."
+        "ui:help": "Set it on one job of the node, for example the YSQL one, and select that job as the Instance of the Function. The Functions show the node that the DSN connects to. Examples:\n\n- `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte`: uses TLS if the server has it, without verifying the server.\n- `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte?sslmode=verify-full&sslrootcert=/etc/ssl/yugabytedb-ca.crt`: requires TLS and verifies the server.\n\nPercent-encode special characters in a password that you enter here (`@` as `%40`). `+urienc` does it for a secret reference."
       },
       "top_queries": {
-        "ui:help": "Without the `pg_read_all_stats` role, the YSQL user sees `<insufficient privilege>` in place of the statements of other users."
+        "ui:help": "The YSQL user needs the `pg_read_all_stats` role. Without it, the Function shows `<insufficient privilege>` in place of the statements of other users, and older YugabyteDB versions, such as 2024.2, return an error."
       },
       "running_queries": {
         "ui:help": "Without the `pg_read_all_stats` role, the YSQL user sees `<insufficient privilege>` in place of the statements of other users. With it, statements can show personal data."

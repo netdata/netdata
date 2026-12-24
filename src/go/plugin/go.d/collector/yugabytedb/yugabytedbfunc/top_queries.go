@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
@@ -31,8 +32,8 @@ SELECT attname
 FROM pg_attribute
 WHERE attrelid = to_regclass('pg_stat_statements') AND attname IN ('total_exec_time', 'total_time')`
 
-var errNoStatementStatistics = errors.New("pg_stat_statements extension is not installed in this database. " +
-	"Run 'CREATE EXTENSION pg_stat_statements;' in the database the collector connects to.")
+var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
+	"(run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user")
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -45,16 +46,16 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
-func newFuncTopQueries(db *lazyDB, cfg FunctionsConfig) *queryTable {
+func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *queryTable {
 	return &queryTable{
 		db:       db,
 		function: topQueriesFunctionConfig(),
 		columns:  topQueriesColumns,
 		sql:      topQueriesSQL,
 		adaptSQL: adaptTopQueriesSQL,
-		disabled: cfg.TopQueries.Disabled,
-		timeout:  cfg.TopQueries.timeoutOr(cfg.Timeout),
-		limit:    cfg.TopQueries.rowLimit(),
+		disabled: cfg.Disabled,
+		timeout:  cfg.timeoutOr(timeout),
+		limit:    cfg.rowLimit(),
 	}
 }
 

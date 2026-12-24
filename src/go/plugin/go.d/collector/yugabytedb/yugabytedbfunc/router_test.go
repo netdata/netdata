@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -81,22 +80,29 @@ func (d *testDeps) OpenDB(context.Context) (*sql.DB, error) {
 	return d.db, nil
 }
 
+const testTimeout = 5 * time.Second
+
 func newTestRouter(t *testing.T, cfg FunctionsConfig) (funcapi.MethodHandler, sqlmock.Sqlmock, *testDeps) {
+	t.Helper()
+	return newTestRouterWithTimeout(t, cfg, testTimeout)
+}
+
+func newTestRouterWithTimeout(
+	t *testing.T, cfg FunctionsConfig, timeout time.Duration,
+) (funcapi.MethodHandler, sqlmock.Sqlmock, *testDeps) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	if cfg.Timeout == 0 {
-		cfg.Timeout = confopt.Duration(5 * time.Second)
-	}
 	deps := &testDeps{
 		db: db,
 	}
-	return NewRouter(deps, cfg), mock, deps
+	return NewRouter(deps, cfg, timeout), mock, deps
 }
 
 // expectTimeColumn answers which name the total time has in pg_stat_statements.
 func expectTimeColumn(mock sqlmock.Sqlmock, name string) {
-	mock.ExpectQuery("FROM pg_attribute").WillReturnRows(sqlmock.NewRows([]string{"attname"}).AddRow(name))
+	mock.ExpectQuery(`FROM pg_attribute WHERE attrelid = to_regclass\('pg_stat_statements'\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"attname"}).AddRow(name))
 }

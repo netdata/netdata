@@ -2,7 +2,11 @@
 
 package yugabytedbfunc
 
-import "github.com/netdata/netdata/go/plugins/pkg/funcapi"
+import (
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
 
 const runningQueriesMethodID = "running-queries"
 
@@ -27,15 +31,15 @@ func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
-func newFuncRunningQueries(db *lazyDB, cfg FunctionsConfig) *queryTable {
+func newFuncRunningQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *queryTable {
 	return &queryTable{
 		db:       db,
 		function: runningQueriesFunctionConfig(),
 		columns:  runningQueriesColumns,
 		sql:      runningQueriesSQL,
-		disabled: cfg.RunningQueries.Disabled,
-		timeout:  cfg.RunningQueries.timeoutOr(cfg.Timeout),
-		limit:    cfg.RunningQueries.rowLimit(),
+		disabled: cfg.Disabled,
+		timeout:  cfg.timeoutOr(timeout),
+		limit:    cfg.rowLimit(),
 	}
 }
 

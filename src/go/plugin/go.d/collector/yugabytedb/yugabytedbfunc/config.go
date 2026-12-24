@@ -13,10 +13,6 @@ const DefaultQueryLimit = 500
 
 // FunctionsConfig is the `functions` section of a yugabytedb job.
 type FunctionsConfig struct {
-	// Timeout is the job timeout, which a Function uses when it has none of its own.
-	// The collector sets it; it is not a config option.
-	Timeout confopt.Duration `yaml:"-" json:"-"`
-
 	DSN            string      `yaml:"dsn,omitempty"             json:"dsn,omitempty"`
 	TopQueries     QueryConfig `yaml:"top_queries,omitempty"     json:"top_queries"`
 	RunningQueries QueryConfig `yaml:"running_queries,omitempty" json:"running_queries"`
@@ -29,9 +25,9 @@ type QueryConfig struct {
 	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
 }
 
-func (c QueryConfig) timeoutOr(fallback confopt.Duration) time.Duration {
+func (c QueryConfig) timeoutOr(fallback time.Duration) time.Duration {
 	if c.Timeout == 0 {
-		return fallback.Duration()
+		return fallback
 	}
 	return c.Timeout.Duration()
 }

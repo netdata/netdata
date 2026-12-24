@@ -133,7 +133,9 @@ func TestCollector_CollectSkipsMetrics(t *testing.T) {
 		want    map[string]float64
 	}{
 		"values of single tables": {
-			metrics: statement + `{metric_id="t1"} 1` + "\n" + statement + `{metric_id="t2"} 2` + "\n",
+			metrics: "# TYPE " + statement + " counter\n" +
+				statement + `{metric_id="t1"} 1` + "\n" +
+				statement + `{metric_id="t2"} 2` + "\n",
 		},
 		"not a statement": {
 			metrics: metricLine("yb.ysqlserver", "handler_latency_yb_ysqlserver_SQLProcessor_Transactions_count", 3),
@@ -163,6 +165,16 @@ func TestCollector_CollectSkipsMetrics(t *testing.T) {
 			assert.Equal(t, want, got)
 		})
 	}
+}
+
+func TestCollector_CollectWithoutChartedMetrics(t *testing.T) {
+	c, _ := newTestCollector(t, metricLine("yb.master", "hybrid_clock_skew", 0))
+
+	require.NoError(t, c.Check(t.Context()))
+	got, err := collecttest.CollectScalarSeries(c)
+
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestCollector_FailedScrapeIsNotPublished(t *testing.T) {

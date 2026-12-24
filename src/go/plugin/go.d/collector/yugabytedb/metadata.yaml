@@ -64,7 +64,7 @@ modules:
       multi_instance: true
       additional_permissions:
         description: |
-          The charts need no permissions. The Functions need a YSQL user with the `pg_read_all_stats` role. Without the role, they show `<insufficient privilege>` in place of the statements of other users.
+          The charts need no permissions. The Functions need a YSQL user with the `pg_read_all_stats` role. Without the role, they show `<insufficient privilege>` in place of the statements of other users, and in older versions, such as 2024.2, Top Queries returns an error.
       default_behavior:
         auto_detection:
           description: |
@@ -87,7 +87,7 @@ modules:
           description: |
             Every 5 seconds, each job sends one request. The replies of the Master and the Tablet Server are the largest: 1 to 2 MB in a new cluster, and more with every table. No chart uses the table metrics, and you can leave them out as in [Cluster with many tables](#cluster-with-many-tables).
 
-            The Master and the Tablet Server also have about 450 charts each, because every RPC operation has its own.
+            The Master and the Tablet Server also have about 500 charts each, because every RPC operation has its own.
 
             The Functions run a query only while someone has them open.
     setup:
@@ -246,7 +246,7 @@ modules:
 
                 Percent-encode special characters in the user name and password: `p@ss` becomes `p%40ss`. For a password that comes from a [secret reference](/src/collectors/SECRETS.md#encoding-values-for-uris), `+urienc` does this for you.
 
-                The Functions show the whole node, so one job per node is enough, for example the YSQL one. Connect to the node itself and not to a load balancer, or every connection can show another node.
+                The Functions show the whole node, so one job per node is enough, for example the YSQL one. Select this job as the **Instance** of the Function: other jobs answer `SQL DSN is not set`. Connect to the node itself and not to a load balancer, or every connection can show another node.
             - name: functions.top_queries.disabled
               description: Disable the Top Queries Function.
               default_value: no
@@ -413,9 +413,9 @@ modules:
               Set `url` to a YugabyteDB server, and end it with `/prometheus-metrics`.
           - error: "no metrics collected"
             cause: |
-              The reply of the server has no `# TYPE` lines, which the collector needs.
+              The reply of the server has no `# TYPE` lines, which the collector needs. The YSQL server of YugabyteDB 2.21.1, for example, never sends them.
             fix: |
-              Remove `show_help=false` from `url`. If it is not there, set the `--export_help_and_type_in_prometheus_metrics` flag of the server to `true`, which is its default.
+              Remove `show_help=false` from `url`. If it is not there, set the `--export_help_and_type_in_prometheus_metrics` flag of the server to `true`, which is its default. A version that never sends the lines needs an upgrade.
           - error: "tls: failed to verify certificate: x509: certificate signed by unknown authority"
             when: |
               `url` starts with `https://`, or `functions.dsn` has `sslmode=verify-full`.
@@ -437,12 +437,12 @@ modules:
               To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason. If Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
           - error: "SQL DSN is not set"
             when: |
-              Someone opens a Function. An automatically detected job always returns this message.
+              Someone opens a Function. It starts with the first job by name, such as `local_master`.
             cause: |
-              The job has no `functions.dsn`. Charts do not need it, the Functions do.
+              The selected job has no `functions.dsn`. Automatically detected jobs never have it.
             fix: |
-              Add a job as in [Top Queries and Running Queries](#top-queries-and-running-queries). With the name `local_ysql`, it replaces the detected one.
-          - error: "error pinging SQL connection: failed to connect to `user=netdata database=yugabyte`: `address`: dial error: dial tcp `address`: connect: connection refused"
+              In the **Instance** list of the Function, select the job with `functions.dsn`. If there is none, add it as in [Top Queries and Running Queries](#top-queries-and-running-queries). With the name `local_ysql`, it replaces the detected one.
+          - error: "failed to connect to `user=netdata database=yugabyte`: `address`: dial error: dial tcp `address`: connect: connection refused"
             when: |
               Someone opens a Function.
             cause: |
@@ -498,16 +498,23 @@ modules:
               Netdata cannot connect, and a part of the password is probably in the place of the host in `functions.dsn`. Netdata hides the original message, because it could contain the password.
             fix: |
               Percent-encode special characters in the user name and password. Most often it is `@`, which becomes `%40`.
-          - error: "pg_stat_statements extension is not installed in this database"
+          - error: "the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user"
             when: |
               Someone opens Top Queries.
             cause: |
-              YugabyteDB installs the extension in every database by default, but the database in `functions.dsn` does not have it.
+              The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default, or the user cannot find it because it is in a schema of its own.
             fix: |
               Connect to that database as an administrator, and run:
 
               ```sql
               CREATE EXTENSION pg_stat_statements;
+              ```
+
+              If YSQL answers that the extension already exists, add its schema to the search path of the user, here `monitoring`:
+
+              ```sql
+              GRANT USAGE ON SCHEMA monitoring TO netdata;
+              ALTER ROLE netdata SET search_path = "$user", public, monitoring;
               ```
           - error: "query timed out"
             when: |
@@ -516,6 +523,15 @@ modules:
               The node did not answer in time. The limit is the `timeout` of the job, 1 second by default.
             fix: |
               Set `functions.top_queries.timeout` or `functions.running_queries.timeout`, for example to `5`.
+          - error: "ERROR: Insufficient privilege to read this query detail. (SQLSTATE XX000)"
+            when: |
+              Someone opens Top Queries. YugabyteDB 2024.2 returns this error, and 2025.2 does not.
+            cause: |
+              The user in `functions.dsn` cannot read the statistics of other users.
+            fix: |
+              ```sql
+              GRANT pg_read_all_stats TO netdata;
+              ```
           - error: "The Functions show `<insufficient privilege>` in place of statements"
             cause: |
               The user in `functions.dsn` sees only its own statements.
@@ -612,9 +628,9 @@ modules:
             list:
               - title: Connect the Functions to the node
                 description: |
-                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries).
+                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries). Then select that job as the **Instance** of the Function.
           availability: |
-            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect, the `pg_stat_statements` extension is missing, or the Function is turned off, HTTP 500 when the query fails, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
+            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect for the first time, the `pg_stat_statements` extension is not found, or the Function is turned off, HTTP 500 when the query or a later connection fails, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -699,9 +715,9 @@ modules:
             list:
               - title: Connect the Functions to the node
                 description: |
-                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries).
+                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries). Then select that job as the **Instance** of the Function.
           availability: |
-            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect or the Function is turned off, HTTP 500 when the query fails, and HTTP 504 when it takes longer than `functions.running_queries.timeout`.
+            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect for the first time or the Function is turned off, HTTP 500 when the query or a later connection fails, and HTTP 504 when it takes longer than `functions.running_queries.timeout`.
           require_cloud: true
     metrics:
       folding:

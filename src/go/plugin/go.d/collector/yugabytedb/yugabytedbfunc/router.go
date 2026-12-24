@@ -5,6 +5,7 @@ package yugabytedbfunc
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
@@ -26,16 +27,17 @@ func Methods() []funcapi.FunctionConfig {
 	}
 }
 
-// NewRouter returns the method handler serving Methods for one job.
-func NewRouter(deps Deps, cfg FunctionsConfig) funcapi.MethodHandler {
+// NewRouter returns the method handler serving Methods for one job. A Function without a timeout of its own uses the
+// given one.
+func NewRouter(deps Deps, cfg FunctionsConfig, timeout time.Duration) funcapi.MethodHandler {
 	db := &lazyDB{
 		deps: deps,
 	}
 	return &router{
 		db: db,
 		handlers: map[string]funcapi.MethodHandler{
-			topQueriesMethodID:     newFuncTopQueries(db, cfg),
-			runningQueriesMethodID: newFuncRunningQueries(db, cfg),
+			topQueriesMethodID:     newFuncTopQueries(db, cfg.TopQueries, timeout),
+			runningQueriesMethodID: newFuncRunningQueries(db, cfg.RunningQueries, timeout),
 		},
 	}
 }
