@@ -96,6 +96,8 @@ func (c *Collector) collectAGReplicas(ctx context.Context) error {
 	})
 }
 
+// collectAGDatabases leaves a gap for a value that SQL Server does not report. The primary has no queue,
+// rate or lag of its own, and the send queue of a stopped or suspended replica is unknown, not empty.
 func (c *Collector) collectAGDatabases(ctx context.Context) error {
 	query := queryAGDatabasesPre2016
 	if c.currentServerInfo().majorVersion >= majorVersion2016 {
@@ -106,8 +108,8 @@ func (c *Collector) collectAGDatabases(ctx context.Context) error {
 	return c.queryRows(ctx, query, "AG database replicas", func(rows *sql.Rows) error {
 		var group, replica, database string
 		var syncState, suspended int64
-		var sendQueue, sendRate, redoQueue, redoRate, filestreamRate int64 // bytes and bytes/s
-		var secondaryLag int64
+		var sendQueue, sendRate, redoQueue, redoRate, filestreamRate sql.NullInt64 // bytes and bytes/s
+		var secondaryLag sql.NullInt64                                             // seconds
 		err := rows.Scan(
 			&group, &replica, &database,
 			&syncState, &suspended,
@@ -124,16 +126,20 @@ func (c *Collector) collectAGDatabases(ctx context.Context) error {
 		labels := c.metrics.agDatabaseLabels(group, replica, database)
 		m.databaseSync.ObserveStateSet(agDatabaseSyncStates.point(syncState), labels)
 		m.databaseSuspension.ObserveStateSet(agSuspensionStates.point(suspended), labels)
-		m.databaseLogSendQueue.Observe(float64(sendQueue), labels)
-		m.databaseLogSendRate.Observe(float64(sendRate), labels)
-		m.databaseRedoQueue.Observe(float64(redoQueue), labels)
-		m.databaseRedoRate.Observe(float64(redoRate), labels)
-		m.databaseFilestreamSendRate.Observe(float64(filestreamRate), labels)
-		if secondaryLag >= 0 { // -1 when the version or the replica does not report it
-			m.databaseSecondaryLag.Observe(float64(secondaryLag), labels)
-		}
+		observeReported(m.databaseLogSendQueue, sendQueue, labels)
+		observeReported(m.databaseLogSendRate, sendRate, labels)
+		observeReported(m.databaseRedoQueue, redoQueue, labels)
+		observeReported(m.databaseRedoRate, redoRate, labels)
+		observeReported(m.databaseFilestreamSendRate, filestreamRate, labels)
+		observeReported(m.databaseSecondaryLag, secondaryLag, labels)
 		return nil
 	})
+}
+
+func observeReported(gauge metrix.SnapshotGauge, value sql.NullInt64, labels metrix.LabelSet) {
+	if value.Valid {
+		gauge.Observe(float64(value.Int64), labels)
+	}
 }
 
 func (c *Collector) collectAGCluster(ctx context.Context) error {
@@ -150,14 +156,15 @@ func (c *Collector) collectAGClusterMembers(ctx context.Context) error {
 	m := &c.metrics.ag
 	return c.queryRows(ctx, queryAGClusterMembers, "AG cluster members", func(rows *sql.Rows) error {
 		var member string
-		var state, votes int64
+		var state int64
+		var votes sql.NullInt64 // NULL without a Windows cluster
 		if err := rows.Scan(&member, &state, &votes); err != nil {
 			return err
 		}
 
 		labels := c.metrics.clusterMemberLabels(member)
 		m.clusterMember.ObserveStateSet(agMemberStates.point(state), labels)
-		m.clusterMemberVotes.Observe(float64(votes), labels)
+		observeReported(m.clusterMemberVotes, votes, labels)
 		return nil
 	})
 }
