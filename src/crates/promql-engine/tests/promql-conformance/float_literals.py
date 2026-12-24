@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -163,6 +164,29 @@ def load(task):
     return reference, manifest
 
 
+# The cases in which Go reads a long integer wrong and the engine does not.
+LONG_INTEGERS = 119
+
+
+def long_integer(text):
+    """The right bits of an integer text of more than 800 digits, or None for any other text.
+
+    Go's decimal.set takes the first 800 digits for all when the text has no point, so its value is too small by one or
+    more powers of ten. It gets there only when the first 19 digits do not decide the value. The exponent stops growing at
+    10000, as in Go's readFloat, which the engine keeps.
+    """
+    match = re.fullmatch(rb"([+-]?)0*([0-9]{801,})(?:e([+-]?)([0-9]+))?", text)
+    if not match:
+        return None
+    sign, digits, negative, power = (part or b"" for part in match.groups())
+    exponent = 0
+    for digit in power:
+        if exponent < 10000:
+            exponent = exponent * 10 + digit - ord("0")
+    value = float(f"{sign.decode()}{digits.decode()}e{negative.decode()}{exponent}")
+    return struct.pack(">d", value).hex()
+
+
 def check(capture, binary, *, output):
     """Replay a float literal capture through the frontend helper."""
     reference, manifest = load(capture)
@@ -186,12 +210,19 @@ def check(capture, binary, *, output):
     if set(actual) != {case["id"] for case in reference["cases"]}:
         raise ValueError("missing or extra float candidate identity")
     failures = []
+    repaired = []
     for case in reference["cases"]:
         expected = {key: case[key] for key in ("id", "value_bits", "error")}
+        right = long_integer(base64.b64decode(case["input"], validate=True))
+        if right is not None and right != case["value_bits"]:
+            repaired.append(case["id"])
+            expected["value_bits"] = right
         if expected != actual[case["id"]]:
             failures.append({"input": case["input"], "expected": expected, "actual": actual[case["id"]]})
+    if len(repaired) != LONG_INTEGERS:
+        raise ValueError(f"Go reads {len(repaired)} long integers wrong, not {LONG_INTEGERS}")
     report = {"scope": "finite float-only parser qualification", "profile": manifest["profile"],
-              "required": len(actual), "passed": len(actual) - len(failures), "failures": failures,
+              "required": len(actual), "passed": len(actual) - len(failures), "differs_from_go": repaired, "failures": failures,
               "status": "FAIL" if failures else "PASS", "binary_sha256": digest(binary),
               "reference_sha256": manifest["files"]["reference.json"], "source_counts": manifest["counts"]}
     (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

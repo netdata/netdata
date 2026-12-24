@@ -33,8 +33,8 @@ numeric near-equality derives from util/almost/almost.go.
 Copyright The Prometheus Authors. Licensed under Apache-2.0;
 see LICENSE-APACHE-2.0.
 
-The streaming XXH64 digest derives from github.com/cespare/xxhash/v2 v2.3.0,
-xxhash.go and xxhash_other.go. Copyright (c) 2016 Caleb Spare.
+The last mixing step of XXH64 and the test values of the digest derive from
+github.com/cespare/xxhash/v2 v2.3.0, xxhash.go and xxhash_test.go. Copyright (c) 2016 Caleb Spare.
 
 MIT License
 

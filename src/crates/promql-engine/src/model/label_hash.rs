@@ -1,113 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Derived from Prometheus stringlabels and cespare/xxhash v2.3.0; see NOTICE.
+// Derived from Prometheus stringlabels; see NOTICE.
 use crate::{
     base::accounting::QueryAccounting,
     model::result::{LabelSet, OwnedLabels},
     plan::rules::EvaluationError,
     storage::LabelRef,
 };
+use std::hash::Hasher;
+use twox_hash::XxHash64;
 
-const P1: u64 = 11_400_714_785_074_694_791;
-const P2: u64 = 14_029_467_366_897_019_727;
-const P3: u64 = 1_609_587_929_392_839_161;
-const P4: u64 = 9_650_029_242_287_828_579;
-const P5: u64 = 2_870_177_450_012_600_261;
-
-fn round(acc: u64, input: u64) -> u64 {
-    acc.wrapping_add(input.wrapping_mul(P2))
-        .rotate_left(31)
-        .wrapping_mul(P1)
-}
-
-fn merge(acc: u64, input: u64) -> u64 {
-    (acc ^ round(0, input)).wrapping_mul(P1).wrapping_add(P4)
-}
-
-struct Digest {
-    lanes: [u64; 4],
-    total: u64,
-    buffer: [u8; 32],
-    used: usize,
-}
+struct Digest(XxHash64);
 
 impl Digest {
     fn new() -> Self {
-        Self {
-            lanes: [P1.wrapping_add(P2), P2, 0, 0u64.wrapping_sub(P1)],
-            total: 0,
-            buffer: [0; 32],
-            used: 0,
-        }
+        Self(XxHash64::with_seed(0))
     }
 
-    fn block(&mut self, bytes: &[u8]) {
-        for (lane, chunk) in self.lanes.iter_mut().zip(bytes.chunks_exact(8)) {
-            *lane = round(
-                *lane,
-                u64::from_le_bytes(chunk.try_into().expect("eight-byte lane")),
-            );
-        }
-    }
-
-    fn write(&mut self, mut bytes: &[u8]) {
-        self.total = self.total.wrapping_add(bytes.len() as u64);
-        if self.used + bytes.len() < 32 {
-            self.buffer[self.used..self.used + bytes.len()].copy_from_slice(bytes);
-            self.used += bytes.len();
-            return;
-        }
-        if self.used != 0 {
-            let needed = 32 - self.used;
-            self.buffer[self.used..].copy_from_slice(&bytes[..needed]);
-            let block = self.buffer;
-            self.block(&block);
-            bytes = &bytes[needed..];
-            self.used = 0;
-        }
-        while bytes.len() >= 32 {
-            self.block(&bytes[..32]);
-            bytes = &bytes[32..];
-        }
-        self.buffer[..bytes.len()].copy_from_slice(bytes);
-        self.used = bytes.len();
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
     }
 
     fn finish(&self) -> u64 {
-        let mut h = if self.total >= 32 {
-            let [a, b, c, d] = self.lanes;
-            let mut h = a
-                .rotate_left(1)
-                .wrapping_add(b.rotate_left(7))
-                .wrapping_add(c.rotate_left(12))
-                .wrapping_add(d.rotate_left(18));
-            for lane in self.lanes {
-                h = merge(h, lane);
-            }
-            h
-        } else {
-            P5
-        };
-        h = h.wrapping_add(self.total);
-        let mut bytes = &self.buffer[..self.used];
-        while bytes.len() >= 8 {
-            h ^= round(
-                0,
-                u64::from_le_bytes(bytes[..8].try_into().expect("eight-byte tail")),
-            );
-            h = h.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
-            bytes = &bytes[8..];
-        }
-        if bytes.len() >= 4 {
-            h ^= (u32::from_le_bytes(bytes[..4].try_into().expect("four-byte tail")) as u64)
-                .wrapping_mul(P1);
-            h = h.rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
-            bytes = &bytes[4..];
-        }
-        for byte in bytes {
-            h ^= (*byte as u64).wrapping_mul(P5);
-            h = h.rotate_left(11).wrapping_mul(P1);
-        }
-        avalanche(h)
+        self.0.finish()
     }
 
     fn field(&mut self, bytes: &[u8], account: &QueryAccounting) {
@@ -135,7 +49,10 @@ impl Digest {
     }
 }
 
+/// The last step of XXH64. It spreads the bits of a number that is not a good hash.
 pub(crate) fn avalanche(mut hash: u64) -> u64 {
+    const P2: u64 = 14_029_467_366_897_019_727;
+    const P3: u64 = 1_609_587_929_392_839_161;
     hash ^= hash >> 33;
     hash = hash.wrapping_mul(P2);
     hash ^= hash >> 29;

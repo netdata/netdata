@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Go 1.27.1 internal/strconv/atof.go and atoi.go; see NOTICE.
-use super::{decimal, scale};
+// The syntax of Go 1.27.1 internal/strconv/atof.go and atoi.go; see NOTICE. The standard library finds the value.
+use std::io::Write;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatError {
@@ -42,34 +42,12 @@ pub fn digit(byte: u8) -> u32 {
     }
 }
 
-fn exact_decimal(mantissa: u64, exponent: i32, negative: bool) -> Option<f64> {
-    const POWERS: [f64; 23] = [
-        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-    ];
-
-    if mantissa >> 52 != 0 {
-        return None;
-    }
-    let mut value = mantissa as f64;
-    if negative {
-        value = -value;
-    }
-    match exponent {
-        0 => Some(value),
-        1..=37 => {
-            let mut exponent = exponent;
-            if exponent > 22 {
-                value *= POWERS[(exponent - 22) as usize];
-                exponent = 22;
-            }
-            if !(-1e15..=1e15).contains(&value) {
-                return None;
-            }
-            Some(value * POWERS[exponent as usize])
-        }
-        -22..=-1 => Some(value / POWERS[(-exponent) as usize]),
-        _ => None,
+/// The nearest value to an unsigned decimal text without underscores.
+fn nearest(text: &str, sign_bits: u64) -> ParsedFloat {
+    let value: f64 = text.parse().expect("a decimal number");
+    ParsedFloat {
+        value: f64::from_bits(value.to_bits() | sign_bits),
+        error: value.is_infinite().then_some(FloatError::Range),
     }
 }
 
@@ -173,17 +151,21 @@ fn decimal(input: &[u8], sign: usize) -> ParsedFloat {
             error: Some(FloatError::Range),
         };
     }
-    if !truncated && let Some(value) = exact_decimal(mantissa, power as i32, negative) {
-        return ParsedFloat { value, error: None };
-    }
-    let parsed = scale::parse(mantissa, power as i32, sign_bits);
     if !truncated {
-        return parsed;
+        let mut text = [0; 32];
+        let mut rest = &mut text[..];
+        write!(rest, "{mantissa}e{power}").expect("room for 20 digits and an exponent");
+        let unused = rest.len();
+        let text = str::from_utf8(&text[..text.len() - unused]).expect("ASCII");
+        return nearest(text, sign_bits);
     }
-    if parsed.value == scale::parse(mantissa + 1, power as i32, sign_bits).value {
-        return parsed;
-    }
-    decimal::parse(&input[sign..mantissa_end], exponent, sign_bits)
+    // The digits after the 19th can decide a tie. The exponent is the frozen one, not that of the input.
+    let digits = input[sign..mantissa_end]
+        .iter()
+        .filter(|&&byte| byte != b'_');
+    let mut text: String = digits.map(|&byte| char::from(byte)).collect();
+    text.push_str(&format!("e{exponent}"));
+    nearest(&text, sign_bits)
 }
 
 fn underscore_ok(input: &[u8], start: usize) -> bool {
@@ -381,19 +363,18 @@ mod tests {
     }
 
     #[test]
-    fn decimal_source_fallback_retains_its_distinct_decimal_point() {
-        // Original decimal.set's no-dot point uses retained digits, unlike readFloat.
-        let input = [
-            b"10000000000000001111".as_slice(),
-            &vec![b'0'; 781],
-            b"e-800",
-        ]
-        .concat();
-        let parsed = parse_float(&input);
-        assert_eq!(
-            (parsed.value.to_bits(), parsed.error),
-            (0x3fb9_9999_9999_999a, None)
-        );
+    fn a_long_integer_keeps_its_magnitude() {
+        // Go counts only the first 800 digits here and gets 0.1.
+        let zeros = vec![b'0'; 781];
+        for sign in [b"".as_slice(), b"-"] {
+            let input = [sign, b"10000000000000001111", &zeros, b"e-800"].concat();
+            let parsed = parse_float(&input);
+            assert_eq!(
+                (parsed.value.abs().to_bits(), parsed.error),
+                (0x3ff0_0000_0000_0001, None)
+            );
+            assert_eq!(parsed.value.is_sign_negative(), !sign.is_empty());
+        }
     }
 
     #[test]

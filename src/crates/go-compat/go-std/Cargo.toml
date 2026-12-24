@@ -12,3 +12,6 @@ workspace = true
 [features]
 # Entry points that only the PromQL conformance harness's helper programs and the unit tests use.
 fixtures = []
+
+[dependencies]
+zmij.workspace = true

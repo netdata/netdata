@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Go internal/strconv/ftoa.go and Prometheus model/labels/float.go; see NOTICE.
-use std::fmt;
-
-use super::scale::{fixed_two, num_digits, shortest};
+// The layout of Go internal/strconv/ftoa.go and Prometheus model/labels/float.go; see NOTICE.
+use std::{fmt, io::Write};
 
 /// Source projections used by PromQL numeric annotations and generated labels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,8 +90,11 @@ pub fn float_text(value: f64, style: FloatTextStyle) -> FloatText {
     output
 }
 
+/// `zmij` writes no more bytes than this.
+const MOST_DIGITS: usize = 24;
+
 struct Decimal {
-    digits: [u8; 20],
+    digits: [u8; MOST_DIGITS],
     count: usize,
     point: i32,
     negative: bool,
@@ -102,64 +103,58 @@ struct Decimal {
 
 impl Decimal {
     fn new(value: f64, is_shortest: bool) -> Self {
-        let bits = value.to_bits();
-        let negative = bits >> 63 != 0;
-        let mut exponent = ((bits >> 52) & 0x7ff) as i32;
-        let mut mantissa = bits & ((1 << 52) - 1);
-        if exponent == 0x7ff {
-            return Self {
-                digits: [0; 20],
-                count: 0,
-                point: 0,
-                negative,
-                special: Some(if mantissa != 0 {
-                    b"NaN"
-                } else if negative {
-                    b"-Inf"
-                } else {
-                    b"+Inf"
-                }),
-            };
-        }
-        if exponent == 0 && mantissa == 0 {
-            return Self {
-                digits: [b'0'; 20],
-                count: 1,
-                point: 1,
-                negative,
-                special: None,
-            };
-        }
-        if exponent == 0 {
-            exponent += 1;
-        } else {
-            mantissa |= 1 << 52;
-        }
-        exponent -= 1023;
-        let shift = mantissa.leading_zeros();
-        let binary = exponent - shift as i32 - 52;
-        mantissa <<= shift;
-        let (mut value, power) = if is_shortest {
-            shortest(mantissa, binary)
-        } else {
-            fixed_two(mantissa, binary)
-        };
-        let mut count = num_digits(value);
-        let point = count as i32 + power;
-        let mut digits = [0; 20];
-        for slot in digits[..count].iter_mut().rev() {
-            *slot = (value % 10) as u8 + b'0';
-            value /= 10;
-        }
-        while count > 0 && digits[count - 1] == b'0' {
-            count -= 1;
-        }
-        Self {
-            digits,
-            count,
-            point,
-            negative,
+        let mut decimal = Self {
+            digits: [b'0'; MOST_DIGITS],
+            count: 0,
+            point: 0,
+            negative: value.is_sign_negative(),
             special: None,
+        };
+        if !value.is_finite() {
+            decimal.special = Some(if value.is_nan() {
+                b"NaN"
+            } else if decimal.negative {
+                b"-Inf"
+            } else {
+                b"+Inf"
+            });
+        } else if value == 0.0 {
+            decimal.count = 1;
+            decimal.point = 1;
+        } else if is_shortest {
+            // The digits of the standard library differ from Go's in some ties.
+            decimal.read(zmij::Buffer::new().format_finite(value.abs()).as_bytes());
+        } else {
+            let mut text = [0; MOST_DIGITS];
+            let mut rest = &mut text[..];
+            write!(rest, "{:.1e}", value.abs()).expect("room for two digits and an exponent");
+            let unused = rest.len();
+            decimal.read(&text[..MOST_DIGITS - unused]);
+        }
+        decimal
+    }
+
+    /// Takes the digits and the place of the point from the text of a positive number.
+    fn read(&mut self, text: &[u8]) {
+        let mut fraction = false;
+        for (index, &byte) in text.iter().enumerate() {
+            match byte {
+                b'.' => fraction = true,
+                b'e' => {
+                    let exponent = str::from_utf8(&text[index + 1..]).expect("ASCII");
+                    self.point += exponent.parse::<i32>().expect("an exponent");
+                    break;
+                }
+                b'0' if self.count == 0 => self.point -= i32::from(fraction),
+                digit => {
+                    self.digits[self.count] = digit;
+                    self.count += 1;
+                    self.point += i32::from(!fraction);
+                }
+            }
+        }
+        while self.digits[..self.count].ends_with(b"0") {
+            self.count -= 1;
         }
     }
 }

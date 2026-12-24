@@ -1422,6 +1422,9 @@ dependencies = [
 [[package]]
 name = "go-std"
 version = "0.1.0"
+dependencies = [
+ "zmij",
+]
 
 [[package]]
 name = "h2"
@@ -2430,6 +2433,7 @@ dependencies = [
  "go-regex",
  "go-std",
  "serde_json",
+ "twox-hash",
 ]
 
 [[package]]
