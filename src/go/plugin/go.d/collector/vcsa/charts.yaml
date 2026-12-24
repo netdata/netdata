@@ -1,7 +1,7 @@
 version: v1
 context_namespace: vcsa
 
-# Preserve the existing chart IDs and default order.
+# Without explicit IDs, the chart IDs would start with the context namespace. The priorities set the order of the charts.
 groups:
   - family: system
     metrics:

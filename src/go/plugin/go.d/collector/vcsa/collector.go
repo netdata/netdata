@@ -6,12 +6,10 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/vcsa/client"
 )
 
@@ -25,7 +23,7 @@ func init() {
 	collectorapi.Register("vcsa", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 5,
+			UpdateEvery: defaultUpdateEvery,
 		},
 		CreateV2: func() collectorapi.CollectorV2 { return New() },
 		Config:   func() any { return &Config{} },
@@ -35,23 +33,10 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second * 5),
-				},
-			},
-		},
+		Config: defaultConfig(),
 		store:  store,
 		checks: newHealthChecks(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
@@ -60,57 +45,41 @@ type Collector struct {
 
 	store  metrix.CollectorStore
 	checks []healthCheck
+
 	client *client.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
+		// These messages quote no option values, so jobs with secret references can show them.
+		return dyncfg.NewPublicError("config validation: "+err.Error(), err)
 	}
 
-	cli, err := c.initHealthClient(ctx)
+	cli, err := client.New(ctx, c.ClientConfig, c.RequestConfig)
 	if err != nil {
-		return fmt.Errorf("create health client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.client = cli
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if err := c.client.Login(ctx); err != nil {
-		return fmt.Errorf("login: %w", err)
-	}
 	_, err := c.readHealth(ctx)
 	return err
 }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	results, err := c.readHealth(ctx)
-	if err != nil {
-		return err
-	}
-	for i, result := range results {
-		c.checks[i].observe(result)
-	}
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.client == nil {
 		return
 	}
 	if err := c.client.Close(ctx); err != nil {
-		c.Errorf("logout: %v", err)
+		c.Warning(err)
 	}
-	c.client = nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }

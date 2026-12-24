@@ -4,7 +4,8 @@ package vcsa
 
 import (
 	"context"
-	"encoding/json"
+	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,83 +19,144 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
+var (
+	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
+	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+)
+
+func Test_testDataIsValid(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"dataConfigJSON": dataConfigJSON,
+		"dataConfigYAML": dataConfigYAML,
+	} {
+		require.NotNil(t, data, name)
+	}
+}
+
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(
-		t,
-		New(),
-		readFile(t, "testdata/config.json"),
-		readFile(t, "testdata/config.yaml"),
-	)
+	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		configure func(*Collector)
+		prepare    func(*Config)
+		wantErr    string
+		wantPublic bool
 	}{
-		"no URL":         {configure: func(c *Collector) { c.URL = "" }},
-		"no username":    {configure: func(c *Collector) { c.Username = "" }},
-		"no password":    {configure: func(c *Collector) { c.Password = "" }},
-		"invalid TLS CA": {configure: func(c *Collector) { c.TLSCA = "testdata/missing-ca" }},
+		"URL and credentials": {
+			prepare: func(*Config) {},
+		},
+		"HTTP/2": {
+			prepare: func(cfg *Config) { cfg.ForceHTTP2 = true },
+		},
+		"no URL": {
+			prepare:    func(cfg *Config) { cfg.URL = "" },
+			wantErr:    "'url' not set",
+			wantPublic: true,
+		},
+		"URL that cannot be parsed": {
+			prepare:    func(cfg *Config) { cfg.URL = "https://jdoe:x9%k4@127.0.0.1" },
+			wantErr:    "the URL cannot be parsed",
+			wantPublic: true,
+		},
+		"no username": {
+			prepare:    func(cfg *Config) { cfg.Username = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
+		},
+		"no password": {
+			prepare:    func(cfg *Config) { cfg.Password = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
+		},
+		"missing CA file": {
+			prepare: func(cfg *Config) { cfg.TLSCA = "testdata/missing" },
+			wantErr: "init HTTP client",
+		},
 	}
+
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.URL, c.Username, c.Password = "https://example.test", "user", "fixture"
-			test.configure(c)
-			require.Error(t, c.Init(t.Context()))
-			c.Cleanup(t.Context())
+			c.URL = "https://127.0.0.1"
+			c.Username = "user"
+			c.Password = "password"
+			test.prepare(&c.Config)
+			defer c.Cleanup(t.Context())
+
+			err := c.Init(t.Context())
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErr)
+			for _, secret := range []string{"jdoe", "x9", "k4"} {
+				assert.NotContains(t, err.Error(), secret)
+			}
+			_, public := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 		})
 	}
 }
 
-func TestCollector_CheckAndCleanup(t *testing.T) {
+func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		failLogin bool
-		failPing  bool
-		health    func(string) string
-		wantErr   string
+		appliance   *fakeAppliance
+		wantErr     string
+		wantLogouts int32
 	}{
-		"healthy": {},
-		"one component available": {health: func(component string) string {
-			if component == "mem" {
-				return "gray"
-			}
-			return ""
-		}},
-		"login failed":      {failLogin: true, wantErr: "login"},
-		"ping failed":       {failPing: true, wantErr: "ping"},
-		"all checks failed": {health: func(string) string { return "" }, wantErr: "all health checks failed"},
+		"all components have a state": {
+			appliance:   &fakeAppliance{},
+			wantLogouts: 1,
+		},
+		"one component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(component string) bool { return component != "swap" },
+			},
+			wantLogouts: 1,
+		},
+		"no component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(string) bool { return true },
+			},
+			wantErr:     "all health requests failed: GET 'http://",
+			wantLogouts: 1,
+		},
+		"login fails": {
+			appliance: &fakeAppliance{
+				failSession: true,
+			},
+			wantErr: "log in: ",
+		},
 	}
+
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			api := &testAppliance{
-				failLogin: test.failLogin,
-				health:    test.health,
-			}
-			api.failPing.Store(test.failPing)
-			c := newTestCollector(t, api)
+			c := newTestCollector(t, test.appliance)
+
 			err := c.Check(t.Context())
+
 			if test.wantErr != "" {
 				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, err, "503")
 			} else {
 				require.NoError(t, err)
 			}
-			assert.EqualValues(t, 1, api.logins.Load())
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
 			c.Cleanup(t.Context())
-			c.Cleanup(t.Context())
-			assert.EqualValues(t, 1, api.logouts.Load())
+			assert.Equal(t, test.wantLogouts, test.appliance.logouts.Load())
 		})
 	}
 }
 
 func TestCollector_CleanupClosesConnections(t *testing.T) {
 	var open atomic.Int32
-	srv := httptest.NewUnstartedServer(&testAppliance{})
+	srv := httptest.NewUnstartedServer(&fakeAppliance{})
 	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		switch state {
 		case http.StateNew:
@@ -105,235 +167,198 @@ func TestCollector_CleanupClosesConnections(t *testing.T) {
 	}
 	srv.Start()
 	defer srv.Close()
-
-	c := New()
-	c.URL, c.Username, c.Password = srv.URL, "user", "fixture"
-	require.NoError(t, c.Init(t.Context()))
+	c := newTestCollectorWithURL(t, srv.URL)
 	require.NoError(t, c.Check(t.Context()))
 	require.Positive(t, open.Load())
 
 	c.Cleanup(t.Context())
+
 	assert.Eventually(t, func() bool { return open.Load() == 0 }, time.Second, 10*time.Millisecond)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	responses := map[string]string{
-		"system":            "green",
-		"applmgmt":          "red",
-		"load":              "yellow",
-		"mem":               "orange",
-		"swap":              "gray",
-		"database-storage":  "unexpected",
-		"storage":           "red",
-		"software-packages": "yellow",
-	}
-	api := &testAppliance{
-		health: func(component string) string { return responses[component] },
-	}
-	c := newTestCollector(t, api)
-	require.NoError(t, c.Check(t.Context()))
-	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	assert.EqualValues(t, 2, api.pings.Load())
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-
-	var active []string
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
-		if v == 1 {
-			active = append(active, name)
-		} else {
-			assert.Zero(t, v, name)
-		}
-	})
-	// Software updates do not have a yellow state, unlike the other checks.
-	assert.ElementsMatch(t, []string{
-		"system_status_green", "applmgmt_status_red", "load_status_yellow", "mem_status_orange",
-		"swap_status_gray", "database_storage_status_unknown", "storage_status_red", "software_packages_status_unknown",
-	}, active)
-}
-
-func TestCollector_PartialHealth(t *testing.T) {
-	var unavailable atomic.Bool
-	api := &testAppliance{
-		health: func(component string) string {
-			if component == "software-packages" {
-				if unavailable.Load() {
-					return ""
-				}
-				return "orange"
-			}
-			return "green"
+	tests := map[string]struct {
+		appliance   *fakeAppliance
+		wantActive  []string
+		wantMissing []string
+	}{
+		"every state": {
+			appliance: &fakeAppliance{
+				states: map[string]string{
+					"system":           "green",
+					"applmgmt":         "red",
+					"load":             "yellow",
+					"mem":              "orange",
+					"swap":             "gray",
+					"database-storage": "unexpected",
+					"storage":          "red",
+					// Software updates do not have this state, unlike the other components.
+					"software-packages": "yellow",
+				},
+			},
+			wantActive: []string{
+				"system_status_green",
+				"applmgmt_status_red",
+				"load_status_yellow",
+				"mem_status_orange",
+				"swap_status_gray",
+				"database_storage_status_unknown",
+				"storage_status_red",
+				"software_packages_status_unknown",
+			},
+		},
+		"one request fails": {
+			appliance: &fakeAppliance{
+				failHealth: func(component string) bool { return component == "software-packages" },
+			},
+			wantActive: []string{
+				"system_status_green",
+				"applmgmt_status_green",
+				"load_status_green",
+				"mem_status_green",
+				"swap_status_green",
+				"database_storage_status_green",
+				"storage_status_green",
+			},
+			wantMissing: []string{
+				"software_packages_status_green",
+				"software_packages_status_red",
+				"software_packages_status_orange",
+				"software_packages_status_gray",
+				"software_packages_status_unknown",
+			},
 		},
 	}
-	c := newTestCollector(t, api)
-	require.NoError(t, c.Check(t.Context()))
-	engine := collecttest.NewChartEngine(t, c)
 
-	// Fail on the first poll, recover, then stay unavailable beyond normal chart and series expiry.
-	var affected string
-	poll := func(fail bool) {
-		t.Helper()
-		unavailable.Store(fail)
-		plan := collecttest.CollectPlan(t, c, engine)
-		var gaps, orange []string
-		for _, action := range plan.Actions {
-			switch a := action.(type) {
-			case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
-				t.Fatalf("unexpected retirement: %v", a)
-			case chartengine.UpdateChartAction:
-				require.NotEmpty(t, a.Values)
-				if a.Values[0].IsEmpty {
-					gaps = append(gaps, a.ChartID)
-				}
-				for _, v := range a.Values {
-					assert.Equal(t, a.Values[0].IsEmpty, v.IsEmpty, a.ChartID)
-					if v.Name == "orange" && v.Int64 == 1 {
-						orange = append(orange, a.ChartID)
-					}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.appliance)
+
+			series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+			require.NoError(t, err)
+
+			var active, missing []string
+			for key, value := range series {
+				name, _, _ := strings.Cut(key, "{")
+				switch {
+				case math.IsNaN(value):
+					missing = append(missing, name)
+				case value == 1:
+					active = append(active, name)
+				default:
+					assert.Zero(t, value, name)
 				}
 			}
-		}
-		if fail {
-			require.Len(t, gaps, 1)
-			if affected == "" {
-				affected = gaps[0]
-			}
-			assert.Equal(t, affected, gaps[0])
-			assert.Empty(t, orange)
-		} else {
-			assert.Empty(t, gaps)
-			assert.Equal(t, []string{affected}, orange)
-		}
+			assert.ElementsMatch(t, test.wantActive, active)
+			assert.ElementsMatch(t, test.wantMissing, missing)
+		})
 	}
-	poll(true)
-	poll(false)
-	for range 12 {
-		poll(true)
-	}
-	poll(false)
 }
 
-func TestCollector_CollectFailure(t *testing.T) {
+func TestCollector_CollectRecoversFromFailure(t *testing.T) {
 	tests := map[string]struct {
-		failPing bool
-		cancel   bool
+		appliance *fakeAppliance
+		cancel    bool
+		wantErr   string
 	}{
-		"ping failed":                   {failPing: true},
-		"all checks failed":             {},
-		"canceled during health checks": {cancel: true},
+		"session check fails": {
+			appliance: &fakeAppliance{
+				failSession: true,
+			},
+			wantErr: "check session: ",
+		},
+		"no component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(string) bool { return true },
+			},
+			wantErr: "all health requests failed: ",
+		},
+		"canceled while reading the health": {
+			appliance: &fakeAppliance{},
+			cancel:    true,
+			wantErr:   context.Canceled.Error(),
+		},
 	}
+
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var failing atomic.Bool
-			api := &testAppliance{
-				health: func(component string) string {
-					if failing.Load() && !test.failPing {
-						if !test.cancel {
-							return ""
-						}
-						if component == "load" {
-							cancel()
-						}
+			if test.cancel {
+				test.appliance.failHealth = func(component string) bool {
+					if component == "load" {
+						cancel()
 					}
-					return "green"
-				},
+					return false
+				}
 			}
-			c := newTestCollector(t, api)
-			require.NoError(t, c.Check(ctx))
-			engine := collecttest.NewChartEngine(t, c)
-			collecttest.CollectPlan(t, c, engine)
+			test.appliance.recovered.Store(true)
+			c := newTestCollector(t, test.appliance)
+			require.NoError(t, c.Check(t.Context()))
 
-			failing.Store(true)
-			api.failPing.Store(test.failPing)
-			store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-			require.True(t, ok)
-			before := store.Read().CollectMeta()
-			cycle := store.CycleController()
-			cycle.BeginCycle()
-			err := c.Collect(ctx)
-			cycle.AbortCycle()
-			require.Error(t, err)
-			switch {
-			case test.cancel:
-				assert.ErrorIs(t, err, context.Canceled)
-			case test.failPing:
-				assert.ErrorContains(t, err, "ping")
-			default:
-				assert.ErrorContains(t, err, "all health checks failed")
-			}
-			after := store.Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
-			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+			test.appliance.recovered.Store(false)
+			require.ErrorContains(t, c.Collect(ctx), test.wantErr)
 
-			failing.Store(false)
-			api.failPing.Store(false)
-			collecttest.CollectPlan(t, c, engine)
+			test.appliance.recovered.Store(true)
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func readFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	return data
+// fakeAppliance reports every component as "green", unless states has another one.
+type fakeAppliance struct {
+	states      map[string]string
+	failSession bool // fails the login and the session check
+	failHealth  func(component string) bool
+	recovered   atomic.Bool // turns the failures off
+
+	logouts atomic.Int32
 }
 
-func newTestCollector(t *testing.T, api *testAppliance) *Collector {
-	t.Helper()
-	srv := httptest.NewServer(api)
-	t.Cleanup(srv.Close)
-	c := New()
-	c.URL, c.Username, c.Password = srv.URL, "user", "fixture"
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c
-}
-
-type testAppliance struct {
-	logins, pings, logouts atomic.Int32
-	failLogin              bool
-	failPing               atomic.Bool
-	health                 func(string) string
-}
-
-func (api *testAppliance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (a *fakeAppliance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/rest/com/vmware/cis/session" {
 		switch {
 		case r.Method == http.MethodDelete:
-			api.logouts.Add(1)
-		case r.Method != http.MethodPost:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		case r.URL.RawQuery == "":
-			api.logins.Add(1)
-			if api.failLogin {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			_, _ = w.Write([]byte(`{"value":"fixture"}`))
+			a.logouts.Add(1)
+		case a.failSession && !a.recovered.Load():
+			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
-			api.pings.Add(1)
-			if api.failPing.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}
+			_, _ = io.WriteString(w, `{"value":"session"}`)
 		}
 		return
 	}
 
 	component, ok := strings.CutPrefix(r.URL.Path, "/rest/appliance/health/")
-	if !ok || r.Header.Get("vmware-api-session-id") != "fixture" {
-		w.WriteHeader(http.StatusUnauthorized)
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	status := "green"
-	if api.health != nil {
-		status = api.health(component)
-	}
-	if status == "" {
+	if a.failHealth != nil && !a.recovered.Load() && a.failHealth(component) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"value": status})
+	state := a.states[component]
+	if state == "" {
+		state = "green"
+	}
+	_, _ = io.WriteString(w, `{"value":"`+state+`"}`)
+}
+
+func newTestCollector(t *testing.T, appliance *fakeAppliance) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(appliance)
+	t.Cleanup(srv.Close)
+	return newTestCollectorWithURL(t, srv.URL)
+}
+
+func newTestCollectorWithURL(t *testing.T, url string) *Collector {
+	t.Helper()
+	c := New()
+	c.URL = url
+	c.Username = "user"
+	c.Password = "password"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

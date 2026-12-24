@@ -1,213 +1,183 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Package client reads the health of a vCenter Server Appliance from its vSphere REST API.
+//
+// A login with the name and password of a vSphere user creates a session. The other requests send the session ID in a
+// header. The appliance ends a session at logout, or when nobody uses it for some time.
+//
+// The states of the components: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/appliance/health/
 package client
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"sync"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-//  Session: https://vmware.github.io/vsphere-automation-sdk-rest/vsphere/index.html#SVC_com.vmware.cis.session
-//  Health: https://vmware.github.io/vsphere-automation-sdk-rest/vsphere/index.html#SVC_com.vmware.appliance.health
-
 const (
-	pathCISSession             = "/rest/com/vmware/cis/session"
-	pathHealthSystem           = "/rest/appliance/health/system"
-	pathHealthSwap             = "/rest/appliance/health/swap"
-	pathHealthStorage          = "/rest/appliance/health/storage"
-	pathHealthSoftwarePackager = "/rest/appliance/health/software-packages"
-	pathHealthMem              = "/rest/appliance/health/mem"
-	pathHealthLoad             = "/rest/appliance/health/load"
-	pathHealthDatabaseStorage  = "/rest/appliance/health/database-storage"
-	pathHealthApplMgmt         = "/rest/appliance/health/applmgmt"
+	urlPathSession = "/rest/com/vmware/cis/session"
+	urlPathHealth  = "/rest/appliance/health/"
 
-	apiSessIDKey = "vmware-api-session-id"
+	sessionIDHeader = "vmware-api-session-id"
 )
 
-type sessionToken struct {
-	m  *sync.RWMutex
-	id string
-}
+// Component is a part of the appliance, as the health API names it in its paths.
+type Component string
 
-func (s *sessionToken) set(id string) {
-	s.m.Lock()
-	defer s.m.Unlock()
-	s.id = id
-}
+const (
+	System              Component = "system" // the appliance as a whole
+	ApplianceManagement Component = "applmgmt"
+	Load                Component = "load"
+	Memory              Component = "mem"
+	Swap                Component = "swap"
+	DatabaseStorage     Component = "database-storage"
+	Storage             Component = "storage"
+	SoftwarePackages    Component = "software-packages" // available software updates
+)
 
-func (s *sessionToken) get() string {
-	s.m.RLock()
-	defer s.m.RUnlock()
-	return s.id
-}
-
-func New(httpClient *http.Client, url, username, password string) *Client {
-	if httpClient == nil {
-		httpClient = &http.Client{}
-	}
-	return &Client{
-		httpClient: httpClient,
-		url:        url,
-		username:   username,
-		password:   password,
-		token:      &sessionToken{m: new(sync.RWMutex)},
-	}
-}
-
-type Client struct {
-	httpClient *http.Client
-
-	url      string
-	username string
-	password string
-
-	token *sessionToken
-}
-
-// Login creates a session with the API. This operation exchanges user credentials supplied in the security context
-// for a session identifier that is to be used for authenticating subsequent calls.
-func (c *Client) Login(ctx context.Context) error {
-	req := web.RequestConfig{
-		URL:      fmt.Sprintf("%s%s", c.url, pathCISSession),
-		Username: c.username,
-		Password: c.password,
-		Method:   http.MethodPost,
-	}
-	s := struct{ Value string }{}
-
-	err := c.doOKWithDecode(ctx, req, &s)
-	if err == nil {
-		c.token.set(s.Value)
-	}
-	return err
-}
-
-// Logout terminates the validity of a session token.
-func (c *Client) Logout(ctx context.Context) error {
-	req := web.RequestConfig{
-		URL:     fmt.Sprintf("%s%s", c.url, pathCISSession),
-		Method:  http.MethodDelete,
-		Headers: map[string]string{apiSessIDKey: c.token.get()},
-	}
-
-	resp, err := c.doOK(ctx, req)
-	web.CloseBody(resp)
-	c.token.set("")
-	return err
-}
-
-// Close ends the session and releases idle connections even if logout fails.
-func (c *Client) Close(ctx context.Context) error {
-	err := c.Logout(ctx)
-	c.httpClient.CloseIdleConnections()
-	return err
-}
-
-// Ping sent a request to VCSA server to ensure the link is operating.
-// In case of 401 error Ping tries to re authenticate.
-func (c *Client) Ping(ctx context.Context) error {
-	req := web.RequestConfig{
-		URL:     fmt.Sprintf("%s%s?~action=get", c.url, pathCISSession),
-		Method:  http.MethodPost,
-		Headers: map[string]string{apiSessIDKey: c.token.get()},
-	}
-	resp, err := c.doOK(ctx, req)
-	defer web.CloseBody(resp)
-	if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-		return c.Login(ctx)
-	}
-	return err
-}
-
-func (c *Client) health(ctx context.Context, urlPath string) (string, error) {
-	req := web.RequestConfig{
-		URL:     fmt.Sprintf("%s%s", c.url, urlPath),
-		Headers: map[string]string{apiSessIDKey: c.token.get()},
-	}
-	s := struct{ Value string }{}
-	err := c.doOKWithDecode(ctx, req, &s)
-	return s.Value, err
-}
-
-// ApplMgmt provides health status of applmgmt services.
-func (c *Client) ApplMgmt(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthApplMgmt)
-}
-
-// DatabaseStorage provides health status of database storage health.
-func (c *Client) DatabaseStorage(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthDatabaseStorage)
-}
-
-// Load provides health status of load health.
-func (c *Client) Load(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthLoad)
-}
-
-// Mem provides health status of memory health.
-func (c *Client) Mem(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthMem)
-}
-
-// SoftwarePackages provides information on available software updates available in remote VUM repository.
-// Red indicates that security updates are available.
-// Orange indicates that non-security updates are available.
-// Green indicates that there are no updates available.
-// Gray indicates that there was an error retrieving information on software updates.
-func (c *Client) SoftwarePackages(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthSoftwarePackager)
-}
-
-// Storage provides health status of storage health.
-func (c *Client) Storage(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthStorage)
-}
-
-// Swap provides health status of swap health.
-func (c *Client) Swap(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthSwap)
-}
-
-// System provides overall health of system.
-func (c *Client) System(ctx context.Context) (string, error) {
-	return c.health(ctx, pathHealthSystem)
-}
-
-func (c *Client) do(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
-	httpReq, err := web.NewHTTPRequest(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("error on creating http request: %v", err)
-	}
-	return c.httpClient.Do(httpReq)
-}
-
-func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
-	resp, err := c.do(ctx, req)
+func New(ctx context.Context, clientConfig web.ClientConfig, requestConfig web.RequestConfig) (*Client, error) {
+	httpClient, err := newHTTPClient(ctx, clientConfig)
 	if err != nil {
 		return nil, err
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		return resp, fmt.Errorf("%s returned %d", req.RedactedURL(), resp.StatusCode)
-	}
-	return resp, nil
+	return &Client{
+		httpClient: httpClient,
+		username:   requestConfig.Username,
+		password:   requestConfig.Password,
+		// The API defines the method, the body and the authentication of each request.
+		request: web.RequestConfig{
+			URL:     requestConfig.URL,
+			Headers: requestConfig.Headers,
+		},
+	}, nil
 }
 
-func (c *Client) doOKWithDecode(ctx context.Context, req web.RequestConfig, dst any) error {
-	resp, err := c.doOK(ctx, req)
-	defer web.CloseBody(resp)
+// Client is a session with one appliance. Calls to Health can run in parallel, but not together with other calls.
+type Client struct {
+	httpClient *http.Client
+	request    web.RequestConfig
+	username   string
+	password   string
+	sessionID  string
+}
+
+// EnsureSession logs in if the client has no session, or if the appliance ended it.
+func (c *Client) EnsureSession(ctx context.Context) error {
+	if c.sessionID != "" {
+		err := c.checkSession(ctx)
+		if err == nil {
+			return nil
+		}
+		if !hasStatus(err, http.StatusUnauthorized) {
+			return fmt.Errorf("check session: %w", err)
+		}
+		c.sessionID = ""
+	}
+
+	sessionID, err := c.createSession(ctx)
+	if err != nil {
+		return fmt.Errorf("log in: %w", err)
+	}
+	c.sessionID = sessionID
+	return nil
+}
+
+// Health returns the state of a component, for example "green".
+func (c *Client) Health(ctx context.Context, component Component) (string, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, urlPathHealth+string(component))
+	if err != nil {
+		return "", err
+	}
+
+	var health struct {
+		State string `json:"value"`
+	}
+	err = c.do(req, func(body io.Reader) error {
+		return json.NewDecoder(body).Decode(&health)
+	})
+	return health.State, explainHealthError(err)
+}
+
+// Close ends the session and closes the connections to the appliance, even if it returns an error.
+func (c *Client) Close(ctx context.Context) error {
+	defer c.httpClient.CloseIdleConnections()
+
+	if c.sessionID == "" {
+		return nil
+	}
+	err := c.deleteSession(ctx)
+	c.sessionID = ""
+	if err != nil {
+		return fmt.Errorf("log out: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) createSession(ctx context.Context) (string, error) {
+	req, err := c.newRequest(ctx, http.MethodPost, urlPathSession)
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(c.username, c.password)
+
+	var sessionID string
+	err = c.do(req, func(body io.Reader) error {
+		sessionID, err = decodeSessionID(body)
+		return err
+	})
+	return sessionID, explainLoginError(err)
+}
+
+func (c *Client) checkSession(ctx context.Context) error {
+	req, err := c.newRequest(ctx, http.MethodPost, urlPathSession)
 	if err != nil {
 		return err
 	}
+	req.URL.RawQuery = "~action=get"
+	return c.do(req, nil)
+}
 
-	err = json.NewDecoder(resp.Body).Decode(dst)
+func (c *Client) deleteSession(ctx context.Context) error {
+	req, err := c.newRequest(ctx, http.MethodDelete, urlPathSession)
 	if err != nil {
-		return fmt.Errorf("error on decoding response from %s : %v", req.RedactedURL(), err)
+		return err
 	}
-	return nil
+	return c.do(req, nil)
+}
+
+func (c *Client) newRequest(ctx context.Context, method, urlPath string) (*http.Request, error) {
+	cfg := c.request
+	cfg.Method = method
+	req, err := web.NewHTTPRequestWithPath(ctx, cfg, urlPath)
+	if err != nil {
+		return nil, fmt.Errorf("create HTTP request: %w", err)
+	}
+	if c.sessionID != "" {
+		req.Header.Set(sessionIDHeader, c.sessionID)
+	}
+	return req, nil
+}
+
+func (c *Client) do(req *http.Request, parse func(body io.Reader) error) error {
+	return web.DoHTTP(c.httpClient).OnNokCode(readStatusError).Request(req, parse)
+}
+
+// maxIdleConns is enough to keep the connections of one Health call for each component. With the default of two, every
+// poll would open new ones.
+const maxIdleConns = 8
+
+func newHTTPClient(ctx context.Context, cfg web.ClientConfig) (*http.Client, error) {
+	if cfg.ForceHTTP2 {
+		return web.NewHTTPClient(ctx, cfg) // sends parallel requests over one connection
+	}
+	transport, err := web.NewHTTPTransport(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	transport.MaxIdleConnsPerHost = maxIdleConns
+	return web.NewHTTPClientWithTransport(cfg, transport), nil
 }

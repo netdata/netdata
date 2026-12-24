@@ -4,27 +4,37 @@ package vcsa
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
 
-type healthResult struct {
-	status string
-	err    error
+func (c *Collector) collect(ctx context.Context) error {
+	results, err := c.readHealth(ctx)
+	if err != nil {
+		return err
+	}
+	c.writeMetrics(results)
+	return nil
 }
 
+type healthResult struct {
+	state string
+	err   error
+}
+
+// readHealth returns one result for each of c.checks, in the same order. It returns an error if all of them failed.
 func (c *Collector) readHealth(ctx context.Context) ([]healthResult, error) {
-	if err := c.client.Ping(ctx); err != nil {
-		return nil, fmt.Errorf("ping session: %w", err)
+	if err := c.client.EnsureSession(ctx); err != nil {
+		return nil, err
 	}
 
 	results := make([]healthResult, len(c.checks))
 	var wg sync.WaitGroup
 	for i, check := range c.checks {
 		wg.Go(func() {
-			results[i].status, results[i].err = check.read(c.client, ctx)
+			results[i].state, results[i].err = c.client.Health(ctx, check.component)
 		})
 	}
 	wg.Wait()
@@ -32,17 +42,18 @@ func (c *Collector) readHealth(ctx context.Context) ([]healthResult, error) {
 		return nil, err
 	}
 
-	var failures []error
+	if !slices.ContainsFunc(results, func(r healthResult) bool { return r.err == nil }) {
+		return nil, fmt.Errorf("all health requests failed: %w", results[0].err)
+	}
+	c.warnAboutFailures(results)
+	return results, nil
+}
+
+func (c *Collector) warnAboutFailures(results []healthResult) {
 	for i, result := range results {
 		if result.err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", c.checks[i].name, result.err))
+			component := string(c.checks[i].component)
+			c.Limit("health:"+component, 1, time.Hour).Warningf("no health data for '%s': %v", component, result.err)
 		}
 	}
-	if len(failures) == len(results) {
-		return nil, fmt.Errorf("all health checks failed: %w", errors.Join(failures...))
-	}
-	if len(failures) > 0 {
-		c.Limit("vcsa:health", 1, time.Hour).Warningf("partial health data: %v", errors.Join(failures...))
-	}
-	return results, nil
 }
