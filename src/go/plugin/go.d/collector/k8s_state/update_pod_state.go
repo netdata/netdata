@@ -6,13 +6,13 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 func (c *Collector) updatePodState(r resource) {
 	if r.value() == nil {
-		if ps, ok := c.state.pods[r.source()]; ok {
-			ps.deleted = true
-		}
+		delete(c.state.pods, r.source())
 		return
 	}
 
@@ -24,18 +24,17 @@ func (c *Collector) updatePodState(r resource) {
 
 	ps, ok := c.state.pods[r.source()]
 	if !ok {
-		ps = newPodState()
+		ps = &podState{
+			containers:     make(map[string]*containerState),
+			initContainers: make(map[string]*containerState),
+		}
 		c.state.pods[r.source()] = ps
-	}
-
-	if !ok {
 		ps.name = pod.Name
 		ps.nodeName = pod.Spec.NodeName
 		ps.namespace = pod.Namespace
 		ps.creationTime = pod.CreationTimestamp.Time
-		ps.uid = string(pod.UID)
 		ps.qosClass = strings.ToLower(string(pod.Status.QOSClass))
-		copyLabels(ps.labels, pod.Labels)
+
 		for _, ref := range pod.OwnerReferences {
 			if ref.Controller != nil && *ref.Controller {
 				ps.controllerKind = ref.Kind
@@ -60,8 +59,13 @@ func (c *Collector) updatePodState(r resource) {
 		ps.reqMem = max(res.rMem, res.irMem)
 		ps.limitMem = max(res.lMem, res.ilMem)
 	}
-	if ps.nodeName == "" {
+	if ps.nodeName == "" && pod.Spec.NodeName != "" {
 		ps.nodeName = pod.Spec.NodeName
+		// A scheduled pod keeps the same chart IDs but its promoted node label changes.
+		ps.chartLabels = metrix.LabelSet{}
+		for _, cs := range ps.containers {
+			cs.chartLabels = metrix.LabelSet{}
+		}
 	}
 
 	for _, c := range pod.Status.Conditions {
@@ -80,18 +84,16 @@ func (c *Collector) updatePodState(r resource) {
 	ps.phase = pod.Status.Phase
 	ps.statusReason = pod.Status.Reason
 
-	for _, cntr := range pod.Status.ContainerStatuses {
-		cs, ok := ps.containers[cntr.Name]
-		if !ok {
-			cs = newContainerState()
-			ps.containers[cntr.Name] = cs
-		}
-		if !ok {
-			cs.name = cntr.Name
-			cs.podName = pod.Name
-			cs.namespace = pod.Namespace
-			cs.nodeName = pod.Spec.NodeName
-			cs.uid = extractContainerID(cntr.ContainerID)
+	updateContainers(ps.containers, pod.Status.ContainerStatuses)
+	updateContainers(ps.initContainers, pod.Status.InitContainerStatuses)
+}
+
+func updateContainers(containers map[string]*containerState, statuses []corev1.ContainerStatus) {
+	for _, cntr := range statuses {
+		cs := containers[cntr.Name]
+		if cs == nil {
+			cs = &containerState{}
+			containers[cntr.Name] = cs
 		}
 		cs.ready = cntr.Ready
 		cs.restarts = int64(cntr.RestartCount)
@@ -106,32 +108,4 @@ func (c *Collector) updatePodState(r resource) {
 			cs.terminatedReason = cntr.State.Terminated.Reason
 		}
 	}
-
-	for _, cntr := range pod.Status.InitContainerStatuses {
-		cs, ok := ps.initContainers[cntr.Name]
-		if !ok {
-			cs = newContainerState()
-			ps.initContainers[cntr.Name] = cs
-		}
-		if !ok {
-			cs.name = cntr.Name
-			cs.podName = pod.Name
-			cs.namespace = pod.Namespace
-			cs.nodeName = pod.Spec.NodeName
-			cs.uid = extractContainerID(cntr.ContainerID)
-		}
-		cs.ready = cntr.Ready
-		cs.restarts = int64(cntr.RestartCount)
-		cs.stateRunning = cntr.State.Running != nil
-		cs.stateWaiting = cntr.State.Waiting != nil
-		cs.stateTerminated = cntr.State.Terminated != nil
-	}
-}
-
-func extractContainerID(id string) string {
-	// docker://d98...
-	if i := strings.LastIndexByte(id, '/'); i != -1 {
-		id = id[i+1:]
-	}
-	return id
 }

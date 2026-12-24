@@ -4,9 +4,7 @@ package k8s_state
 
 func (c *Collector) updateNodeState(r resource) {
 	if r.value() == nil {
-		if ns, ok := c.state.nodes[r.source()]; ok {
-			ns.deleted = true
-		}
+		delete(c.state.nodes, r.source())
 		return
 	}
 
@@ -22,17 +20,13 @@ func (c *Collector) updateNodeState(r resource) {
 
 	ns, ok := c.state.nodes[r.source()]
 	if !ok {
-		ns = newNodeState()
+		ns = &nodeState{}
 		c.state.nodes[r.source()] = ns
-	}
-
-	if !ok {
 		ns.name = node.Name
 		ns.creationTime = node.CreationTimestamp.Time
 		ns.allocatableCPU = int64(node.Status.Allocatable.Cpu().AsApproximateFloat64() * 1000)
 		ns.allocatableMem = node.Status.Allocatable.Memory().Value()
 		ns.allocatablePods = node.Status.Allocatable.Pods().Value()
-		copyLabels(ns.labels, node.Labels)
 	}
 
 	ns.unSchedulable = node.Spec.Unschedulable

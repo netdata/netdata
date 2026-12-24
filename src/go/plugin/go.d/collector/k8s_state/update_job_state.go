@@ -2,17 +2,11 @@
 
 package k8s_state
 
-import (
-	"slices"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-)
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 func (c *Collector) updateJobState(r resource) {
 	if r.value() == nil {
-		if rs, ok := c.state.jobs[r.source()]; ok {
-			rs.deleted = true
-		}
+		delete(c.state.jobs, r.source())
 		return
 	}
 
@@ -22,30 +16,14 @@ func (c *Collector) updateJobState(r resource) {
 		return
 	}
 
-	if !slices.ContainsFunc(job.OwnerReferences, func(ref metav1.OwnerReference) bool {
-		return ref.Controller != nil && *ref.Controller && ref.Kind == "CronJob"
-	}) {
+	owner := metav1.GetControllerOf(job)
+	if owner == nil || owner.Kind != "CronJob" {
 		return
 	}
-
-	st, ok := c.state.jobs[r.source()]
-	if !ok {
-		st = newJobState()
-		c.state.jobs[r.source()] = st
-
-		st.uid = string(job.UID)
-		st.name = job.Name
-		st.namespace = job.Namespace
-		st.creationTime = job.CreationTimestamp.Time
-
-		for _, ref := range job.OwnerReferences {
-			if ref.Controller != nil && *ref.Controller {
-				st.controller.kind = ref.Kind
-				st.controller.name = ref.Name
-				st.controller.uid = string(ref.UID)
-			}
-		}
+	st := &jobState{
+		cronJobUID: string(owner.UID),
 	}
+	c.state.jobs[r.source()] = st
 
 	if job.Status.StartTime != nil {
 		st.startTime = new(job.Status.StartTime.Time)

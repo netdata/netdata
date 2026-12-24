@@ -4,9 +4,7 @@ package k8s_state
 
 func (c *Collector) updateDeploymentState(r resource) {
 	if r.value() == nil {
-		if rs, ok := c.state.deployments[r.source()]; ok {
-			rs.deleted = true
-		}
+		delete(c.state.deployments, r.source())
 		return
 	}
 
@@ -18,14 +16,10 @@ func (c *Collector) updateDeploymentState(r resource) {
 
 	ds, ok := c.state.deployments[r.source()]
 	if !ok {
-		ds = newDeploymentState()
+		ds = &deploymentState{}
 		c.state.deployments[r.source()] = ds
-	}
-
-	if !ok {
 		ds.name = deploy.Name
 		ds.namespace = deploy.Namespace
-		ds.uid = string(deploy.UID)
 		ds.creationTime = deploy.CreationTimestamp.Time
 	}
 

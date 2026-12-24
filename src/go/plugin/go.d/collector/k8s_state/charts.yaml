@@ -1,0 +1,819 @@
+version: v1
+context_namespace: k8s_state
+
+# Informer deletions end chart lifetimes on the next collection. Missing values on live
+# objects are gaps. Keep the existing priorities and dimension order within each family.
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_node_name]
+    groups:
+      - family: node cpu resource
+        metrics:
+          - node_cpu_requests_utilization
+          - node_cpu_requests_used
+          - node_cpu_limits_utilization
+          - node_cpu_limits_used
+        charts:
+          - context: node_allocatable_cpu_requests_utilization
+            title: CPU requests utilization
+            units: '%'
+            priority: 50100
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_cpu_requests_utilization
+                name: requests
+                options:
+                  divisor: 1000
+          - context: node_allocatable_cpu_requests_used
+            title: CPU requests used
+            units: millicpu
+            priority: 50101
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_cpu_requests_used
+                name: requests
+          - context: node_allocatable_cpu_limits_utilization
+            title: CPU limits utilization
+            units: '%'
+            priority: 50102
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_cpu_limits_utilization
+                name: limits
+                options:
+                  divisor: 1000
+          - context: node_allocatable_cpu_limits_used
+            title: CPU limits used
+            units: millicpu
+            priority: 50103
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_cpu_limits_used
+                name: limits
+      - family: node mem resource
+        metrics:
+          - node_mem_requests_utilization
+          - node_mem_requests_used
+          - node_mem_limits_utilization
+          - node_mem_limits_used
+        charts:
+          - context: node_allocatable_mem_requests_utilization
+            title: Memory requests utilization
+            units: '%'
+            priority: 50104
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_mem_requests_utilization
+                name: requests
+                options:
+                  divisor: 1000
+          - context: node_allocatable_mem_requests_used
+            title: Memory requests used
+            units: bytes
+            priority: 50105
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_mem_requests_used
+                name: requests
+          - context: node_allocatable_mem_limits_utilization
+            title: Memory limits utilization
+            units: '%'
+            priority: 50106
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_mem_limits_utilization
+                name: limits
+                options:
+                  divisor: 1000
+          - context: node_allocatable_mem_limits_used
+            title: Memory limits used
+            units: bytes
+            priority: 50107
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_mem_limits_used
+                name: limits
+      - family: node pods resource
+        metrics:
+          - node_pods_utilization
+          - node_pods_available
+          - node_pods_allocated
+        charts:
+          - context: node_allocatable_pods_utilization
+            title: Pods resource utilization
+            units: '%'
+            priority: 50108
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_utilization
+                name: allocated
+                options:
+                  divisor: 1000
+          - context: node_allocatable_pods_usage
+            title: Pods resource usage
+            units: pods
+            type: stacked
+            priority: 50109
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_available
+                name: available
+              - selector: node_pods_allocated
+                name: allocated
+      - family: node condition
+        metrics:
+          - node_ready
+          - node_disk_pressure
+          - node_memory_pressure
+          - node_network_unavailable
+          - node_pid_pressure
+        charts:
+          - context: node_condition
+            title: Condition status
+            units: status
+            priority: 50110
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_ready
+                name: Ready
+              - selector: node_disk_pressure
+                name: DiskPressure
+              - selector: node_memory_pressure
+                name: MemoryPressure
+              - selector: node_network_unavailable
+                name: NetworkUnavailable
+              - selector: node_pid_pressure
+                name: PIDPressure
+      - family: node schedulability
+        metrics:
+          - node_schedulability_state
+        charts:
+          - context: node_schedulability
+            title: Schedulability
+            units: state
+            priority: 50111
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'node_schedulability_state{node_schedulability_state="schedulable"}'
+                name: schedulable
+              - selector: 'node_schedulability_state{node_schedulability_state="unschedulable"}'
+                name: unschedulable
+      - family: node pods readiness
+        metrics:
+          - node_pods_readiness
+          - node_pods_ready
+          - node_pods_unready
+        charts:
+          - context: node_pods_readiness
+            # Keep base IDs distinct when a dotted object name starts with another chart suffix.
+            id: k8s_state_node_pods_readiness_percent
+            title: Pods readiness
+            units: '%'
+            priority: 50112
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_readiness
+                name: ready
+                options:
+                  divisor: 1000
+          - context: node_pods_readiness_state
+            title: Pods readiness state
+            units: pods
+            type: stacked
+            priority: 50113
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_ready
+                name: ready
+              - selector: node_pods_unready
+                name: unready
+      - family: node pods condition
+        metrics:
+          - node_pods_ready
+          - node_pods_scheduled
+          - node_pods_initialized
+          - node_pods_containers_ready
+        charts:
+          - context: node_pods_condition
+            title: Pods condition
+            units: pods
+            priority: 50114
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_ready
+                name: pod_ready
+              - selector: node_pods_scheduled
+                name: pod_scheduled
+              - selector: node_pods_initialized
+                name: pod_initialized
+              - selector: node_pods_containers_ready
+                name: containers_ready
+      - family: node pods phase
+        metrics:
+          - node_pods_running
+          - node_pods_failed
+          - node_pods_succeeded
+          - node_pods_pending
+        charts:
+          - context: node_pods_phase
+            title: Pods phase
+            units: pods
+            type: stacked
+            priority: 50115
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_pods_running
+                name: running
+              - selector: node_pods_failed
+                name: failed
+              - selector: node_pods_succeeded
+                name: succeeded
+              - selector: node_pods_pending
+                name: pending
+      - family: node containers
+        metrics:
+          - node_containers
+          - node_init_containers
+          - node_containers_running
+          - node_containers_waiting
+          - node_containers_terminated
+          - node_init_containers_running
+          - node_init_containers_waiting
+          - node_init_containers_terminated
+        charts:
+          - context: node_containers
+            id: k8s_state_node_containers_count
+            title: Containers
+            units: containers
+            priority: 50116
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_containers
+                name: containers
+              - selector: node_init_containers
+                name: init_containers
+          - context: node_containers_state
+            title: Containers state
+            units: containers
+            type: stacked
+            priority: 50117
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_containers_running
+                name: running
+              - selector: node_containers_waiting
+                name: waiting
+              - selector: node_containers_terminated
+                name: terminated
+          - context: node_init_containers_state
+            title: Init containers state
+            units: containers
+            type: stacked
+            priority: 50118
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_init_containers_running
+                name: running
+              - selector: node_init_containers_waiting
+                name: waiting
+              - selector: node_init_containers_terminated
+                name: terminated
+      - family: node age
+        metrics:
+          - node_age
+        charts:
+          - context: node_age
+            title: Age
+            units: seconds
+            priority: 50119
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_age
+                name: age
+
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_namespace, k8s_pod_name]
+    groups:
+      - family: pod allocated cpu
+        metrics:
+          - pod_cpu_requests_used
+          - pod_cpu_limits_used
+        charts:
+          - context: pod_cpu_requests_used
+            title: CPU requests used
+            units: millicpu
+            priority: 50300
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_cpu_requests_used
+                name: requests
+          - context: pod_cpu_limits_used
+            title: CPU limits used
+            units: millicpu
+            priority: 50301
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_cpu_limits_used
+                name: limits
+      - family: pod allocated mem
+        metrics:
+          - pod_mem_requests_used
+          - pod_mem_limits_used
+        charts:
+          - context: pod_mem_requests_used
+            title: Memory requests used
+            units: bytes
+            priority: 50302
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_mem_requests_used
+                name: requests
+          - context: pod_mem_limits_used
+            title: Memory limits used
+            units: bytes
+            priority: 50303
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_mem_limits_used
+                name: limits
+      - family: pod condition
+        metrics:
+          - pod_ready
+          - pod_scheduled
+          - pod_initialized
+          - pod_containers_ready
+        charts:
+          - context: pod_condition
+            title: Condition
+            units: state
+            priority: 50304
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_ready
+                name: pod_ready
+              - selector: pod_scheduled
+                name: pod_scheduled
+              - selector: pod_initialized
+                name: pod_initialized
+              - selector: pod_containers_ready
+                name: containers_ready
+      - family: pod phase
+        metrics:
+          - pod_phase_state
+        charts:
+          - context: pod_phase
+            title: Phase
+            units: state
+            priority: 50305
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'pod_phase_state{pod_phase_state="running"}'
+                name: running
+              - selector: 'pod_phase_state{pod_phase_state="failed"}'
+                name: failed
+              - selector: 'pod_phase_state{pod_phase_state="succeeded"}'
+                name: succeeded
+              - selector: 'pod_phase_state{pod_phase_state="pending"}'
+                name: pending
+      - family: pod status
+        metrics:
+          - pod_reason_state
+        charts:
+          - context: pod_status_reason
+            title: Status reason
+            units: status
+            priority: 50306
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'pod_reason_state{pod_reason_state="Evicted"}'
+                name: Evicted
+              - selector: 'pod_reason_state{pod_reason_state="NodeAffinity"}'
+                name: NodeAffinity
+              - selector: 'pod_reason_state{pod_reason_state="NodeLost"}'
+                name: NodeLost
+              - selector: 'pod_reason_state{pod_reason_state="Shutdown"}'
+                name: Shutdown
+              - selector: 'pod_reason_state{pod_reason_state="UnexpectedAdmissionError"}'
+                name: UnexpectedAdmissionError
+              - selector: 'pod_reason_state{pod_reason_state="Other"}'
+                name: Other
+      - family: pod age
+        metrics:
+          - pod_age
+        charts:
+          - context: pod_age
+            title: Age
+            units: seconds
+            priority: 50307
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_age
+                name: age
+      - family: pod containers
+        metrics:
+          - pod_containers
+          - pod_init_containers
+          - pod_containers_running
+          - pod_containers_waiting
+          - pod_containers_terminated
+          - pod_init_containers_running
+          - pod_init_containers_waiting
+          - pod_init_containers_terminated
+        charts:
+          - context: pod_containers
+            id: k8s_state_pod_containers_count
+            title: Containers
+            units: containers
+            priority: 50308
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_containers
+                name: containers
+              - selector: pod_init_containers
+                name: init_containers
+          - context: pod_containers_state
+            title: Containers state
+            units: containers
+            type: stacked
+            priority: 50309
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_containers_running
+                name: running
+              - selector: pod_containers_waiting
+                name: waiting
+              - selector: pod_containers_terminated
+                name: terminated
+          - context: pod_init_containers_state
+            title: Init containers state
+            units: containers
+            type: stacked
+            priority: 50310
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pod_init_containers_running
+                name: running
+              - selector: pod_init_containers_waiting
+                name: waiting
+              - selector: pod_init_containers_terminated
+                name: terminated
+
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_namespace, k8s_pod_name, k8s_container_name]
+    groups:
+      - family: container readiness
+        metrics:
+          - container_ready
+        charts:
+          - context: pod_container_readiness_state
+            title: Readiness state
+            units: state
+            priority: 50311
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: container_ready
+                name: ready
+      - family: container restarts
+        metrics:
+          - container_restarts
+        charts:
+          - context: pod_container_restarts
+            title: Restarts
+            units: restarts
+            priority: 50312
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: container_restarts
+                name: restarts
+      - family: container state
+        metrics:
+          - container_state
+        charts:
+          - context: pod_container_state
+            title: Container state
+            units: state
+            priority: 50313
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'container_state{container_state="running"}'
+                name: running
+              - selector: 'container_state{container_state="waiting"}'
+                name: waiting
+              - selector: 'container_state{container_state="terminated"}'
+                name: terminated
+      - family: container waiting reason
+        metrics:
+          - container_waiting_ContainerCreating
+          - container_waiting_CrashLoopBackOff
+          - container_waiting_CreateContainerConfigError
+          - container_waiting_CreateContainerError
+          - container_waiting_ErrImagePull
+          - container_waiting_ImagePullBackOff
+          - container_waiting_InvalidImageName
+          - container_waiting_PodInitializing
+          - container_waiting_Other
+        charts:
+          - context: pod_container_waiting_state_reason
+            title: Container waiting state reason
+            units: state
+            priority: 50314
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: container_waiting_ContainerCreating
+                name: ContainerCreating
+              - selector: container_waiting_CrashLoopBackOff
+                name: CrashLoopBackOff
+              - selector: container_waiting_CreateContainerConfigError
+                name: CreateContainerConfigError
+              - selector: container_waiting_CreateContainerError
+                name: CreateContainerError
+              - selector: container_waiting_ErrImagePull
+                name: ErrImagePull
+              - selector: container_waiting_ImagePullBackOff
+                name: ImagePullBackOff
+              - selector: container_waiting_InvalidImageName
+                name: InvalidImageName
+              - selector: container_waiting_PodInitializing
+                name: PodInitializing
+              - selector: container_waiting_Other
+                name: Other
+      - family: container terminated reason
+        metrics:
+          - container_terminated_Completed
+          - container_terminated_ContainerCannotRun
+          - container_terminated_DeadlineExceeded
+          - container_terminated_Error
+          - container_terminated_Evicted
+          - container_terminated_OOMKilled
+          - container_terminated_Other
+        charts:
+          - context: pod_container_terminated_state_reason
+            title: Container terminated state reason
+            units: state
+            priority: 50315
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: container_terminated_Completed
+                name: Completed
+              - selector: container_terminated_ContainerCannotRun
+                name: ContainerCannotRun
+              - selector: container_terminated_DeadlineExceeded
+                name: DeadlineExceeded
+              - selector: container_terminated_Error
+                name: Error
+              - selector: container_terminated_Evicted
+                name: Evicted
+              - selector: container_terminated_OOMKilled
+                name: OOMKilled
+              - selector: container_terminated_Other
+                name: Other
+
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_namespace, k8s_deployment_name]
+    groups:
+      - family: deployment conditions
+        metrics:
+          - deployment_available
+          - deployment_replica_failure
+          - deployment_progressing
+        charts:
+          - context: deployment_conditions
+            title: Deployment Conditions
+            units: status
+            priority: 50500
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: deployment_available
+                name: available
+              - selector: deployment_replica_failure
+                name: replica_failure
+              - selector: deployment_progressing
+                name: progressing
+      - family: deployment replicas
+        metrics:
+          - deployment_desired
+          - deployment_current
+          - deployment_ready
+        charts:
+          - context: deployment_replicas
+            title: Deployment Replicas
+            units: replicas
+            priority: 50501
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: deployment_desired
+                name: desired
+              - selector: deployment_current
+                name: current
+              - selector: deployment_ready
+                name: ready
+      - family: deployment age
+        metrics:
+          - deployment_age
+        charts:
+          - context: deployment_age
+            title: Deployment Age
+            units: seconds
+            priority: 50502
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: deployment_age
+                name: age
+
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_namespace, k8s_cronjob_name]
+    groups:
+      - family: cronjob jobs
+        metrics:
+          - cronjob_completed
+          - cronjob_failed
+          - cronjob_running
+          - cronjob_suspended
+          - cronjob_pod_failure_policy
+          - cronjob_backoff_limit_exceeded
+          - cronjob_deadline_exceeded
+        charts:
+          - context: cronjob_jobs_count_by_status
+            title: CronJob Jobs Count by Status
+            units: jobs
+            priority: 50700
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_completed
+                name: completed
+              - selector: cronjob_failed
+                name: failed
+              - selector: cronjob_running
+                name: running
+              - selector: cronjob_suspended
+                name: suspended
+          - context: cronjob_jobs_failed_by_reason
+            title: CronJob Jobs Failed by Reason
+            units: jobs
+            priority: 50701
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_pod_failure_policy
+                name: pod_failure_policy
+              - selector: cronjob_backoff_limit_exceeded
+                name: backoff_limit_exceeded
+              - selector: cronjob_deadline_exceeded
+                name: deadline_exceeded
+      - family: cronjob execution
+        metrics:
+          - cronjob_last_execution_status
+          - cronjob_last_completion_duration
+          - cronjob_last_completed_time_ago
+          - cronjob_last_schedule_time_ago
+        charts:
+          - context: cronjob_last_execution_status
+            title: CronJob Last Execution Status
+            units: status
+            priority: 50702
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'cronjob_last_execution_status{cronjob_last_execution_status="completed"}'
+                name: completed
+              - selector: 'cronjob_last_execution_status{cronjob_last_execution_status="failed"}'
+                name: failed
+          - context: cronjob_last_completion_duration
+            title: CronJob Last Completion Duration
+            units: seconds
+            priority: 50703
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_last_completion_duration
+                name: last_completion
+          - context: cronjob_last_completed_time_ago
+            title: CronJob Last Completed Time Ago
+            units: seconds
+            priority: 50704
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_last_completed_time_ago
+                name: last_completed_ago
+          - context: cronjob_last_schedule_time_ago
+            title: CronJob Last Schedule Time Ago
+            units: seconds
+            priority: 50705
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_last_schedule_time_ago
+                name: last_schedule_ago
+      - family: cronjob status
+        metrics:
+          - cronjob_suspend_status
+        charts:
+          - context: cronjob_suspend_status
+            title: CronJob Suspend Status
+            units: status
+            priority: 50706
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'cronjob_suspend_status{cronjob_suspend_status="enabled"}'
+                name: enabled
+              - selector: 'cronjob_suspend_status{cronjob_suspend_status="suspended"}'
+                name: suspended
+      - family: cronjob age
+        metrics:
+          - cronjob_age
+        charts:
+          - context: cronjob_age
+            title: CronJob Age
+            units: seconds
+            priority: 50707
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cronjob_age
+                name: age
+
+  - chart_defaults:
+      instances:
+        by_labels: [k8s_namespace, k8s_pvc_name]
+    groups:
+      - family: pvc
+        metrics:
+          - pvc_requested
+          - pvc_capacity
+          - pvc_capacity_shortfall
+        charts:
+          - context: pvc_requested_storage
+            title: PVC Requested Storage
+            units: B
+            priority: 50800
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pvc_requested
+                name: requested
+          - context: pvc_capacity
+            id: k8s_state_pvc_reported_capacity
+            title: PVC Capacity
+            units: B
+            priority: 50801
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pvc_capacity
+                name: capacity
+          - context: pvc_capacity_shortfall
+            title: PVC Capacity Shortfall
+            units: B
+            priority: 50802
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: pvc_capacity_shortfall
+                name: shortfall

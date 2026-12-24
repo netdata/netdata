@@ -2,8 +2,6 @@
 
 package k8s_state
 
-import "maps"
-
 func (c *Collector) runUpdateState(in <-chan resource) {
 	for {
 		select {
@@ -28,13 +26,4 @@ func (c *Collector) runUpdateState(in <-chan resource) {
 			c.state.Unlock()
 		}
 	}
-}
-
-func copyLabels(dst, src map[string]string) {
-	maps.Copy(dst, src)
-}
-
-//go:fix inline
-func ptr[T any](v T) *T {
-	return new(v)
 }

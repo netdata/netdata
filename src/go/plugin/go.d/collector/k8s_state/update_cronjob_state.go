@@ -4,9 +4,7 @@ package k8s_state
 
 func (c *Collector) updateCronJobState(r resource) {
 	if r.value() == nil {
-		if rs, ok := c.state.cronJobs[r.source()]; ok {
-			rs.deleted = true
-		}
+		delete(c.state.cronJobs, r.source())
 		return
 	}
 
@@ -18,7 +16,7 @@ func (c *Collector) updateCronJobState(r resource) {
 
 	st, ok := c.state.cronJobs[r.source()]
 	if !ok {
-		st = newCronJobState()
+		st = &cronJobState{}
 		c.state.cronJobs[r.source()] = st
 
 		st.uid = string(cj.UID)
