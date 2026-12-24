@@ -48,6 +48,7 @@ modules:
             - OpenVPN serves one management client at a time. While another program keeps a connection open, every collection fails, and while Netdata collects, another program waits.
             - The charts of a user disappear soon after the user disconnects, and come back with the next connection.
             - Several clients can connect with the same username. The charts of that user then show only one of the connections, the last one in the list of OpenVPN.
+            - Users whose names differ only in dots, spaces, backslashes, underscores or apostrophes, such as `john.doe` and `john_doe`, share their charts. These charts show the sum of their values, under the name of one of them.
             - With data channel offload (DCO), a feature of OpenVPN 2.6 and later, OpenVPN does not count the traffic of the clients in its totals. Total Traffic then shows almost nothing. The charts of the users are not affected.
             - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
@@ -281,7 +282,7 @@ modules:
           labels:
             - name: username
               description: |
-                Username of the client, or the common name of its certificate if the client has no username. Any character other than ASCII letters, digits, `-`, `_`, `@` and `+` appears as `:` and the hexadecimal code of each of its bytes, so `john.doe` is `john:2Edoe`. The patterns in `per_user_stats` match the original name.
+                Username of the client, or the common name of its certificate if the client has no username. Punctuation such as `!`, `#` or `$` appears as `_`. The patterns in `per_user_stats` match the original name.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic

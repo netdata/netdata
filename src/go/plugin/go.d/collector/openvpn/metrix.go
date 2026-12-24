@@ -42,7 +42,7 @@ func (m *collectorMetrics) writeLoadStats(stats *loadStats) {
 func (m *collectorMetrics) writeUserSession(session clientSession, serverTime int64) {
 	labels := m.meter.LabelSet(metrix.Label{
 		Key:   "username",
-		Value: usernameLabel(session.user),
+		Value: session.user,
 	})
 	m.userBytesReceived.ObserveTotal(float64(session.bytesReceived), labels)
 	m.userBytesSent.ObserveTotal(float64(session.bytesSent), labels)

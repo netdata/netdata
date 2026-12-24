@@ -5,12 +5,10 @@ package openvpn
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"net"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +20,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -144,30 +141,30 @@ func TestCollector_Collect(t *testing.T) {
 			selector: allUsers,
 			status:   string(readFile(t, "testdata/status-2.4.txt")),
 			want: map[string]float64{
-				`user_bytes_received{username="john:2Edoe@example:2Ecom"}`:  3198,
-				`user_bytes_sent{username="john:2Edoe@example:2Ecom"}`:      3225,
-				`user_connection_time{username="john:2Edoe@example:2Ecom"}`: 82,
-				`user_bytes_received{username="Jane:20Q:20Public"}`:         3156,
-				`user_bytes_sent{username="Jane:20Q:20Public"}`:             3225,
-				`user_connection_time{username="Jane:20Q:20Public"}`:        81,
-				`user_bytes_received{username="cert-only"}`:                 3161,
-				`user_bytes_sent{username="cert-only"}`:                     3213,
-				`user_connection_time{username="cert-only"}`:                82,
+				`user_bytes_received{username="john.doe@example.com"}`:  3198,
+				`user_bytes_sent{username="john.doe@example.com"}`:      3225,
+				`user_connection_time{username="john.doe@example.com"}`: 82,
+				`user_bytes_received{username="Jane Q Public"}`:         3156,
+				`user_bytes_sent{username="Jane Q Public"}`:             3225,
+				`user_connection_time{username="Jane Q Public"}`:        81,
+				`user_bytes_received{username="cert-only"}`:             3161,
+				`user_bytes_sent{username="cert-only"}`:                 3213,
+				`user_connection_time{username="cert-only"}`:            82,
 			},
 		},
 		"OpenVPN 2.6 with IPv6 addresses": {
 			selector: allUsers,
 			status:   string(readFile(t, "testdata/status-2.6.txt")),
 			want: map[string]float64{
-				`user_bytes_received{username="john:2Edoe@example:2Ecom"}`:  4060,
-				`user_bytes_sent{username="john:2Edoe@example:2Ecom"}`:      4207,
-				`user_connection_time{username="john:2Edoe@example:2Ecom"}`: 5,
-				`user_bytes_received{username="Jane:20Q:20Public"}`:         4059,
-				`user_bytes_sent{username="Jane:20Q:20Public"}`:             4207,
-				`user_connection_time{username="Jane:20Q:20Public"}`:        5,
-				`user_bytes_received{username="cert-only"}`:                 4039,
-				`user_bytes_sent{username="cert-only"}`:                     4207,
-				`user_connection_time{username="cert-only"}`:                4,
+				`user_bytes_received{username="john.doe@example.com"}`:  4060,
+				`user_bytes_sent{username="john.doe@example.com"}`:      4207,
+				`user_connection_time{username="john.doe@example.com"}`: 5,
+				`user_bytes_received{username="Jane Q Public"}`:         4059,
+				`user_bytes_sent{username="Jane Q Public"}`:             4207,
+				`user_connection_time{username="Jane Q Public"}`:        5,
+				`user_bytes_received{username="cert-only"}`:             4039,
+				`user_bytes_sent{username="cert-only"}`:                 4207,
+				`user_connection_time{username="cert-only"}`:            4,
 			},
 		},
 		"OpenVPN 2.7": {
@@ -177,9 +174,9 @@ func TestCollector_Collect(t *testing.T) {
 			},
 			status: string(readFile(t, "testdata/status-2.7.txt")),
 			want: map[string]float64{
-				`user_bytes_received{username="john:2Edoe@example:2Ecom"}`:  4102,
-				`user_bytes_sent{username="john:2Edoe@example:2Ecom"}`:      4217,
-				`user_connection_time{username="john:2Edoe@example:2Ecom"}`: 15,
+				`user_bytes_received{username="john.doe@example.com"}`:  4102,
+				`user_bytes_sent{username="john.doe@example.com"}`:      4217,
+				`user_connection_time{username="john.doe@example.com"}`: 15,
 			},
 		},
 		"client without a name yet": {
@@ -374,79 +371,6 @@ func TestCollector_Canceled(t *testing.T) {
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func TestCollector_UsersHaveSeparateCharts(t *testing.T) {
-	// Without the escaping, some of these names have the same chart IDs or no label.
-	users := []string{"team.a", "team_a", "team:2Ea", "team'one", "teamone", "_", "__"}
-
-	charts := collectUserCharts(t, users)
-
-	want := make(map[string][]string)
-	for _, user := range users {
-		want[usernameLabel(user)] = []string{"openvpn.user_connection_time", "openvpn.user_traffic"}
-	}
-	got := make(map[string][]string)
-	for _, chart := range charts {
-		got[chart.Labels["username"]] = append(got[chart.Labels["username"]], chart.Meta.Context)
-	}
-	for _, contexts := range got {
-		slices.Sort(contexts)
-	}
-	assert.Len(t, want, len(users))
-	assert.Equal(t, want, got)
-}
-
-func TestCollector_UserChartsAvoidLegacyIDs(t *testing.T) {
-	users := []string{"user_traffic", "user_connection_time", "vpn_user_traffic", "vpn_user_connection_time"}
-
-	charts := collectUserCharts(t, users)
-
-	assert.Len(t, charts, 2*len(users))
-	for _, chart := range charts {
-		assert.False(t, strings.HasSuffix(chart.ChartID, "_user_traffic"), chart.ChartID)
-		assert.False(t, strings.HasSuffix(chart.ChartID, "_user_connection_time"), chart.ChartID)
-	}
-}
-
-func TestUsernameLabel(t *testing.T) {
-	for name, tc := range map[string]struct {
-		username string
-		want     string
-	}{
-		"safe characters": {
-			username: "Alice-1_2@vpn+x",
-			want:     "Alice-1_2@vpn+x",
-		},
-		"escaped characters": {
-			username: "john.doe example:x",
-			want:     "john:2Edoe:20example:3Ax",
-		},
-		"only underscores": {
-			username: "__",
-			want:     ":5F:5F",
-		},
-		"suffix of an old chart ID": {
-			username: "vpn_user_traffic",
-			want:     "vpn_user:5Ftraffic",
-		},
-		"longest label": {
-			username: strings.Repeat("a", 799),
-			want:     strings.Repeat("a", 799),
-		},
-		"too long": {
-			username: strings.Repeat("a", 800),
-			want:     fmt.Sprintf("::%x", sha256.Sum256([]byte(strings.Repeat("a", 800)))),
-		},
-		"too long after the escaping": {
-			username: strings.Repeat(".", 267),
-			want:     fmt.Sprintf("::%x", sha256.Sum256([]byte(strings.Repeat(".", 267)))),
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, usernameLabel(tc.username))
-		})
-	}
-}
-
 var allUsers = matcher.SimpleExpr{
 	Includes: []string{"* *"},
 }
@@ -467,31 +391,6 @@ func statusReply(rows ...string) string {
 func clientRow(commonName, username string, received, sent int) string {
 	return fmt.Sprintf("CLIENT_LIST\t%s\t192.0.2.1:1194\t10.8.0.2\t%d\t%d\tThu Jan  1 00:16:40 1970\t1000\t%s",
 		commonName, received, sent, username)
-}
-
-func collectUserCharts(t *testing.T, users []string) []chartengine.CreateChartAction {
-	t.Helper()
-
-	var rows []string
-	for i, user := range users {
-		rows = append(rows, clientRow("cn", user, i+1, i+2))
-	}
-	c := newTestCollector(t, &managementServer{
-		replies: map[string]string{
-			"load-stats": loadStatsReply,
-			"status 3":   statusReply(rows...),
-		},
-	})
-	c.PerUserStats = allUsers
-	require.NoError(t, c.Init(t.Context()))
-
-	var charts []chartengine.CreateChartAction
-	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
-		if chart, ok := action.(chartengine.CreateChartAction); ok && chart.Labels["username"] != "" {
-			charts = append(charts, chart)
-		}
-	}
-	return charts
 }
 
 // newTestCollector starts the server and returns an initialized collector for it.
