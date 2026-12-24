@@ -145,10 +145,24 @@ func TestCollector_ServerAddressChange(t *testing.T) {
 }
 
 func TestCollector_ServerChartCollision(t *testing.T) {
-	const (
-		first  = `{"id":"db.one","attributes":{"statistics":{"connections":5}}}`
-		second = `{"id":"db_one","attributes":{"statistics":{"connections":2}}}`
-	)
+	for name, test := range map[string]struct {
+		first, second string
+	}{
+		"dot and underscore":           {first: "db.one", second: "db_one"},
+		"backslash and underscore":     {first: `db\a`, second: "db_a"},
+		"apostrophe and no apostrophe": {first: "db'a", second: "dba"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkServerChartOwner(t, test.first, test.second)
+		})
+	}
+}
+
+func checkServerChartOwner(t *testing.T, firstID, secondID string) {
+	t.Helper()
+	const row = `{"id":%q,"attributes":{"statistics":{"connections":%d}}}`
+	first := fmt.Sprintf(row, firstID, 5)
+	second := fmt.Sprintf(row, secondID, 2)
 	c, respond := newTestCollector(t)
 	respond("/servers", `{"data":[`+first+`,`+second+`]}`)
 	require.NoError(t, c.Check(t.Context()))
@@ -158,9 +172,9 @@ func TestCollector_ServerChartCollision(t *testing.T) {
 		rows, owner string
 		connections int64
 	}{
-		{second + "," + first, "db.one", 5},
-		{second, "db_one", 2},
-		{first + "," + second, "db_one", 2},
+		{second + "," + first, firstID, 5},
+		{second, secondID, 2},
+		{first + "," + second, secondID, 2},
 	} {
 		respond("/servers", fmt.Sprintf(`{"data":[%s]}`, test.rows))
 		var total int64
