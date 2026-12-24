@@ -44,7 +44,8 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 
-	httpClient   *http.Client
+	httpClient *http.Client
+
 	detectUptime sync.Once
 	hasUptime    bool
 }
@@ -53,17 +54,14 @@ func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return err
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("failed to initialize http client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
@@ -74,11 +72,12 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	st, err := c.fetchFullStatus(ctx)
+	status, err := c.fetchFullStatus(ctx)
 	if err != nil {
 		return err
 	}
-	c.metrics.observe(st, c.hasUptime)
+	c.metrics.observe(status, c.hasUptime)
+
 	return nil
 }
 

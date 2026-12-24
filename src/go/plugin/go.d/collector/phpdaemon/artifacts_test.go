@@ -3,26 +3,21 @@
 package phpdaemon
 
 import (
-	"os"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
-	"github.com/stretchr/testify/require"
 )
 
 func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, []byte(readFile(t, "metadata.yaml")), chartTemplateYAML, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form suggests a 60s retry, while file jobs default to no retries.
-	creator := collectorapi.DefaultRegistry["phpdaemon"]
-	collecttest.AssertConfigSchemaDefaults(t, creator, New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["phpdaemon"], New().Config)
 }

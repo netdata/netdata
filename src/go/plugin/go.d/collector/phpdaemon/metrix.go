@@ -35,22 +35,26 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	}
 }
 
-func (m *collectorMetrics) observe(st *fullStatus, hasUptime bool) {
-	m.alive.Observe(float64(st.Alive))
-	m.shutdown.Observe(float64(st.Shutdown))
-	m.idle.Observe(float64(st.Idle))
-	m.busy.Observe(float64(st.Busy))
-	m.reloading.Observe(float64(st.Reloading))
-	m.preinit.Observe(float64(st.Preinit))
-	m.init.Observe(float64(st.Init))
-	m.initialized.Observe(float64(st.Initialized))
+func (m *collectorMetrics) observe(status *fullStatus, hasUptime bool) {
+	m.alive.Observe(float64(status.Alive))
+	m.shutdown.Observe(float64(status.Shutdown))
+	m.idle.Observe(float64(status.Idle))
+	m.busy.Observe(float64(status.Busy))
+	m.reloading.Observe(float64(status.Reloading))
+	m.preinit.Observe(float64(status.Preinit))
+	m.init.Observe(float64(status.Init))
+	m.initialized.Observe(float64(status.Idle - status.Preinit - status.Init))
 
 	if hasUptime {
-		// A measure set keeps the chart present with a gap even on the first poll after detection.
-		seconds := math.NaN()
-		if st.Uptime != nil {
-			seconds = float64(*st.Uptime)
-		}
-		m.uptime.ObserveFields(map[string]metrix.SampleValue{"seconds": seconds})
+		m.observeUptime(status.Uptime)
 	}
+}
+
+// observeUptime keeps the uptime chart with a gap when the response has no uptime.
+func (m *collectorMetrics) observeUptime(uptime *int64) {
+	seconds := math.NaN()
+	if uptime != nil {
+		seconds = float64(*uptime)
+	}
+	m.uptime.ObserveFields(map[string]metrix.SampleValue{"seconds": seconds})
 }
