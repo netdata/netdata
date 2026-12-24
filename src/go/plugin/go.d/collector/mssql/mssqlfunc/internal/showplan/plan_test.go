@@ -187,6 +187,26 @@ func TestParse_Details(t *testing.T) {
 	}, plan.Operators[1].Details)
 }
 
+func TestParse_MissingIndexWithIncludedColumns(t *testing.T) {
+	const xml = `<ShowPlanXML><Statements><StmtSimple><CursorPlan><Operation OperationType="FetchQuery">
+        <QueryPlan><MissingIndexes><MissingIndexGroup Impact="45.2">
+          <MissingIndex Schema="[dbo]" Table="[orders]">
+            <ColumnGroup Usage="EQUALITY"><Column Name="[customer]" /></ColumnGroup>
+            <ColumnGroup Usage="INEQUALITY"><Column Name="[created]" /></ColumnGroup>
+            <ColumnGroup Usage="INCLUDE"><Column Name="[total]" /><Column Name="[status]" /></ColumnGroup>
+          </MissingIndex>
+        </MissingIndexGroup></MissingIndexes></QueryPlan>
+    </Operation></CursorPlan></StmtSimple></Statements></ShowPlanXML>`
+	plan, err := Parse(xml, Options{})
+	require.NoError(t, err)
+	require.Len(t, plan.Operators, 2)
+	assert.Empty(t, plan.Operators[0].Warnings)
+	assert.Equal(t, "Fetch from the cursor", plan.Operators[1].Name)
+	assert.Equal(t, []string{
+		"Missing index, estimated improvement 45%: dbo.orders (customer, created) INCLUDE (total, status)",
+	}, plan.Operators[1].Warnings)
+}
+
 func TestParse_CompiledValues(t *testing.T) {
 	const xml = `<ShowPlanXML><Statements><StmtSimple><QueryPlan><ParameterList>
         <ColumnReference Column="@missing" />

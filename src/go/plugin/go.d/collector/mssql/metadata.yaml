@@ -1860,7 +1860,7 @@ modules:
               - name: Warnings
                 type: string
                 unit: ""
-                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. The first row also lists the indexes that SQL Server suggests."
+                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row."
               - name: Est. Executions
                 type: float
                 unit: ""
