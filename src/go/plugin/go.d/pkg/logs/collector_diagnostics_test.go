@@ -22,13 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type logCollector interface {
-	Init(context.Context) error
-	Check(context.Context) error
-	Cleanup(context.Context)
-	GetBase() *collectorapi.Base
-}
-
 // Both consumers must keep source contents out of diagnostics while preserving
 // their existing unmatched-line and rejected-dimension behavior.
 func TestCollectorSourceDiagnostics(t *testing.T) {
@@ -41,13 +34,13 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 	t.Cleanup(func() { logger.Level.Set(previous) })
 
 	for name, consumer := range map[string]struct {
-		newCollector                              func() logCollector
-		valid, unused, assignment, verification   string
-		invalidJSON, validLTSV                    string
-		unmatchedMetric, unmatchedLog, chart, dim string
+		newCollector                            func() collectorapi.CollectorV2
+		valid, unused, assignment, verification string
+		invalidJSON, validLTSV                  string
+		unmatchedMetric                         string
 	}{
 		"weblog": {
-			newCollector:    func() logCollector { return weblog.New() },
+			newCollector:    func() collectorapi.CollectorV2 { return weblog.New() },
 			valid:           `{"status":200,"host":"example.test"}` + "\n",
 			unused:          `{"status":200,"host":"example.test","ignored":"SYNTHETIC_SOURCE_MARKER"}` + "\n",
 			assignment:      `{"status":"SYNTHETIC_SOURCE_MARKER"}` + "\n",
@@ -55,12 +48,9 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 			invalidJSON:     `{"status":SYNTHETIC_SOURCE_MARKER}` + "\n",
 			validLTSV:       "status:200\n",
 			unmatchedMetric: "req_unmatched",
-			unmatchedLog:    "unmatched line",
-			chart:           "requests_by_vhost",
-			dim:             "req_vhost_" + marker + " invalid",
 		},
 		"squidlog": {
-			newCollector:    func() logCollector { return squidlog.New() },
+			newCollector:    func() collectorapi.CollectorV2 { return squidlog.New() },
 			valid:           `{"resp_time":1,"server_address":"192.0.2.1"}` + "\n",
 			unused:          `{"resp_time":1,"server_address":"192.0.2.1","ignored":"SYNTHETIC_SOURCE_MARKER"}` + "\n",
 			assignment:      `{"resp_time":"SYNTHETIC_SOURCE_MARKER"}` + "\n",
@@ -68,15 +58,13 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 			invalidJSON:     `{"resp_time":SYNTHETIC_SOURCE_MARKER}` + "\n",
 			validLTSV:       "resp_time:1\n",
 			unmatchedMetric: "unmatched",
-			chart:           "forwarded_requests_by_server_address",
-			dim:             "server_address_" + marker + " invalid",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for name, test := range map[string]struct {
 				kind                                string
 				initial, appended, wantLog          string
-				wantNil, wantUnmatched, rejectedDim bool
+				wantErr, wantUnmatched, rejectedDim bool
 			}{
 				"startup unused sample value": {
 					kind: logs.TypeJSON, initial: consumer.unused, wantLog: "starting parser creating",
@@ -89,15 +77,15 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 				},
 				"later assignment": {
 					kind: logs.TypeJSON, initial: consumer.valid, appended: consumer.assignment,
-					wantLog: consumer.unmatchedLog, wantUnmatched: true,
+					wantLog: "unmatched line", wantUnmatched: true,
 				},
 				"later JSON syntax": {
 					kind: logs.TypeJSON, initial: consumer.valid, appended: consumer.invalidJSON,
-					wantLog: "json parse", wantNil: true,
+					wantLog: "json parse", wantErr: true,
 				},
 				"later LTSV syntax": {
 					kind: logs.TypeLTSV, initial: consumer.validLTSV, appended: marker + "\n",
-					wantLog: consumer.unmatchedLog, wantUnmatched: true,
+					wantLog: "unmatched line", wantUnmatched: true,
 				},
 				"later rejected dimension": {
 					kind: logs.TypeJSON, initial: consumer.valid, appended: consumer.verification,
@@ -124,44 +112,23 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 						_, err = file.WriteString(test.appended)
 						require.NoError(t, err)
 						require.NoError(t, file.Close())
-						switch c := collector.(type) {
-						case collectorapi.CollectorV2:
-							mx, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-							if test.wantNil {
-								require.Error(t, err)
-								collecttest.AssertErrorOmits(t, err, marker)
-								collectErr = err
-								assert.Nil(t, mx)
-							} else {
-								require.NoError(t, err)
-								assert.Equal(t, 1.0, mx["requests"])
-								if test.wantUnmatched {
-									assert.Equal(t, 1.0, mx[consumer.unmatchedMetric])
-								}
-								if test.rejectedDim {
-									for key := range mx {
-										assert.NotContains(t, key, marker)
-									}
-								}
-							}
-						case collectorapi.CollectorV1:
-							metrics := c.Collect(t.Context())
-							if test.wantNil {
-								assert.Nil(t, metrics)
-							} else {
-								require.NotNil(t, metrics)
-								assert.Equal(t, int64(1), metrics["requests"])
-								if test.wantUnmatched {
-									assert.Equal(t, int64(1), metrics[consumer.unmatchedMetric])
-								}
+						mx, err := collecttest.CollectScalarSeries(collector, metrix.ReadFlatten())
+						if test.wantErr {
+							require.Error(t, err)
+							collecttest.AssertErrorOmits(t, err, marker)
+							collectErr = err
+							assert.Nil(t, mx)
+						} else {
+							require.NoError(t, err)
+							assert.Equal(t, 1.0, mx["requests"])
+							if test.wantUnmatched {
+								assert.Equal(t, 1.0, mx[consumer.unmatchedMetric])
 							}
 							if test.rejectedDim {
-								chart := c.Charts().Get(consumer.chart)
-								require.NotNil(t, chart)
-								assert.Nil(t, chart.GetDim(consumer.dim))
+								for key := range mx {
+									assert.NotContains(t, key, marker)
+								}
 							}
-						default:
-							t.Fatalf("unsupported collector %T", c)
 						}
 					}
 					if collectErr != nil {
