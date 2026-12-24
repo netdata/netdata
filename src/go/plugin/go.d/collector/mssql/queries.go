@@ -324,72 +324,70 @@ WHERE ws.[waiting_tasks_count] > 0
 ORDER BY ws.[wait_time_ms] DESC;
 `
 
-// queryBackupDatabases returns the databases whose backups this server knows, with the clocks of the
-// server. READPAST is there for the reason given at queryDatabaseStatus.
+// Match the name under SQL Server's collation, the database incarnation and the last
+// creation or rename (backupset drops fractions of a second). A backup can finish
+// earlier on the local clock than creation when the clock goes back.
 //
-// Any replica of an availability group can take the backups of a database, and so can either partner
-// of a mirrored one. No server records all of them, so these databases are left out. So are databases
-// that cannot be backed up: copies of a log shipping primary and database snapshots.
-const queryBackupDatabases = `
-SELECT
-  d.database_id,
-  d.name,
-  r.database_guid,
-  d.create_date,
-  CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups, -- 3 is SIMPLE
-  GETDATE() AS local_time,
-  GETUTCDATE() AS utc_time
-FROM sys.databases AS d WITH (READPAST)
-INNER JOIN sys.database_recovery_status AS r WITH (READPAST) ON r.database_id = d.database_id
-LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
-WHERE d.database_id > 4
-  AND d.state = 0 -- online
-  AND d.is_in_standby = 0
-  AND d.source_database_id IS NULL
-  AND r.database_guid IS NOT NULL
-  AND d.replica_id IS NULL
-  AND m.mirroring_guid IS NULL;
-`
-
-// History is independent of catalog visibility. database_guid identifies the database, and
-// database_creation_date records the creation or last rename to whole seconds. Comparing
-// these for equality avoids ordering wall times in the repeated hour of a clock change.
+// READPAST skips catalog rows locked during CREATE DATABASE. LOOP makes SQL Server
+// check that a database is open before reading its recovery status, which would
+// otherwise start closed AUTO_CLOSE databases. Replicas and mirrors have incomplete
+// histories. Standby copies and snapshots cannot be backed up. HASH keeps the
+// history scan independent of the database count on SQL Server 2017. HASH GROUP
+// halved full-read CPU on SQL Server 2022 with 300,000 backup rows.
 //
-// A restore can import another server's backup. A server name alone cannot identify it
-// because this server might have been renamed. NOLOCK avoids waiting for history cleanup.
+// NOWAIT lets us retry a locked history next poll. Reading uncommitted changes
+// could advance the cursor past backups hidden by a cleanup that rolls back.
 const queryBackups = `
-SELECT s.last_id, b.database_guid, b.database_creation_date, b.type, b.finished_utc
-FROM (
+SELECT
+  d.database_id, d.name, r.database_guid, d.create_date,
+  CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups,
+  GETDATE() AS local_time, GETUTCDATE() AS utc_time,
+  s.last_id, b.full_utc, b.differential_utc, b.log_utc
+FROM sys.databases AS d WITH (READPAST)
+INNER LOOP JOIN sys.database_recovery_status AS r WITH (READPAST)
+  ON r.database_id = d.database_id
+LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
+CROSS JOIN (
   SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
-  FROM msdb.dbo.backupset WITH (NOLOCK)
+  FROM msdb.dbo.backupset WITH (NOWAIT)
 ) AS s
-LEFT JOIN (
+LEFT HASH JOIN (
   SELECT
-    h.database_guid,
-    h.database_creation_date,
-    h.type,
-    MAX(DATEADD(
-      minute,
-      CASE
-        WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
-        ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
-      END,
-      h.backup_finish_date
-    )) AS finished_utc
-  FROM msdb.dbo.backupset AS h WITH (NOLOCK)
+    h.database_name, h.database_guid, h.database_creation_date,
+    MAX(CASE WHEN h.type = 'D' THEN b.finished_utc END) AS full_utc,
+    MAX(CASE WHEN h.type = 'I' THEN b.finished_utc END) AS differential_utc,
+    MAX(CASE WHEN h.type = 'L' THEN b.finished_utc END) AS log_utc
+  FROM msdb.dbo.backupset AS h WITH (NOWAIT)
+  CROSS APPLY (VALUES (DATEADD(
+    minute,
+    CASE
+      WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+      ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
+    END,
+    h.backup_finish_date
+  ))) AS b(finished_utc)
   WHERE h.backup_set_id > @after
     AND h.type IN ('D', 'I', 'L')
     AND h.backup_finish_date IS NOT NULL
-    AND h.database_guid IS NOT NULL
-    AND h.database_creation_date IS NOT NULL
     AND (
       h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
       OR NOT EXISTS (
-        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOLOCK) WHERE r.backup_set_id = h.backup_set_id
+        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOWAIT) WHERE r.backup_set_id = h.backup_set_id
       )
     )
-  GROUP BY h.database_guid, h.database_creation_date, h.type
-) AS b ON 1 = 1;
+  GROUP BY h.database_guid, h.database_creation_date, h.database_name
+) AS b ON b.database_name = d.name
+  AND b.database_guid = r.database_guid
+  AND b.database_creation_date = DATEADD(millisecond, -DATEPART(millisecond, d.create_date), d.create_date)
+WHERE d.database_id > 4
+  AND d.state = 0 -- online
+  AND d.collation_name IS NOT NULL -- open
+  AND r.database_guid IS NOT NULL
+  AND d.is_in_standby = 0
+  AND d.source_database_id IS NULL
+  AND d.replica_id IS NULL
+  AND m.mirroring_guid IS NULL
+OPTION (HASH GROUP);
 `
 
 const queryJobs = `

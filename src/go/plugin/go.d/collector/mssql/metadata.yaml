@@ -50,7 +50,7 @@ modules:
           | Instance: CPU usage | SQL Server 2008 R2 and later |
           | Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
           | Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
-          | Database: time without a backup | For every online user database whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots. SQL Server 2012 and later, not Azure SQL Managed Instance |
+          | Database: time without a backup | For open, online user databases whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots. SQL Server 2012 and later, not Azure SQL Managed Instance |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
@@ -119,6 +119,8 @@ modules:
               `parallelism` only when they all wait for each other. Running Queries shows the wait of the request itself,
               which for a parallel query is usually a parallelism wait, so the two can differ. On Linux, a commit that
               waits for the disk can count as `preemptive`, which is a call to the operating system.
+              On a secondary replica that only accepts read-intent connections, set `database` to a readable database
+              and `applicationintent=ReadOnly` in the DSN so SQL Server exposes the requests.
             - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
               (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
               own query. A query without a worker thread is not in `mssql.active_sessions`.
@@ -143,11 +145,13 @@ modules:
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
+              With `AUTO_CLOSE`, the chart has a gap while the database is closed. Collection resumes when it opens.
             - `mssql.worker_thread_utilization` divides active workers by the limit at each collection, even when the
               limit changes while the server runs. SQL Server can exceed its configured limit.
-              The worker thread alert is raised when utilization stays above 90% for a minute. Every
-              query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
-              the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
+              The worker thread alert checks whether all available samples in the last minute exceed 90%.
+              The collector also needs a worker. If blocked sessions take the last workers, collection can fail
+              before the alert sees high utilization. A gap does not clear an existing alert. The blocking alert
+              can also help identify this condition.
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
               between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
               the age of a transaction that was open during a clock change is off by the size of the change. Later versions
@@ -186,10 +190,10 @@ modules:
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
 
-            The collector reads the backup history in `msdb` when it first sees a database or detects that the
-            latest entries were removed. A full read that exceeds `timeout` pauses backup collection for an hour.
-            Normally the collector reads new backups with a short overlap. If a database was temporarily hidden,
-            collection resumes from its last successful read.
+            The collector normally reads new backups from `msdb` with a short overlap. It reads the full history
+            when it first sees a database, when a database returns after missing more than the overlap, or when
+            the latest entries were removed. A backup query that exceeds `timeout` pauses backup collection for
+            an hour. If a cleanup locks the history, the collector retries at the next collection.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold

@@ -19,7 +19,11 @@ import (
 )
 
 func expectIOCycle(m sqlmock.Sqlmock, rows *sqlmock.Rows) {
-	expectInstance(m, "16.0")
+	expectIOCycleStarted(m, rows, serverStart)
+}
+
+func expectIOCycleStarted(m sqlmock.Sqlmock, rows *sqlmock.Rows, started time.Time) {
+	expectInstanceStarted(m, "16.0", started)
 	expectDatabases(m)
 	m.ExpectQuery(queryDatabaseIO).WillReturnRows(rows)
 	expectLocks(m)
@@ -107,10 +111,11 @@ func TestCollector_DatabaseIOGaps(t *testing.T) {
 	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
 	for i, reads := range []int64{100, 101, 101, 102, 103} {
+		started := serverStart
 		if i == 4 {
-			c.forgetOtherServer(serverStart.Add(time.Minute))
+			started = started.Add(time.Minute)
 		}
-		expectIOCycle(m, appIORows(1000+int64(i)*10000, reads, 10*reads, 0, 0, 0, 0, 0, 0))
+		expectIOCycleStarted(m, appIORows(1000+int64(i)*10000, reads, 10*reads, 0, 0, 0, 0, 0, 0), started)
 		plan := collecttest.CollectPlan(t, c, engine)
 		seen := false
 		for _, action := range plan.Actions {

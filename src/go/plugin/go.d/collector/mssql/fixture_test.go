@@ -80,10 +80,14 @@ func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
 }
 
 func expectInstance(mock sqlmock.Sqlmock, version string) {
+	expectInstanceStarted(mock, version, serverStart)
+}
+
+func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Time) {
 	server := serverInfo{
 		majorVersion: parseMajorVersion(version),
 	}.forDiagnostics()
-	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, version, 3))
+	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(started, 15, 26, version, 3))
 	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
 	mock.ExpectQuery(server.OldestTransactionQuery()).
@@ -179,20 +183,17 @@ func expectOptional(mock sqlmock.Sqlmock) {
 		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
 			AddRow(8192, 16384, 24576, 32768, 40960))
 	now := serverStart.Add(100 * time.Hour)
-	mock.ExpectQuery(queryBackupDatabases).
-		WillReturnRows(backupDatabaseRows().AddRow(5, "AppDB", "app", serverStart, true, now, now))
+
 	mock.ExpectQuery(queryBackups).WillReturnRows(backupRows().
-		AddRow(7, "app", serverStart, "D", now.Add(-70*time.Second)).
-		AddRow(7, "app", serverStart, "I", now.Add(-50*time.Second)).
-		AddRow(7, "app", serverStart, "L", now.Add(-30*time.Second)))
+		AddRow(5, "AppDB", "app", serverStart, true, now, now, 7,
+			now.Add(-70*time.Second), now.Add(-50*time.Second), now.Add(-30*time.Second)))
 }
 
 func backupRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"last_id", "guid", "created", "type", "finished_utc"})
-}
-
-func backupDatabaseRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"id", "name", "guid", "created", "has_log_backups", "local_time", "utc_time"})
+	return sqlmock.NewRows([]string{
+		"id", "name", "guid", "created", "has_log_backups", "local_time", "utc_time",
+		"last_id", "full_utc", "differential_utc", "log_utc",
+	})
 }
 
 func expectLoad(mock sqlmock.Sqlmock) {
