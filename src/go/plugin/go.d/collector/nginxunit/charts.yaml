@@ -1,7 +1,7 @@
 version: v1
 context_namespace: nginxunit
 
-# Keep the existing chart IDs and priorities across the V2 migration.
+# Keep the existing chart IDs and default display order.
 groups:
   - family: requests
     metrics:

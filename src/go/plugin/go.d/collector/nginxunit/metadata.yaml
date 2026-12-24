@@ -10,7 +10,7 @@ modules:
         categories:
           - data-collection.web-servers-and-proxies
         icon_filename: nginx.svg
-        description: 'Monitor NGINX Unit server activity and performance, including active connections, connection states, and client requests through the Status API.'
+        description: "Monitor the client requests of an NGINX Unit server, and the connections that it accepts, closes, and keeps open."
       related_resources:
         integrations:
           list: []
@@ -18,40 +18,101 @@ modules:
       info_provided_to_referring_integrations:
         description: ""
       keywords:
+        - nginx unit
         - nginx
         - unit
-        - web
-        - appserver
+        - unitd
+        - application server
+        - web server
         - http
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the activity and performance of NGINX Unit servers, and collects metrics such as the number of connections, their status, and client requests.
+          Monitor the client requests of an NGINX Unit server, and the connections that it accepts, closes, and keeps open.
+
+          Use the charts to follow the load of the server, to notice when requests stop arriving, and to see when open connections pile up.
         method_description: |
-          It sends HTTP requests to the NGINX Unit [Status API](https://unit.nginx.org/statusapi/).
+          Every time Netdata collects data, it sends one request to the [Status API](https://unit.nginx.org/statusapi/) of Unit: `GET /status`. This API is a part of the Unit control API. By default, the control API listens only on a Unix socket, which Netdata cannot read, so you first make the status available over HTTP, as Prerequisites shows.
+
+          Netdata only reads the status and changes nothing in Unit. Its own requests do not count in the charts.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
-            The collector can automatically detect NGINX Unit instances running on:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically once the control API listens on a TCP port:
 
-            - localhost that are listening on port 8000
-            - within Docker containers
+            - The `net_listeners` discoverer matches a process named `unit` that listens on port 8000, and creates a job named `local` with the address that the process listens on. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of the `nginx/unit` image that expose or publish a port, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`. It does not match the official `unit` image.
+
+            In all other cases, for example when NGINX serves the status, add a job to `go.d/nginxunit.conf` as the examples show.
         limits:
           description: ""
         performance_impact:
           description: ""
-      additional_permissions:
-        description: ""
-      multi_instance: true
-      supported_platforms:
-        include: []
-        exclude: []
     setup:
       prerequisites:
         list:
-          - title: Enable HTTP Control API
+          - title: Make the Unit status available over HTTP
             description: |
-              See [Control API](https://unit.nginx.org/controlapi/#configuration-api) documentation.
+              This needs NGINX Unit 1.28.0 or later. Choose one of two ways. Both change the options of the Unit service:
+
+              | Installation | Where to add the options |
+              |---|---|
+              | Packages for Debian and Ubuntu | At the end of `DAEMON_ARGS` in `/etc/default/unit`. Then run `sudo systemctl restart unit`. |
+              | Packages for RHEL, Fedora, and Amazon Linux | At the end of `UNITD_OPTIONS`. Run `sudo systemctl edit unit`, and copy the `Environment="UNITD_OPTIONS=..."` line from `systemctl cat unit` under a `[Service]` line. Then run `sudo systemctl restart unit`. |
+              | Docker | In the command of the container: `unitd --no-daemon`, followed by the options. |
+
+              **Only the status, through NGINX (recommended).** Unit keeps its Unix socket, and NGINX makes nothing but the status available. This needs Unit 1.32.0 or later.
+
+              1. Let NGINX use the socket. Add these options to Unit, with the group of the NGINX worker processes, usually `www-data` or `nginx`:
+
+                 ```text
+                 --control-mode 660 --control-group www-data
+                 ```
+
+              2. Add this server to the NGINX configuration, and reload NGINX. `unitd --help` shows the path of the socket as the default of `--control`:
+
+                 ```nginx
+                 server {
+                     listen 127.0.0.1:8000;
+
+                     location = /status {
+                         proxy_pass http://unix:/var/run/control.unit.sock;
+                         access_log off;
+                     }
+                 }
+                 ```
+
+              **The whole control API.** Add this option to Unit. It replaces the Unix socket, so tools that use the socket must change to the new address:
+
+              ```text
+              --control 127.0.0.1:8000
+              ```
+
+              In a container, use `--control 0.0.0.0:8000`, and publish the port only to the host, with `-p 127.0.0.1:8000:8000`.
+
+              :::caution
+
+              The control API has no login. Everyone who can connect to its port can change the configuration of Unit and run programs, also as root. This includes every user of the host, and other containers on the same Docker network. Never open the port to other hosts.
+
+              :::
+          - title: Check the status
+            description: |
+              Run this on the Netdata host, with the address that you chose:
+
+              ```bash
+              curl http://127.0.0.1:8000/status
+              ```
+
+              The answer must be a JSON object with `connections` and `requests`.
       configuration:
         file:
           name: go.d/nginxunit.conf
@@ -62,109 +123,106 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the NGINX Unit control API.
               default_value: http://127.0.0.1:8000
               required: true
               group: Target
+              detailed_description: |
+                The address and port in the `--control` option of Unit. Netdata adds `/status`, so leave out the path, unless a reverse proxy serves the status under one, for example `https://www.example.com/unit`. A Unix socket cannot be used.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` only for a reverse proxy that requires a login. The control API of Unit has none.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:UNIT_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Unit can start later than Netdata. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/nginxunit.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -181,52 +239,156 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: The status of Unit on the same host, on port 8000.
               folding:
                 enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8000
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1::8000
-                    username: username
-                    password: password
-            - name: HTTPS with self-signed certificate
-              description: NGINX Unit with enabled HTTPS and self-signed certificate.
+            - name: Unit that starts later
+              description: Unit can start after Netdata. If the job cannot start, Netdata tries again every minute.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8000
-                    tls_skip_verify: yes
+                    autodetection_retry: 60
+            - name: Reverse proxy with a login
+              description: Unit on another host, behind a reverse proxy that adds HTTPS, a path, and a login. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: app_server
+                    url: https://www.example.com/unit
+                    username: netdata
+                    password: ${env:UNIT_PROXY_PASSWORD}
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
+
                 Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8000
-                
+
                   - name: remote
-                    url: http://192.0.2.1:8000
+                    url: https://www.example.com/unit
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "GET '`url`/status' returned HTTP status code: 404 (Value doesn't exist.)"
+            cause: |
+              - Unit is older than 1.28.0 and has no status.
+              - `url` has a path that belongs to another part of the control API, such as `/config`.
+            fix: |
+              Upgrade Unit, or set `url` without a path, for example `http://127.0.0.1:8000`.
+          - error: "GET '`url`/status' returned HTTP status code: 404 (Invalid path.)"
+            cause: |
+              `url` ends with `/status`. Netdata adds this path itself.
+            fix: |
+              Remove `/status` from `url`, for example `http://127.0.0.1:8000`.
+          - error: "GET '`url`/status' returned HTTP status code: 404"
+            cause: |
+              The answer has no reason from Unit, so another server sent it: `url` points at another server or at an application, or the reverse proxy in front of Unit does not serve this path.
+            fix: |
+              Correct `url`, or add the path to the configuration of the reverse proxy. Netdata requests the path in `url` followed by `/status`.
+          - error: "GET '`url`/status' returned HTTP status code: 502"
+            cause: |
+              The reverse proxy cannot connect to the control API: Unit is down, the proxy uses the wrong socket path, or its worker processes have no access to the socket.
+            fix: |
+              Look for the reason in the error log of the proxy. With `Permission denied`, add `--control-mode` and `--control-group` to the Unit options, as Prerequisites shows.
+          - error: "GET '`url`/status' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of Unit requires a login, and `username` and `password` are missing or wrong.
+            fix: |
+              Set `username` and `password` to a login of the reverse proxy.
+          - error: "GET '`url`/status' returned HTTP status code: 403"
+            cause: |
+              A reverse proxy in front of Unit rejects the address of Netdata.
+            fix: |
+              Allow the address of Netdata in the configuration of the reverse proxy.
+          - error: "error on HTTP request to '`url`/status': Get \"`url`/status\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`:
+
+              - The control API still has its default setting, and listens only on a Unix socket.
+              - Unit, or the reverse proxy in front of it, is down or uses another port or address.
+              - Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Make the status available as Prerequisites shows. Then find the address that Unit or the reverse proxy listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp
+              ```
+
+              If Unit starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/status': Get \"`url`/status\": EOF"
+            cause: |
+              Unit closed the connection without an answer. `url` starts with `https://`, but the control API serves only plain HTTP.
+            fix: |
+              Start `url` with `http://`.
+          - error: "error on HTTP request to '`url`/status': Get \"`url`/status\": context deadline exceeded"
+            cause: |
+              There was no answer within `timeout`. The message can also start with `net/http: request canceled`. Often the address in `url` is wrong, or a firewall drops the requests of Netdata.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+          - error: "error on HTTP request to '`url`/status': Get \"`url`/status\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of the server.
+          - error: "error on HTTP request to '`url`/status': Get \"`url`/status\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The reverse proxy in front of Unit uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of yours.
+          - error: "error on parsing response from '`url`/status': invalid character `'<'` looking for beginning of value"
+            cause: |
+              The answer is not JSON. The character in the message is the first one of the answer. `url` points at an application that runs on Unit, or at another web server, instead of the control API.
+            fix: |
+              Set `url` to the address in the `--control` option of Unit, or to the reverse proxy that serves the status. Check it with the `curl` command from Prerequisites.
+          - error: "the response is not an NGINX Unit status"
+            cause: |
+              The server at `url` answered with a JSON object without `connections` or `requests`: `url` points at another server or at an application.
+            fix: |
+              Set `url` to the address in the `--control` option of Unit, or to the reverse proxy that serves the status. Check it with the `curl` command from Prerequisites.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8000`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8000`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8000`. With the scheme `unix`, it is the path of a Unix socket, which Netdata cannot read.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8000`. For a Unix socket, make the status available over HTTP as Prerequisites shows.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:UNIT_PROXY_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/nginxunit.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with HTTP status code 401, Netdata reaches the reverse proxy, and the proxy rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        An active connection has a request in progress. An idle connection is open and waits for the next request.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the whole NGINX Unit server.
           labels: []
           metrics:
             - name: nginxunit.requests_rate

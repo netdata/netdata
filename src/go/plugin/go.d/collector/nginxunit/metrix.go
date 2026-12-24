@@ -23,10 +23,10 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	}
 }
 
-func (m *collectorMetrics) observe(s *unitStatus) {
-	m.requests.ObserveTotal(float64(s.Requests.Total))
-	m.accepted.ObserveTotal(float64(s.Connections.Accepted))
-	m.closed.ObserveTotal(float64(s.Connections.Closed))
-	m.active.Observe(float64(s.Connections.Active))
-	m.idle.Observe(float64(s.Connections.Idle))
+func (m *collectorMetrics) observe(status *statusResponse) {
+	m.requests.ObserveTotal(float64(status.Requests.Total))
+	m.accepted.ObserveTotal(float64(status.Connections.Accepted))
+	m.closed.ObserveTotal(float64(status.Connections.Closed))
+	m.active.Observe(float64(status.Connections.Active))
+	m.idle.Observe(float64(status.Connections.Idle))
 }

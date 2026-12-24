@@ -3,6 +3,7 @@
 package nginxunit
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -27,4 +28,12 @@ func defaultConfig() Config {
 			},
 		},
 	}
+}
+
+func (c *Collector) validateConfig() error {
+	if c.URL == "" {
+		return errors.New("'url' not set")
+	}
+	_, err := web.ParseURL(c.URL)
+	return err
 }

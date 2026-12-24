@@ -5,7 +5,6 @@ package nginxunit
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -47,23 +46,18 @@ type Collector struct {
 	httpClient *http.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("URL required but not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("failed initializing http client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
@@ -79,6 +73,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 	c.metrics.observe(status)
+
 	return nil
 }
 
