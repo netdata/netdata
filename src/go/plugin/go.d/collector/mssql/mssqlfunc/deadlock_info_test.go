@@ -371,6 +371,46 @@ func TestDeadlockInfo_CountsRepeatedDeadlocks(t *testing.T) {
 	)
 }
 
+func unidentifiedDeadlock(at time.Duration, prefix string) deadlockEvent {
+	// The first waiting statement falls beyond the captured input buffer.
+	return deadlockEvent{at: at, text: `<deadlock><victim-list><victimProcess id="a"/></victim-list><process-list>
+<process id="a" spid="51"><executionStack><frame procname="adhoc" stmtstart="3000">unknown</frame></executionStack>
+<inputbuf>` + prefix + `</inputbuf></process>
+<process id="b" spid="52"><executionStack><frame procname="adhoc">UPDATE t SET v=4 WHERE id=1</frame></executionStack></process>
+</process-list><resource-list><keylock objectname="t"><owner-list><owner id="b" mode="X"/></owner-list>
+<waiter-list><waiter id="a" mode="X"/></waiter-list></keylock></resource-list></deadlock>`}
+}
+
+func TestDeadlockInfo_UnidentifiedStatements(t *testing.T) {
+	first := unidentifiedDeadlock(-time.Minute, "SELECT 1 AS left_prefix")
+	second := unidentifiedDeadlock(-2*time.Minute, "SELECT 1 AS right_prefix")
+	server := deadlockServer{
+		health: runningSession(time.Hour, first, second),
+		extra:  runningSession(time.Hour, first), // a second copy counts only once
+	}
+
+	rows := tableRows(t, server.request(t, deadlockRequest("deadlocks", -time.Hour), nil),
+		"Deadlock", "Same Pattern", "Pattern", "Query", "Batch")
+	require.Len(t, rows, 6)
+	for _, row := range rows {
+		assert.Nil(t, row[1])
+		assert.Nil(t, row[2])
+	}
+	assert.Equal(t, []any{"Session 51", nil, nil, nil, "SELECT 1 AS left_prefix"}, rows[1])
+	assert.Equal(t, []any{"Session 51", nil, nil, nil, "SELECT 1 AS right_prefix"}, rows[4])
+	assert.Equal(t, "UPDATE t SET v=4 WHERE id=1", rows[2][3])
+
+	summary := server.request(t, deadlockRequest("patterns", -time.Hour), nil)
+	patterns := tableRows(t, summary, "Queries", "Deadlocks", "Victims")
+	require.Len(t, patterns, 1)
+	assert.Contains(t, patterns[0][0], "Unidentified statements")
+	assert.Contains(t, patterns[0][0], "2 deadlocks")
+	assert.NotContains(t, patterns[0][0], "prefix")
+	assert.Nil(t, patterns[0][1])
+	assert.Nil(t, patterns[0][2])
+	assert.Empty(t, summary.Message)
+}
+
 func TestDeadlockInfo_Notices(t *testing.T) {
 	const day = 24 * time.Hour
 	stopped := func(files ...time.Duration) eventSessionState {
@@ -854,7 +894,7 @@ func TestDeadlockInfo_ListKeepsNewestGroupsInOrder(t *testing.T) {
 func TestDeadlockInfo_ResponseLimits(t *testing.T) {
 	const oldest = -30 * time.Minute
 	base := eventText(t, oldest, "procedures")
-	health := runningSession(time.Hour, deadlockEvent{at: oldest, text: base})
+	health := runningSession(time.Hour, unidentifiedDeadlock(oldest-time.Minute, "SELECT earlier"), deadlockEvent{at: oldest, text: base})
 	for i := 1; i <= 501; i++ {
 		at := oldest + time.Duration(i)*time.Second
 		text := strings.Replace(base, deadlockTime(oldest).UTC().Format(eventTimeLayout), deadlockTime(at).UTC().Format(eventTimeLayout), 1)
@@ -873,10 +913,12 @@ func TestDeadlockInfo_ResponseLimits(t *testing.T) {
 		assert.Equal(t, 1, row[1])
 	}
 	patterns := tableRows(t, server.request(t, deadlockRequest("patterns"), nil), "Queries", "Deadlocks", "First")
-	require.Len(t, patterns, 1+500)
-	assert.Contains(t, patterns[0][0], "More deadlocks. 1 row omitted")
-	assert.Equal(t, 2, patterns[1][1])
-	assert.Equal(t, deadlockTime(oldest).UnixMilli(), patterns[1][2])
+	require.Len(t, patterns, 2+500)
+	assert.Contains(t, patterns[0][0], "Unidentified statements")
+	assert.Contains(t, patterns[0][0], "1 deadlock ")
+	assert.Contains(t, patterns[1][0], "More deadlocks. 1 row omitted")
+	assert.Equal(t, 2, patterns[2][1])
+	assert.Equal(t, deadlockTime(oldest).UnixMilli(), patterns[2][2])
 }
 
 func TestDeadlockInfo_Errors(t *testing.T) {

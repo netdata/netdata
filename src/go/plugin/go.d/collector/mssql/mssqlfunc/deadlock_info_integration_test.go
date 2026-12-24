@@ -191,13 +191,24 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		_, err := other.conn.ExecContext(other.ctx, "UPDATE dbo.t SET v=4 WHERE id=1")
 		require.ErrorContains(t, err, "deadlock")
 		resp := call(t, DeadlockInfoConfig{SessionName: eventSession}, after)
-		for _, row := range tableRows(t, resp, "Database", "Application", "Query", "Batch") {
+		for _, row := range tableRows(t, resp, "Database", "Application", "Query", "Batch", "Same Pattern", "Pattern") {
 			if row[0] == lab.database && row[1] == "long-batch" {
 				require.Contains(t, row[3], "SELECT 101")
 				assert.NotContains(t, row[3], "UPDATE")
 				if row[2] != nil {
 					// Some versions provide the waiting statement in the execution stack.
 					assert.Contains(t, row[2], "UPDATE dbo.t")
+				} else {
+					assert.Nil(t, row[4])
+					assert.Nil(t, row[5])
+					summary := call(t, DeadlockInfoConfig{SessionName: eventSession}, after, "view:patterns")
+					rows := tableRows(t, summary, "Queries", "Applications")
+					var noticed bool
+					for _, pattern := range rows {
+						noticed = noticed || strings.Contains(pattern[0].(string), "Unidentified statements")
+						assert.NotContains(t, fmt.Sprint(pattern[1]), "long-batch")
+					}
+					assert.True(t, noticed, "missing notice for an unidentified waiting statement")
 				}
 				return
 			}

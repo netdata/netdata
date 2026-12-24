@@ -282,8 +282,10 @@ to find every blocker.
 first. Without `after` it starts at the oldest report. The list fits 1,000 deadlock
 and session rows and keeps the newest deadlock whole. A session's `Parent` is
 its deadlock's `Row ID`. `Database ID N` means the name was missing. An empty
-`Query` can mean a missing frame or truncated `Batch`. Use `view:patterns` for the
-top 500 patterns by count across the timeframe, including omitted deadlocks.
+`Query` can mean a missing frame or truncated `Batch`. `view:patterns` ranks the
+top 500 patterns across the timeframe, including occurrences omitted from the list.
+`Unidentified statements` counts deadlocks excluded from ranking. Inspect them
+in `view:deadlocks`, where `Same Pattern` and `Pattern` are empty.
 When both sources hold the graph, its `system_health` time determines the window.
 Narrow the timeframe to see rows omitted under `More deadlocks`.
 `Not recorded` marks unavailable time. Read `May be incomplete` for source errors,

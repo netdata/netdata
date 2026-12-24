@@ -215,14 +215,25 @@ func TestPattern(t *testing.T) {
 	}
 }
 
-func TestPattern_OmitsCommentOnlyText(t *testing.T) {
-	d := Deadlock{Sessions: []Session{{Statement: Statement{Text: "/* truncated"}}}}
+func TestPattern_RequiresEveryStatement(t *testing.T) {
+	known := Session{Statement: Statement{Text: "UPDATE t SET v=2 WHERE id=1"}}
+	for name, sql := range map[string]string{
+		"missing":      "",
+		"comment only": "/* truncated",
+		"empty tokens": " -- a comment\n ; ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := Deadlock{Sessions: []Session{known, {Statement: Statement{Text: sql}, Batch: "SELECT earlier"}}}
+			assert.Empty(t, d.Pattern(true))
+			assert.Empty(t, d.Pattern(false))
+		})
+	}
+	// A procedure and line identify the statement even when SQL Server omitted its text.
+	d := Deadlock{Sessions: []Session{known, {Statement: Statement{Procedure: "shop.dbo.charge", Line: 7}}}}
 	full := d.Pattern(true)
-	idOnly := d.Pattern(false)
-	require.Len(t, full.Sides, 1)
-	assert.Empty(t, full.Sides[0].Statement.Text)
-	assert.Equal(t, full.ID, idOnly.ID)
-	assert.Empty(t, idOnly.Sides)
+	require.NotEmpty(t, full.ID)
+	assert.Len(t, full.Sides, 2)
+	assert.Equal(t, full.ID, d.Pattern(false).ID)
 }
 
 func TestPatternSQLTokens(t *testing.T) {

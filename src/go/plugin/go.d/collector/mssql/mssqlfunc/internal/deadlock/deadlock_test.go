@@ -412,7 +412,7 @@ func TestParse_UnidentifiedStatementKeepsBatch(t *testing.T) {
 	s := parsed[0].Sessions[0]
 	assert.Equal(t, batch, s.Batch)
 	assert.Empty(t, s.Statement)
-	assert.Empty(t, parsed[0].Pattern(true).Sides[0].Statement)
+	assert.Empty(t, parsed[0].Pattern(true))
 }
 
 func TestParse_Errors(t *testing.T) {

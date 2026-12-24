@@ -72,8 +72,9 @@ Shows deadlocks that the database detected. How far back it goes depends on the 
 - **MySQL/MariaDB/Percona**: only the most recent deadlock. A new one replaces it.
 - **Microsoft SQL Server** lists the newest retained deadlocks in the selected timeframe. The list has room for
   1,000 deadlock and session rows and always keeps the newest deadlock together. **Repeated deadlocks** ranks up to
-  500 patterns using counts for the full timeframe. If **More deadlocks** appears, narrow the timeframe to see
-  omitted rows. Check other warnings for read failures and gaps in SQL Server history.
+  500 patterns using counts for the full timeframe. **Unidentified statements** counts deadlocks excluded from
+  the ranking because a waiting statement was unknown. See **Each deadlock** for their details. If **More deadlocks**
+  appears, narrow the timeframe to see omitted rows. Check other warnings for read failures and gaps in SQL Server history.
 
 **Supported**: MySQL/MariaDB/Percona, Microsoft SQL Server
 

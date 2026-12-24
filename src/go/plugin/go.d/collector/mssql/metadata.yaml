@@ -2461,6 +2461,9 @@ modules:
             - `Query` shows the statement that waited. It can be empty if the report lacks a usable stack frame
               or SQL Server cut the batch before the statement. `Batch` shows the captured text. The report does
               not identify which earlier statement acquired a lock.
+            - If any waiting statement cannot be identified, the deadlock still appears in `Each deadlock` with
+              `Pattern` and `Same Pattern` empty. In `Repeated deadlocks`, the `Unidentified statements` notice
+              counts these deadlocks separately. They do not take up any of the 500 pattern rows.
             - `Database` shows the recorded name, `Database ID N` if only the ID was recorded, or nothing if both
               are missing. SQL Server can reuse IDs, so the current catalog may name a different database.
           parameters:
@@ -2555,7 +2558,7 @@ modules:
               - name: Same Pattern
                 type: integer
                 unit: "deadlocks"
-                description: "Deadlocks in the timeframe with the same queries that waited for the same objects, including this one."
+                description: "Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified."
               - name: Batch
                 type: string
                 unit: ""
@@ -2590,7 +2593,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Same value for deadlocks of the same queries on the same objects, in both lists."
+                description: "Identifies the same queries and waits in both views. Empty if any waiting statement is unidentified."
               - name: Parent
                 type: string
                 unit: ""

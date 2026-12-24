@@ -114,7 +114,8 @@ type Side struct {
 	Waited    []Lock
 }
 
-// Pattern identifies the collision. Only the patterns view displays the sides.
+// Pattern returns an empty pattern if any waiting statement is unidentified.
+// Only the patterns view needs the sides.
 func (d Deadlock) Pattern(includeSides bool) Pattern {
 	keys := make([]string, 0, len(d.Sessions))
 	var sides map[string]Side
@@ -127,6 +128,10 @@ func (d Deadlock) Pattern(includeSides bool) Pattern {
 		var sqlKey string
 		if includeSides || s.Statement.Procedure == "" {
 			side.Statement.Text, sqlKey = patternSQL(s.Statement.Text)
+		}
+		if s.Statement.Procedure == "" && sqlKey == "" {
+			// A batch prefix may contain only unrelated earlier statements.
+			return Pattern{}
 		}
 		for _, lock := range s.Waited {
 			if lock.Kind == "applicationlock" {

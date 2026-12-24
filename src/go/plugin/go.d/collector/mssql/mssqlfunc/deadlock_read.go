@@ -83,7 +83,8 @@ type deadlockHistory struct {
 	firstOmitted deadlockPosition
 
 	// Only the patterns view needs representative statements and application names.
-	patterns map[string]*deadlockPattern
+	patterns     map[string]*deadlockPattern
+	unidentified int // deadlocks excluded from the ranking
 }
 
 func newDeadlockHistory(view string) *deadlockHistory {
@@ -499,7 +500,9 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 			h.addPattern(pattern, d, when)
 			continue
 		}
-		h.repeats[pattern.ID]++
+		if pattern.ID != "" {
+			h.repeats[pattern.ID]++
+		}
 		position := deadlockPosition{at: when, id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1)}
 		// A smaller group from the next source cannot fill space left by a newer omitted group.
 		if h.firstOmitted.id != "" && position.compare(h.firstOmitted) >= 0 {
@@ -514,6 +517,10 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 }
 
 func (h *deadlockHistory) addPattern(p deadlock.Pattern, d deadlock.Deadlock, at time.Time) {
+	if p.ID == "" {
+		h.unidentified++
+		return
+	}
 	pattern := h.patterns[p.ID]
 	if pattern == nil {
 		pattern = &deadlockPattern{Pattern: p, first: at, last: at}

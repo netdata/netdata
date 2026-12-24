@@ -346,7 +346,7 @@ func (h *deadlockHistory) deadlockRows() []*deadlockRow {
 			at:   h.deadlocks[len(h.deadlocks)-1].at,
 			text: fmt.Sprintf(
 				"%s at or before this time were omitted. Select a shorter timeframe, or show repeated deadlocks to "+
-					"count all.",
+					"count identified patterns.",
 				counted(omitted, "deadlock"),
 			),
 		})
@@ -399,6 +399,14 @@ func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 	for _, notice := range h.notices() {
 		addNotice(notice)
 	}
+	if h.unidentified > 0 {
+		addNotice(historyNotice{
+			name: "Unidentified statements",
+			text: fmt.Sprintf("Excluded %s from the ranking because at least one waiting statement was unknown. "+
+				"Select Each deadlock to inspect the available details.", counted(h.unidentified, "deadlock")),
+			info: true,
+		})
+	}
 	patterns := make([]*deadlockPattern, 0, len(h.patterns))
 	for _, pattern := range h.patterns {
 		patterns = append(patterns, pattern)
@@ -448,7 +456,7 @@ func (p *deadlockPattern) text() string {
 		if name := statementName(side.Statement); name != "" {
 			statement = strings.TrimSuffix(name+": "+statement, ": ")
 		}
-		lines[i] = cmp.Or(statement, "Unknown statement")
+		lines[i] = statement
 		if len(side.Waited) > 0 {
 			lines[i] += " waited for " + lockNames(side.Waited)
 		}
@@ -513,9 +521,9 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			return value(r.session)
 		}
 	}
-	ofDeadlock := func(value func(*deadlockRow) any) func(*deadlockRow) any {
+	withPattern := func(value func(*deadlockRow) any) func(*deadlockRow) any {
 		return func(r *deadlockRow) any {
-			if r.deadlock == nil {
+			if r.deadlock == nil || r.deadlock.patternID == "" {
 				return nil
 			}
 			return value(r)
@@ -615,9 +623,10 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		{
 			ColumnMeta: countColumnMeta(
 				"Same Pattern",
-				"Deadlocks in the timeframe with the same queries that waited for the same objects, including this one",
+				"Deadlocks with the same queries and waits in this timeframe, including this one. "+
+					"Empty if any waiting statement is unidentified.",
 			),
-			value: ofDeadlock(func(r *deadlockRow) any { return r.repeats }),
+			value: withPattern(func(r *deadlockRow) any { return r.repeats }),
 		},
 	}
 	for i := range visible {
@@ -658,8 +667,8 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value: session(func(s *deadlock.Session) any { return s.Priority }),
 		},
 		column{
-			ColumnMeta: textColumnMeta("Pattern", "The same value for deadlocks of the same queries on the same objects"),
-			value:      ofDeadlock(func(r *deadlockRow) any { return r.deadlock.patternID }),
+			ColumnMeta: textColumnMeta("Pattern", "Identifies the queries and waits. Empty if any waiting statement is unidentified."),
+			value:      withPattern(func(r *deadlockRow) any { return r.deadlock.patternID }),
 		},
 		column{
 			ColumnMeta: textColumnMeta(deadlockColParent, "Row ID of the deadlock"),
