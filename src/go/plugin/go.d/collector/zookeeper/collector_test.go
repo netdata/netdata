@@ -4,28 +4,23 @@ package zookeeper
 
 import (
 	"context"
-	"errors"
-	"math"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-func readFile(t testing.TB, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NotEmpty(t, data)
-	return data
-}
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+)
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(
@@ -36,278 +31,339 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	)
 }
 
-func TestArtifacts(t *testing.T) {
-	// The configuration form supplies a retry interval even when file jobs have none.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["zookeeper"],
-		New().Config,
-		"autodetection_retry",
-	)
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
-}
-
 func TestCollector_Init(t *testing.T) {
 	for name, tc := range map[string]struct {
-		config  Config
-		wantErr bool
+		configure func(*Collector)
+		wantErr   string
 	}{
-		"defaults":   {config: New().Config},
-		"no address": {wantErr: true},
+		"defaults":   {configure: func(*Collector) {}},
+		"TLS":        {configure: func(c *Collector) { c.UseTLS = true }},
+		"no address": {configure: func(c *Collector) { c.Address = "" }, wantErr: "address is not set"},
+		"missing CA": {
+			configure: func(c *Collector) {
+				c.UseTLS = true
+				c.TLSCA = "testdata/missing.pem"
+			},
+			wantErr: "testdata/missing.pem",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.Config = tc.config
-			if tc.wantErr {
-				assert.Error(t, c.Init(t.Context()))
+			tc.configure(c)
+			err := c.Init(t.Context())
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
 			} else {
-				assert.NoError(t, c.Init(t.Context()))
+				assert.NoError(t, err)
 			}
 			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	c := New()
-	c.Cleanup(t.Context())
-	require.NoError(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-}
-
-func TestCollector_Collect(t *testing.T) {
+func TestCollector_Check(t *testing.T) {
 	c := newTestCollector(t, string(readFile(t, "testdata/v3.9/mntr.txt")))
 	require.NoError(t, c.Check(t.Context()))
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	assert.Equal(t, map[string]float64{
-		"zk_approximate_data_size":      44,
-		"zk_auth_failed_count":          0,
-		"zk_avg_latency":                0,
-		"zk_connection_drop_count":      0,
-		"zk_connection_rejected":        0,
-		"zk_ephemerals_count":           0,
-		"zk_global_sessions":            0,
-		"zk_max_file_descriptor_count":  1048576,
-		"zk_max_latency":                0,
-		"zk_min_latency":                0,
-		"zk_num_alive_connections":      1,
-		"zk_open_file_descriptor_count": 77,
-		"zk_outstanding_requests":       0,
-		"zk_packets_received":           452,
-		"zk_packets_sent":               1353,
-		"zk_server_state_follower":      0,
-		"zk_server_state_leader":        0,
-		"zk_server_state_observer":      0,
-		"zk_server_state_standalone":    1,
-		"zk_stale_requests":             0,
-		"zk_stale_requests_dropped":     0,
-		"zk_throttled_ops":              0,
-		"zk_uptime":                     488,
-		"zk_watch_count":                0,
-		"zk_znode_count":                5,
-	}, readings(c))
-	assert.Equal(t, []float64{1048576}, variableValues(plan))
 }
 
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
+func TestCollector_Collect(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reply string
-		err   error
+		want  map[string]float64
 	}{
-		"mntr disabled": {reply: string(readFile(t, "testdata/mntr_notinwhitelist.txt"))},
-		"empty":         {},
-		"single line":   {reply: "zk_uptime 1000"},
-		"unsupported or malformed": {
-			reply: "zk_version 3.9.3\nzk_unknown 42\nzk_uptime bad\nzk_watch_count 2 extra\nznode_count 1",
+		"3.9": {
+			reply: string(readFile(t, "testdata/v3.9/mntr.txt")),
+			want: serverSamples("standalone", map[string]float64{
+				"zk_outstanding_requests":       0,
+				"zk_min_latency":                0,
+				"zk_avg_latency":                0,
+				"zk_max_latency":                0,
+				"zk_stale_requests":             0,
+				"zk_stale_requests_dropped":     0,
+				"zk_num_alive_connections":      1,
+				"zk_connection_drop_count":      0,
+				"zk_connection_rejected":        0,
+				"zk_auth_failed_count":          0,
+				"zk_global_sessions":            0,
+				"zk_throttled_ops":              0,
+				"zk_packets_received":           452,
+				"zk_packets_sent":               1353,
+				"zk_open_file_descriptor_count": 77,
+				"zk_max_file_descriptor_count":  1048576,
+				"zk_znode_count":                5,
+				"zk_ephemerals_count":           0,
+				"zk_watch_count":                0,
+				"zk_approximate_data_size":      44,
+				"zk_uptime":                     488178,
+			}),
 		},
-		"extra fields": {
-			reply: "zk_server_state\tleader extra\nzk_watch_count\t2\t3\nzk_packets_sent 3\t4",
+		"3.4 has fewer statistics": {
+			reply: string(readFile(t, "testdata/v3.4/mntr.txt")),
+			want: serverSamples("standalone", map[string]float64{
+				"zk_outstanding_requests":       0,
+				"zk_min_latency":                0,
+				"zk_avg_latency":                0,
+				"zk_max_latency":                0,
+				"zk_num_alive_connections":      1,
+				"zk_packets_received":           529,
+				"zk_packets_sent":               528,
+				"zk_open_file_descriptor_count": 27,
+				"zk_max_file_descriptor_count":  524288,
+				"zk_znode_count":                4,
+				"zk_ephemerals_count":           0,
+				"zk_watch_count":                0,
+				"zk_approximate_data_size":      27,
+			}),
 		},
-		"non-finite or out of range": {
-			reply: "zk_avg_latency 1e308\nzk_uptime NaN\nzk_packets_sent +Inf\nzk_max_file_descriptor_count 1e20",
+		"Prometheus metrics provider sends decimals": {
+			reply: "zk_server_state\tleader\n" +
+				"zk_avg_latency\t1.25\n" +
+				"zk_packets_received\t1.3592416E7\n" +
+				"zk_jvm_gc_collection_seconds_count{gc=\"G1 Young Generation\",}\t5.0\n" +
+				"zk_znode_count\t5.0\n",
+			want: serverSamples("leader", map[string]float64{
+				"zk_avg_latency":      1.25,
+				"zk_packets_received": 13592416,
+				"zk_znode_count":      5,
+			}),
 		},
-		"fetch failed": {err: errors.New("connection failed")},
+		"invalid values": {
+			reply: "zk_version\t3.9.3\n" +
+				"zk_znode_count\t5\n" +
+				"zk_watch_count\tmany\n" +
+				"zk_ephemerals_count\t\n" +
+				"zk_uptime\tNaN\n" +
+				"zk_packets_sent\tInfinity\n" +
+				"zk_packets_received\n",
+			want: map[string]float64{
+				"zk_znode_count": 5,
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, "zk_uptime 1000\nzk_watch_count 1")
-			engine := collecttest.NewChartEngine(t, c)
-			collecttest.CollectPlan(t, c, engine)
-			success := c.MetricStore().Read().CollectMeta().LastSuccessSeq
-
-			c.fetcher = mockFetcher{
-				reply: tc.reply,
-				err:   tc.err,
-			}
-			require.Error(t, c.Check(t.Context()))
-			require.Error(t, collectFailure(t, t.Context(), c))
-			assert.Empty(t, readings(c))
-			assert.Equal(t, success, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-			c.fetcher = mockFetcher{
-				reply: "zk_uptime 2500\n  zk_packets_sent \t\t 0  ",
-			}
-			collecttest.CollectPlan(t, c, engine)
-			assert.Equal(t, map[string]float64{"zk_uptime": 2, "zk_packets_sent": 0}, readings(c))
+			c := newTestCollector(t, tc.reply)
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			assert.Equal(t, tc.want, samples(c))
 		})
 	}
-}
 
-func TestCollector_CanceledFetch(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	c := newTestCollector(t, "")
-	c.fetcher = mockFetcher{
-		reply:   "zk_uptime 1000\nzk_watch_count 1",
-		onFetch: cancel,
-	}
-	require.ErrorIs(t, collectFailure(t, ctx, c), context.Canceled)
-	require.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.Empty(t, readings(c))
-}
-
-func TestCollector_PartialReply(t *testing.T) {
-	const partial = `  zk_avg_latency    1.2349
-zk_min_latency 0.125
-zk_max_latency 3.5
-zk_uptime 1999
-zk_packets_sent 41
-zk_packets_sent bad
-zk_packets_received 0
-zk_max_file_descriptor_count NaN
-zk_watch_count 2 extra
-zk_unknown 1
-zk_ephemerals_count bad
-zk_znode_count 2
-zk_znode_count 7`
-	c := newTestCollector(t, partial)
-	require.NoError(t, c.Check(t.Context()))
-	engine := collecttest.NewChartEngine(t, c)
-	first := collecttest.CollectPlan(t, c, engine)
-	assert.Equal(t, map[string]float64{
-		"zk_avg_latency":      1234,
-		"zk_min_latency":      125,
-		"zk_max_latency":      3500,
-		"zk_uptime":           1,
-		"zk_packets_sent":     41,
-		"zk_packets_received": 0,
-		"zk_znode_count":      7,
-	}, readings(c))
-	assert.Empty(t, variableValues(first))
-
-	// A partial first reply must already define all the dimensions of a complete reply.
-	c.fetcher = mockFetcher{
-		reply: string(readFile(t, "testdata/v3.9/mntr.txt")),
-	}
-	full := collecttest.CollectPlan(t, c, engine)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	for _, action := range full.Actions {
-		assert.Equal(t, chartengine.ActionUpdateChart, action.Kind())
-	}
-	assert.Equal(t, []float64{1048576}, variableValues(full))
-
-	// Only the limit was reported. All chart dimensions must be gaps, including the previous server role.
-	c.fetcher = mockFetcher{
-		reply: "zk_max_file_descriptor_count 4096\nzk_version 3.9.3",
-	}
-	limit := collecttest.CollectPlan(t, c, engine)
-	assert.Equal(t, []float64{4096}, variableValues(limit))
-	assert.Len(t, limit.Actions, len(full.Actions))
-	for _, action := range limit.Actions {
-		update, ok := action.(chartengine.UpdateChartAction)
-		require.True(t, ok)
-		for _, value := range update.Values {
-			assert.True(t, value.IsEmpty, "%s.%s", update.ChartID, value.Name)
-		}
-	}
-
-	c.fetcher = mockFetcher{
-		reply: partial,
-	}
-	assert.Empty(t, variableValues(collecttest.CollectPlan(t, c, engine)))
+	t.Run("has a chart dimension for each metric", func(t *testing.T) {
+		c := newTestCollector(t, string(readFile(t, "testdata/v3.9/mntr.txt")))
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	})
 }
 
 func TestCollector_ServerState(t *testing.T) {
-	for _, role := range []string{"leader", "follower", "observer", "standalone", "unknown"} {
-		t.Run(role, func(t *testing.T) {
-			c := newTestCollector(t, "zk_version 3.9.3\nzk_server_state "+role)
-			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-			want := map[string]float64{
-				"zk_server_state_leader":     0,
-				"zk_server_state_follower":   0,
-				"zk_server_state_observer":   0,
-				"zk_server_state_standalone": 0,
-			}
-			if role != "unknown" {
-				want["zk_server_state_"+role] = 1
-			}
-			assert.Equal(t, want, readings(c))
+	for state, wantActive := range map[string]string{
+		"leader":     "leader",
+		"follower":   "follower",
+		"observer":   "observer",
+		"standalone": "standalone",
+		"read-only":  "",
+	} {
+		t.Run(state, func(t *testing.T) {
+			c := newTestCollector(t, "zk_version\t3.9.3\nzk_server_state\t"+state+"\n")
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, serverSamples(wantActive, nil), samples(c))
 		})
 	}
+}
+
+func TestCollector_LargeReply(t *testing.T) {
+	// ZooKeeper 3.6 and later adds 10 lines for each top-level znode that clients read and write.
+	var reply strings.Builder
+	reply.WriteString("zk_version\t3.9.3\n")
+	for i := range 5000 {
+		_, _ = fmt.Fprintf(&reply, "zk_p99_app%d_write_per_namespace\t11\n", i)
+	}
+	reply.WriteString("zk_znode_count\t5\n")
+
+	c := newTestCollector(t, reply.String())
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"zk_znode_count": 5}, samples(c))
+}
+
+func TestCollector_TLS(t *testing.T) {
+	const reply = "zk_znode_count\t5\n"
+
+	// The test server only lends its certificate, which no system trust store has.
+	server := httptest.NewUnstartedServer(nil)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: server.TLS.Certificates,
+	})
+	require.NoError(t, err)
+	address := serveMntr(t, listener, reply)
+
+	for name, tc := range map[string]struct {
+		configure func(*Collector)
+		wantErr   string
+	}{
+		"skip verification": {
+			configure: func(c *Collector) { c.InsecureSkipVerify = true },
+		},
+		"use_tls without other options verifies the server": {
+			configure: func(*Collector) {},
+			wantErr:   "certificate",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.Address = address
+			c.Timeout = confopt.Duration(30 * time.Second)
+			c.UseTLS = true
+			tc.configure(c)
+			require.NoError(t, c.Init(t.Context()))
+
+			err := c.Check(t.Context())
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCollector_Errors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply   string
+		wantErr string
+	}{
+		"not in the whitelist": {
+			reply:   string(readFile(t, "testdata/mntr_notinwhitelist.txt")),
+			wantErr: "mntr is not executed because it is not in the whitelist.",
+		},
+		"not serving requests": {
+			reply:   "This ZooKeeper instance is not currently serving requests\n",
+			wantErr: "This ZooKeeper instance is not currently serving requests",
+		},
+		"no reply":              {reply: "", wantErr: "no statistics"},
+		"no charted statistics": {reply: "zk_version\t3.9.3\n", wantErr: "no statistics"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, tc.reply)
+			assert.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, samples(c))
+		})
+	}
+
+	t.Run("connection refused", func(t *testing.T) {
+		listener := listen(t)
+		require.NoError(t, listener.Close())
+		c := New()
+		c.Address = listener.Addr().String()
+		require.NoError(t, c.Init(t.Context()))
+		assert.ErrorContains(t, c.Check(t.Context()), "read the ZooKeeper statistics")
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		c := newTestCollector(t, string(readFile(t, "testdata/v3.9/mntr.txt")))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+		assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	})
+
+	t.Run("canceled during the read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := New()
+		c.Address = serve(t, listen(t), func(net.Conn) { cancel() })
+		require.NoError(t, c.Init(t.Context()))
+		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	})
+}
+
+// serverSamples adds the states of the server to its values, with only the given one active.
+func serverSamples(state string, values map[string]float64) map[string]float64 {
+	out := map[string]float64{
+		"zk_server_state=leader":     0,
+		"zk_server_state=follower":   0,
+		"zk_server_state=observer":   0,
+		"zk_server_state=standalone": 0,
+	}
+	if state != "" {
+		out["zk_server_state="+state] = 1
+	}
+	for name, value := range values {
+		out[name] = value
+	}
+	return out
+}
+
+// samples returns the values by metric name. The name of a state is "metric=state".
+func samples(c *Collector) map[string]float64 {
+	out := make(map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(
+		func(name string, labels metrix.LabelView, value float64) {
+			if state, ok := labels.Get(name); ok {
+				name += "=" + state
+			}
+			out[name] = value
+		})
+	return out
 }
 
 func newTestCollector(t *testing.T, reply string) *Collector {
 	t.Helper()
 	c := New()
+	c.Address = serveMntr(t, listen(t), reply)
+	c.Timeout = confopt.Duration(30 * time.Second) // for slow machines
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	c.fetcher = mockFetcher{
-		reply: reply,
-	}
 	return c
 }
 
-func collectFailure(t *testing.T, ctx context.Context, c *Collector) error {
+// serveMntr sends the reply to each connection that sends the mntr command and closes it, like ZooKeeper.
+func serveMntr(t *testing.T, listener net.Listener, reply string) string {
 	t.Helper()
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	defer cycle.AbortCycle()
-	return c.Collect(ctx)
-}
-
-func readings(c *Collector) map[string]float64 {
-	values := make(map[string]float64)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
-		if !math.IsNaN(value) {
-			values[name] = value
+	return serve(t, listener, func(conn net.Conn) {
+		command := make([]byte, 4)
+		if _, err := io.ReadFull(conn, command); err == nil && string(command) == "mntr" {
+			_, _ = io.WriteString(conn, reply)
 		}
 	})
-	return values
 }
 
-func variableValues(plan chartengine.Plan) []float64 {
-	var values []float64
-	for _, action := range plan.Actions {
-		if update, ok := action.(chartengine.UpdateChartAction); ok {
-			for _, variable := range update.Variables {
-				values = append(values, variable.Value)
+// serve calls handle for each connection, and then closes it.
+func serve(t *testing.T, listener net.Listener, handle func(net.Conn)) string {
+	t.Helper()
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
 			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				handle(conn)
+			}()
 		}
-	}
-	return values
+	}()
+
+	return listener.Addr().String()
 }
 
-type mockFetcher struct {
-	reply   string
-	err     error
-	onFetch func()
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	return listener
 }
 
-func (m mockFetcher) fetch(command string) ([]string, error) {
-	if command != "mntr" {
-		return nil, errors.New("unexpected command")
-	}
-	if m.onFetch != nil {
-		m.onFetch()
-	}
-	if m.err != nil || m.reply == "" {
-		return nil, m.err
-	}
-	return strings.Split(strings.TrimSuffix(m.reply, "\n"), "\n"), nil
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

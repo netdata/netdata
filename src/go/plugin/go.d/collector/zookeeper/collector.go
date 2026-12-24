@@ -6,11 +6,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -31,24 +28,10 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Address: "127.0.0.1:2181",
-			Timeout: confopt.Duration(time.Second),
-			UseTLS:  false,
-		},
+		Config:  defaultConfig(),
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newServerMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
-	tlscfg.TLSConfig   `yaml:",inline" json:""`
-	UseTLS             bool `yaml:"use_tls,omitempty"             json:"use_tls"`
 }
 
 type Collector struct {
@@ -56,41 +39,30 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics zkMetrics
-	fetcher
+	metrics *serverMetrics
+
+	client *mntrClient
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if err := c.verifyConfig(); err != nil {
-		return fmt.Errorf("invalid config: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	f, err := c.initZookeeperFetcher(ctx)
+	client, err := newMntrClient(ctx, c.Config)
 	if err != nil {
-		return fmt.Errorf("init zookeeper fetcher: %v", err)
+		return fmt.Errorf("create the ZooKeeper client: %w", err)
 	}
-	c.fetcher = f
+	c.client = client
 
 	return nil
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readMntr(ctx)
-	return err
-}
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.readMntr(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(stats)
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {}
 

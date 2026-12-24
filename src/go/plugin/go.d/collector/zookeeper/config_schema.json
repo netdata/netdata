@@ -1,39 +1,69 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Zookeeper collector configuration.",
+    "title": "ZooKeeper collector configuration.",
     "type": "object",
     "properties": {
+      "address": {
+        "title": "Address",
+        "description": "Address of the client port of ZooKeeper, as `host:port`.",
+        "type": "string",
+        "default": "127.0.0.1:2181"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Connection and read/write timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
+      "use_tls": {
+        "title": "Use TLS",
+        "description": "Connect to ZooKeeper with TLS.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "address": {
-        "title": "Address",
-        "description": "The IP address and port where the Zookeeper server listens for connections.",
-        "type": "string",
-        "default": "127.0.0.1:2181"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "The timeout, in seconds, for connection, read, write, and SSL handshake operations.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -76,34 +106,6 @@
             }
           }
         ]
-      },
-      "use_tls": {
-        "title": "Use TLS",
-        "description": "Indicates whether TLS should be used for secure communication.",
-        "type": "boolean"
-      },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
       }
     },
     "required": [
@@ -133,38 +135,14 @@
     ]
   },
   "uiSchema": {
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
-    },
-    "ha": {
-      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
-      "ui:order": [
-        "enabled",
-        "name",
-        "group"
-      ],
-      "group": {
-        "ui:placeholder": "dc1"
-      }
-    },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
             "address",
-            "timeout",
-            "vnode",
-            "ha"
+            "timeout"
           ]
         },
         {
@@ -176,8 +154,52 @@
             "tls_cert",
             "tls_key"
           ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
         }
       ]
+    },
+    "address": {
+      "ui:help": "The port is `clientPort` in the configuration of ZooKeeper, usually 2181. To connect with TLS, use `secureClientPort` instead.\n\nZooKeeper 3.5.3 and later answers Netdata only if `4lw.commands.whitelist` includes `mntr`."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "use_tls": {
+      "ui:help": "The port in the address must be the secure client port of ZooKeeper. By default, the usual client port does not support TLS."
+    },
+    "tls_cert": {
+      "ui:help": "By default, ZooKeeper requires a client certificate on its secure client port."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set a retry if ZooKeeper can start later than Netdata."
+    },
+    "vnode": {
+      "ui:placeholder": "zookeeper-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     }
   }
 }

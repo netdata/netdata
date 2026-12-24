@@ -1,7 +1,7 @@
 version: v1
 context_namespace: zookeeper
 
-# Keep the existing chart IDs and priorities. Cumulative mntr fields use incremental charts.
+# Keep the chart IDs, which stored data uses, and the order of the charts.
 groups:
   - family: requests
     metrics:
@@ -27,22 +27,15 @@ groups:
         dimensions:
           - selector: zk_min_latency
             name: min
-            options:
-              divisor: 1000
           - selector: zk_avg_latency
             name: avg
-            options:
-              divisor: 1000
           - selector: zk_max_latency
             name: max
-            options:
-              divisor: 1000
       - id: stale_requests
         context: stale_requests
         title: Stale Requests
         units: requests/s
         priority: 70002
-        algorithm: incremental
         dimensions:
           - selector: zk_stale_requests
             name: stale
@@ -51,7 +44,6 @@ groups:
         title: Stale Requests Dropped
         units: requests/s
         priority: 70003
-        algorithm: incremental
         dimensions:
           - selector: zk_stale_requests_dropped
             name: dropped
@@ -77,7 +69,6 @@ groups:
         title: Dropped Connections
         units: connections/s
         priority: 70005
-        algorithm: incremental
         dimensions:
           - selector: zk_connection_drop_count
             name: dropped
@@ -86,7 +77,6 @@ groups:
         title: Rejected Connections
         units: connections/s
         priority: 70006
-        algorithm: incremental
         dimensions:
           - selector: zk_connection_rejected
             name: rejected
@@ -95,7 +85,6 @@ groups:
         title: Auth Fails
         units: fails/s
         priority: 70007
-        algorithm: incremental
         dimensions:
           - selector: zk_auth_failed_count
             name: auth
@@ -110,10 +99,7 @@ groups:
 
   - family: server state
     metrics:
-      - zk_server_state_leader
-      - zk_server_state_follower
-      - zk_server_state_observer
-      - zk_server_state_standalone
+      - zk_server_state
       - zk_throttled_ops
     charts:
       - id: server_state
@@ -122,20 +108,12 @@ groups:
         units: state
         priority: 70009
         dimensions:
-          - selector: zk_server_state_leader
-            name: leader
-          - selector: zk_server_state_follower
-            name: follower
-          - selector: zk_server_state_observer
-            name: observer
-          - selector: zk_server_state_standalone
-            name: standalone
+          - selector: zk_server_state
       - id: throttled_ops
         context: throttled_ops
         title: Throttled Operations
         units: ops/s
         priority: 70010
-        algorithm: incremental
         dimensions:
           - selector: zk_throttled_ops
             name: throttled
@@ -150,7 +128,6 @@ groups:
         title: Packets
         units: pps
         priority: 70011
-        algorithm: incremental
         dimensions:
           - selector: zk_packets_received
             name: received
@@ -224,3 +201,5 @@ groups:
         dimensions:
           - selector: zk_uptime
             name: uptime
+            options:
+              divisor: 1000 # from milliseconds
