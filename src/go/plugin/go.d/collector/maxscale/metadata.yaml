@@ -427,7 +427,13 @@ modules:
             fix: |
               To see the full message, copy the job to `go.d/maxscale.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches MaxScale: run the `curl` command from Prerequisites with the real password and the address in `url` to see what MaxScale answers.
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches MaxScale. Then send the three requests of Netdata with the real password and the address in `url`:
+
+              ```bash
+              curl -u netdata -sS -o /dev/null -w '%{url_effective} %{http_code} %{time_total}\n' 'http://127.0.0.1:8989/{maxscale,maxscale/threads,servers}'
+              ```
+
+              Every line must show status 200 and a time below `timeout`.
     metrics:
       folding:
         title: Metrics
