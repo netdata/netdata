@@ -198,11 +198,15 @@ var idleByName = map[string]bool{
 	"XE_LIVE_TARGET_TVF":          true, // the client of an Extended Events session waits for events
 }
 
-// IsIdle reports whether a session with this wait does nothing: it sleeps on purpose or waits for something to do.
-func IsIdle(waitType string) bool {
-	switch Of(waitType) {
-	case Idle, UserWait:
-		return true
+// ForActivity groups intentional waits as idle for the active sessions chart.
+// A task with no wait is running or ready for a CPU.
+func ForActivity(waitType string) string {
+	if waitType == "" {
+		return CPU
 	}
-	return idleByName[waitType]
+	category := Of(waitType)
+	if category == UserWait || idleByName[waitType] {
+		return Idle
+	}
+	return category
 }

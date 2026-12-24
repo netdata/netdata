@@ -143,6 +143,37 @@ func TestCollector_BackupCatalogVisibility(t *testing.T) {
 	}, timesWithoutBackup(t, c))
 }
 
+func TestCollector_BackupRescanIsAtomic(t *testing.T) {
+	c, m := mockCollector(t)
+	old := backupNowUTC.Add(-24 * time.Hour)
+	expectBackups(m, 0, appHistory(900, old))
+	require.Equal(t, 24*time.Hour, timesWithoutBackup(t, c)["app full"])
+
+	// A later row requires a full read after the first row offered a newer backup.
+	// Neither that value nor the new cursor may survive a failed full read.
+	rescan := func() {
+		expectBackups(m, 800, appHistory(1200, backupNowUTC).
+			AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1200, nil, nil, nil))
+	}
+	rescan()
+	expectBackups(m, 0, appHistory(1200, backupNowUTC.Add(-time.Hour)).
+		AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1200, "bad time", nil, nil))
+	assert.Empty(t, timesWithoutBackup(t, c))
+
+	rescan()
+	expectBackups(m, 0, appHistory(1201, nil).
+		AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1201, old, nil, nil))
+	assert.Equal(t, map[string]time.Duration{
+		"app full": 24 * time.Hour, "app log": 240 * time.Hour, "other full": 24 * time.Hour,
+	}, timesWithoutBackup(t, c))
+
+	// A completely hidden catalog gives no new checkpoint.
+	expectBackups(m, 1101, backupRows())
+	assert.Empty(t, timesWithoutBackup(t, c))
+	expectBackups(m, 1101, appHistory(1202, nil))
+	assert.Equal(t, 24*time.Hour, timesWithoutBackup(t, c)["app full"])
+}
+
 func TestCollector_BackupIdentity(t *testing.T) {
 	for name, tc := range map[string]struct {
 		name, guid string

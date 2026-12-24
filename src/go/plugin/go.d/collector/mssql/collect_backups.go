@@ -53,11 +53,7 @@ func (c *Collector) collectBackups(ctx context.Context) {
 	if time.Now().Before(c.backups.retryAt) {
 		return
 	}
-	after := max(0, c.backups.lastID-backupHistoryOverlap)
-	dbs, err := c.queryBackupsAfter(ctx, after)
-	if err == nil && after > 0 && c.backups.needsRescan(dbs, after) {
-		dbs, err = c.queryBackupsAfter(ctx, 0)
-	}
+	dbs, err := c.readBackups(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			// Even an incremental read can cover the entire retained history.
@@ -69,26 +65,61 @@ func (c *Collector) collectBackups(ctx context.Context) {
 		return
 	}
 
+	if len(dbs) == 0 {
+		return
+	}
 	if c.backups.byID == nil {
 		c.backups.byID = make(map[int64]databaseBackups)
 	}
+	// All rows carry the same high-water mark from msdb.
+	c.backups.lastID = dbs[0].backups.through
 	for i := range dbs {
 		db := &dbs[i]
-		c.backups.lastID = db.backups.through
 		c.backups.byID[db.id] = db.backups
 		c.writeTimeWithoutBackup(db)
 	}
 }
 
-func (h *backupHistory) needsRescan(dbs []backupDatabase, after int64) bool {
+func (c *Collector) readBackups(ctx context.Context) ([]backupDatabase, error) {
+	after := max(0, c.backups.lastID-backupHistoryOverlap)
+	for {
+		dbs, err := c.queryBackupsAfter(ctx, after)
+		if err != nil {
+			return nil, err
+		}
+		if c.backups.reconcile(dbs, after) {
+			return dbs, nil
+		}
+		// Only an incremental read can be incomplete. Retry once with all history.
+		after = 0
+	}
+}
+
+// reconcile merges earlier timestamps into the query result without changing the
+// cache. A false result means the entire batch needs a full read.
+func (h *backupHistory) reconcile(dbs []backupDatabase, after int64) bool {
 	for i := range dbs {
-		db := &dbs[i]
-		prev := h.byID[db.id]
-		if db.backups.through < h.lastID || prev.identity != db.backups.identity || prev.through < after {
-			return true
+		b := &dbs[i].backups
+		prev := h.byID[dbs[i].id]
+		sameDatabase := prev.identity == b.identity
+		if after > 0 && (!sameDatabase || prev.through < after || b.through < h.lastID) {
+			return false
+		}
+		if !sameDatabase {
+			continue
+		}
+		// Purging history from msdb does not undo a backup we observed.
+		if prev.full.After(b.full) {
+			b.full = prev.full
+		}
+		if prev.differential.After(b.differential) {
+			b.differential = prev.differential
+		}
+		if prev.log.After(b.log) {
+			b.log = prev.log
 		}
 	}
-	return false
+	return true
 }
 
 func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backupDatabase, error) {
@@ -108,19 +139,7 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backu
 		if !isWorkloadDatabase(key.name) {
 			return nil
 		}
-		// Cleaning up msdb doesn't undo a backup we've already seen.
-		if prev := c.backups.byID[db.id]; prev.identity == *key {
-			b.full, b.differential, b.log = prev.full, prev.differential, prev.log
-		}
-		if full.Time.After(b.full) {
-			b.full = full.Time
-		}
-		if differential.Time.After(b.differential) {
-			b.differential = differential.Time
-		}
-		if log.Time.After(b.log) {
-			b.log = log.Time
-		}
+		b.full, b.differential, b.log = full.Time, differential.Time, log.Time
 		dbs = append(dbs, db)
 		return nil
 	}, sql.Named("after", after))

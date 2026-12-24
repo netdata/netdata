@@ -51,19 +51,15 @@ func TestCollector_Collect(t *testing.T) {
 		assert.Equal(t, want, point.Values, name)
 	}
 	for name, want := range map[string][]float64{
-		"tasks_waiting":  {6, 11},
-		"worker_threads": {95, 576, 100.0 * 95 / 576},
-		"tempdb_space":   {8192, 16384, 24576, 32768, 40960},
+		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		"tasks_waiting":   {6, 11},
+		"worker_threads":  {95, 576, 100.0 * 95 / 576},
+		"tempdb_space":    {8192, 16384, 24576, 32768, 40960},
 	} {
 		point, ok := reader.MeasureSet(name, nil)
 		require.True(t, ok, name)
 		assert.Equal(t, want, point.Values, name)
 	}
-	sessions, ok := reader.MeasureSet("active_sessions", nil)
-	require.True(t, ok)
-	assert.Equal(t, 1.0, sessions.Values[activityCPU])
-	assert.Equal(t, 2.0, sessions.Values[activityLock])
-	assert.Zero(t, sessions.Values[activityBufferIO])
 	for _, area := range []struct {
 		labels metrix.Labels
 		want   map[string]float64

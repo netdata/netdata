@@ -12,74 +12,40 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
 
-// activity is what an active session does: it uses the CPU, or it waits for something.
-type activity int
-
-// When the workers of a parallel query do different things, the first one in this order counts.
-// Waiting for other workers comes last, because it does not say what the query waits for.
-const (
-	activityCPU activity = iota // also a session that is ready and waits for a CPU
-	activityLock
-	activityBufferIO
-	activityTransactionLogIO
-	activityOtherDiskIO
-	activityNetworkIO
-	activityLatch
-	activityBufferLatch
-	activityMemory
-	activityPreemptive
-	activityReplication
-	activityOther
-	activityParallelism
-	activityNone // idle
-)
-
-// activityNames are the dimensions of the chart.
-var activityNames = [activityNone]string{
-	activityCPU:              "cpu",
-	activityLock:             "lock",
-	activityBufferIO:         "buffer_io",
-	activityTransactionLogIO: "tran_log_io",
-	activityOtherDiskIO:      "other_disk_io",
-	activityNetworkIO:        "network_io",
-	activityLatch:            "latch",
-	activityBufferLatch:      "buffer_latch",
-	activityMemory:           "memory",
-	activityPreemptive:       "preemptive",
-	activityReplication:      "replication",
-	activityOther:            "other",
-	activityParallelism:      "parallelism",
+// The first matching activity wins across all requests and workers of a session.
+// Waiting for other workers comes last because it says nothing about what holds them up.
+var activities = [...]struct{ category, dimension string }{
+	{waitcategory.CPU, "cpu"},
+	{waitcategory.Lock, "lock"},
+	{waitcategory.BufferIO, "buffer_io"},
+	{waitcategory.TransactionLogIO, "tran_log_io"},
+	{waitcategory.OtherDiskIO, "other_disk_io"},
+	{waitcategory.NetworkIO, "network_io"},
+	{waitcategory.Latch, "latch"},
+	{waitcategory.BufferLatch, "buffer_latch"},
+	{waitcategory.Memory, "memory"},
+	{waitcategory.Preemptive, "preemptive"},
+	{waitcategory.Replication, "replication"},
+	{waitcategory.Other, "other"},
+	{waitcategory.Parallelism, "parallelism"},
 }
 
-// activityByCategory leaves out the rare wait categories, which count as other. A query that waits for
-// a worker thread has no request yet, so it is not an active session: see querySchedulers.
-var activityByCategory = map[string]activity{
-	waitcategory.CPU:              activityCPU,
-	waitcategory.Lock:             activityLock,
-	waitcategory.BufferIO:         activityBufferIO,
-	waitcategory.TransactionLogIO: activityTransactionLogIO,
-	waitcategory.OtherDiskIO:      activityOtherDiskIO,
-	waitcategory.NetworkIO:        activityNetworkIO,
-	waitcategory.Latch:            activityLatch,
-	waitcategory.BufferLatch:      activityBufferLatch,
-	waitcategory.Memory:           activityMemory,
-	waitcategory.Preemptive:       activityPreemptive,
-	waitcategory.Replication:      activityReplication,
-	waitcategory.Parallelism:      activityParallelism,
-}
+const idleActivity = len(activities)
 
-// activityOf returns the activity of a task. The wait type is empty when the task does not wait.
-func activityOf(waitType string) activity {
-	if waitType == "" {
-		return activityCPU
+var activityIndex = func() map[string]int {
+	index := map[string]int{waitcategory.Idle: idleActivity}
+	for i, a := range activities {
+		index[a.category] = i
 	}
-	if waitcategory.IsIdle(waitType) {
-		return activityNone
+	return index
+}()
+
+func activityOf(waitType string) int {
+	if i, ok := activityIndex[waitcategory.ForActivity(waitType)]; ok {
+		return i
 	}
-	if a, ok := activityByCategory[waitcategory.Of(waitType)]; ok {
-		return a
-	}
-	return activityOther
+	// The chart groups the less common wait categories together.
+	return activityIndex[waitcategory.Other]
 }
 
 // The two load queries can succeed independently.
@@ -95,7 +61,7 @@ func (c *Collector) collectLoad(ctx context.Context) {
 func (c *Collector) collectActiveSessions(ctx context.Context) error {
 	type session struct {
 		user     bool
-		activity activity
+		activity int
 	}
 	sessions := make(map[int64]session)
 	err := c.queryRows(ctx, queryActiveSessions, "active sessions", func(rows *sql.Rows) error {
@@ -108,7 +74,7 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 
 		s, ok := sessions[id]
 		if !ok {
-			s.activity = activityNone
+			s.activity = idleActivity
 		}
 		s.user = s.user || user
 		s.activity = min(s.activity, activityOf(waitType))
@@ -119,9 +85,9 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 		return err
 	}
 
-	var counts [activityNone]float64
+	var counts [len(activities)]float64
 	for _, s := range sessions {
-		if s.user && s.activity != activityNone {
+		if s.user && s.activity != idleActivity {
 			counts[s.activity]++
 		}
 	}

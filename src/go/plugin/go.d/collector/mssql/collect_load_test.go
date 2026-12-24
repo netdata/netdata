@@ -16,10 +16,11 @@ import (
 )
 
 func TestCollector_ActiveSessions(t *testing.T) {
-	tests := map[string]struct {
+	type testCase struct {
 		rows *sqlmock.Rows
 		want map[string]float64
-	}{
+	}
+	tests := map[string]testCase{
 		"nothing runs": {
 			rows: activeSessionRows(),
 			want: map[string]float64{},
@@ -46,8 +47,17 @@ func TestCollector_ActiveSessions(t *testing.T) {
 				AddRow(51, true, "WAITFOR").
 				AddRow(52, true, "BROKER_RECEIVE_WAITFOR").
 				AddRow(53, true, "SP_SERVER_DIAGNOSTICS_SLEEP").
-				AddRow(54, true, "XE_LIVE_TARGET_TVF"),
+				AddRow(54, true, "XE_LIVE_TARGET_TVF").
+				AddRow(55, true, "TRACEWRITE").
+				AddRow(56, true, "SLEEP_TASK"),
 			want: map[string]float64{},
+		},
+		"idle exceptions leave active waits in the same categories": {
+			rows: activeSessionRows().
+				AddRow(51, true, "SQLTRACE_LOCK").
+				AddRow(52, true, "SLEEP_BPOOL_STEAL").
+				AddRow(53, true, "SLEEP_BUFFERPOOL_HELPLW"),
+			want: map[string]float64{"other": 1, "memory": 2},
 		},
 		"parallel query with a running worker": {
 			rows: activeSessionRows().
@@ -89,6 +99,34 @@ func TestCollector_ActiveSessions(t *testing.T) {
 		},
 	}
 
+	// Try each adjacent pair in both row orders. Multiple workers must count
+	// as one session, even when most of them have a lower-priority wait.
+	order := []struct{ wait, dimension string }{
+		{"", "cpu"},
+		{"LCK_M_S", "lock"},
+		{"PAGEIOLATCH_SH", "buffer_io"},
+		{"WRITELOG", "tran_log_io"},
+		{"IO_COMPLETION", "other_disk_io"},
+		{"ASYNC_NETWORK_IO", "network_io"},
+		{"LATCH_EX", "latch"},
+		{"PAGELATCH_EX", "buffer_latch"},
+		{"RESOURCE_SEMAPHORE", "memory"},
+		{"PREEMPTIVE_OS_FILEOPS", "preemptive"},
+		{"HADR_SYNC_COMMIT", "replication"},
+		{"UNRECOGNIZED_WAIT", "other"},
+		{"CXCONSUMER", "parallelism"},
+		{"WAITFOR", ""},
+	}
+	for i, higher := range order[:len(order)-1] {
+		lower := order[i+1].wait
+		tests["priority of "+higher.dimension] = testCase{
+			rows: activeSessionRows().
+				AddRow(51, true, lower).AddRow(51, false, lower).AddRow(51, false, higher.wait).
+				AddRow(52, false, higher.wait).AddRow(52, false, lower).AddRow(52, true, lower),
+			want: map[string]float64{higher.dimension: 2},
+		}
+	}
+
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
@@ -106,7 +144,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 					}
 				})
 			assert.Equal(t, test.want, got)
-			assert.Equal(t, len(activityNames), dimensions, "every dimension has a value")
+			assert.Equal(t, len(activities), dimensions, "every dimension has a value")
 		})
 	}
 }

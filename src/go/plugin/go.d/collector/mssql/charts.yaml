@@ -57,7 +57,6 @@ groups:
         title: Active sessions by what they do
         units: sessions
         type: stacked
-        priority: 70000
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -91,7 +90,6 @@ groups:
         title: CPU usage of SQL Server (100% = 1 core)
         units: percentage
         type: stacked
-        priority: 70000
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -106,7 +104,6 @@ groups:
       - context: tasks_waiting
         title: Tasks waiting to run
         units: tasks
-        priority: 70000
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -117,7 +114,6 @@ groups:
       - context: worker_threads
         title: Worker threads
         units: threads
-        priority: 70000
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -128,7 +124,6 @@ groups:
       - context: worker_thread_utilization
         title: SQL Server worker thread utilization
         units: percentage
-        priority: 70000
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -595,6 +590,7 @@ groups:
 
   - family: db backup
     chart_defaults:
+      priority: 70040
       instances:
         by_labels: [database]
     metrics:
@@ -606,7 +602,6 @@ groups:
       - context: database_backup_restore_throughput
         title: Backup/Restore throughput
         units: bytes/s
-        priority: 70040
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -615,7 +610,6 @@ groups:
       - context: database_time_without_backup
         title: Time without a backup
         units: seconds
-        priority: 70040
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -653,6 +647,7 @@ groups:
 
   - family: db io
     chart_defaults:
+      priority: 70034
       instances:
         by_labels: [database]
     metrics:
@@ -670,7 +665,6 @@ groups:
       - context: database_io_stall
         title: Database I/O stall time
         units: ms
-        priority: 70034
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -681,7 +675,6 @@ groups:
       - context: database_io_latency
         title: Average time of a database I/O operation
         units: milliseconds
-        priority: 70034
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -696,7 +689,6 @@ groups:
       - context: database_io_operations
         title: Database I/O operations
         units: operations/s
-        priority: 70034
         lifecycle:
           expire_after_cycles: 0
         dimensions:
