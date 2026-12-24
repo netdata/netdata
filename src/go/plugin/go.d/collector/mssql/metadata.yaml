@@ -2374,7 +2374,7 @@ modules:
             Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
             has the application, host and login to contact, and what the session ran.
 
-            - `Blocked Session Time` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
+            - `Total Wait` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
@@ -2417,11 +2417,11 @@ modules:
                 type: string
                 unit: ""
                 description: "The session that blocked others and waited for nobody. When the blocker is not a session, this tells what it is."
-              - name: Blocked Session Time
+              - name: Total Wait
                 type: duration
                 unit: "milliseconds"
                 description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. The rows are in this order."
-              - name: Blocked Sessions
+              - name: Most Blocked
                 type: integer
                 unit: ""
                 description: "Highest number of sessions that waited for the blocker at one time, directly or through another session."
@@ -2597,7 +2597,7 @@ modules:
               - name: Message
                 type: string
                 unit: ""
-                description: "Field `MESSAGE`: the row in one line, such as `Session 71 waits 12.5s for 64`."
+                description: "Field `MESSAGE`: the row in one line, such as `Session 71 waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. Rows stored by earlier versions do not name it."
               - name: Role
                 type: string
                 unit: ""
@@ -2622,6 +2622,14 @@ modules:
                 type: string
                 unit: ""
                 description: "Field `MSSQL_WAIT_TYPE`: what the session waits for, such as LCK_M_X for an exclusive lock."
+              - name: Root Blocker Session
+                type: integer
+                unit: ""
+                description: "Field `MSSQL_ROOT_SESSION_ID`: for a blocked session, the session at the top of the chain."
+              - name: Root Blocker Application
+                type: string
+                unit: ""
+                description: "Field `MSSQL_ROOT_APPLICATION`: application of that session."
               - name: Query
                 type: string
                 unit: ""
@@ -2756,16 +2764,6 @@ modules:
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Field `MSSQL_LONGEST_WAIT_MS`: for the first row of a blocking chain, the longest wait in it."
-              - name: Root Blocker Session
-                type: integer
-                unit: ""
-                visibility: hidden
-                description: "Field `MSSQL_ROOT_SESSION_ID`: for a blocked session, the session at the top of the chain."
-              - name: Root Blocker Application
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "Field `MSSQL_ROOT_APPLICATION`: application of that session."
               - name: Root Blocker Host
                 type: string
                 unit: ""

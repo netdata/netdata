@@ -483,7 +483,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		return meta
 	}
 
-	name := textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list")
+	name := wrapped(textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list"))
 	name.Sticky = true
 	name.TreeParent = deadlockColParent
 	role := textColumnMeta(
