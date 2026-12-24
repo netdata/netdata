@@ -6,12 +6,18 @@ modules:
       module_name: vcsa
       monitored_instance:
         name: vCenter Server Appliance
-        link: https://docs.vmware.com/en/VMware-vSphere/6.5/com.vmware.vsphere.vcsa.doc/GUID-223C2821-BD98-4C7A-936B-7DBE96291BA4.html
+        description: "Monitor the health of a VMware vCenter Server Appliance: memory, load, storage, database, services, and available updates."
+        link: https://www.vmware.com/products/cloud-infrastructure/vsphere
         icon_filename: vmware.svg
         categories:
           - data-collection.containers-and-vms
       keywords:
+        - vcsa
         - vmware
+        - vcenter
+        - vcenter server appliance
+        - vsphere
+        - appliance health
       related_resources:
         integrations:
           list: []
@@ -20,27 +26,69 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors [health statistics](https://developer.vmware.com/apis/vsphere-automation/latest/appliance/health/) of vCenter Server Appliance servers.
-        method_description: ""
+          Monitor the health that a VMware vCenter Server Appliance (VCSA) reports about itself: its overall state, the state of its management service, load, memory, swap, database storage, and storage, and whether software updates are available.
+
+          Each chart shows one of these states: `green`, `yellow`, `orange`, `red`, or `gray` if the appliance has no data. See Metrics for what they mean.
+
+          For the hosts, virtual machines, datastores, and clusters that vCenter manages, use the `vsphere` collector.
+        method_description: |
+          Netdata connects to the vSphere Automation REST API of the appliance. It logs in with the user name and password of a vSphere user, and authenticates the other requests with the ID of the session that the appliance returns. It logs out when the job stops.
+
+          Every time Netdata collects data, it checks that the session is still valid, and logs in again if the appliance ended it. Then it reads the state of the eight components from `/rest/appliance/health` in parallel. Netdata only reads data. It does not change anything on the appliance.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | A vSphere user for `username` and `password`, in the `SystemConfiguration.ReadOnly` group of vCenter Single Sign-On. | Always. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key`. | When you set these options. |
       default_behavior:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            - Netdata uses the `/rest` paths of the API. VMware deprecated them in vSphere 7.0 Update 2 and plans to remove them. Netdata cannot collect data from a version without them.
+            - If the request for one component fails, its chart has a gap, and the other charts continue. Netdata logs a warning at most once per hour for each component.
+            - The charts appear after the first data collection that gets the state of at least one component.
         performance_impact:
-          description: ""
+          description: |
+            Each job keeps one session open. The appliance answers nine small requests per data collection, which is every 5 seconds by default. The states change rarely, so you can raise `update_every` if the appliance is busy.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a vSphere user for Netdata
+            description: |
+              Netdata needs the user name and password of a vSphere user that can read the health of the appliance. In the vSphere Client, log in as an administrator of vCenter Single Sign-On:
+
+              1. Open **Administration** > **Single Sign On** > **Users and Groups**.
+              2. On the **Users** tab, select the `vsphere.local` domain, and add the user `netdata`.
+              3. On the **Groups** tab, open the `SystemConfiguration.ReadOnly` group, and add the user to it. Its members can read the state of the appliance, but cannot change it.
+
+              The password of the user expires according to the Single Sign-On password policy. After that, Netdata cannot log in until you set a new one. To exempt this user, run `dir-cli` in the shell of the appliance. It asks for the password of a Single Sign-On administrator:
+
+              ```bash
+              /usr/lib/vmware-vmafd/bin/dir-cli user modify --account netdata --password-never-expires
+              ```
+
+              Then test the login from the Netdata host. Replace `vcenter.example.com` with the address of the appliance. The `-k` option skips the check of the certificate:
+
+              ```bash
+              curl -k -u 'netdata@vsphere.local' -X POST https://vcenter.example.com/rest/com/vmware/cis/session
+              ```
+
+              The appliance answers with the ID of a session: `{"value":"SESSION_ID"}`. Use it to test the access to the health:
+
+              ```bash
+              curl -k -H 'vmware-api-session-id: SESSION_ID' https://vcenter.example.com/rest/appliance/health/system
+              ```
+
+              The answer contains the state: `{"value":"green"}`.
       configuration:
         file:
-          name: "go.d/vcsa.conf"
+          name: go.d/vcsa.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
@@ -48,109 +96,113 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: Base URL of the vCenter Server Appliance.
               default_value: ""
               required: true
               group: Target
+              detailed_description: |
+                Set the address of the vSphere Client, without a path: `https://vcenter.example.com`. Netdata adds the `/rest` paths itself.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 5
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username of a vSphere user, with its domain.
               default_value: ""
               required: true
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password of the vSphere user.
               default_value: ""
               required: true
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
+              detailed_description: |
+                By default, the certificate authority of the appliance itself (VMCA) signs its certificate. The Netdata host does not trust it, so the job needs this option or `tls_ca`. Prefer `tls_ca`: without the check, Netdata sends the credentials of the job to any server at the address in `url`.
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
+              detailed_description: |
+                If the appliance uses its default certificate, get the CA certificate from the appliance:
+
+                ```bash
+                curl -k -o vcenter-ca.zip https://vcenter.example.com/certs/download.zip
+                unzip vcenter-ca.zip
+                ```
+
+                The certificate is the file in `certs/lin` with a name that ends in `.0`. Copy it to a place where the `netdata` user can read it.
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of the appliance expects:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:VCSA_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start while the appliance is not available, for example during an update. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -167,77 +219,177 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: An appliance with a certificate that the Netdata host trusts. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
-                  - name: vcsa1
-                    url: https://203.0.113.1
-                    username: admin@vsphere.local
-                    password: password
+                  - name: vcenter
+                    url: https://vcenter.example.com
+                    username: netdata@vsphere.local
+                    password: ${env:VCSA_PASSWORD}
+            - name: HTTPS with the CA of the appliance
+              description: An appliance with the default certificate, which its own certificate authority signed. See `tls_ca` for how to get the CA certificate.
+              config: |
+                jobs:
+                  - name: vcenter
+                    url: https://vcenter.example.com
+                    username: netdata@vsphere.local
+                    password: ${env:VCSA_PASSWORD}
+                    tls_ca: /etc/ssl/certs/vcenter-ca.pem
+            - name: HTTPS without certificate check
+              description: Netdata does not check the certificate of the appliance, so use this only for connections that you trust.
+              config: |
+                jobs:
+                  - name: vcenter
+                    url: https://192.0.2.1
+                    username: netdata@vsphere.local
+                    password: ${env:VCSA_PASSWORD}
+                    tls_skip_verify: yes
+            - name: Virtual node
+              description: The charts appear under a separate node for the appliance instead of under the Netdata host. Define the node in `vnodes.conf` first.
+              config: |
+                jobs:
+                  - name: vcenter
+                    url: https://vcenter.example.com
+                    username: netdata@vsphere.local
+                    password: ${env:VCSA_PASSWORD}
+                    vnode: vcenter
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Two instances.
+
+                Two appliances.
               config: |
                 jobs:
-                  - name: vcsa1
-                    url: https://203.0.113.1
-                    username: admin@vsphere.local
-                    password: password
-                
-                  - name: vcsa2
-                    url: https://203.0.113.10
-                    username: admin@vsphere.local
-                    password: password
+                  - name: vcenter1
+                    url: https://vcenter1.example.com
+                    username: netdata@vsphere.local
+                    password: ${env:VCENTER1_PASSWORD}
+
+                  - name: vcenter2
+                    url: https://vcenter2.example.com
+                    username: netdata@vsphere.local
+                    password: ${env:VCENTER2_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "log in: the appliance rejected the username or password: POST '`url`/rest/com/vmware/cis/session' returned HTTP status code: 401 (`reason`)"
+            cause: |
+              `username` or `password` is wrong, `username` has no domain, or the password expired.
+            fix: |
+              Set `username` with its domain, for example `netdata@vsphere.local`. Then log in to the vSphere Client with the same user. If this also fails, set a new password for the user in **Administration** > **Single Sign On** > **Users and Groups**. Prerequisites describes how to keep the password from expiring.
+          - error: "all health requests failed: the user has no permission to read the health of the appliance: GET '`url`/rest/appliance/health/system' returned HTTP status code: 403 (`reason`)"
+            cause: |
+              The login works, but the user is not in a group that can read the state of the appliance. A read-only role in the vCenter inventory is not enough.
+            fix: |
+              Add the user to the `SystemConfiguration.ReadOnly` group of vCenter Single Sign-On. See Prerequisites.
+          - error: "log in: the server did not create a session; check that 'url' is the base address of a vCenter Server Appliance: `details`"
+            cause: |
+              Another web server answers at the address in `url`, `url` contains an extra path such as `/ui`, or the vCenter version does not have the `/rest` paths. The details say `HTTP status code: 404` or `no session ID`.
+            fix: |
+              Set `url` to the address of the vSphere Client without a path: `https://vcenter.example.com`. If a reverse proxy serves the appliance under a path, keep that path.
+          - error: "log in: error on HTTP request to '`url`/rest/com/vmware/cis/session': Post \"`url`/rest/com/vmware/cis/session\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The Netdata host does not trust the certificate of the appliance. By default, the certificate authority of the appliance signs it.
+            fix: |
+              Set `tls_ca` to the certificate of that authority. The description of `tls_ca` shows how to get it from the appliance.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "log in: error on HTTP request to '`url`/rest/com/vmware/cis/session': Post \"`url`/rest/com/vmware/cis/session\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The certificate of the appliance is valid for another host name than the one in `url`. If `url` has an IP address, the message can also say `cannot validate certificate for`.
+            fix: |
+              Use the host name from the certificate in `url`. The message names it.
+          - error: "log in: error on HTTP request to '`url`/rest/com/vmware/cis/session': Post \"`url`/rest/com/vmware/cis/session\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              The appliance did not answer within `timeout`: the address is wrong, a firewall drops the requests, or the appliance is overloaded. The message can also say `request canceled` instead of `context deadline exceeded`, and it can start with `check session` or `all health requests failed`.
+            fix: |
+              See how long the login takes from the Netdata host:
+
+              ```bash
+              curl -k -u 'netdata@vsphere.local' -X POST -o /dev/null -w '%{http_code} %{time_total}\n' https://vcenter.example.com/rest/com/vmware/cis/session
+              ```
+
+              If it is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "log in: error on HTTP request to '`url`/rest/com/vmware/cis/session': Post \"`url`/rest/com/vmware/cis/session\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. The appliance may be starting, or it uses another port.
+            fix: |
+              Open the address in `url` in a browser. If the vSphere Client does not open, correct the address or wait until the appliance is up. If Netdata can start before the appliance, also set `autodetection_retry`.
+          - error: "log in: error on HTTP request to '`url`/rest/com/vmware/cis/session': Post \"`url`/rest/com/vmware/cis/session\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Check the name on the Netdata host, and correct `url` or the DNS configuration:
+
+              ```bash
+              getent hosts vcenter.example.com
+              ```
+          - error: "config validation: 'username' and 'password' are required"
+            cause: |
+              The job has no `username` or no `password`.
+            fix: |
+              Set both options to the credentials of a vSphere user. See Prerequisites for how to create one.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `192.0.2.1:443`, or its port is not a number. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `https://`: `https://192.0.2.1`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:VCSA_PASSWORD}`. Netdata hides the details of the errors of such a job, because they can contain the secret. Only a few messages without details stay visible, for example the one about a rejected username or password.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the copy fails with HTTP status 401, the connection works. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Each chart has one dimension per state. The dimension of the current state is 1, and the others are 0. A gap means that Netdata could not read the state.
+
+        A state that is not in the tables below has the value 1 in the `unknown` dimension.
       availability: []
       scopes:
         - name: global
           description: |
-            These metrics refer to the entire monitored application.
-            <details>
-            <summary>See health statuses</summary>
-            Overall System Health:
-            
-            | Status  | Description                                                                                                              |
-            |:-------:|:-------------------------------------------------------------------------------------------------------------------------|
-            |  green  | All components in the appliance are healthy.                                                                             |
-            | yellow  | One or more components in the appliance might become overloaded soon.                                                    |
-            | orange  | One or more components in the appliance might be degraded.                                                               |
-            |   red   | One or more components in the appliance might be in an unusable status and the appliance might become unresponsive soon. |
-            |  gray   | No health data is available.                                                                                             |
-            | unknown | Collector failed to decode status.                                                                                       |
-            
-            Components Health:
-            
-            | Status  | Description                                                  |
-            |:-------:|:-------------------------------------------------------------|
-            |  green  | The component is healthy.                                    |
-            | yellow  | The component is healthy, but may have some problems.        |
-            | orange  | The component is degraded, and may have serious problems.    |
-            |   red   | The component is unavailable, or will stop functioning soon. |
-            |  gray   | No health data is available.                                 |
-            | unknown | Collector failed to decode status.                           |
-            
-            Software Updates Health:
-            
-            | Status  | Description                                          |
-            |:-------:|:-----------------------------------------------------|
-            |  green  | No updates available.                                |
-            | orange  | Non-security patches might be available.             |
-            |   red   | Security patches might be available.                 |
-            |  gray   | An error retrieving information on software updates. |
-            | unknown | Collector failed to decode status.                   |
-            
-            </details>
+            These metrics refer to the whole appliance.
+
+            The overall system health:
+
+            | State | Meaning |
+            |---|---|
+            | `green` | All components of the appliance are healthy. |
+            | `yellow` | One or more components might become overloaded soon. |
+            | `orange` | One or more components might be degraded. |
+            | `red` | One or more components might be unusable, and the appliance might stop responding soon. |
+            | `gray` | No health data is available. |
+
+            The health of the management service, load, memory, swap, database storage, and storage:
+
+            | State | Meaning |
+            |---|---|
+            | `green` | The component is healthy. |
+            | `yellow` | The component is healthy, but may have some problems. |
+            | `orange` | The component is degraded, and may have serious problems. |
+            | `red` | The component is unavailable, or will stop working soon. |
+            | `gray` | No health data is available. |
+
+            The software updates health:
+
+            | State | Meaning |
+            |---|---|
+            | `green` | No updates are available. |
+            | `orange` | Non-security updates are available. |
+            | `red` | Security updates are available. |
+            | `gray` | The appliance could not get information about updates. |
           labels: []
           metrics:
             - name: vcsa.system_health_status
