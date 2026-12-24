@@ -29,9 +29,9 @@ func (m *collectorMetrics) writeNode(node *nodeState, pods *nodePods, now time.T
 		"mem_requests_used":        float64(used.memRequests),
 		"mem_limits_utilization":   percentage(used.memLimits, node.allocatableMem),
 		"mem_limits_used":          float64(used.memLimits),
-		"pods_utilization":         percentage(pods.total, node.allocatablePods),
-		"pods_available":           float64(node.allocatablePods - pods.total),
-		"pods_allocated":           float64(pods.total),
+		"pods_utilization":         percentage(pods.allocated, node.allocatablePods),
+		"pods_available":           float64(node.allocatablePods - pods.allocated),
+		"pods_allocated":           float64(pods.allocated),
 
 		"ready":               boolFloat(node.ready),
 		"disk_pressure":       boolFloat(node.diskPressure),

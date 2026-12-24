@@ -413,9 +413,9 @@ func TestCollector_Collect_NodePods(t *testing.T) {
 			"node_mem_requests_used":                1000,
 			"node_mem_limits_utilization":           25 * precision,
 			"node_mem_limits_used":                  2000,
-			"node_pods_utilization":                 50 * precision,
-			"node_pods_available":                   5,
-			"node_pods_allocated":                   5,
+			"node_pods_utilization":                 40 * precision,
+			"node_pods_available":                   6,
+			"node_pods_allocated":                   4,
 			"node_pods_readiness":                   20 * precision,
 			"node_pods_ready":                       1,
 			"node_pods_unready":                     4,
@@ -434,6 +434,49 @@ func TestCollector_Collect_NodePods(t *testing.T) {
 			"node_init_containers_terminated":       2,
 		}, collectSeries(t, c, "k8s_pod_name", ""))
 	})
+}
+
+func TestCollector_Collect_NodeAllocationByPodPhase(t *testing.T) {
+	allocated := map[string]float64{
+		"node_cpu_requests_used": 200,
+		"node_cpu_limits_used":   500,
+		"node_mem_requests_used": 600,
+		"node_mem_limits_used":   1500,
+		"node_pods_allocated":    1,
+		"node_pods_available":    9,
+	}
+	free := map[string]float64{
+		"node_cpu_requests_used": 0,
+		"node_cpu_limits_used":   0,
+		"node_mem_requests_used": 0,
+		"node_mem_limits_used":   0,
+		"node_pods_allocated":    0,
+		"node_pods_available":    10,
+	}
+	// A finished pod stays in the API until it is deleted, but the node no longer reserves anything for it.
+	tests := map[corev1.PodPhase]map[string]float64{
+		corev1.PodPending:   allocated,
+		corev1.PodRunning:   allocated,
+		corev1.PodUnknown:   allocated,
+		corev1.PodSucceeded: free,
+		corev1.PodFailed:    free,
+	}
+	for phase, want := range tests {
+		t.Run(string(phase), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pod := newPod("web", "worker", phase)
+				pod.Spec.Containers = []corev1.Container{newContainer("200m", "500m", "600", "1500")}
+				c := runCollector(t, fake.NewClientset(newNode("worker"), pod))
+
+				series := collectSeries(t, c, "k8s_pod_name", "")
+				got := make(map[string]float64, len(want))
+				for name := range want {
+					got[name] = series[name]
+				}
+				assert.Equal(t, want, got)
+			})
+		})
+	}
 }
 
 func TestCollector_Collect_Containers(t *testing.T) {

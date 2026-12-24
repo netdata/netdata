@@ -247,7 +247,7 @@ modules:
       scopes:
         - name: node
           description: |
-            One Node of the cluster. The Pod and container charts count the Pods on this Node, except Pods of Jobs and ignored Pods.
+            One Node of the cluster. The Pod, container and resource charts cover the Pods on this Node, except Pods of Jobs and ignored Pods. The resource charts also leave out finished Pods (`Succeeded` or `Failed`), because they no longer hold resources of the Node.
           labels:
             - name: k8s_cluster_id
               description: UID of the `kube-system` Namespace. It identifies the cluster.

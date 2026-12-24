@@ -63,6 +63,8 @@ func (c *Collector) newNodeState(node *corev1.Node, _ *nodeState) *nodeState {
 type nodePods struct {
 	total int64
 
+	// Reserved on the node by the pods that have not finished.
+	allocated int64
 	resources podResources
 
 	ready           int64
@@ -82,7 +84,10 @@ type nodePods struct {
 func (n *nodePods) add(p *podState) {
 	n.total++
 
-	n.resources = n.resources.plus(p.resources)
+	if !p.isFinished() {
+		n.allocated++
+		n.resources = n.resources.plus(p.resources)
+	}
 
 	n.ready += boolInt(p.ready)
 	n.scheduled += boolInt(p.scheduled)

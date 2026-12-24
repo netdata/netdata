@@ -123,6 +123,12 @@ func (c *Collector) newPodState(pod *corev1.Pod, prev *podState) *podState {
 	return s
 }
 
+// isFinished reports whether all containers have stopped for good. Such a pod stays in the API until it is deleted,
+// but Kubernetes no longer reserves anything for it.
+func (p *podState) isFinished() bool {
+	return p.phase == corev1.PodSucceeded || p.phase == corev1.PodFailed
+}
+
 func isIgnored(pod *corev1.Pod) bool {
 	v := pod.Annotations["netdata.cloud/ignore"]
 	return strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
