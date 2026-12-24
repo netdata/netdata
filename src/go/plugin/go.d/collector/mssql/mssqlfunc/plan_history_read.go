@@ -5,13 +5,15 @@ package mssqlfunc
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"time"
 )
 
 type planHistoryQuery struct {
-	sort          string // empty selects the default
+	sort          string               // empty selects the default
+	statement     *queryStoreStatement // nil selects all queries
 	after, before time.Time
 	limit         int // the most changes to return
 }
@@ -26,11 +28,18 @@ func (q planHistoryQuery) best(changes []planChange, limit int) []planChange {
 }
 
 func (q planHistoryQuery) rank(changes []planChange) {
+	extra := planChange.extraCPU
+	switch q.sort {
+	case planHistoryLastChange:
+		slices.SortStableFunc(changes, func(a, b planChange) int { return b.last.Compare(a.last) })
+		return
+	case planHistoryExtraTime:
+		extra = planChange.extraTime
+	case planHistoryExtraReads:
+		extra = planChange.extraReads
+	}
 	slices.SortStableFunc(changes, func(a, b planChange) int {
-		if q.sort == planHistoryLastChange {
-			return b.last.Compare(a.last)
-		}
-		extraA, extraB := a.extra(), b.extra()
+		extraA, extraB := extra(a), extra(b)
 		switch {
 		case extraA.Valid && extraB.Valid:
 			return cmp.Compare(extraB.V, extraA.V)
@@ -51,6 +60,14 @@ type planHistoryReader struct {
 
 // read returns the plan changes in all databases, those with the highest values of the sort column first.
 func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
+	if id := r.query.statement; id != nil {
+		db, err := r.database(id.database)
+		if err != nil {
+			return nil, err
+		}
+		// The other databases do not matter, nor do the reasons why some cannot be read.
+		r.databases, r.missing, r.off = []queryStoreDatabase{db}, nil, nil
+	}
 	var changes []planChange
 	for _, db := range slices.Clone(r.databases) {
 		var merged []planChange
@@ -73,6 +90,19 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 	}
 	// The deadline can pass while ranking the last query in Go, with no text lookup left.
 	return changes, ctx.Err()
+}
+
+// statementText returns the text of the selected query, or errStatementGone.
+func (r *planHistoryReader) statementText(ctx context.Context) (planQueryText, error) {
+	db, id := r.databases[0], r.query.statement.queryID
+	var found planChange
+	err := r.readQueryTexts(ctx, r.store.deps.DB(), db, []int64{id}, map[int64][]*planChange{
+		id: {&found},
+	})
+	if err == nil && found.hash == "" {
+		err = errStatementGone
+	}
+	return found.query, err
 }
 
 // addDatabase returns the best changes of a database and those from the databases before it. It leaves the latter as
@@ -113,7 +143,11 @@ func (r *planHistoryReader) findChanges(
 	conn Queryer,
 	db queryStoreDatabase,
 ) ([]planChange, error) {
-	rows, err := conn.QueryContext(ctx, planRunsSQL(db))
+	var args []any
+	if id := r.query.statement; id != nil {
+		args = append(args, sql.Named("query", id.queryID))
+	}
+	rows, err := conn.QueryContext(ctx, planRunsSQL(db, r.query.statement != nil), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,14 +197,18 @@ func (r *planHistoryReader) findChanges(
 	return changes, nil
 }
 
-// planRunsSQL reads the runs of all queries of a database that have plans with different operators, query by query.
-func planRunsSQL(db queryStoreDatabase) string {
+// planRunsSQL reads the runs of the queries of a database that have plans with different operators, query by query. They
+// are all queries, or those of the selected statement.
+func planRunsSQL(db queryStoreDatabase, selected bool) string {
 	changedQueries := fmt.Sprintf(`query_id IN (
     SELECT query_id
     FROM %ssys.query_store_plan
     GROUP BY query_id
     HAVING COUNT(DISTINCT query_plan_hash) > 1
   )`, db.prefix)
+	if selected {
+		changedQueries += " AND " + queryStoreStatementSQL(db)
+	}
 	return fmt.Sprintf(`
 WITH plan_shapes AS (%[2]s)
 SELECT p.query_id, p.shape, p.plan_id, rs.runtime_stats_interval_id,

@@ -177,7 +177,10 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		}
 		response := queryTableResponse(cols, sort, sortParam, reader.missing.texts(), queryHistoryTableRows(found))
 		response.Help = queryHistoryHelp
-		response.RowLinks = r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn)
+		response.RowLinks = append(
+			r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn),
+			r.planHistoryLink()...,
+		)
 		return response
 	})
 }

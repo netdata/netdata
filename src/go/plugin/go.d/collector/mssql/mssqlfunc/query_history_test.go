@@ -165,7 +165,11 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 	assert.Equal(t, true, response.Columns["rowId"].(map[string]any)["unique_key"])
 	assert.Contains(t, response.Columns, "rowOptions")
 	assert.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
-	assert.Len(t, response.RowLinks, 1)
+	var links []string
+	for _, link := range response.RowLinks {
+		links = append(links, link.Function)
+	}
+	assert.Equal(t, []string{queryPlanFunction, planHistoryFunction}, links)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

@@ -196,4 +196,30 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 			{"0x0000000000000028", "A > B, 1 times, 2 runs 1.00 ms, 2 runs 3.00 ms, extra 4.00", 41, 42, 200 * ms},
 		},
 	}, got)
+
+	// Another procedure has the same query. A query with the same hash and another text is another query.
+	exec(`
+INSERT dbo.query_store_query_text VALUES (21, N'equal times'), (22, N'equal  times');
+INSERT dbo.query_store_query VALUES (21, 21, 20, 0), (22, 22, 20, 0);
+INSERT dbo.query_store_plan
+SELECT query_id * 10 + n, query_id, 0, CONVERT(BINARY(8), 10 + n), 0, 0, N'NONE', SYSDATETIMEOFFSET()
+FROM (VALUES (21), (22)) AS queries (query_id) CROSS JOIN (VALUES (1), (2)) AS numbers (n);`)
+	for _, plan := range []int64{211, 212, 221, 222} {
+		end := start.Add(time.Duration(plan%10) * time.Minute)
+		exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, 1, @p2, @p2, 1, 1000, 1000, 1000, 1000, 2, 3)", plan, end)
+	}
+	reader.query.statement = &queryStoreStatement{
+		database: database,
+		queryID:  21,
+	}
+
+	changes, err = reader.read(t.Context())
+
+	require.NoError(t, err)
+	var queries []int64
+	for _, c := range changes {
+		queries = append(queries, c.queryID)
+		assert.Equal(t, "equal times", c.query.display())
+	}
+	assert.ElementsMatch(t, []int64{20, 21}, queries)
 }

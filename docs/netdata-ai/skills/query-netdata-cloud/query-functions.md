@@ -284,12 +284,16 @@ Run totals in `help` combine plans with the same operators. Compile time and for
 `?` hides a value that Netdata cannot match to the query text.
 
 `mssql:plan-history` lists changes between `after` and `before` (the last 24 hours by default), with averages
-per run before and after. Sort by `Extra Time` or `Last Change` with `{"selections":{"__sort":["Last Change"]}}`.
+per run before and after. Sort by `Extra CPU` (the default), `Extra Time`, `Extra Reads` or `Last Change` with
+`{"selections":{"__sort":["Last Change"]}}`. `Extra Time` includes waiting, so a plan change with a high `Extra Time`
+and a low `Extra CPU` is often not the reason. Set `statement` to the `statementId` of a row of
+`mssql:query-history` to list the changes of that query only.
 `Last Change` uses the recorded completion that shows a change. Query Store can miss an earlier return within
-one interval. Check `Note` for excluded runs and compare `Avg Rows Before` with `Avg Rows After` to assess
+one interval. Check `Note` for excluded runs and compare `Rows Before` with `Rows After` to assess
 changes in workload. To inspect either plan in `mssql:query-plan`, keep the same `__job`, pass the row's
 `statementId` as `statement`, and pass `planId` or `previousPlanId` as `plan`.
-Leading rows with `rowOptions` severity `warning` name unreadable databases.
+Leading rows with `rowOptions` severity `warning` name unreadable databases. A row with severity `notice` says that the
+selected query has no plan change in the timeframe.
 
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every

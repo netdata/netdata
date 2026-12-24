@@ -18,7 +18,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-var errQueryStoreNotSupported = errors.New("this server has no Query Store: it needs SQL Server 2016 or later")
+var (
+	errQueryStoreNotSupported = errors.New("this server has no Query Store: it needs SQL Server 2016 or later")
+	// errStatementGone means that Query Store does not have the query. It may never have had it.
+	errStatementGone = errors.New("Query Store does not have this query, or not anymore")
+	errPlanGone      = errors.New("Query Store does not have this plan of the query, or not anymore")
+)
 
 // missingReason tells why the data of databases is missing. It is comparable, so that it can group them.
 type missingReason struct {
@@ -220,6 +225,30 @@ func (r *queryStoreReader) offText() string {
 	return "There are no plans from databases where Query Store is off: " + names + "."
 }
 
+// database returns the database of a requested query.
+func (r *queryStoreReader) database(name string) (queryStoreDatabase, error) {
+	if i := slices.IndexFunc(r.databases, func(d queryStoreDatabase) bool { return d.name == name }); i >= 0 {
+		return r.databases[i], nil
+	}
+	for _, d := range r.missing {
+		if slices.Contains(d.names, name) {
+			return queryStoreDatabase{}, missingDatabase(d.reason, name)
+		}
+	}
+	if slices.Contains(r.off, name) {
+		return queryStoreDatabase{}, missingDatabase(missingTurnedOff, name)
+	}
+	return queryStoreDatabase{}, errStatementGone
+}
+
+func missingDatabase(reason missingReason, database string) *unreadableError {
+	var missing missingData
+	missing.add(reason, database)
+	return &unreadableError{
+		missing: missing,
+	}
+}
+
 // drop continues without a database whose read failed with err. It returns an error when the request cannot continue:
 // err itself when it is not about the database, or an unreadableError when no database is left.
 func (r *queryStoreReader) drop(ctx context.Context, db queryStoreDatabase, err error) error {
@@ -363,6 +392,8 @@ func (r *router) queryStoreErrorResponse(
 	}
 	var unreadable *unreadableError
 	switch {
+	case errors.Is(err, errStatementGone), errors.Is(err, errPlanGone):
+		return funcapi.ErrorResponse(404, "%s", err)
 	case errors.Is(err, errQueryStoreNotSupported):
 		return funcapi.UnavailableResponse(err.Error())
 	case errors.Is(err, errQueryStoreNotEnabled):

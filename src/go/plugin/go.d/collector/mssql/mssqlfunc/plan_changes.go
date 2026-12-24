@@ -70,16 +70,27 @@ type planChange struct {
 	old, new  planUse   // the uses before and after the changes, added up
 }
 
+func (c planChange) statement() queryStoreStatement {
+	return queryStoreStatement{
+		database: c.database,
+		queryID:  c.queryID,
+	}
+}
+
 func (c planChange) mixed() bool { return c.old.mixed || c.new.mixed }
 
-// extra tells how much longer the runs with the new plan took than the same number of runs with the old plan, in
-// milliseconds.
-func (c planChange) extra() sql.Null[float64] {
+func (c planChange) extraCPU() sql.Null[float64]   { return c.extra(c.old.cpu, c.new.cpu) }
+func (c planChange) extraTime() sql.Null[float64]  { return c.extra(c.old.duration, c.new.duration) }
+func (c planChange) extraReads() sql.Null[float64] { return c.extra(c.old.reads, c.new.reads) }
+
+// extra tells how much more all runs with the new plan needed than the same number of runs with the old plan. The
+// arguments are the totals of the runs with each plan.
+func (c planChange) extra(oldTotal, newTotal float64) sql.Null[float64] {
 	if c.old.runs == 0 || c.new.runs == 0 {
 		return sql.Null[float64]{}
 	}
 	return sql.Null[float64]{
-		V:     c.new.duration - c.old.duration/float64(c.old.runs)*float64(c.new.runs),
+		V:     newTotal - oldTotal/float64(c.old.runs)*float64(c.new.runs),
 		Valid: true,
 	}
 }

@@ -430,7 +430,7 @@ func TestQueryPlan_Errors(t *testing.T) {
 		"row that names databases without data": {
 			statement:   noStatementID,
 			wantStatus:  400,
-			wantMessage: "this row names databases without data",
+			wantMessage: "this row is a message",
 		},
 		"invalid plan": {
 			statement:   statement,

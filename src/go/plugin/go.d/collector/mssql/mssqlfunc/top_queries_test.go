@@ -37,7 +37,7 @@ func TestMSSQLMethods(t *testing.T) {
 
 	// The sort options must be known before any job runs.
 	for _, method := range []funcapi.FunctionConfig{methods[0], methods[1], methods[3]} {
-		require.Len(t, method.RequiredParams, 1, method.ID)
+		require.NotEmpty(t, method.RequiredParams, method.ID)
 		assert.Equal(t, paramSort, method.RequiredParams[0].ID, method.ID)
 		assert.NotEmpty(t, method.RequiredParams[0].Options, method.ID)
 	}

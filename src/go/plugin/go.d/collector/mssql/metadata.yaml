@@ -500,6 +500,8 @@ modules:
               default_value: false
               required: false
               group: Functions
+              detailed_description: |
+                The rows of Query History then have no action that opens the plan changes of their query.
             - name: functions.plan_history.timeout
               description: Query timeout for `plan-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.
               default_value: 30
@@ -884,8 +886,8 @@ modules:
               databases online, or set them back to `MULTI_USER`.
           - error: "`Query Store does not have this query, or not anymore`"
             when: |
-              Opening `query-plan` from a row or a saved link; the response is HTTP 404. The message can also say that the
-              query does not have this plan.
+              Opening `query-plan` or `plan-history` for one query, from a row or a saved link; the response is HTTP 404.
+              The message can also say that the query does not have this plan.
             cause: |
               Query Store deleted the query or the plan, because it was older than the retention period (30 days by
               default) or because Query Store came near its size limit. The database can also be renamed or dropped.
@@ -1422,7 +1424,8 @@ modules:
 
             System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
 
-            The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution.
+            The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution. The Plan
+            History action opens [Plan History](#plan-history) with the plan changes of that query in the same timeframe.
           parameters:
             - id: __job
               name: Instance
@@ -1962,8 +1965,8 @@ modules:
           name: Plan History
           description: |
             Lists the queries that started to use another execution plan in the selected timeframe, and what they cost
-            before and after. Use it when a query became slow without a change in the application. The queries that lost
-            the most time come first.
+            before and after. Use it when a query became slow without a change in the application. The queries that use the
+            most additional CPU time since the change come first.
 
             Query Store does not record plan changes. Netdata finds them from the times when each plan was used. The
             history therefore goes back as far as Query Store does, 30 days by default, also to the time before Netdata
@@ -1972,8 +1975,11 @@ modules:
 
             - Before and after are averages over the whole time that each plan was in use, also outside the timeframe. A
               change in the last few minutes has few runs yet.
-            - Another plan is not always the reason for another duration. Compare `Avg Rows Before` with
-              `Avg Rows After`: a query that handles more rows takes longer with any plan.
+            - `Extra CPU`, `Extra Time` and `Extra Reads` compare all runs with the new plan with the same number of runs at
+              the average before the change. `Extra Time` includes waiting, for example for a lock, which another plan
+              often does not cause.
+            - Another plan is not always the reason for another duration. Compare `Rows Before` with `Rows After`: a query
+              that handles more rows takes longer with any plan.
             - A query that changes back and forth has one row for each direction, with the number of `Changes`.
             - A new compile that leads to the same operators and indexes is not a change.
             - When SQL Server 2022 or later keeps several plans of one query for different parameter values (parameter
@@ -1981,8 +1987,9 @@ modules:
               change.
             - The first rows name any databases that could not be read and explain why.
 
-            To inspect the operators, open **Query Plan** or **Previous Query Plan** from the row.
-            Both actions require [Query Plan](#query-plan) to be enabled.
+            To see the changes of one query, open **Plan History** from its row in [Query History](#query-history), or
+            select it in the Query list. To inspect the operators, open **Query Plan** or **Previous Query Plan** from the
+            row. Both actions require [Query Plan](#query-plan) to be enabled.
           parameters:
             - id: __job
               name: Instance
@@ -1996,10 +2003,20 @@ modules:
               description: The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`.
               type: select
               required: true
-              default: Extra Time
+              default: Extra CPU
               options:
-                - {id: Extra Time, name: Queries that lost the most time after a plan change, default: true}
-                - {id: Last Change, name: Most recent plan changes}
+                - {id: Extra CPU, name: Extra CPU, default: true}
+                - {id: Last Change, name: Last Change}
+                - {id: Extra Time, name: Extra Time}
+                - {id: Extra Reads, name: Extra Reads}
+            - id: statement
+              name: Query
+              description: The query whose plan changes to show, or `all`. The list has the queries of the table. A query opened from a row of Query History is accepted even when it is not listed.
+              type: select
+              required: true
+              default: all
+              options:
+                - {id: all, name: All queries, default: true}
             - id: after
               name: After
               description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
@@ -2021,16 +2038,16 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason."
-              - name: Extra Time
+                description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so."
+              - name: Extra CPU
                 type: duration
                 unit: "milliseconds"
-                description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans."
-              - name: Avg CPU Before
+                description: "CPU time that the runs with the new plan used, minus the CPU time that the same number of runs used on average with the previous plan. Negative when the new plan uses less. Empty when there are no counted runs with one of the plans."
+              - name: CPU Before
                 type: duration
                 unit: "milliseconds"
                 description: "Average CPU time per run with the previous plan."
-              - name: Avg CPU After
+              - name: CPU After
                 type: duration
                 unit: "milliseconds"
                 description: "Average CPU time per run with the new plan."
@@ -2038,11 +2055,15 @@ modules:
                 type: timestamp
                 unit: ""
                 description: "When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan."
-              - name: Avg Duration Before
+              - name: Extra Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans."
+              - name: Duration Before
                 type: duration
                 unit: "milliseconds"
                 description: "Average duration per run with the previous plan."
-              - name: Avg Duration After
+              - name: Duration After
                 type: duration
                 unit: "milliseconds"
                 description: "Average duration per run with the new plan."
@@ -2062,19 +2083,23 @@ modules:
                 type: string
                 unit: ""
                 description: "Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it."
-              - name: Avg Reads Before
+              - name: Extra Reads
+                type: integer
+                unit: ""
+                description: "Logical reads of the runs with the new plan, minus the reads that the same number of runs needed on average with the previous plan, in 8 KB pages. Negative when the new plan reads less. Empty when there are no counted runs with one of the plans."
+              - name: Reads Before
                 type: float
                 unit: ""
                 description: "Average logical reads per run with the previous plan, in 8 KB pages."
-              - name: Avg Reads After
+              - name: Reads After
                 type: float
                 unit: ""
                 description: "Average logical reads per run with the new plan, in 8 KB pages."
-              - name: Avg Rows Before
+              - name: Rows Before
                 type: float
                 unit: ""
                 description: "Average rows returned or affected per run with the previous plan."
-              - name: Avg Rows After
+              - name: Rows After
                 type: float
                 unit: ""
                 description: "Average rows returned or affected per run with the new plan. When it differs much from before, the query had another amount of work to do."
@@ -2085,7 +2110,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, averages and Extra Time leave out the runs of the plan that came back in that interval."
+                description: "Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, the averages and the Extra columns leave out the runs of the plan that came back in that interval."
               - name: Query Hash
                 type: string
                 unit: ""
@@ -2133,6 +2158,7 @@ modules:
                   required: Plan History reads nothing but Query Store. History starts when Query Store is turned on.
           availability: |
             Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database.
+            Returns HTTP 404 when Query Store does not have the selected query anymore.
             If any database is readable, its results follow the warnings. If none are readable, an access denial returns
             HTTP 403 and other database failures return HTTP 503. Disabling the Function or Query Store returns HTTP 503.
             Exceeding `functions.plan_history.timeout` returns HTTP 504.

@@ -172,8 +172,8 @@ WHILE @i < %d BEGIN INSERT @r EXEC dbo.customer_orders %d; SET @i += 1; END`, co
 		assert.Nil(t, row["Note"])
 		assert.Equal(t, []any{int64(20), int64(6)}, []any{row["Runs Before"], row["Runs After"]})
 		for _, plan := range []struct{ id, runs, duration, reads, rows string }{
-			{"Previous Plan ID", "Runs Before", "Avg Duration Before", "Avg Reads Before", "Avg Rows Before"},
-			{"Plan ID", "Runs After", "Avg Duration After", "Avg Reads After", "Avg Rows After"},
+			{"Previous Plan ID", "Runs Before", "Duration Before", "Reads Before", "Rows Before"},
+			{"Plan ID", "Runs After", "Duration After", "Reads After", "Rows After"},
 		} {
 			var runs int64
 			var duration, reads, rows float64
@@ -189,8 +189,10 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 			assert.InDelta(t, reads, row[plan.reads], 0.001)
 			assert.InDelta(t, rows, row[plan.rows], 0.001)
 		}
-		slower := row["Avg Duration After"].(float64) - row["Avg Duration Before"].(float64)
+		slower := row["Duration After"].(float64) - row["Duration Before"].(float64)
 		assert.InDelta(t, float64(row["Runs After"].(int64))*slower, row["Extra Time"], 0.01)
+		assert.Positive(t, row["Extra CPU"])
+		assert.Positive(t, row["Extra Reads"])
 		assert.NotContains(t, row, "Previous Plan")
 		assert.NotContains(t, row, "Plan")
 	})
@@ -200,6 +202,12 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 		history := lab.find(t, lab.admin, queryHistoryMethodID, "changed_plan")
 		top := lab.find(t, lab.admin, topQueriesMethodID, "changed_plan")
 		assert.Equal(t, change[planIDColumn], history[planIDColumn], "the last run used the new plan")
+
+		changes := planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, map[string]string{
+			paramStatement: history[statementIDColumn].(string),
+		}))
+		require.Len(t, changes, 1)
+		assert.Equal(t, change[rowIDColumn], changes[0][rowIDColumn])
 
 		for name, tc := range map[string]struct {
 			statement, plan any
