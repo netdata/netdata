@@ -45,7 +45,7 @@ modules:
 
           - Nodes that are not ready, or that have little CPU, memory, or Pod capacity left to allocate.
           - Pods that are pending or failed, and containers that restart, with the reason (for example `CrashLoopBackOff`, `ImagePullBackOff`, or `OOMKilled`).
-          - Deployments with fewer available replicas than desired.
+          - Deployments that do not have enough available replicas.
           - CronJobs that fail, take longer than usual, or have not run for a long time.
           - PVCs with less capacity than requested.
 
@@ -69,7 +69,7 @@ modules:
           | `persistentvolumeclaims` | core (`""`) | `list`, `watch` | PVC metrics. Optional: without these permissions only the PVC charts are missing. |
           | `namespaces` | core (`""`) | `get` | The `k8s_cluster_id` label. Optional: without this permission the label is empty. |
 
-          All other permissions are required: if one is missing, the collector shows no charts at all.
+          All other permissions are required. Without `list` for one of them, the collector usually shows no charts at all. Without `watch`, the charts are updated only about once a minute.
 
           The collector also gets the version of the API server (`/version`) and checks its own PVC permissions (`selfsubjectaccessreviews`). The default roles of Kubernetes allow both to every service account.
       default_behavior:
@@ -80,8 +80,9 @@ modules:
             If you installed Netdata in the cluster in another way, the collector is turned off, and you need to [turn it on](#prerequisites).
         limits:
           description: |
-            - Pods of Jobs are not monitored, and the Pod and container counts of a Node do not include them. For CronJobs, see the CronJob charts.
-            - To skip any other Pod, add the annotation `netdata.cloud/ignore: "true"` to it. The counts of its Node then do not include it either.
+            - Pods of Jobs are not monitored. For CronJobs, see the CronJob charts.
+            - To skip any other Pod, add the annotation `netdata.cloud/ignore: "true"` to it.
+            - The charts of a Node leave out these Pods, including their CPU and memory requests and limits. A Node that runs large Jobs has less free capacity than its charts show.
             - If the environment variable `MY_NODE_NAME` is set for Netdata, the collector monitors only this Node and its Pods. It still monitors the Deployments, CronJobs, and PVCs of the whole cluster.
         performance_impact:
           description: |
@@ -193,12 +194,18 @@ modules:
     troubleshooting:
       errors:
         list:
-          - error: 'failed to list `type`: `resource` is forbidden: User "`service account`" cannot list resource "`resource`" in API group "`group`" at the cluster scope'
+          - error: 'cannot watch `resource`: failed to list `type`: `resource` is forbidden: User "`service account`" cannot list resource "`resource`" in API group "`group`" at the cluster scope'
             when: The job runs, but there are no charts.
             cause: |
-              The service account of the Netdata Pod has no permission to list this resource. The collector shows no charts until it has all required permissions.
+              The service account of the Netdata Pod has no permission to list this resource. The collector shows no charts until it can list all required resources.
             fix: |
-              Add the resource to the ClusterRole of the service account, see [Give the service account access to the cluster](#give-the-service-account-access-to-the-cluster). The charts appear within a minute, without a restart.
+              Add the resource with the verbs `list` and `watch` to the ClusterRole of the service account, see [Give the service account access to the cluster](#give-the-service-account-access-to-the-cluster). The charts appear within a minute, without a restart.
+          - error: 'cannot watch `resource`: `resource` is forbidden: User "`service account`" cannot watch resource "`resource`" in API group "`group`" at the cluster scope'
+            when: The charts of this resource show changes late, up to a minute after they happen.
+            cause: |
+              The service account of the Netdata Pod has the permission to list this resource, but not to watch it. The collector reads the whole list again and again, which is also more work for the API server.
+            fix: |
+              Add the verb `watch` for the resource to the ClusterRole of the service account. A restart is not needed.
           - error: "PersistentVolumeClaim metrics are disabled: the service account cannot list or watch persistentvolumeclaims. Grant the access in its ClusterRole and restart the job"
             when: All charts exist, except the PVC charts.
             cause: |
@@ -596,7 +603,7 @@ modules:
                 - name: age
         - name: cronjob
           description: |
-            One CronJob. The charts are based on the Jobs that Kubernetes still keeps. By default, these are the last three successful Jobs and the last failed Job (`successfulJobsHistoryLimit` and `failedJobsHistoryLimit`).
+            One CronJob. The job counts, the failure reasons, the last execution status, and the last completion duration come from the Jobs that Kubernetes still keeps. By default, these are the last three successful Jobs and the last failed Job (`successfulJobsHistoryLimit` and `failedJobsHistoryLimit`).
           labels:
             - name: k8s_cluster_id
               description: UID of the `kube-system` Namespace. It identifies the cluster.

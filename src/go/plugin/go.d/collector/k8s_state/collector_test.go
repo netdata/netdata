@@ -3,6 +3,7 @@
 package k8s_state
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -16,11 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -71,11 +72,6 @@ func TestCollector_Check(t *testing.T) {
 }
 
 func TestCollector_Run_WaitsForEveryResource(t *testing.T) {
-	// The default handlers slow down repeated errors by the real clock, which is far ahead of the synctest clock.
-	errorHandlers := utilruntime.ErrorHandlers
-	utilruntime.ErrorHandlers = nil
-	t.Cleanup(func() { utilruntime.ErrorHandlers = errorHandlers })
-
 	for _, resource := range []string{"nodes", "pods", "deployments", "cronjobs", "jobs", "persistentvolumeclaims"} {
 		t.Run(resource, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -83,9 +79,13 @@ func TestCollector_Run_WaitsForEveryResource(t *testing.T) {
 				allowPVCs(client, "list", "watch")
 				var granted atomic.Bool
 				forbid(client, resource, func() bool { return !granted.Load() })
-				c := runCollector(t, client)
+				var log bytes.Buffer
+				c := newTestCollector(t, client)
+				c.Logger = logger.NewWithWriter(&log)
+				startCollector(t, c)
 
 				assert.Empty(t, collectSeries(t, c))
+				assert.Contains(t, log.String(), "cannot watch "+resource)
 
 				granted.Store(true)
 				time.Sleep(time.Minute) // the informer retries with a growing delay
@@ -113,11 +113,17 @@ func newTestCollector(t *testing.T, client kubernetes.Interface) *Collector {
 	return c
 }
 
-// runCollector starts a collector that stops with the test. The caller runs in a synctest bubble, so the collector has
-// received everything the API server sends when this function returns.
 func runCollector(t *testing.T, client kubernetes.Interface) *Collector {
 	t.Helper()
 	c := newTestCollector(t, client)
+	startCollector(t, c)
+	return c
+}
+
+// startCollector runs the collector until the test ends. The caller runs in a synctest bubble, so the collector has
+// received everything the API server sends when this function returns.
+func startCollector(t *testing.T, c *Collector) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	isReady := false
 	stopped := make(chan error, 1)
@@ -129,5 +135,4 @@ func runCollector(t *testing.T, client kubernetes.Interface) *Collector {
 	})
 	synctest.Wait()
 	require.True(t, isReady)
-	return c
 }

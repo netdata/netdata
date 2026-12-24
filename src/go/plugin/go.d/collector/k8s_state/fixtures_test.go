@@ -48,6 +48,7 @@ func newNode(name string) *corev1.Node {
 	}
 }
 
+// newPod sets the given conditions to true and the others to false.
 func newPod(name, nodeName string, phase corev1.PodPhase, conditions ...corev1.PodConditionType) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: newObjectMeta("default", name),
@@ -62,10 +63,16 @@ func newPod(name, nodeName string, phase corev1.PodPhase, conditions ...corev1.P
 			},
 		},
 	}
-	for _, cond := range conditions {
+	for _, cond := range []corev1.PodConditionType{
+		corev1.PodScheduled, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady,
+	} {
+		status := corev1.ConditionFalse
+		if slices.Contains(conditions, cond) {
+			status = corev1.ConditionTrue
+		}
 		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
 			Type:   cond,
-			Status: corev1.ConditionTrue,
+			Status: status,
 		})
 	}
 	return pod
@@ -129,6 +136,9 @@ func newDeployment(name string) *appsv1.Deployment {
 func newCronJob(name string) *batchv1.CronJob {
 	return &batchv1.CronJob{
 		ObjectMeta: newObjectMeta("default", name),
+		Spec: batchv1.CronJobSpec{
+			Suspend: new(false), // the API server sets it when it is left out
+		},
 	}
 }
 
@@ -150,11 +160,13 @@ func runningJob(started time.Duration) batchv1.JobStatus {
 	}
 }
 
+// completedJob was suspended and resumed before it completed.
 func completedJob(started, ended time.Duration) batchv1.JobStatus {
 	return batchv1.JobStatus{
 		StartTime:      ago(started),
 		CompletionTime: ago(ended),
 		Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobSuspended, Status: corev1.ConditionFalse},
 			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
 		},
 	}

@@ -1,8 +1,8 @@
 version: v1
 context_namespace: k8s_state
 
-# Informer deletions end chart lifetimes on the next collection. Missing values on live
-# objects are gaps. Keep the existing priorities and dimension order within each family.
+# Charts of a deleted object end with the next collection. Missing values of a live object are gaps.
+# Keep the existing priorities, and the order of the dimensions that have a name here.
 groups:
   - chart_defaults:
       instances:

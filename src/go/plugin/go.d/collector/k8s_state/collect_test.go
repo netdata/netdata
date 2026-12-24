@@ -36,23 +36,12 @@ func TestCollector_Collect(t *testing.T) {
 				node := newNode("worker")
 				node.CreationTimestamp = *ago(time.Hour)
 				node.Spec.Unschedulable = true
-				node.Status.Conditions = append(node.Status.Conditions,
-					corev1.NodeCondition{
-						Type:   corev1.NodePIDPressure,
-						Status: corev1.ConditionTrue,
-					},
-					corev1.NodeCondition{
-						Type:   corev1.NodeMemoryPressure,
-						Status: corev1.ConditionUnknown,
-					},
-				)
 				return []runtime.Object{node}
 			},
 			want: map[string]float64{
 				"node_age":            3600,
 				"node_pods_available": 10,
 				"node_ready":          1,
-				"node_pid_pressure":   1,
 				"node_schedulability_state:unschedulable": 1,
 			},
 		},
@@ -64,16 +53,16 @@ func TestCollector_Collect(t *testing.T) {
 					newContainer("100m", "1", "100", "1000"),
 					newContainer("200m", "2", "200", "2000"),
 				}
-				pod.Spec.InitContainers = []corev1.Container{newContainer("1", "250m", "1Ki", "50")}
+				pod.Spec.InitContainers = []corev1.Container{newContainer("50m", "250m", "10", "50")}
 				pod.Status.Reason = "Evicted"
 				pod.Status.InitContainerStatuses = inStates(running(), waiting(""), waiting(""), terminated(""))
 				return []runtime.Object{pod}
 			},
 			want: map[string]float64{
 				"pod_age":                         3600,
-				"pod_cpu_requests_used":           1000, // the init container requests more than both containers
+				"pod_cpu_requests_used":           300,
 				"pod_cpu_limits_used":             3000,
-				"pod_mem_requests_used":           1024,
+				"pod_mem_requests_used":           300,
 				"pod_mem_limits_used":             3000,
 				"pod_scheduled":                   1,
 				"pod_initialized":                 1,
@@ -87,6 +76,22 @@ func TestCollector_Collect(t *testing.T) {
 				"pod_status_reason_state:Evicted": 1,
 				"container_ready":                 1,
 				"container_state:running":         1,
+			},
+		},
+		"pod with a large init container": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodPending)
+				pod.Spec.Containers = []corev1.Container{newContainer("100m", "1", "100", "1000")}
+				pod.Spec.InitContainers = []corev1.Container{newContainer("500m", "2", "500", "2000")}
+				pod.Status.ContainerStatuses = nil
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{
+				"pod_cpu_requests_used":   500,
+				"pod_cpu_limits_used":     2000,
+				"pod_mem_requests_used":   500,
+				"pod_mem_limits_used":     2000,
+				"pod_phase_state:pending": 1,
 			},
 		},
 		"pod with an unknown phase and an unlisted reason": {
@@ -277,6 +282,41 @@ func TestCollector_Collect(t *testing.T) {
 				c := runCollector(t, client)
 
 				assert.Equal(t, test.want, collectSeries(t, c))
+			})
+		})
+	}
+}
+
+func TestCollector_Collect_NodeConditions(t *testing.T) {
+	tests := map[corev1.NodeConditionType]string{
+		corev1.NodeReady:              "node_ready",
+		corev1.NodeDiskPressure:       "node_disk_pressure",
+		corev1.NodeMemoryPressure:     "node_memory_pressure",
+		corev1.NodeNetworkUnavailable: "node_network_unavailable",
+		corev1.NodePIDPressure:        "node_pid_pressure",
+	}
+	for condition, metric := range tests {
+		t.Run(string(condition), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				node := newNode("worker")
+				node.Status.Conditions = nil
+				for other := range tests {
+					status := corev1.ConditionUnknown
+					if other == condition {
+						status = corev1.ConditionTrue
+					}
+					node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
+						Type:   other,
+						Status: status,
+					})
+				}
+				c := runCollector(t, fake.NewClientset(node))
+
+				assert.Equal(t, map[string]float64{
+					metric:                                  1,
+					"node_pods_available":                   10,
+					"node_schedulability_state:schedulable": 1,
+				}, collectSeries(t, c))
 			})
 		})
 	}
