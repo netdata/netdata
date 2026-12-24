@@ -107,19 +107,20 @@ func TestCollector_ActiveSessions(t *testing.T) {
 	}
 }
 
-func TestCollector_LoadFailureLeavesGap(t *testing.T) {
+func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	expectRequired(m)
 	m.ExpectQuery(queryActiveSessions).
 		WillReturnRows(activeSessionRows().AddRow(51, true, "").RowError(0, errors.New("connection reset")))
 	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
+	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 	expectReplication(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
 	reader := c.MetricStore().Read()
-	for _, name := range []string{"active_sessions_cpu", "cpu_user_ms", "tasks_waiting_cpu", "worker_threads_active"} {
+	for _, name := range []string{"active_sessions_cpu", "cpu_user_ms", "tasks_waiting_cpu", "tempdb_space_free"} {
 		_, ok := reader.Value(name, nil)
 		assert.False(t, ok, name)
 	}

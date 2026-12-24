@@ -556,6 +556,33 @@ groups:
           - selector: database_data_file_size
             name: size
 
+  - family: tempdb
+    metrics:
+      - tempdb_space_user_objects
+      - tempdb_space_internal_objects
+      - tempdb_space_version_store
+      - tempdb_space_other
+      - tempdb_space_free
+    charts:
+      - context: tempdb_space
+        title: Space in the tempdb data files
+        units: bytes
+        type: stacked
+        priority: 70039
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: tempdb_space_user_objects
+            name: user_objects
+          - selector: tempdb_space_internal_objects
+            name: internal_objects
+          - selector: tempdb_space_version_store
+            name: version_store
+          - selector: tempdb_space_other
+            name: other
+          - selector: tempdb_space_free
+            name: free
+
   - family: db backup
     chart_defaults:
       instances:

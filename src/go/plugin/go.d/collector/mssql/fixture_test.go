@@ -158,6 +158,9 @@ func expectWaits(mock sqlmock.Sqlmock) {
 // expectOptional covers the areas that every instance has, and that leave gaps when they fail.
 func expectOptional(mock sqlmock.Sqlmock) {
 	expectLoad(mock)
+	mock.ExpectQuery(queryTempdbSpace).
+		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
+			AddRow(8192, 16384, 24576, 32768, 40960))
 }
 
 func expectLoad(mock sqlmock.Sqlmock) {

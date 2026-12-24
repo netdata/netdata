@@ -46,7 +46,7 @@ modules:
 
           | Area | Charts appear |
           |:-----|:--------------|
-          | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+          | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
           | Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
@@ -80,7 +80,7 @@ modules:
           | Counters, sessions, waits, locks | `sys.dm_os_performance_counters`, `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_os_wait_stats`, `sys.dm_tran_locks` |
           | Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
           | Active sessions, CPU and worker threads | `sys.dm_exec_requests`, `sys.dm_exec_sessions`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_schedulers`, `sys.dm_os_sys_info` |
-          | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases` |
+          | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases`, `tempdb.sys.dm_db_file_space_usage` |
           | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
           | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
           | Always On | `sys.availability_groups`, `sys.availability_replicas`, and the `sys.dm_hadr_*` views for group, replica, database, cluster, failover readiness, page repair and thread state |
@@ -118,6 +118,10 @@ modules:
             - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
               (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
               own query. A query without a worker thread is not in `mssql.active_sessions`.
+            - `mssql.tempdb_space` covers the data files of `tempdb`, not its log. `user_objects` are temporary tables and
+              table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
+              versions, and `other` the extents that small objects share. `free` is free space in the files, which can
+              still grow.
             - The worker thread alert is raised when more than 90% of the worker threads are in use for a minute. Every
               query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
               the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
@@ -3293,6 +3297,16 @@ modules:
               dimensions:
                 - name: active
                 - name: limit
+            - name: mssql.tempdb_space
+              description: Space in the tempdb data files
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: user_objects
+                - name: internal_objects
+                - name: version_store
+                - name: other
+                - name: free
             - name: mssql.blocked_processes
               description: Blocked processes
               unit: processes

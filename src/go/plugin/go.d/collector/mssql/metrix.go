@@ -52,6 +52,12 @@ type instanceMetrics struct {
 	workersActive      metrix.SnapshotGauge
 	workersLimit       metrix.SnapshotGauge
 
+	tempdbUserObjects     metrix.SnapshotGauge
+	tempdbInternalObjects metrix.SnapshotGauge
+	tempdbVersionStore    metrix.SnapshotGauge
+	tempdbOther           metrix.SnapshotGauge
+	tempdbFree            metrix.SnapshotGauge
+
 	bufferCacheHitRatio      metrix.SnapshotGauge
 	bufferPageLifeExpectancy metrix.SnapshotGauge
 	bufferPageReads          metrix.SnapshotCounter
@@ -201,6 +207,12 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		tasksWaitingWorker: meter.Gauge("tasks_waiting_worker_thread"),
 		workersActive:      meter.Gauge("worker_threads_active"),
 		workersLimit:       meter.Gauge("worker_threads_limit"),
+
+		tempdbUserObjects:     meter.Gauge("tempdb_space_user_objects"),
+		tempdbInternalObjects: meter.Gauge("tempdb_space_internal_objects"),
+		tempdbVersionStore:    meter.Gauge("tempdb_space_version_store"),
+		tempdbOther:           meter.Gauge("tempdb_space_other"),
+		tempdbFree:            meter.Gauge("tempdb_space_free"),
 
 		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
 		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),

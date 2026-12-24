@@ -151,6 +151,17 @@ SELECT
 FROM sys.dm_os_sys_memory;
 `
 
+// queryTempdbSpace sums the parts of the data files of tempdb. Its log is not included.
+const queryTempdbSpace = `
+SELECT
+  SUM(user_object_reserved_page_count) * 8192 AS user_objects,
+  SUM(internal_object_reserved_page_count) * 8192 AS internal_objects,
+  SUM(version_store_reserved_page_count) * 8192 AS version_store,
+  SUM(mixed_extent_page_count) * 8192 AS mixed_extents,
+  SUM(unallocated_extent_page_count) * 8192 AS free
+FROM tempdb.sys.dm_db_file_space_usage;
+`
+
 const queryDatabaseCounters = `
 SELECT
   RTRIM(instance_name) AS database_name,
