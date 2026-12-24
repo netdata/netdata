@@ -48,7 +48,7 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
                 let account = QueryAccounting::default();
                 // The history spans multiple pages. Cancel while acquiring its second page.
                 provider.series[0].source.cancel_position = Some(1);
-                let report = query.collect_reported_in(&provider, request, &control, &account);
+                let report = query.collect_in(&provider, request, &control, &account);
                 assert!(matches!(
                     &report.result,
                     Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -445,7 +445,7 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                     let account = QueryAccounting::default();
                     // The history spans multiple pages. Cancel while acquiring its second page.
                     provider.series[0].source.cancel_position = Some(1);
-                    let report = query.collect_reported_in(&provider, request, &control, &account);
+                    let report = query.collect_in(&provider, request, &control, &account);
                     assert!(matches!(
                         &report.result,
                         Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -812,8 +812,7 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                         let account = QueryAccounting::default();
                         // The history spans multiple pages. Cancel while acquiring its second page.
                         provider.series[0].source.cancel_position = Some(1);
-                        let report =
-                            query.collect_reported_in(&provider, request, &control, &account);
+                        let report = query.collect_in(&provider, request, &control, &account);
                         assert!(matches!(
                             &report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(

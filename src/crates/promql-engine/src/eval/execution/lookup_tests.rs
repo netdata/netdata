@@ -2580,7 +2580,6 @@ fn output_identity_growth_checks_complete_results_before_work_bound() {
             assert!(report.annotations.is_empty());
             assert_eq!(report.observations.output_samples, (3 * count) as u64);
             for (index, row) in result.series.iter().enumerate() {
-                assert_eq!(row.series_id, index);
                 assert_eq!(row.labels.0.len(), 2);
                 assert_eq!(&*row.labels.0[0].name, b"instance");
                 assert_eq!(&*row.labels.0[0].value, format!("i{index:05}").as_bytes());
@@ -2905,11 +2904,9 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
                 if &*row.labels.0[0].name == b"a" {
                     let label = &*row.labels.0[0].value;
                     if label == values[0] {
-                        assert_eq!(row.series_id, 8);
                         assert_eq!(actual, [(2000, (-1.0f64).to_bits())]);
                     } else {
                         assert_eq!(label, values[1]);
-                        assert_eq!(row.series_id, 9);
                         assert_eq!(
                             actual,
                             [(3000, (-2.0f64).to_bits()), (4000, (-2.0f64).to_bits())]
@@ -2922,7 +2919,6 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
                         .parse()
                         .unwrap();
                     assert!(instance < 8);
-                    assert_eq!(row.series_id, instance);
                     assert_eq!(
                         actual,
                         (1..=4)

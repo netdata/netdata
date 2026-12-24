@@ -82,10 +82,10 @@ pub mod testing;
 mod tests;
 
 pub use api::{
-    Answer, AnswerFormat, AnswerSeries, Bucket, CompiledQuery, EngineOptions, Error, ErrorKind,
-    Histogram, Labels, ParserOptions, Point, Position, QueryObservations, QueryTime, Report,
-    Samples, Selector, Statistics, Timestamp, Timings, Value, ValueType, parse_duration,
-    visit_samples, visit_series,
+    Answer, AnswerSeries, Bucket, CompiledQuery, EngineOptions, Error, ErrorKind, Histogram,
+    Labels, ParserOptions, Point, Position, QueryObservations, QueryTime, Report, Samples,
+    Selector, Statistics, Timestamp, Timings, Value, ValueType, parse_duration, visit_samples,
+    visit_series,
 };
 
 #[cfg(feature = "fixtures")]

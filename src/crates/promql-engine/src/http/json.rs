@@ -166,6 +166,20 @@ pub(crate) fn scalar(out: &mut Vec<u8>, value: f64) {
     out.push(b'"');
 }
 
+/// `{"name":"value",…}`.
+pub(super) fn labels<'a>(out: &mut Vec<u8>, labels: impl Iterator<Item = (&'a [u8], &'a [u8])>) {
+    out.push(b'{');
+    for (index, (name, value)) in labels.enumerate() {
+        if index != 0 {
+            out.push(b',');
+        }
+        quoted(out, name, Escapes::Labels);
+        out.push(b':');
+        quoted(out, value, Escapes::Labels);
+    }
+    out.push(b'}');
+}
+
 /// A label set in one string of bytes. The strings have the order of the label sets.
 pub(super) struct LabelKey;
 

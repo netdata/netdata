@@ -342,7 +342,7 @@ mod tests {
         fail_position: Option<usize>,
         cancelled: bool,
         check: impl FnOnce(
-            &crate::eval::execution::ExecutionReport<crate::model::result::CollectedResult>,
+            &crate::eval::execution::ExecutionReport<crate::testing::collected::CollectedResult>,
         ),
     ) {
         let control = Control::default();
@@ -368,7 +368,7 @@ mod tests {
         provider.assert_closed();
     }
 
-    fn value_bits(result: &crate::model::result::CollectedResult) -> Option<u64> {
+    fn value_bits(result: &crate::testing::collected::CollectedResult) -> Option<u64> {
         if result.series.is_empty() {
             return None;
         }

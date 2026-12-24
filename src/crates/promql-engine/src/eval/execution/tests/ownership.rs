@@ -37,7 +37,7 @@ fn provider_failure_keeps_its_bytes_despite_concurrent_cancellation() {
         CompiledQuery::compile(b"1", EngineOptions::default(), &Control::default()).unwrap();
     let account = QueryAccounting::default();
     let control = Control::default();
-    let report = query.collect_reported_in(
+    let report = query.collect_in(
         &provider,
         QueryRequest::Instant { time_ms: 0 },
         &control,

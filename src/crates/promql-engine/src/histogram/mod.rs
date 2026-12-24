@@ -42,7 +42,7 @@ pub const NOT_RESET: u8 = 2;
 pub const GAUGE: u8 = 3;
 
 /// Immutable bounds, which the copies of a histogram share.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistogramBounds(Arc<Vec<f64>>);
 
 impl HistogramBounds {
@@ -106,7 +106,7 @@ pub struct Span {
 }
 
 /// One owned sample payload; it does not retain any series history.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FloatHistogram {
     pub reset_hint: u8,
     pub schema: i32,

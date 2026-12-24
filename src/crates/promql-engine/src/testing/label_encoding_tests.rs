@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
-    model::result::CollectedResult,
     plan::rules::EvaluationError,
     storage::{Control, LabelRef, StorageError, validate_labels},
+    testing::collected::CollectedResult,
     testing::test_storage::FixtureProvider,
 };
 use std::sync::atomic::Ordering;

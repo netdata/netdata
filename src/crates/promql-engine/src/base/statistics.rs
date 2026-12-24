@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn collected_sample_ownership_survives_execution_and_releases_with_result() {
+    fn an_answer_holds_no_samples_of_the_query() {
         use crate::{
             eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
             storage::Control,
@@ -505,7 +505,7 @@ mod tests {
         let query =
             CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
         let account = QueryAccounting::default();
-        let report = query.collect_reported_in(
+        let report = query.collect_in(
             &provider,
             QueryRequest::Range {
                 start_ms: 3000,
@@ -516,9 +516,6 @@ mod tests {
             &account,
         );
         assert!(report.result.is_ok());
-        assert_eq!(account.current_samples(), 6);
-        assert!(report.observations.statistics.samples.peak_samples >= 6);
-        drop(report);
         assert_eq!(account.current_samples(), 0);
         provider.assert_closed();
     }

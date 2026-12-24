@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The answer of a query. The points of a series arrive over the whole evaluation, so they wait here, as small as
 //! possible, until the evaluation ends.
+use super::Error;
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     eval::execution::ExecutionError,
     frontend::ast::ValueType,
     histogram::{
+        FloatHistogram,
         iterator::{AllFloatBucketIterator, Bucket},
         work::HistogramWork,
     },
     model::{
         annotations::Severity,
-        result::{OutputChunk, OutputHeader, OutputSink, OwnedValue, duplicate_series},
-        value::{SampleRef, SampleValueRef},
+        result::{OutputChunk, OutputHeader, OutputSink, duplicate_series},
+        value::SampleValueRef,
     },
     plan::rules::EvaluationError,
     storage::{Control, ControlStride, Interrupted, LabelsRef},
@@ -23,14 +25,53 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The labels of a series in an answer, in the order of their names.
-#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Labels(Vec<(Vec<u8>, Vec<u8>)>);
+/// The labels of a series in an answer, in the order of their names. One block of memory: each name and each value after
+/// its length.
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
+pub struct Labels(Box<[u8]>);
+
+const LENGTH: usize = 4;
 
 impl Labels {
+    fn new(labels: LabelsRef<'_>) -> Self {
+        let fields = || labels.iter().flat_map(|label| [label.name, label.value]);
+        let mut bytes = Vec::with_capacity(fields().map(|field| LENGTH + field.len()).sum());
+        for field in fields() {
+            // The engine refuses a label of 16 MiB.
+            bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(field);
+        }
+        Self(bytes.into())
+    }
+
     /// The names and the values.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
-        self.0.iter().map(|(name, value)| (&**name, &**value))
+        let mut rest = &*self.0;
+        let mut field = move || {
+            let (length, after) = rest.split_first_chunk::<LENGTH>()?;
+            let (field, after) = after.split_at(u32::from_le_bytes(*length) as usize);
+            rest = after;
+            Some(field)
+        };
+        std::iter::from_fn(move || Some((field()?, field()?)))
+    }
+}
+
+impl Ord for Labels {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.iter().cmp(other.iter())
+    }
+}
+
+impl PartialOrd for Labels {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Debug for Labels {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{self}")
     }
 }
 
@@ -52,11 +93,45 @@ impl fmt::Display for Labels {
 
 /// A histogram in an answer.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Histogram {
-    pub count: f64,
-    pub sum: f64,
-    /// The buckets that are not empty, from the lowest one.
-    pub buckets: Vec<Bucket>,
+pub struct Histogram(FloatHistogram);
+
+impl Histogram {
+    fn new(sample: SampleValueRef<'_>, work: HistogramWork<'_>) -> Self {
+        Self(match sample {
+            SampleValueRef::FloatHistogram(histogram) => histogram.to_owned_fields_with(work),
+            SampleValueRef::IntegerHistogram(histogram) => histogram.to_float_with(work),
+            SampleValueRef::Float(_) => unreachable!("not a histogram"),
+        })
+    }
+
+    pub fn count(&self) -> f64 {
+        self.0.count
+    }
+
+    pub fn sum(&self) -> f64 {
+        self.0.sum
+    }
+
+    /// The buckets that are not empty, from the lowest one. An error when the histogram has more buckets than bounds.
+    pub fn buckets(&self) -> Result<Vec<Bucket>, Error> {
+        let account = QueryAccounting::default();
+        let work = HistogramWork::new(&account);
+        let error = |error| Error::from(ExecutionError::from(EvaluationError::from(error)));
+        let mut all = Vec::new();
+        let mut buckets =
+            AllFloatBucketIterator::new_with(self.0.as_ref(), false, work).map_err(error)?;
+        while buckets.advance_with(work).map_err(error)? {
+            if buckets.at().count != 0.0 {
+                all.push(buckets.at());
+            }
+        }
+        Ok(all)
+    }
+
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) fn inner(&self) -> &FloatHistogram {
+        &self.0
+    }
 }
 
 /// A value at a time, which is in milliseconds since 1970.
@@ -68,71 +143,40 @@ pub struct Point<T> {
 
 /// A series of an answer. The points are in the order of time.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AnswerSeries<L = Labels, H = Histogram> {
-    pub labels: L,
+pub struct AnswerSeries {
+    pub labels: Labels,
     pub floats: Vec<Point<f64>>,
-    pub histograms: Vec<Point<H>>,
+    pub histograms: Vec<Point<Histogram>>,
 }
 
 /// The value of an expression.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value<L = Labels, H = Histogram> {
+pub enum Value {
     Scalar(Point<f64>),
     String(Point<Vec<u8>>),
     /// Each series has one point, a float or a histogram. The order says something only for functions such as `sort`.
-    Vector(Vec<AnswerSeries<L, H>>),
+    Vector(Vec<AnswerSeries>),
     /// In the order of the labels.
-    Matrix(Vec<AnswerSeries<L, H>>),
+    Matrix(Vec<AnswerSeries>),
 }
 
 /// What a query gives.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Answer<L = Labels, H = Histogram> {
-    pub value: Value<L, H>,
+pub struct Answer {
+    pub value: Value,
     /// What can make the value wrong, such as a function for counters over a gauge.
     pub warnings: Vec<Vec<u8>>,
     pub infos: Vec<Vec<u8>>,
 }
 
-/// How an answer keeps labels and histograms. A caller that only writes an answer in some format can keep them in it from
-/// the start, which needs less memory than [`Labels`] and [`Histogram`].
-pub trait AnswerFormat {
-    /// The order must be that of the label sets: by the first name that differs or else its value.
-    type Labels: Ord;
-    type Histogram;
-
-    fn labels(&self, labels: LabelsRef<'_>) -> Self::Labels;
-    fn histogram(&self, time_ms: i64, histogram: Histogram) -> Self::Histogram;
-}
-
-/// The format of [`Labels`] and [`Histogram`].
-pub(super) struct Owned;
-
-impl AnswerFormat for Owned {
-    type Labels = Labels;
-    type Histogram = Histogram;
-
-    fn labels(&self, labels: LabelsRef<'_>) -> Labels {
-        let copy = labels
-            .iter()
-            .map(|label| (label.name.to_vec(), label.value.to_vec()));
-        Labels(copy.collect())
-    }
-
-    fn histogram(&self, _: i64, histogram: Histogram) -> Histogram {
-        histogram
-    }
-}
-
 /// Collects the answer while the engine evaluates the query.
-pub(super) struct Collected<'a, F: AnswerFormat> {
-    format: &'a F,
+pub(crate) struct Collected<'a> {
     control: &'a Control,
     account: &'a QueryAccounting,
-    value_type: ValueType,
+    header: Option<OutputHeader>,
     scalar: Option<Point<f64>>,
     string: Option<Point<Vec<u8>>>,
-    series: Vec<AnswerSeries<F::Labels, F::Histogram>>,
+    series: Vec<AnswerSeries>,
     /// The position in `series` + 1 for each series ID, 0 for none.
     positions: Vec<usize>,
     warnings: Vec<Vec<u8>>,
@@ -140,13 +184,12 @@ pub(super) struct Collected<'a, F: AnswerFormat> {
     pub(super) sorting: Duration,
 }
 
-impl<'a, F: AnswerFormat> Collected<'a, F> {
-    pub(super) fn new(format: &'a F, control: &'a Control, account: &'a QueryAccounting) -> Self {
+impl<'a> Collected<'a> {
+    pub(super) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
         Self {
-            format,
             control,
             account,
-            value_type: ValueType::Invalid,
+            header: None,
             scalar: None,
             string: None,
             series: Vec::new(),
@@ -157,11 +200,16 @@ impl<'a, F: AnswerFormat> Collected<'a, F> {
         }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) fn header(&self) -> OutputHeader {
+        self.header.expect("the engine began the answer")
+    }
+
     /// Of a query that did not fail.
-    pub(super) fn answer(self) -> Answer<F::Labels, F::Histogram> {
+    pub(crate) fn answer(self) -> Answer {
         const SENT: &str = "the engine sent the value";
         Answer {
-            value: match self.value_type {
+            value: match self.value_type() {
                 ValueType::Scalar => Value::Scalar(self.scalar.expect(SENT)),
                 ValueType::String => Value::String(self.string.expect(SENT)),
                 ValueType::Vector => Value::Vector(self.series),
@@ -173,22 +221,23 @@ impl<'a, F: AnswerFormat> Collected<'a, F> {
         }
     }
 
+    fn value_type(&self) -> ValueType {
+        self.header
+            .map_or(ValueType::Invalid, |header| header.value_type)
+    }
+
     fn position(&self, id: usize) -> Option<usize> {
         self.positions.get(id)?.checked_sub(1)
     }
 
     /// The labels of a known series are not looked at.
-    fn series(
-        &mut self,
-        id: usize,
-        labels: LabelsRef<'_>,
-    ) -> &mut AnswerSeries<F::Labels, F::Histogram> {
+    fn series(&mut self, id: usize, labels: LabelsRef<'_>) -> &mut AnswerSeries {
         let position = self.position(id).unwrap_or_else(|| {
             if self.positions.len() <= id {
                 self.positions.resize(id + 1, 0);
             }
             self.series.push(AnswerSeries {
-                labels: self.format.labels(labels),
+                labels: Labels::new(labels),
                 floats: Vec::new(),
                 histograms: Vec::new(),
             });
@@ -199,9 +248,9 @@ impl<'a, F: AnswerFormat> Collected<'a, F> {
     }
 }
 
-impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
+impl OutputSink for Collected<'_> {
     fn begin(&mut self, header: OutputHeader) {
-        self.value_type = header.value_type;
+        self.header = Some(header);
     }
 
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
@@ -225,7 +274,7 @@ impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
                 labels,
                 points,
             } => {
-                let (format, account) = (self.format, self.account);
+                let account = self.account;
                 let series = self.series(series_id, labels);
                 for point in points {
                     let time_ms = point.time_ms;
@@ -233,8 +282,8 @@ impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
                         SampleValueRef::Float(value) => {
                             push(&mut series.floats, Point { time_ms, value })?;
                         }
-                        _ => {
-                            let value = format.histogram(time_ms, histogram(point, account)?);
+                        value => {
+                            let value = Histogram::new(value, HistogramWork::new(account));
                             push(&mut series.histograms, Point { time_ms, value })?;
                         }
                     }
@@ -253,7 +302,7 @@ impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
         let position = |id| self.position(id).expect("a delivered series");
         let (source, target) = (position(source), position(canonical));
         if source == target {
-            self.series[target].labels = self.format.labels(labels);
+            self.series[target].labels = Labels::new(labels);
             return Ok(());
         }
         let floats = std::mem::take(&mut self.series[source].floats);
@@ -266,7 +315,7 @@ impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
         // A series that was merged into another one has no points left.
         self.series
             .retain(|series| !series.floats.is_empty() || !series.histograms.is_empty());
-        if self.value_type == ValueType::Matrix && !self.series.is_empty() {
+        if self.value_type() == ValueType::Matrix && !self.series.is_empty() {
             let started = Instant::now();
             let stride = ControlStride::new(self.control);
             // Go's sort decides the order of equal label sets.
@@ -277,7 +326,7 @@ impl<F: AnswerFormat> OutputSink for Collected<'_, F> {
             )?;
             self.sorting = started.elapsed();
         }
-        if self.value_type == ValueType::Vector {
+        if self.value_type() == ValueType::Vector {
             // An instant that has both kinds shows the histogram.
             for series in &mut self.series {
                 if !series.histograms.is_empty() {
@@ -321,36 +370,4 @@ fn merge<T>(target: &mut Vec<Point<T>>, source: Vec<Point<T>>) -> Result<(), Exe
         }
     }
     Ok(())
-}
-
-fn histogram(
-    sample: &SampleRef<'_>,
-    account: &QueryAccounting,
-) -> Result<Histogram, ExecutionError> {
-    let work = HistogramWork::new(account);
-    let converted;
-    let histogram = match sample.value {
-        SampleValueRef::FloatHistogram(histogram) => histogram,
-        value => {
-            converted = OwnedValue::copy_from_with(value, work);
-            let SampleValueRef::FloatHistogram(histogram) = converted.as_ref() else {
-                unreachable!("a histogram stays one");
-            };
-            histogram
-        }
-    };
-    let mut result = Histogram {
-        count: histogram.count,
-        sum: histogram.sum,
-        buckets: Vec::new(),
-    };
-    let mut buckets =
-        AllFloatBucketIterator::new_with(histogram, false, work).map_err(EvaluationError::from)?;
-    while buckets.advance_with(work).map_err(EvaluationError::from)? {
-        let bucket = buckets.at();
-        if bucket.count != 0.0 {
-            result.buckets.push(bucket);
-        }
-    }
-    Ok(result)
 }

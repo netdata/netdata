@@ -210,19 +210,19 @@ pub struct TimeBounds {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SelectionHints<'a> {
     #[cfg_attr(
-        not(any(test, feature = "fixtures")),
+        not(feature = "fixtures"),
         expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub step_ms: i64,
     pub range_ms: i64,
     pub function: &'a str,
     #[cfg_attr(
-        not(any(test, feature = "fixtures")),
+        not(feature = "fixtures"),
         expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub by: bool,
     #[cfg_attr(
-        not(any(test, feature = "fixtures")),
+        not(feature = "fixtures"),
         expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub grouping: Option<&'a [Vec<u8>]>,

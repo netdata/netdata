@@ -5,6 +5,7 @@ use super::*;
 use crate::histogram::FloatHistogram;
 use crate::model::result::{OwnedLabels, OwnedValue};
 use crate::testing::{
+    collected::CollectedResult,
     samples::{Sample, SampleValue},
     test_storage::FixtureProvider,
 };

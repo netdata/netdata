@@ -60,7 +60,7 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
                     &account,
                     &control,
                     remaining,
-                    || query.collect_reported_in(&provider, request, &control, &account),
+                    || query.collect_in(&provider, request, &control, &account),
                 );
                 assert!(
                     matches!(
@@ -157,7 +157,7 @@ fn cancellation_overshoot(
     landings: u64,
 ) -> u64 {
     cancellation_overshoot_with(provider, landings, |control, account| {
-        query.collect_reported_in(provider, request, control, account)
+        query.collect_in(provider, request, control, account)
     })
 }
 
@@ -486,7 +486,7 @@ fn many_steps_do_not_work_long_without_a_check() {
         let account = QueryAccounting::default();
         let control = Control::default();
         let (report, longest) = crate::testing::test_storage::longest_stretch(|| {
-            query.collect_reported_in(provider, request, &control, &account)
+            query.collect_in(provider, request, &control, &account)
         });
         assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
         // At most the windows of one point, and the points of one stride.
@@ -505,7 +505,7 @@ fn checks_of(source: &str, provider: &FixtureProvider, request: QueryRequest) ->
     .unwrap();
     let (control, account) = (Control::default(), QueryAccounting::default());
     let (report, checks) = crate::testing::test_storage::control_checks(|| {
-        query.collect_reported_in(provider, request, &control, &account)
+        query.collect_in(provider, request, &control, &account)
     });
     assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
     checks

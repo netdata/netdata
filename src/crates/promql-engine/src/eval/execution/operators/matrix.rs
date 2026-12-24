@@ -495,20 +495,12 @@ mod tests {
                 let mut provider = FixtureProvider::new(2, page, 1);
                 provider.series[0].source.sample = sample;
                 provider.series[0].source.fail_position = Some(2usize.div_ceil(page));
-                let account = QueryAccounting::default();
-                let mut sink = Collector::new(&account);
-                let report = query.execute_reported(
-                    &provider,
-                    instant(2000),
-                    &Control::default(),
-                    &mut sink,
-                );
+                let report = query.collect_reported(&provider, instant(2000), &Control::default());
                 let stats = report.observations.statistics.samples;
                 assert_eq!(series_opens(&provider), 1);
                 provider.assert_closed();
                 if let Some(points) = points {
-                    report.result.unwrap();
-                    let result = sink.take().unwrap();
+                    let result = report.result.unwrap();
                     assert_eq!(result.series[0].points.len(), points);
                     assert_eq!(stats.samples_read, points as u64);
                     assert_eq!(stats.total_queryable_samples, points as u64);
@@ -518,7 +510,6 @@ mod tests {
                         Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref error))))
                             if &error[..] == b"injected page failure"
                     ));
-                    assert!(sink.take().is_none());
                     assert_eq!(stats.samples_read, 2);
                     assert_eq!(stats.total_queryable_samples, 0);
                 }

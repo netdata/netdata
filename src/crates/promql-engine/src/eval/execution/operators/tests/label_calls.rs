@@ -1335,10 +1335,7 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
                     stale
                 };
             }
-            let account = QueryAccounting::default();
-            let mut sink = Collector::new(&account);
-            let report =
-                query.execute_reported(&provider, range(1000, 1000, 1000), &control, &mut sink);
+            let report = query.collect_reported(&provider, range(1000, 1000, 1000), &control);
             if live {
                 assert!(
                     matches!(report.result, Err(ExecutionError::Evaluation(ref error))
@@ -1347,8 +1344,7 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
                     report.result
                 );
             } else {
-                report.result.unwrap();
-                let answer = sink.take().unwrap();
+                let answer = report.result.unwrap();
                 assert_eq!(answer.series.len(), 1, "{outer}");
                 assert_eq!(
                     floats(&answer.series[0]),

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::testing::samples::{Sample, SampleValue};
+use crate::testing::{
+    collected::CollectedResult,
+    samples::{Sample, SampleValue},
+};
 use crate::{
     model::result::{OutputChunk, OwnedValue},
     model::value::STALE_NAN_BITS,
@@ -41,15 +44,12 @@ fn collect(
     request: QueryRequest,
 ) -> (CollectedResult, QueryObservations) {
     let control = Control::default();
-    let output = QueryAccounting::default();
-    let mut sink = Collector::new(&output);
-    let report = q.execute_reported(p, request, &control, &mut sink);
-    report.result.unwrap();
+    let (answer, observations) = q.collect(p, request, &control).unwrap();
     p.assert_closed();
-    (sink.take().unwrap(), report.observations)
+    (answer, observations)
 }
 
-fn floats(series: &crate::model::result::ResultSeries) -> Vec<(i64, u64)> {
+fn floats(series: &crate::testing::collected::ResultSeries) -> Vec<(i64, u64)> {
     series
         .points
         .iter()

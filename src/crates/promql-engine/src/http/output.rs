@@ -2,65 +2,45 @@
 //! The answer of `query` and `query_range`.
 use super::{
     Failure, Usage,
-    json::{self, LabelKey, Notes, Writer, no_memory},
+    json::{self, Notes, Writer, no_memory},
 };
-use crate::{
-    Answer, AnswerFormat, AnswerSeries, Histogram, Point, QueryObservations, Value,
-    storage::{Control, LabelsRef},
-};
+use crate::{Answer, AnswerSeries, Histogram, Point, QueryObservations, Value, storage::Control};
 use go_regex::quote::quoted;
 use std::io::Write;
 
-/// The points of a series wait until the evaluation ends, so the engine keeps them as small as possible: the labels as a
-/// key, and a histogram as its JSON.
-pub(super) struct Json;
-
-impl AnswerFormat for Json {
-    type Labels = Box<[u8]>;
-    type Histogram = Box<[u8]>;
-
-    fn labels(&self, labels: LabelsRef<'_>) -> Box<[u8]> {
-        LabelKey::encode(labels)
+/// `[time,{"count":…,"sum":…,"buckets":[[boundaries,lower,upper,count],…]}]`.
+fn write_histogram(text: &mut Vec<u8>, time_ms: i64, histogram: &Histogram) -> Result<(), Failure> {
+    text.push(b'[');
+    json::time(text, time_ms);
+    text.extend_from_slice(b",{\"count\":");
+    json::quoted_float(text, histogram.count());
+    text.extend_from_slice(b",\"sum\":");
+    json::quoted_float(text, histogram.sum());
+    let buckets = histogram.buckets()?;
+    for (index, bucket) in buckets.iter().enumerate() {
+        text.extend_from_slice(if index == 0 { b",\"buckets\":[" } else { b"," });
+        let boundaries = match (bucket.lower_inclusive, bucket.upper_inclusive) {
+            (false, true) => b'0',
+            (true, false) => b'1',
+            (false, false) => b'2',
+            (true, true) => b'3',
+        };
+        text.extend_from_slice(&[b'[', boundaries, b',']);
+        json::quoted_float(text, bucket.lower);
+        text.push(b',');
+        json::quoted_float(text, bucket.upper);
+        text.push(b',');
+        json::quoted_float(text, bucket.count);
+        text.push(b']');
     }
-
-    /// `[time,{"count":…,"sum":…,"buckets":[[boundaries,lower,upper,count],…]}]`.
-    fn histogram(&self, time_ms: i64, histogram: Histogram) -> Box<[u8]> {
-        let mut text = Vec::new();
-        text.push(b'[');
-        json::time(&mut text, time_ms);
-        text.extend_from_slice(b",{\"count\":");
-        json::quoted_float(&mut text, histogram.count);
-        text.extend_from_slice(b",\"sum\":");
-        json::quoted_float(&mut text, histogram.sum);
-        for (index, bucket) in histogram.buckets.iter().enumerate() {
-            text.extend_from_slice(if index == 0 { b",\"buckets\":[" } else { b"," });
-            let boundaries = match (bucket.lower_inclusive, bucket.upper_inclusive) {
-                (false, true) => b'0',
-                (true, false) => b'1',
-                (false, false) => b'2',
-                (true, true) => b'3',
-            };
-            text.extend_from_slice(&[b'[', boundaries, b',']);
-            json::quoted_float(&mut text, bucket.lower);
-            text.push(b',');
-            json::quoted_float(&mut text, bucket.upper);
-            text.push(b',');
-            json::quoted_float(&mut text, bucket.count);
-            text.push(b']');
-        }
-        text.extend_from_slice(if histogram.buckets.is_empty() {
-            b"}]"
-        } else {
-            b"]}]"
-        });
-        text.into()
-    }
+    text.extend_from_slice(if buckets.is_empty() { b"}]" } else { b"]}]" });
+    Ok(())
 }
 
 /// `limit` is 0 for none, and `stats` is the parameter.
 pub(super) fn write(
     writer: &mut Writer,
-    answer: Answer<Box<[u8]>, Box<[u8]>>,
+    answer: Answer,
     limit: usize,
     stats: &[u8],
     observations: &QueryObservations,
@@ -142,22 +122,30 @@ pub(super) fn write(
 
 fn write_series(
     writer: &mut Writer,
-    series: AnswerSeries<Box<[u8]>, Box<[u8]>>,
+    series: AnswerSeries,
     matrix: bool,
     control: &Control,
 ) -> Result<(), Failure> {
-    writer.room(series.labels.len())?;
+    writer.room(
+        series
+            .labels
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + 2)
+            .sum(),
+    )?;
     writer.text.extend_from_slice(b"{\"metric\":");
-    LabelKey::write(&series.labels, &mut writer.text);
+    json::labels(&mut writer.text, series.labels.iter());
     let float = |text: &mut Vec<u8>, point: &Point<f64>| {
         text.push(b'[');
         json::time(text, point.time_ms);
         text.push(b',');
         json::quoted_float(text, point.value);
         text.push(b']');
+        Ok(())
     };
-    let histogram =
-        |text: &mut Vec<u8>, point: &Point<Box<[u8]>>| text.extend_from_slice(&point.value);
+    let histogram = |text: &mut Vec<u8>, point: &Point<Histogram>| {
+        write_histogram(text, point.time_ms, &point.value)
+    };
     write_points(writer, "value", series.floats, matrix, control, float)?;
     write_points(
         writer,
@@ -177,7 +165,7 @@ fn write_points<T>(
     points: Vec<Point<T>>,
     matrix: bool,
     control: &Control,
-    write: impl Fn(&mut Vec<u8>, &Point<T>),
+    write: impl Fn(&mut Vec<u8>, &Point<T>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     if points.is_empty() {
         return Ok(());
@@ -187,7 +175,7 @@ fn write_points<T>(
         if matrix {
             writer.text.push(if index == 0 { b'[' } else { b',' });
         }
-        write(&mut writer.text, &point);
+        write(&mut writer.text, &point)?;
         writer.step(control)?;
     }
     if matrix {

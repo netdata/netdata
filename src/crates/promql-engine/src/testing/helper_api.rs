@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
     base::accounting::QueryAccounting,
-    eval::execution::{CompileError, CompiledQuery, EngineOptions, ExecutionReport, QueryRequest},
+    eval::execution::{CompileError, CompiledQuery, EngineOptions},
     frontend::{
         Span,
         ast::{Matcher, ParserOptions},
@@ -21,9 +21,9 @@ use crate::{
         layout::{compact_float_pair_with, reduce_float_in_place_with},
         work::{HistogramEvaluationError, HistogramWork},
     },
-    model::{annotations::AnnotationBuilder, point::Row, result::CollectedResult},
-    plan::time::{QueryTime, Timestamp},
-    storage::{Control, LabelsRef, Provider, matches_checked},
+    model::{annotations::AnnotationBuilder, point::Row},
+    plan::time::Timestamp,
+    storage::{Control, LabelsRef, matches_checked},
 };
 use go_std::math::sqrt;
 
@@ -439,26 +439,6 @@ impl CompiledQuery {
             Self::compile_in(source, options, &account)
         }))
         .unwrap_or(Err(CompileError::Internal))
-    }
-
-    pub fn collect_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = QueryAccounting::default();
-        self.collect_reported_in(provider, request, control, &account)
-    }
-
-    pub fn collect_precise_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryTime,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = QueryAccounting::default();
-        self.collect_precise_reported_in(provider, request, control, &account)
     }
 }
 

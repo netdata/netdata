@@ -3,11 +3,11 @@
 //! Prometheus with the same data.
 use super::*;
 use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram};
-use crate::model::result::{CollectedResult, OwnedValue};
 use crate::testing::{
     samples::{Sample, SampleValue},
     test_storage::{FixtureProvider, counter},
 };
+use crate::{model::result::OwnedValue, testing::collected::CollectedResult};
 
 const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
 

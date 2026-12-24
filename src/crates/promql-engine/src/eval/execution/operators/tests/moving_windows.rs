@@ -640,10 +640,7 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
             CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.fail_position = Some(3);
-        let output = QueryAccounting::default();
-        let mut sink = Collector::new(&output);
-        let report =
-            query.execute_reported(&provider, range(2000, 4000, 1000), &control, &mut sink);
+        let report = query.collect_reported(&provider, range(2000, 4000, 1000), &control);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
             EvaluationError::Storage(StorageError::Provider(ref message))
         )) if message.as_slice() == b"injected page failure"));
@@ -654,7 +651,6 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
             (4, 3),
             "{expr}"
         );
-        assert!(sink.take().is_none());
         provider.assert_closed();
     }
 }
@@ -691,8 +687,7 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
             provider.series[0].source.sample = mixed;
             provider.series[1].source.fail_page = fail_second.then_some(0);
             let account = QueryAccounting::default();
-            let report =
-                query.collect_request_reported_in(&provider, request.into(), &control, &account);
+            let report = query.collect_in(&provider, request, &control, &account);
             let counts = &provider.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
             assert_eq!(counts.peak.load(Ordering::Relaxed), 1);
@@ -802,12 +797,7 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
     let mut provider = FixtureProvider::new(3, 1, 1);
     provider.series[0].source.sample = sample;
     let account = QueryAccounting::default();
-    let report = query.collect_request_reported_in(
-        &provider,
-        range(8192, 11000, 1237).into(),
-        &control,
-        &account,
-    );
+    let report = query.collect_in(&provider, range(8192, 11000, 1237), &control, &account);
     let answer = report.result.as_ref().unwrap();
     assert_eq!(answer.series.len(), 1);
     assert_eq!(
@@ -886,12 +876,7 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
         ..crate::testing::test_storage::counter(i)
     };
     let account = QueryAccounting::default();
-    let report = query.collect_request_reported_in(
-        &provider,
-        range(6000, 9000, 1000).into(),
-        &control,
-        &account,
-    );
+    let report = query.collect_in(&provider, range(6000, 9000, 1000), &control, &account);
     let answer = report.result.as_ref().unwrap();
     assert_eq!(answer.series.len(), 2);
     for (tick, (h, f)) in answer.series[0]
@@ -1162,9 +1147,9 @@ fn single_windows_credit_each_live_member_once() {
             let mut provider = FixtureProvider::new(8, page, 1);
             provider.series[0].source.sample = sample;
             let account = QueryAccounting::default();
-            let report = query.collect_request_reported_in(
+            let report = query.collect_in(
                 &provider,
-                QueryRequest::Instant { time_ms: 8000 }.into(),
+                QueryRequest::Instant { time_ms: 8000 },
                 &control,
                 &account,
             );
@@ -1206,9 +1191,9 @@ fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
             provider.series[0].source.sample = single_window_float;
             provider.series[0].source.fail_position = Some(fail_position);
             let account = QueryAccounting::default();
-            let report = query.collect_request_reported_in(
+            let report = query.collect_in(
                 &provider,
-                QueryRequest::Instant { time_ms: 8000 }.into(),
+                QueryRequest::Instant { time_ms: 8000 },
                 &control,
                 &account,
             );
@@ -1292,8 +1277,7 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
             row.labels[0].1 = b"m".to_vec();
         }
         let account = QueryAccounting::default();
-        let report =
-            query.collect_request_reported_in(&provider, request.into(), &control, &account);
+        let report = query.collect_in(&provider, request, &control, &account);
         let answer = report.result.as_ref().unwrap();
         assert_eq!(answer.series.len(), rows);
         for series in &answer.series {
@@ -1984,12 +1968,7 @@ fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
     let mut provider = FixtureProvider::new(3, 1, 1);
     provider.series[0].source.sample = sample;
     let account = QueryAccounting::default();
-    let report = query.collect_request_reported_in(
-        &provider,
-        range(2000, 5000, 1000).into(),
-        &control,
-        &account,
-    );
+    let report = query.collect_in(&provider, range(2000, 5000, 1000), &control, &account);
     let answer = report.result.as_ref().unwrap();
     assert!(answer.annotations.is_empty());
     let points = &answer.series[0].points;
@@ -2046,12 +2025,7 @@ fn moving_last_owns_the_selected_histogram_across_ticks() {
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
         let account = QueryAccounting::default();
-        let report = query.collect_request_reported_in(
-            &provider,
-            range(2000, 5000, 1000).into(),
-            &control,
-            &account,
-        );
+        let report = query.collect_in(&provider, range(2000, 5000, 1000), &control, &account);
         let answer = report.result.as_ref().unwrap();
         let points = &answer.series[0].points;
         assert_eq!(points.len(), 4);
@@ -2107,12 +2081,7 @@ fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
         let mut provider = FixtureProvider::new(6, 1, 1);
         provider.series[0].source.sample = sample;
         let account = QueryAccounting::default();
-        let report = query.collect_request_reported_in(
-            &provider,
-            range(2000, 6000, 1000).into(),
-            &control,
-            &account,
-        );
+        let report = query.collect_in(&provider, range(2000, 6000, 1000), &control, &account);
         let answer = report.result.as_ref().unwrap();
         let points: Vec<_> = [2000, 3000, 5000, 6000]
             .into_iter()

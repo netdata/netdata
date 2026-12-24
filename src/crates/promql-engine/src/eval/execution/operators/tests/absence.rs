@@ -79,13 +79,10 @@ fn absence_finishes_every_series_before_publishing_a_gap() {
         assert!(answer.series.is_empty());
         drop(answer);
         provider.series[1].source.fail_page = Some(2);
-        let output = QueryAccounting::default();
-        let mut sink = Collector::new(&output);
-        let report = query.execute_reported(&provider, request, &control, &mut sink);
+        let report = query.collect_reported(&provider, request, &control);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
             EvaluationError::Storage(StorageError::Provider(ref error))
         )) if &error[..] == b"injected page failure"));
-        assert!(sink.take().is_none());
         assert_eq!(report.observations.output_samples, 0);
         provider.assert_closed();
     }

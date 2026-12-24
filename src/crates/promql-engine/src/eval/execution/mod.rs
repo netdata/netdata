@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synchronous query ownership, incremental output and ordinary-panic containment.
-#[cfg(any(test, feature = "fixtures"))]
-use crate::model::result::{CollectedResult, Collector};
 #[cfg(test)]
 use crate::plan::rules::metadata;
 use crate::{
@@ -166,13 +164,6 @@ impl From<Interrupted> for ExecutionError {
 pub struct ExecutionReport<T> {
     pub result: Result<T, ExecutionError>,
     pub observations: QueryObservations,
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by tests and helpers; the sink gets the annotations of a result"
-        )
-    )]
     pub annotations: Annotations,
 }
 
@@ -387,73 +378,6 @@ impl CompiledQuery {
         let result = self
             .execute_accounted(provider, request, control, sink, account, &mut annotations)
             .map(|_| ());
-        if matches!(&result, Err(ExecutionError::Internal)) {
-            annotations = Annotations::default();
-        }
-        ExecutionReport {
-            result,
-            observations: account.snapshot(),
-            annotations,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn collect<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-    ) -> Result<(CollectedResult, QueryObservations), ExecutionError> {
-        let report = self.collect_reported(provider, request, control);
-        report.result.map(|result| (result, report.observations))
-    }
-
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) fn collect_reported_in<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(provider, request.into(), control, account)
-    }
-
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) fn collect_precise_reported_in<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryTime,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(provider, request.into(), control, account)
-    }
-
-    #[cfg(any(test, feature = "fixtures"))]
-    fn collect_request_reported_in<P: Provider>(
-        &self,
-        provider: &P,
-        request: TimedRequest,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> ExecutionReport<CollectedResult> {
-        let mut collector = Collector::new(account);
-        let mut annotations = Annotations::default();
-        let result = self
-            .execute_accounted(
-                provider,
-                request,
-                control,
-                &mut collector,
-                account,
-                &mut annotations,
-            )
-            .map(|_| {
-                collector
-                    .take()
-                    .expect("successful collector commits its result")
-            });
         if matches!(&result, Err(ExecutionError::Internal)) {
             annotations = Annotations::default();
         }

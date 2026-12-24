@@ -698,9 +698,11 @@ mod tests {
     use crate::{
         eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
         frontend::ast::ParserOptions,
-        model::result::{CollectedResult, ResultSeries},
         plan::time::{QueryTime, Request, Timestamp},
-        testing::test_storage::FixtureProvider,
+        testing::{
+            collected::{CollectedResult, ResultSeries},
+            test_storage::FixtureProvider,
+        },
     };
     use std::{sync::atomic::Ordering, time::Duration};
 
@@ -723,7 +725,7 @@ mod tests {
         let provider = FixtureProvider::new(4, 1, 1);
         let control = Control::default();
         let query = compile(expression, &control);
-        let report = query.collect_request_reported_in(
+        let report = query.collect_in(
             &provider,
             request.into(),
             &control,
@@ -903,12 +905,8 @@ mod tests {
             ),
         ] {
             let provider = FixtureProvider::new(4, 1, 1);
-            let report = query.collect_request_reported_in(
-                &provider,
-                request,
-                &control,
-                &QueryAccounting::default(),
-            );
+            let report =
+                query.collect_in(&provider, request, &control, &QueryAccounting::default());
             let error = report.result.unwrap_err();
             assert!(matches!(
                 &error,

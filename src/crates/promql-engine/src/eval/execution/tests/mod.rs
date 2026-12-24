@@ -227,7 +227,7 @@ fn options(delayed: bool) -> EngineOptions {
     }
 }
 
-fn float_bits(point: &crate::model::result::OutputPoint) -> u64 {
+fn float_bits(point: &crate::testing::collected::OutputPoint) -> u64 {
     let OwnedValue::Float(value) = point.value else {
         panic!("expected float")
     };

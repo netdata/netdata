@@ -344,7 +344,7 @@ fn query(
         ..control.clone()
     };
     let provider = store.provider(reading);
-    let report = compiled.evaluate_as(&output::Json, &provider, time, &control);
+    let report = compiled.evaluate_reported(&provider, time, &control);
     let observations = &report.observations;
     let written = report.result.map_err(Failure::from).and_then(|answer| {
         let usage = || store.usage();

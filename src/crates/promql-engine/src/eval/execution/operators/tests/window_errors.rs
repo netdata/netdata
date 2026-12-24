@@ -26,8 +26,7 @@ fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
             }
             provider.series[1].source.fail_page = Some(0);
             let account = QueryAccounting::default();
-            let report =
-                query.collect_request_reported_in(&provider, request.into(), &control, &account);
+            let report = query.collect_in(&provider, request, &control, &account);
             let err = report.result.as_ref().unwrap_err();
             let opened = provider.series[0]
                 .source
@@ -73,12 +72,7 @@ fn rejected_range_modifier_precedes_storage_expansion() {
     let mut provider = FixtureProvider::new(4, 1, 1);
     provider.series[0].source.fail_page = Some(0);
     let account = QueryAccounting::default();
-    let report = query.collect_request_reported_in(
-        &provider,
-        range(3000, 5000, 1000).into(),
-        &control,
-        &account,
-    );
+    let report = query.collect_in(&provider, range(3000, 5000, 1000), &control, &account);
     assert!(
         matches!(&report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
@@ -220,12 +214,7 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
         provider.series[0].source.sample = first;
         provider.series[1].source.sample = second;
         let account = QueryAccounting::default();
-        let report = query.collect_request_reported_in(
-            &provider,
-            range(4000, 6000, 1000).into(),
-            &control,
-            &account,
-        );
+        let report = query.collect_in(&provider, range(4000, 6000, 1000), &control, &account);
         assert!(
             matches!(&report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
@@ -481,12 +470,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
             provider.series[reverse].source.count = 2;
             provider.series[1 - reverse].source.sample = sparse_b;
             let account = QueryAccounting::default();
-            let report = query.collect_request_reported_in(
-                &provider,
-                range(2000, 5000, 1000).into(),
-                &control,
-                &account,
-            );
+            let report = query.collect_in(&provider, range(2000, 5000, 1000), &control, &account);
             let ending = format!("{first_invalid}.000000");
             assert!(
                 matches!(&report.result,
@@ -621,7 +605,7 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
     provider.series[1].source.fail_page = Some(0);
     let request = QueryRequest::Instant { time_ms: 4000 };
     let account = QueryAccounting::default();
-    let report = query.collect_request_reported_in(&provider, request.into(), &control, &account);
+    let report = query.collect_in(&provider, request, &control, &account);
     assert!(matches!(&report.result,
         Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
         if message.starts_with(b"invalid smoothing factor")));

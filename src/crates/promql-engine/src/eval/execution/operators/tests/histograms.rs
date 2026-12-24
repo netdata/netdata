@@ -688,14 +688,7 @@ fn delayed_cleanup_failure_keeps_the_annotations_of_the_whole_evaluation() {
             let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let members = provider(page);
             let output = QueryAccounting::default();
-            let mut sink = Collector::new(&output);
-            let report = query.execute_request_reported_in(
-                &members,
-                (*request).into(),
-                &control,
-                &mut sink,
-                &output,
-            );
+            let report = query.collect_in(&members, *request, &control, &output);
             let Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(message))) =
                 &report.result
             else {

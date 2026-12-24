@@ -236,7 +236,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                     &account,
                     &control,
                     remaining,
-                    || query.collect_reported_in(&provider, request, &control, &account),
+                    || query.collect_in(&provider, request, &control, &account),
                 );
                 assert!(
                     matches!(
@@ -263,7 +263,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             if page < 400 {
                 provider.series[0].source.fail_position = Some(400 / page / 2);
                 let account = QueryAccounting::default();
-                let report = query.collect_reported_in(&provider, request, &control, &account);
+                let report = query.collect_in(&provider, request, &control, &account);
                 assert!(
                     matches!(&report.result, Err(ExecutionError::Evaluation(
                         EvaluationError::Storage(StorageError::Provider(message))
@@ -582,8 +582,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
         // The page that holds the window's sample at 3 s.
         provider.series[1].source.fail_position = Some(2 / page);
         let account = QueryAccounting::default();
-        let report =
-            query.collect_reported_in(&provider, range(3000, 5000, 1000), &control, &account);
+        let report = query.collect_in(&provider, range(3000, 5000, 1000), &control, &account);
         assert!(
             matches!(&report.result, Err(ExecutionError::Evaluation(
                 EvaluationError::Storage(StorageError::Provider(message))
@@ -650,7 +649,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                     &account,
                     &control,
                     remaining,
-                    || query.collect_reported_in(&provider, request, &control, &account),
+                    || query.collect_in(&provider, request, &control, &account),
                 );
                 assert!(
                     matches!(
@@ -1255,7 +1254,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
                     &account,
                     &control,
                     remaining,
-                    || query.collect_reported_in(&provider, request, &control, &account),
+                    || query.collect_in(&provider, request, &control, &account),
                 );
                 assert!(
                     matches!(
@@ -1322,7 +1321,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
                 &account,
                 &control,
                 remaining,
-                || query.collect_reported_in(&provider, request, &control, &account),
+                || query.collect_in(&provider, request, &control, &account),
             );
             assert!(
                 matches!(
@@ -1439,7 +1438,7 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
                 &account,
                 &control,
                 remaining,
-                || query.collect_reported_in(&provider, request, &control, &account),
+                || query.collect_in(&provider, request, &control, &account),
             );
             assert!(
                 matches!(
@@ -1576,7 +1575,7 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
                 &account,
                 &control,
                 remaining,
-                || query.collect_reported_in(&provider, request, &control, &account),
+                || query.collect_in(&provider, request, &control, &account),
             );
             assert!(
                 matches!(
@@ -1837,7 +1836,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
                 &account,
                 &control,
                 remaining,
-                || query.collect_reported_in(&provider, request, &control, &account),
+                || query.collect_in(&provider, request, &control, &account),
             );
             assert!(
                 matches!(

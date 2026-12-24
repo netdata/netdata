@@ -6,13 +6,16 @@ use std::{
     time::Duration,
 };
 
-use netdata_promql_engine::testing::samples::{Sample, SampleValue};
+use netdata_promql_engine::testing::{
+    collected::CollectedResult,
+    samples::{Sample, SampleValue},
+};
 use netdata_promql_engine::{
     base::accounting::QueryObservations,
     eval::execution::{CompileError, CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
     model::annotations::{Annotations, Severity},
-    model::result::{CollectedResult, OwnedValue},
+    model::result::OwnedValue,
     plan::rules::EvaluationError,
     plan::time::{QueryTime, Timestamp},
     storage::{

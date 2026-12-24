@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the users of the crate call. The rest of the crate does not know this module.
 mod answer;
+#[cfg(test)]
+mod collected_tests;
 mod error;
 #[cfg(test)]
 mod tests;
@@ -15,11 +17,13 @@ pub use crate::{
     histogram::iterator::Bucket,
     plan::time::{QueryTime, Timestamp},
 };
-pub use answer::{Answer, AnswerFormat, AnswerSeries, Histogram, Labels, Point, Value};
+pub(crate) use answer::Collected;
+pub use answer::{Answer, AnswerSeries, Histogram, Labels, Point, Value};
 pub use error::{Error, ErrorKind, Position};
 
 use crate::{
     base::accounting::QueryAccounting,
+    eval::execution::{ExecutionError, ExecutionReport},
     frontend::{
         ast::{Expr, Matcher},
         number,
@@ -27,6 +31,7 @@ use crate::{
         work::Work,
     },
     model::point::Row,
+    plan::time::Request,
     storage::{
         Control, CursorNext, LabelsRef, Provider, SampleRef, SelectionRequest, Series,
         SeriesSelection, StorageError, TimeBounds, VectorCursor, bounded, matches_checked,
@@ -36,8 +41,8 @@ use std::{ops::ControlFlow, time::Duration};
 
 /// The answer of a query, and what the query used, also when it failed.
 #[derive(Debug)]
-pub struct Report<L = Labels, H = Histogram> {
-    pub result: Result<Answer<L, H>, Error>,
+pub struct Report {
+    pub result: Result<Answer, Error>,
     pub observations: QueryObservations,
 }
 
@@ -56,47 +61,51 @@ impl CompiledQuery {
         time: QueryTime,
         control: &Control,
     ) -> Result<Answer, Error> {
-        self.evaluate_as(&answer::Owned, provider, time, control)
-            .result
+        self.evaluate_reported(provider, time, control).result
     }
 
-    /// Like [`evaluate`](Self::evaluate), with labels and histograms in the caller's own form, and with what the query
-    /// used.
-    pub fn evaluate_as<F: AnswerFormat>(
+    /// Like [`evaluate`](Self::evaluate), with what the query used, also when it failed.
+    pub fn evaluate_reported(
         &self,
-        format: &F,
         provider: &impl Provider,
         time: QueryTime,
         control: &Control,
-    ) -> Report<F::Labels, F::Histogram> {
+    ) -> Report {
         let account = QueryAccounting::default();
         if let Err(error) = self.request_timing(time.into()) {
-            let mut error = Error::from(crate::eval::execution::ExecutionError::from(error));
-            error = Error::new(ErrorKind::Request, error.message());
+            let error = Error::from(ExecutionError::from(error));
             return Report {
-                result: Err(error),
+                result: Err(Error::new(ErrorKind::Request, error.message())),
                 observations: account.snapshot(),
             };
         }
-        let mut collected = answer::Collected::new(format, control, &account);
-        let report = self.execute_request_reported_in(
-            provider,
-            time.into(),
-            control,
-            &mut collected,
-            &account,
-        );
+        let report = self.collect_answer(provider, time.into(), control, &account);
+        Report {
+            result: report.result.map(Collected::answer).map_err(Error::from),
+            observations: report.observations,
+        }
+    }
+
+    /// With the errors and annotations as the engine has them, which tests compare with those of Prometheus.
+    pub(crate) fn collect_answer<'a>(
+        &self,
+        provider: &impl Provider,
+        request: Request,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+    ) -> ExecutionReport<Collected<'a>> {
+        let mut collected = Collected::new(control, account);
+        let report =
+            self.execute_request_reported_in(provider, request, control, &mut collected, account);
         let mut observations = report.observations;
         let timings = &mut observations.statistics.timings;
         timings.result_sort_time = collected.sorting;
         timings.eval_total_time += collected.sorting;
         timings.exec_total_time += collected.sorting;
-        Report {
-            result: match report.result {
-                Ok(()) => Ok(collected.answer()),
-                Err(error) => Err(error.into()),
-            },
+        ExecutionReport {
+            result: report.result.map(|()| collected),
             observations,
+            annotations: report.annotations,
         }
     }
 }

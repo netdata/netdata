@@ -118,17 +118,13 @@ fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
         start_time_ms: 0,
         value: SampleValue::FloatHistogram(Default::default()),
     };
-    let output_query = QueryAccounting::default();
-    let mut sink = Collector::new(&output_query);
-    let report = query.execute_reported(
+    let report = query.collect_reported(
         &provider,
         QueryRequest::Instant { time_ms: 1000 },
         &Control::default(),
-        &mut sink,
     );
-    report.result.as_ref().unwrap();
+    let answer = report.result.unwrap();
     provider.assert_closed();
-    let answer = sink.take().unwrap();
     assert!(answer.series.is_empty());
     assert_eq!(answer.annotations.len(), 1);
     assert_eq!(

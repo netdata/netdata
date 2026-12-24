@@ -66,7 +66,7 @@ fn failed_selection_positions_count_work_without_replacing_provider_error() {
     for position in [0, 32_768] {
         let control = Control::default();
         let account = QueryAccounting::default();
-        let report = query.collect_reported_in(
+        let report = query.collect_in(
             &FailedSelection { position },
             QueryRequest::Instant { time_ms: 0 },
             &control,
