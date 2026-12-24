@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -509,6 +510,51 @@ func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 	for i, row := range rows {
 		assert.Equal(t, float64(3*limit-1-i), row["Avg Duration After"])
 		assert.Equal(t, fmt.Sprint("query ", row["Query ID"]), row["Query"])
+	}
+}
+
+type planHistoryReleaseDeps struct {
+	*testDeps
+	release func(context.Context)
+}
+
+func (d planHistoryReleaseDeps) WithFunctionConnection(ctx context.Context, read func(Queryer, ServerInfo)) error {
+	defer d.release(ctx)
+	return d.testDeps.WithFunctionConnection(ctx, read)
+}
+
+// End the request at connection release, after a successful read and before the
+// reader publishes the ranking. There is no text lookup for an empty window.
+func TestPlanHistory_RequestEndsAfterSQL(t *testing.T) {
+	for name, status := range map[string]int{"canceled": 499, "deadline": 504} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer db.Close()
+				expectQueryHistoryDatabases(mock, "shop")
+				expectPlanRuns(mock, "shop", changedPlan(1, 3000, 1, 2))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				deps := planHistoryReleaseDeps{
+					testDeps: &testDeps{db: db},
+					release: func(queryCtx context.Context) {
+						if status == 499 {
+							cancel()
+						}
+						<-queryCtx.Done()
+					},
+				}
+				r := newRouter(deps, logger.New(), FunctionsConfig{})
+				response := r.HandleRaw(ctx, funcapi.RawMethodRequest{
+					Method: planHistoryMethodID,
+					Args:   []string{"after:4", "before:6"},
+				})
+
+				require.NoError(t, mock.ExpectationsWereMet())
+				assert.Equal(t, status, response.Status, response.Message)
+			})
+		})
 	}
 }
 

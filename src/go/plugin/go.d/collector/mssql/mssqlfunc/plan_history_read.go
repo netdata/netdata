@@ -64,7 +64,8 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 		}
 		changes = merged
 	}
-	return changes, nil
+	// The deadline can pass while ranking the last query in Go, with no text lookup left.
+	return changes, ctx.Err()
 }
 
 // addDatabase returns the best changes of a database and those from the databases before it. It leaves the latter as
