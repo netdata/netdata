@@ -34,13 +34,13 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 }
 
 func (m *collectorMetrics) observe(status *fullStatus, hasUptime bool) {
-	m.alive.Observe(float64(status.Idle + status.Busy))
+	m.alive.Observe(float64(*status.Idle + *status.Busy))
 	m.shutdown.Observe(float64(status.Shutdown))
-	m.idle.Observe(float64(status.Idle))
-	m.busy.Observe(float64(status.Busy))
+	m.idle.Observe(float64(*status.Idle))
+	m.busy.Observe(float64(*status.Busy))
 	m.preinit.Observe(float64(status.Preinit))
 	m.init.Observe(float64(status.Init))
-	m.initialized.Observe(float64(status.Idle - status.Preinit - status.Init))
+	m.initialized.Observe(float64(*status.Idle - status.Preinit - status.Init))
 
 	if hasUptime {
 		m.observeUptime(status.Uptime)

@@ -91,18 +91,22 @@ func TestCollector_Uptime(t *testing.T) {
 		want    []float64 // Nothing when the job has no uptime chart.
 	}{
 		"zero is a value": {
-			check:   `{"uptime": 0}`,
-			collect: []string{`{"uptime": 0}`, `{"uptime": 1}`},
+			check:   `{"idle": 3, "busy": 1, "uptime": 0}`,
+			collect: []string{`{"idle": 3, "busy": 1, "uptime": 0}`, `{"idle": 3, "busy": 1, "uptime": 1}`},
 			want:    []float64{0, 1},
 		},
 		"later response without uptime": {
-			check:   `{"uptime": 10}`,
-			collect: []string{`{}`, `{"uptime": null}`, `{"uptime": 13}`},
-			want:    []float64{gap, gap, 13},
+			check: `{"idle": 3, "busy": 1, "uptime": 10}`,
+			collect: []string{
+				`{"idle": 3, "busy": 1}`,
+				`{"idle": 3, "busy": 1, "uptime": null}`,
+				`{"idle": 3, "busy": 1, "uptime": 13}`,
+			},
+			want: []float64{gap, gap, 13},
 		},
 		"first response without uptime": {
-			check:   `{}`,
-			collect: []string{`{"uptime": 11}`, `{"uptime": 12}`},
+			check:   `{"idle": 3, "busy": 1}`,
+			collect: []string{`{"idle": 3, "busy": 1, "uptime": 11}`, `{"idle": 3, "busy": 1, "uptime": 12}`},
 		},
 	}
 
@@ -126,12 +130,21 @@ func TestCollector_Uptime(t *testing.T) {
 }
 
 func TestCollector_FailedResponseDoesNotDecideUptime(t *testing.T) {
-	c := newTestCollector(t, respond("", `{"uptime": 11}`))
-	require.Error(t, c.Check(t.Context()))
+	tests := map[string]string{
+		"empty page":          "",
+		"not a worker status": `{"status": "ok"}`,
+	}
 
-	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	assert.Contains(t, got, uptimeSeries)
+	for name, page := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, respond(page, `{"idle": 3, "busy": 1, "uptime": 11}`))
+			require.Error(t, c.Check(t.Context()))
+
+			got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+			require.NoError(t, err)
+			assert.Contains(t, got, uptimeSeries)
+		})
+	}
 }
 
 func TestCollector_Errors(t *testing.T) {
@@ -150,6 +163,14 @@ func TestCollector_Errors(t *testing.T) {
 		"wrong type": {
 			handler: respond(`{"idle": "busy"}`),
 			wantErr: "error on parsing response",
+		},
+		"not a worker status": {
+			handler: respond(`{"status": "ok"}`),
+			wantErr: "not a phpDaemon status",
+		},
+		"no busy workers field": {
+			handler: respond(`{"idle": 3}`),
+			wantErr: "not a phpDaemon status",
 		},
 		"no response": {
 			handler: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },

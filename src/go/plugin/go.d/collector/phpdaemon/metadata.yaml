@@ -329,7 +329,12 @@ modules:
             cause: |
               `url` points at an HTML page, for example `ServerStatus`, the status page that comes with phpDaemon.
             fix: |
-              Add the application `FullStatus`, as Prerequisites shows, and set its address in `url`.
+              Add the application `FullStatus`, as Prerequisites shows, and set its address in `url`. Then restart Netdata.
+          - error: "the response has no 'idle' or 'busy' workers, so it is not a phpDaemon status"
+            cause: |
+              `url` points at another page in JSON format, for example one of your own applications.
+            fix: |
+              Request the page with `curl`, as Prerequisites shows, and correct `url`. If you wrote the status page yourself, add both numbers to it. Then restart Netdata.
           - error: "error on parsing response from '`url`': EOF"
             cause: |
               The page is empty, because the PHP application failed.
@@ -346,6 +351,8 @@ modules:
               Add the address from the log to `allowed-clients`, and restart phpDaemon.
 
               If the log has no such message, run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+
+              Then restart Netdata, unless the job collects data again by itself.
           - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
             cause: |
               Nothing listens at the address and port in `url`: phpDaemon is down, its HTTP server is not enabled or uses another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
@@ -356,7 +363,7 @@ modules:
               sudo ss -ltnp | grep php
               ```
 
-              If nothing is found, start phpDaemon, or enable its HTTP server, as Prerequisites shows. If phpDaemon starts later than Netdata, also set `autodetection_retry`.
+              If nothing is found, start phpDaemon, or enable its HTTP server, as Prerequisites shows. Then restart Netdata, unless the job collects data again by itself. If phpDaemon starts later than Netdata, also set `autodetection_retry`.
           - error: "GET '`url`' returned HTTP status code: `code`"
             cause: |
               The answer does not come from the status page. Usually, a reverse proxy or another web server at this address sends it:
@@ -366,7 +373,7 @@ modules:
               - With 404, the proxy does not pass this path to phpDaemon.
               - With 502, the proxy cannot reach phpDaemon.
             fix: |
-              Correct the setting that the code points at. If Netdata can reach phpDaemon directly, you can also set the address of its own HTTP server in `url`.
+              Correct the setting that the code points at. If Netdata can reach phpDaemon directly, you can also set the address of its own HTTP server in `url`. Then restart Netdata, unless the job collects data again by itself.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: first record does not look like a TLS handshake"
             cause: |
               `url` starts with `https://`, but phpDaemon uses plain HTTP on this port.
@@ -413,7 +420,11 @@ modules:
             fix: |
               To see the full message, copy the job to `go.d/phpdaemon.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-              If the copy fails only with HTTP status code 401, Netdata reaches the server, and the server rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
+              If the copy fails only with HTTP status code 401, the address and the connection work. The server always rejects a made-up value, so this does not show why the original job fails. Request the page with the real login to see the answer that this job gets. `curl` asks for the password:
+
+              ```bash
+              curl -i -u netdata https://php.example.com/FullStatus
+              ```
     metrics:
       folding:
         title: Metrics
@@ -428,7 +439,7 @@ modules:
         | `preinit`, `init` | Idle workers that are still starting. |
         | `initialized` | Idle workers that are ready for work. |
 
-        If your status page has no `uptime`, for example because you wrote your own, there is no uptime chart.
+        If your status page has no `uptime`, for example because you wrote your own, there is no uptime chart. If you add it later, restart Netdata to get the chart.
       availability: []
       scopes:
         - name: global
