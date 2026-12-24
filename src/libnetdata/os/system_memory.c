@@ -27,56 +27,134 @@ static OS_SYSTEM_MEMORY system_memory_read(bool query_total_ram __maybe_unused) 
 // Linux
 #if defined(OS_LINUX)
 
+// ----------------------------------------------------------------------------------------------
+// Resolving OUR cgroup, not the root of the hierarchy.
+//
+// Reading /sys/fs/cgroup/memory.max only gives our limit when the cgroup is namespaced - which is
+// what container runtimes do, so our own cgroup appears as "/". Without a namespace (netdata run
+// as a systemd unit with MemoryMax=, or dropped into a slice) that path is the REAL root, which can
+// never carry a limit, so the limit was silently missed and we fell back to host /proc/meminfo.
+//
+// In cgroup v2 any ancestor can cap us, so the limit that actually binds is the smallest one along
+// the chain from our own cgroup up to the root; usage is then read from that same cgroup.
+
+// anything at or above this is the kernel's "no limit" sentinel (v2 writes "max",
+// v1 writes PAGE_COUNTER_MAX)
+#define CGROUP_LIMIT_UNLIMITED (1ULL << 62)
+
 // The memory files of a cgroup version, and the reader's state for them.
 typedef struct {
-    const char *limit_path;         // the memory limit, used as total RAM
-    const char *usage_path;         // the memory in use
-    const char *stat_path;          // memory.stat, for the reclaimable page cache
+    const char *base;               // the mount point of the hierarchy
+    const char *self_cgroup;        // /proc/self/cgroup (a fixture in the unit test)
+    bool v2;                        // how to find our path in self_cgroup
+    const char *limit_file;         // the memory limit, used as total RAM
+    const char *usage_file;         // the memory in use
     const char *inactive_key;       // the memory.stat key of the inactive file pages, with its separator
     size_t inactive_key_len;
-    OS_SYSTEM_MEMORY sm;            // the last sample: its total is reused until query_total_ram
+    char dir[4096];                 // our own cgroup, "" = not resolved
+    OS_SYSTEM_MEMORY sm;            // the last sample
 } CGROUP_MEMORY_READER;
 
 #define CGROUP_INACTIVE_KEY(key) .inactive_key = (key), .inactive_key_len = sizeof(key) - 1
 
 static CGROUP_MEMORY_READER cgroup_v1 = {
-    .limit_path = "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    .usage_path = "/sys/fs/cgroup/memory/memory.usage_in_bytes",
-    .stat_path = "/sys/fs/cgroup/memory/memory.stat",
+    .base = "/sys/fs/cgroup/memory",
+    .self_cgroup = "/proc/self/cgroup",
+    .v2 = false,
+    .limit_file = "memory.limit_in_bytes",
+    .usage_file = "memory.usage_in_bytes",
     CGROUP_INACTIVE_KEY("total_inactive_file "),
 };
 
 static CGROUP_MEMORY_READER cgroup_v2 = {
-    .limit_path = "/sys/fs/cgroup/memory.max",
-    .usage_path = "/sys/fs/cgroup/memory.current",
-    .stat_path = "/sys/fs/cgroup/memory.stat",
+    .base = "/sys/fs/cgroup",
+    .self_cgroup = "/proc/self/cgroup",
+    .v2 = true,
+    .limit_file = "memory.max",
+    .usage_file = "memory.current",
     CGROUP_INACTIVE_KEY("inactive_file "),
 };
 
-// An unlimited cgroup v2 limit reads "max\n", which parses as 0 and fails the read,
-// so detection falls back to cgroup v1 or /proc/meminfo.
-static OS_SYSTEM_MEMORY os_system_memory_cgroup(CGROUP_MEMORY_READER *cg, bool query_total_ram) {
+// Our path inside a hierarchy, from /proc/self/cgroup.
+// v2 lines look like "0::/system.slice/netdata.service"; v1 like "9:memory:/foo".
+static bool cgroup_self_relative_path(const char *self_cgroup, bool v2, char *dst, size_t dst_len) {
     char buf[4096];
-    uint64_t used, inactive = 0;
+    if(read_txt_file(self_cgroup, buf, sizeof(buf)) != 0)
+        return false;
 
-    if(query_total_ram || cg->sm.ram_total_bytes == 0) {
-        if(read_txt_file(cg->limit_path, buf, sizeof(buf)) != 0)
-            goto failed;
+    char *saveptr = NULL;
+    for(char *line = strtok_r(buf, "\n", &saveptr); line ; line = strtok_r(NULL, "\n", &saveptr)) {
+        const char *path = NULL;
 
-        cg->sm.ram_total_bytes = str2ull(buf, NULL);
-        if(!cg->sm.ram_total_bytes)
-            goto failed;
+        if(v2) {
+            if(strncmp(line, "0::", 3) == 0)
+                path = line + 3;
+        }
+        else {
+            // find the controller field between the 1st and 2nd colon
+            char *c1 = strchr(line, ':');
+            if(!c1) continue;
+            char *c2 = strchr(c1 + 1, ':');
+            if(!c2) continue;
+            *c2 = '\0';
+            // the memory controller may be co-mounted, e.g. "cpu,memory"
+            if(strstr(c1 + 1, "memory"))
+                path = c2 + 1;
+        }
+
+        if(path) {
+            if(*path != '/') return false;
+            strncpyz(dst, path, dst_len - 1);
+            return true;
+        }
     }
 
-    if(read_txt_file(cg->usage_path, buf, sizeof(buf)) != 0)
-        goto failed;
+    return false;
+}
 
-    used = str2ull(buf, NULL);
-    if(!used || used > cg->sm.ram_total_bytes)
-        goto failed;
+// a limit file's value, or 0 when it is missing, unparsable or unlimited
+static uint64_t cgroup_read_limit(const char *path) {
+    char buf[128];
+    if(read_txt_file(path, buf, sizeof(buf)) != 0 || strncmp(buf, "max", 3) == 0)
+        return 0;
+
+    uint64_t v = str2ull(buf, NULL);
+    return (v < CGROUP_LIMIT_UNLIMITED) ? v : 0;
+}
+
+// Resolve our own cgroup from self_cgroup into cg->dir.
+static bool cgroup_resolve_self(CGROUP_MEMORY_READER *cg) {
+    char rel[4096];
+    if(!cgroup_self_relative_path(cg->self_cgroup, cg->v2, rel, sizeof(rel)))
+        return false;
+
+    snprintfz(cg->dir, sizeof(cg->dir), "%s%s", cg->base, rel);
+    return true;
+}
+
+// Read one cgroup of the hierarchy. Returns false when it cannot be read; *limit is 0 when it
+// has no limit, and then *available is not set.
+static bool cgroup_read_level(const CGROUP_MEMORY_READER *cg, const char *dir, uint64_t *limit, uint64_t *available) {
+    char buf[4096];
+    char path[8192];
+
+    snprintfz(path, sizeof(path), "%s/%s", dir, cg->limit_file);
+    *limit = cgroup_read_limit(path);
+    if(!*limit)
+        return true;
+
+    snprintfz(path, sizeof(path), "%s/%s", dir, cg->usage_file);
+    if(read_txt_file(path, buf, sizeof(buf)) != 0)
+        return false;
+
+    const uint64_t used = str2ull(buf, NULL);
+    if(!used)
+        return false;
 
     // the page cache is optional: without it, all used memory counts as unavailable
-    if(read_txt_file(cg->stat_path, buf, sizeof(buf)) == 0) {
+    uint64_t inactive = 0;
+    snprintfz(path, sizeof(path), "%s/memory.stat", dir);
+    if(read_txt_file(path, buf, sizeof(buf)) == 0) {
         const char *s = strstr(buf, cg->inactive_key);
         if(s) {
             inactive = str2ull(s + cg->inactive_key_len, NULL);
@@ -85,10 +163,55 @@ static OS_SYSTEM_MEMORY os_system_memory_cgroup(CGROUP_MEMORY_READER *cg, bool q
         }
     }
 
-    cg->sm.ram_available_bytes = cg->sm.ram_total_bytes - (used - inactive);
+    // usage at or above the limit (it was just lowered, or reclaim is behind) is a valid
+    // reading: what reclaiming the inactive file cache would not bring under the limit is
+    // not available
+    const uint64_t working_set = used - inactive;
+    *available = (working_set >= *limit) ? 0 : *limit - working_set;
+    return true;
+}
+
+// Every limit from our cgroup up to the root binds us: total RAM is the tightest limit, and the
+// available memory is the least room left under any of them - a parent with a larger limit can
+// still have less room, when its other children use it.
+// Our cgroup is resolved again when query_total_ram is set (source re-detection); in between,
+// the limits are re-read on every sample, so a changed limit is followed at once. When no
+// limit is left, the read fails and detection runs again on the next one.
+static OS_SYSTEM_MEMORY os_system_memory_cgroup(CGROUP_MEMORY_READER *cg, bool query_total_ram) {
+    char dir[sizeof(cg->dir)];
+    uint64_t total = UINT64_MAX, available = UINT64_MAX;
+    const size_t base_len = strlen(cg->base);
+
+    if((query_total_ram || !cg->dir[0]) && !cgroup_resolve_self(cg))
+        goto failed;
+
+    strncpyz(dir, cg->dir, sizeof(dir) - 1);
+    for(;;) {
+        uint64_t limit, avail = 0;
+        if(!cgroup_read_level(cg, dir, &limit, &avail))
+            goto failed;
+
+        if(limit) {
+            if(limit < total) total = limit;
+            if(avail < available) available = avail;
+        }
+
+        if(strlen(dir) <= base_len) break;      // just did the root - done
+
+        char *slash = strrchr(dir + base_len, '/');
+        if(!slash) break;
+        *slash = '\0';                          // ascend one level (base == the root)
+    }
+
+    if(total == UINT64_MAX)
+        goto failed;
+
+    cg->sm.ram_total_bytes = total;
+    cg->sm.ram_available_bytes = (available > total) ? total : available;
     return cg->sm;
 
 failed:
+    cg->dir[0] = '\0';
     cg->sm = OS_SYSTEM_MEMORY_EMPTY;
     return cg->sm;
 }
@@ -125,9 +248,10 @@ typedef enum {
     OS_MEM_SRC_MEMINFO,
 } OS_MEM_SRC;
 
-// a cgroup is used only when it reports less memory than the whole system
+// a cgroup is used only when it reports less memory than the whole system;
+// a cgroup at its limit reports nothing available, and it still binds us
 static bool cgroup_is_within_meminfo(OS_SYSTEM_MEMORY cg, OS_SYSTEM_MEMORY mi) {
-    return cg.ram_total_bytes && cg.ram_available_bytes &&
+    return cg.ram_total_bytes &&
            cg.ram_total_bytes <= mi.ram_total_bytes && cg.ram_available_bytes < mi.ram_available_bytes;
 }
 
@@ -147,14 +271,21 @@ static OS_SYSTEM_MEMORY system_memory_read(bool query_total_ram) {
 
         case OS_MEM_SRC_CGROUP_V2:
             sm = os_system_memory_cgroup(&cgroup_v2, query_total_ram);
-            break;
+            if(OS_SYSTEM_MEMORY_OK(sm))
+                break;
+            // the cgroup no longer limits us (its limit was removed): detect the source again now,
+            // instead of leaving the published sample to age until the next read
+            goto detect;
 
         case OS_MEM_SRC_CGROUP_V1:
             sm = os_system_memory_cgroup(&cgroup_v1, query_total_ram);
-            break;
+            if(OS_SYSTEM_MEMORY_OK(sm))
+                break;
+            goto detect;
 
         default:
-        case OS_MEM_SRC_UNKNOWN: {
+        case OS_MEM_SRC_UNKNOWN:
+        detect: {
             OS_SYSTEM_MEMORY mi = os_system_memory_meminfo();
             OS_SYSTEM_MEMORY v1 = os_system_memory_cgroup(&cgroup_v1, true);
             OS_SYSTEM_MEMORY v2 = os_system_memory_cgroup(&cgroup_v2, true);
@@ -304,8 +435,15 @@ static void system_memory_publish(OS_SYSTEM_MEMORY sm) {
 }
 
 OS_SYSTEM_MEMORY os_system_memory_cached(usec_t max_age_ut) {
+    return os_system_memory_cached_at(max_age_ut, NULL);
+}
+
+OS_SYSTEM_MEMORY os_system_memory_cached_at(usec_t max_age_ut, usec_t *sampled_at_ut) {
     OS_SYSTEM_MEMORY sm;
     usec_t sampled_ut;
+
+    if(sampled_at_ut)
+        *sampled_at_ut = 0;
 
     // the writer does three stores and no I/O, so a retry is rare; still bounded, since this runs on fatal paths
     for(size_t tries = 0; ; tries++) {
@@ -332,6 +470,9 @@ OS_SYSTEM_MEMORY os_system_memory_cached(usec_t max_age_ut) {
 
     if(max_age_ut && now_monotonic_usec() > sampled_ut + max_age_ut)
         return OS_SYSTEM_MEMORY_EMPTY;
+
+    if(sampled_at_ut)
+        *sampled_at_ut = sampled_ut;
 
     return sm;
 }
@@ -502,19 +643,26 @@ static bool sm_fixture_set(const char *path, const char *content) {
     return fclose(fp) == 0 && ok;
 }
 
-static bool sm_fixture_set_all(const CGROUP_MEMORY_READER *cg, const char *limit, const char *usage, const char *stat) {
-    return sm_fixture_set(cg->limit_path, limit) &&
-           sm_fixture_set(cg->usage_path, usage) &&
-           sm_fixture_set(cg->stat_path, stat);
+// writes a file of the reader's cgroup (cg->dir), or removes it when content is NULL
+static bool sm_fixture_set_file(const CGROUP_MEMORY_READER *cg, const char *file, const char *content) {
+    char path[FILENAME_MAX + 1];
+    snprintfz(path, sizeof(path), "%s/%s", cg->dir, file);
+    return sm_fixture_set(path, content);
 }
 
-// a production reader pointed at fixture files, so its memory.stat key is the one under test
-static CGROUP_MEMORY_READER sm_fixture_reader(const CGROUP_MEMORY_READER *production,
-                                              const char *limit, const char *usage, const char *stat) {
+static bool sm_fixture_set_all(const CGROUP_MEMORY_READER *cg, const char *limit, const char *usage, const char *stat) {
+    return sm_fixture_set_file(cg, cg->limit_file, limit) &&
+           sm_fixture_set_file(cg, cg->usage_file, usage) &&
+           sm_fixture_set_file(cg, "memory.stat", stat);
+}
+
+// a production reader pointed at a fixture hierarchy, so its file names and memory.stat key are the ones
+// under test; dir is set to the fixture root, which is where a self_cgroup of "/" resolves
+static CGROUP_MEMORY_READER sm_fixture_reader(const CGROUP_MEMORY_READER *production, const char *base, const char *self_cgroup) {
     CGROUP_MEMORY_READER cg = *production;
-    cg.limit_path = limit;
-    cg.usage_path = usage;
-    cg.stat_path = stat;
+    cg.base = base;
+    cg.self_cgroup = self_cgroup;
+    strncpyz(cg.dir, base, sizeof(cg.dir) - 1);
     cg.sm = OS_SYSTEM_MEMORY_EMPTY;
     return cg;
 }
@@ -529,13 +677,17 @@ static int sm_cgroup_reader_unittest(void) {
         return 1;
     }
 
-    char limit_file[FILENAME_MAX + 1], usage_file[FILENAME_MAX + 1], stat_file[FILENAME_MAX + 1];
-    snprintfz(limit_file, sizeof(limit_file), "%s/limit", dir);
-    snprintfz(usage_file, sizeof(usage_file), "%s/usage", dir);
-    snprintfz(stat_file, sizeof(stat_file), "%s/stat", dir);
+    // our cgroup is the root of the fixture hierarchy: "0::/" for v2, "4:memory:/" for v1
+    char self_v1[FILENAME_MAX + 1], self_v2[FILENAME_MAX + 1];
+    snprintfz(self_v1, sizeof(self_v1), "%s/self-v1", dir);
+    snprintfz(self_v2, sizeof(self_v2), "%s/self-v2", dir);
+    if(!sm_fixture_set(self_v1, "12:cpu,cpuacct:/\n4:memory:/\n") || !sm_fixture_set(self_v2, "0::/\n")) {
+        fprintf(stderr, "SYSTEM MEMORY: FAILED: cannot write the self cgroup fixtures\n");
+        errors++;
+    }
 
-    const CGROUP_MEMORY_READER v1 = sm_fixture_reader(&cgroup_v1, limit_file, usage_file, stat_file);
-    const CGROUP_MEMORY_READER v2 = sm_fixture_reader(&cgroup_v2, limit_file, usage_file, stat_file);
+    const CGROUP_MEMORY_READER v1 = sm_fixture_reader(&cgroup_v1, dir, self_v1);
+    const CGROUP_MEMORY_READER v2 = sm_fixture_reader(&cgroup_v2, dir, self_v2);
 
     // every case starts from a fresh reader and queries the total
     const struct {
@@ -570,8 +722,10 @@ static int sm_cgroup_reader_unittest(void) {
           &v2, "1000\n", NULL, "inactive_file 100\n", { 0, 0 } },
         { "zero usage fails",
           &v2, "1000\n", "0\n", "inactive_file 100\n", { 0, 0 } },
-        { "usage above the limit fails",
-          &v2, "1000\n", "1001\n", "inactive_file 100\n", { 0, 0 } },
+        { "usage above the limit: only the page cache that brings it under the limit is available",
+          &v2, "1000\n", "1001\n", "inactive_file 100\n", { 1000, 99 } },
+        { "usage above the limit by more than the page cache leaves nothing available",
+          &v2, "1000\n", "1500\n", "inactive_file 100\n", { 1000, 0 } },
     };
 
     for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -592,30 +746,77 @@ static int sm_cgroup_reader_unittest(void) {
         }
     }
 
-    // the total is cached between reads, read again on request, and dropped by a failed read
+    // the limit is read on every sample, and a failed read drops the resolved cgroup
     {
         CGROUP_MEMORY_READER cg = v2;
         bool ok = sm_fixture_set_all(&cg, "1000\n", "600\n", NULL);
         SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, true), (OS_SYSTEM_MEMORY){ 1000, 400 }),
                  "the first read queries the limit");
 
-        ok = sm_fixture_set(limit_file, "2000\n");
-        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), (OS_SYSTEM_MEMORY){ 1000, 400 }),
-                 "later reads reuse the cached limit");
-        SM_CHECK(sm_equal(os_system_memory_cgroup(&cg, true), (OS_SYSTEM_MEMORY){ 2000, 1400 }),
-                 "query_total_ram reads the limit again");
+        ok = sm_fixture_set_file(&cg, cg.limit_file, "2000\n");
+        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), (OS_SYSTEM_MEMORY){ 2000, 1400 }),
+                 "a changed limit is followed without re-detection");
 
-        ok = sm_fixture_set(usage_file, "3000\n");
-        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), OS_SYSTEM_MEMORY_EMPTY), "a failed read returns empty");
+        ok = sm_fixture_set_file(&cg, cg.limit_file, "max\n");
+        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), OS_SYSTEM_MEMORY_EMPTY),
+                 "a removed limit fails the read");
+        SM_CHECK(!cg.dir[0], "a failed read drops the resolved cgroup");
 
-        ok = sm_fixture_set(limit_file, "4000\n") && sm_fixture_set(usage_file, "600\n");
+        // cg.dir is empty now: write through the fixture reader, whose dir is the fixture root
+        ok = sm_fixture_set_file(&v2, v2.limit_file, "4000\n");
         SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), (OS_SYSTEM_MEMORY){ 4000, 3400 }),
-                 "a failed read drops the cached limit");
+                 "the next read resolves the cgroup again");
     }
 
-    (void)unlink(limit_file);
-    (void)unlink(usage_file);
-    (void)unlink(stat_file);
+    // without a cgroup namespace: our own cgroup is nested, and the tightest limit on the way up binds
+    {
+        char a[FILENAME_MAX + 1], b[FILENAME_MAX + 1], self_nested[FILENAME_MAX + 1];
+        snprintfz(a, sizeof(a), "%s/a", dir);
+        snprintfz(b, sizeof(b), "%s/a/b", dir);
+        snprintfz(self_nested, sizeof(self_nested), "%s/self-nested", dir);
+
+        bool ok = (mkdir(a, 0700) == 0 || errno == EEXIST) && (mkdir(b, 0700) == 0 || errno == EEXIST) &&
+                  sm_fixture_set(self_nested, "0::/a/b\n");
+
+        CGROUP_MEMORY_READER leaf = sm_fixture_reader(&cgroup_v2, b, self_nested);
+        CGROUP_MEMORY_READER mid = sm_fixture_reader(&cgroup_v2, a, self_nested);
+        CGROUP_MEMORY_READER root = sm_fixture_reader(&cgroup_v2, dir, self_nested);
+        ok = ok && sm_fixture_set_all(&leaf, "max\n", "100\n", NULL) &&
+             sm_fixture_set_all(&mid, "1000\n", "600\n", NULL) &&
+             sm_fixture_set_all(&root, "5000\n", "4000\n", NULL);
+
+        CGROUP_MEMORY_READER cg = sm_fixture_reader(&cgroup_v2, dir, self_nested);
+        cg.dir[0] = '\0';
+        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, true), (OS_SYSTEM_MEMORY){ 1000, 400 }),
+                 "the tightest ancestor limit binds, with that cgroup's usage");
+        SM_CHECK(strcmp(cg.dir, b) == 0, "our own cgroup is resolved");
+
+        // the root has the larger limit but the least room left (its other children use it)
+        ok = sm_fixture_set_file(&root, root.limit_file, "5000\n") && sm_fixture_set_file(&root, root.usage_file, "4900\n");
+        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&cg, false), (OS_SYSTEM_MEMORY){ 1000, 100 }),
+                 "an ancestor with a larger limit but less room bounds the available memory");
+
+        CGROUP_MEMORY_READER unlimited = sm_fixture_reader(&cgroup_v2, dir, self_nested);
+        unlimited.dir[0] = '\0';
+        ok = sm_fixture_set_file(&mid, mid.limit_file, "max\n") && sm_fixture_set_file(&root, root.limit_file, "max\n");
+        SM_CHECK(ok && sm_equal(os_system_memory_cgroup(&unlimited, true), OS_SYSTEM_MEMORY_EMPTY),
+                 "no limit on the way up fails");
+
+        const char *files[] = { "memory.max", "memory.current", "memory.stat" };
+        for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            (void)sm_fixture_set_file(&leaf, files[i], NULL);
+            (void)sm_fixture_set_file(&mid, files[i], NULL);
+        }
+        (void)rmdir(b);
+        (void)rmdir(a);
+        (void)unlink(self_nested);
+    }
+
+    const char *files[] = { "memory.max", "memory.current", "memory.limit_in_bytes", "memory.usage_in_bytes", "memory.stat" };
+    for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        (void)sm_fixture_set_file(&v2, files[i], NULL);
+    (void)unlink(self_v1);
+    (void)unlink(self_v2);
     (void)rmdir(dir);
 
     fprintf(stderr, "SYSTEM MEMORY: cgroup reader fixtures: %s\n", errors ? "FAILED" : "OK");

@@ -226,6 +226,8 @@ set(API_PLUGIN_FILES
         src/web/api/queries/query-group-by-init.c
         src/web/api/queries/query-group-by-finalize.c
         src/web/api/queries/query-cardinality-limit.c
+        src/web/api/queries/query-memory-budget.c
+        src/web/api/queries/query-memory-budget.h
         src/web/api/queries/query-group-over-time.c
         src/web/api/queries/query-internal.h
         src/web/api/queries/query-plan.c

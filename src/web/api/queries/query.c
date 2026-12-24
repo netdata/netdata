@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "query-internal.h"
+#include "query-memory-budget.h"
 
 static bool rrd2rrdr_interrupted(QUERY_TARGET *qt) {
     if(!qt->request.interrupt_callback(qt->request.interrupt_callback_data))
@@ -121,27 +122,59 @@ RRDR *rrd2rrdr_legacy(
     return r;
 }
 
-RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
+// An empty RRDR flagged with why the query did not run; callers map the flags to a response.
+static RRDR *rrd2rrdr_cancelled(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
+    RRDR *r = rrdr_create(owa, qt, 0, 0);
+    r->view.after = r->view.before = 0;
+    r->view.flags |= RRDR_RESULT_FLAG_CANCEL;
+    if(qt->internal.cancelled == QUERY_TARGET_CANCEL_TIMEOUT)
+        r->view.flags |= RRDR_RESULT_FLAG_TIMEOUT;
+    else if(qt->internal.cancelled == QUERY_TARGET_CANCEL_OUT_OF_MEMORY)
+        r->view.flags |= RRDR_RESULT_FLAG_OUT_OF_MEMORY;
+    qt->timings.executed_ut = now_monotonic_usec();
+    return r;
+}
+
+// admitted_by_caller: the caller already admitted this query, points qt->internal.admission
+// at it so the later parts (grouping, fold, response) reserve into it, and releases it -
+// see data_query_execute().
+static RRDR *rrd2rrdr_internal(ONEWAYALLOC *owa, QUERY_TARGET *qt, bool admitted_by_caller) {
     if(!qt || !owa)
         return NULL;
 
-    if(unlikely(qt->internal.cancelled)) {
-        // the target build stopped early: never execute an incomplete target
-        RRDR *r = rrdr_create(owa, qt, 0, 0);
-        r->view.after = r->view.before = 0;
-        r->view.flags |= RRDR_RESULT_FLAG_CANCEL;
-        if(qt->internal.cancelled == QUERY_TARGET_CANCEL_TIMEOUT)
-            r->view.flags |= RRDR_RESULT_FLAG_TIMEOUT;
-        qt->timings.executed_ut = now_monotonic_usec();
-        return r;
+    // the target build stopped early: never execute an incomplete target
+    if(unlikely(qt->internal.cancelled))
+        return rrd2rrdr_cancelled(owa, qt);
+
+    // Check we can afford this query BEFORE allocating anything for it.
+    // Every query in the agent passes through here, so this is the one place that
+    // can keep a wide request from exhausting memory and killing the process.
+    QUERY_MEMORY_ADMISSION adm = QUERY_MEMORY_ADMISSION_EMPTY;
+    QUERY_MEMORY_ADMISSION *callers_admission = qt->internal.admission;
+    if(!admitted_by_caller) {
+        if(!query_memory_admit(qt, &adm)) {
+            qt->internal.cancelled = QUERY_TARGET_CANCEL_OUT_OF_MEMORY;
+            return rrd2rrdr_cancelled(owa, qt);
+        }
+
+        // the group-by passes and the cardinality fold reserve through it as they size up
+        qt->internal.admission = &adm;
     }
 
     // qt.window members are the WANTED ones.
     // qt.request members are the REQUESTED ones.
 
     RRDR *r_tmp = rrd2rrdr_group_by_initialize(owa, qt);
-    if(!r_tmp)
+    if(!r_tmp) {
+        qt->internal.admission = callers_admission;
+        query_memory_admission_done(&adm);
+
+        // a group-by RRDR the budget could not afford
+        if(qt->internal.cancelled)
+            return rrd2rrdr_cancelled(owa, qt);
+
         return NULL;
+    }
 
     // the RRDR we group-by at
     RRDR *r = (r_tmp->group_by.r) ? r_tmp->group_by.r : r_tmp;
@@ -326,7 +359,7 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
 
         dimensions_used++;
 
-        bool cancel = false;
+        bool cancel = false, out_of_memory = false;
         if(qt->request.interrupt_callback) {
             if(!last_interrupt_check_ut || now_ut - last_interrupt_check_ut >= QUERY_INTERRUPT_CHECK_EVERY_UT) {
                 last_interrupt_check_ut = now_ut;
@@ -344,8 +377,23 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
                        (NETDATA_DOUBLE)(now_ut - qt->timings.received_ut) / 1000.0, (long long)qt->request.timeout_ms);
         }
 
+        // the pre-flight estimate can undershoot, and memory can get tight while we
+        // run for reasons that have nothing to do with us - so re-check as we go.
+        // Only when the query is not already stopping for another reason, so that an
+        // interrupted or timed-out query keeps its own answer and is not counted here.
+        // Health evaluations are exempt: they must keep running when memory is short.
+        if (!cancel && !query_memory_is_essential(qt) && query_memory_under_pressure()) {
+            cancel = true;
+            out_of_memory = true;
+            query_memory_count_rejection();
+            nd_log(NDLS_ACCESS, NDLP_WARNING, "QUERY CANCELED - OUT OF MEMORY");
+        }
+
         if(cancel) {
             r->view.flags |= RRDR_RESULT_FLAG_CANCEL;
+
+            if(out_of_memory)
+                r->view.flags |= RRDR_RESULT_FLAG_OUT_OF_MEMORY;
 
             for(size_t i = d + 1; i < queries_prepared ; i++) {
                 if(ops[i]) {
@@ -439,5 +487,16 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
 
     qt->timings.executed_ut = now_monotonic_usec();
 
+    qt->internal.admission = callers_admission;
+    query_memory_admission_done(&adm);
+
     return r;
+}
+
+RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
+    return rrd2rrdr_internal(owa, qt, false);
+}
+
+RRDR *rrd2rrdr_admitted(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
+    return rrd2rrdr_internal(owa, qt, true);
 }

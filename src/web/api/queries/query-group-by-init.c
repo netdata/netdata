@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "query-internal.h"
+#include "query-memory-budget.h"
 
 // how hidden dimensions are grouped at each group-by pass:
 //
@@ -495,6 +496,14 @@ RRDR *rrd2rrdr_group_by_initialize(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
         }
 
         rrdhost_identity_release(&host_identity);
+
+        // only now is the width of this pass known: reserve it before allocating it
+        if(!query_memory_admission_grow(qt->internal.admission,
+                                        query_memory_group_by_rrdr_bytes(added, qt->window.points),
+                                        qt->id, "grouping")) {
+            qt->internal.cancelled = QUERY_TARGET_CANCEL_OUT_OF_MEMORY;
+            goto cleanup;
+        }
 
         RRDR *r = rrdr_create(owa, qt, added, qt->window.points);
         if (!r) {

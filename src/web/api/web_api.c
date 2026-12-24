@@ -97,7 +97,7 @@ int data_query_response_begin(struct web_client *w, DATA_QUERY_JSONP *jp, DATASO
 int data_query_response_execute(ONEWAYALLOC *owa, struct web_client *w, QUERY_TARGET *qt, DATA_QUERY_JSONP *jp, DATASOURCE_FORMAT format) {
     time_t last_timestamp_in_data = 0;
     int ret = data_query_execute(owa, w->response.data, qt, &last_timestamp_in_data);
-    if(ret == HTTP_RESP_GATEWAY_TIMEOUT || ret == HTTP_RESP_CLIENT_CLOSED_REQUEST)
+    if(ret == HTTP_RESP_GATEWAY_TIMEOUT || ret == HTTP_RESP_CLIENT_CLOSED_REQUEST || ret == HTTP_RESP_SERVICE_UNAVAILABLE)
         return ret; // a cancelled query has a plain-text error body: do not wrap it or mark it cacheable
 
     if(format == DATASOURCE_DATATABLE_JSONP) {
