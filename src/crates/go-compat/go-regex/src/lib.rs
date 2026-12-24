@@ -13,6 +13,7 @@ use regex_automata::{Input, nfa::thompson::pikevm::PikeVM, util::captures::Captu
 mod nfa;
 mod printable;
 mod program;
+pub mod quote;
 mod runes;
 mod selector;
 mod string;

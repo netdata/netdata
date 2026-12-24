@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Request parameters, as Go's net/http, net/url and mime read them.
 use super::{Failure, Method, Request};
-use crate::frontend::quote::quoted;
+use go_regex::quote::quoted;
 
 /// Other parameters are dropped.
 const NAMES: [&str; 14] = [

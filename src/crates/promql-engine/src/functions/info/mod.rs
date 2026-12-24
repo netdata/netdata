@@ -3,10 +3,7 @@
 use crate::{
     base::accounting::QueryAccounting,
     eval::instant_select,
-    frontend::{
-        ast::{Expr, MatchType, Matcher, NodeId, ParsedExpression},
-        number,
-    },
+    frontend::ast::{Expr, MatchType, Matcher, NodeId, ParsedExpression},
     model::annotations::AnnotationBuilder,
     model::label_hash,
     model::label_sets,
@@ -646,7 +643,7 @@ impl<'a> Step<'a> {
     }
 
     fn choose(&mut self, position: usize, timestamp: i64) -> Option<(usize, i64)> {
-        let timestamp = number::go_i64(timestamp as f64);
+        let timestamp = go_std::math::go_i64(timestamp as f64);
         let winner = &mut self.winners[self.plan.info[position].signature];
         match winner {
             Some(previous) if previous.timestamp == timestamp => {

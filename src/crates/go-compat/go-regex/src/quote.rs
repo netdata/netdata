@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Go-compatible diagnostics, derived from Go 1.27.1 strconv/quote.go and fmt/format.go.
-// Copyright 2009 The Go Authors. See LICENSE-GO-BSD.
-use go_regex::{decode_rune, is_print};
+//! Quoted text in messages, derived from Go 1.27.1 strconv/quote.go and fmt/format.go.
+//! Copyright 2009 The Go Authors. See LICENSE-GO-BSD.
+use crate::{decode_rune, is_print};
 use std::fmt::{self, Write};
-
-pub(crate) fn valid_utf8(bytes: &[u8], account: &crate::base::accounting::QueryAccounting) -> bool {
-    super::work::Work::new(Some(account)).valid_utf8(bytes)
-}
 
 fn write_escaped(r: u32, delimiter: char, out: &mut impl std::fmt::Write) -> std::fmt::Result {
     if r == delimiter as u32 || r == b'\\' as u32 {
@@ -29,7 +25,7 @@ fn write_escaped(r: u32, delimiter: char, out: &mut impl std::fmt::Write) -> std
     }
 }
 
-pub(super) struct Rune(i32);
+pub struct Rune(i32);
 
 impl fmt::Display for Rune {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -40,11 +36,12 @@ impl fmt::Display for Rune {
     }
 }
 
-pub(super) fn rune(rune: i32) -> Rune {
+/// A rune as `%q` prints it.
+pub fn rune(rune: i32) -> Rune {
     Rune(rune)
 }
 
-pub(super) struct UnicodeRune(i32);
+pub struct UnicodeRune(i32);
 
 impl fmt::Display for UnicodeRune {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -62,11 +59,12 @@ impl fmt::Display for UnicodeRune {
     }
 }
 
-pub(super) fn unicode_rune(rune: i32) -> UnicodeRune {
+/// A rune as `%#U` prints it.
+pub fn unicode_rune(rune: i32) -> UnicodeRune {
     UnicodeRune(rune)
 }
 
-pub(crate) struct Quoted<'a>(&'a [u8]);
+pub struct Quoted<'a>(&'a [u8]);
 
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,11 +72,12 @@ impl fmt::Display for Quoted<'_> {
     }
 }
 
-pub(crate) fn quoted(bytes: &[u8]) -> Quoted<'_> {
+/// Bytes as `%q` prints them.
+pub fn quoted(bytes: &[u8]) -> Quoted<'_> {
     Quoted(bytes)
 }
 
-pub(crate) fn write_bytes(mut bytes: &[u8], out: &mut impl std::fmt::Write) -> std::fmt::Result {
+pub fn write_bytes(mut bytes: &[u8], out: &mut impl std::fmt::Write) -> std::fmt::Result {
     out.write_char('"')?;
     while !bytes.is_empty() {
         let (r, width) = decode_rune(bytes);

@@ -45,7 +45,7 @@ pub(crate) fn string_literal_error(account: &QueryAccounting) -> EvaluationError
 }
 
 pub(crate) fn valid_name(name: &[u8], account: &QueryAccounting) -> bool {
-    !name.is_empty() && crate::frontend::quote::valid_utf8(name, account)
+    !name.is_empty() && crate::frontend::work::Work::new(Some(account)).valid_utf8(name)
 }
 
 impl<'a> LabelOperation<'a> {

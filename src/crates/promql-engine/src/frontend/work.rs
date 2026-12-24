@@ -4,12 +4,12 @@ use std::fmt;
 
 /// Counts the work of the frontend, for the callers that observe it.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Work<'a> {
+pub(crate) struct Work<'a> {
     pub(super) account: Option<&'a QueryAccounting>,
 }
 
 impl<'a> Work<'a> {
-    pub(super) fn new(account: Option<&'a QueryAccounting>) -> Self {
+    pub(crate) fn new(account: Option<&'a QueryAccounting>) -> Self {
         Work { account }
     }
 
@@ -41,7 +41,7 @@ impl<'a> Work<'a> {
         left == right
     }
 
-    pub(super) fn valid_utf8(self, bytes: &[u8]) -> bool {
+    pub(crate) fn valid_utf8(self, bytes: &[u8]) -> bool {
         match std::str::from_utf8(bytes) {
             Ok(_) => {
                 self.step(bytes.len());

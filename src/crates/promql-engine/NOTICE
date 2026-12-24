@@ -71,8 +71,7 @@ Integer duration parsing is derived from prometheus/common v0.71.0,
 model/time.go. Copyright 2013 The Prometheus Authors. Licensed under
 Apache-2.0; see LICENSE-APACHE-2.0.
 
-Go-compatible diagnostic quoting is derived from Go 1.27.1, strconv/quote.go,
-fmt/format.go and time.Duration.Seconds.
+The seconds of a duration are derived from Go 1.27.1, time.Duration.Seconds.
 Copyright 2009 The Go Authors. Licensed under the Go BSD license;
 see LICENSE-GO-BSD.
 
@@ -80,7 +79,7 @@ The byte literal decoder also derives from the historical Go strconv code
 adapted in Prometheus util/strutil/quote.go. Its retained 2009 Go copyright,
 conditions and disclaimer follow the current Go notice in LICENSE-GO-BSD.
 
-The regexes and the label matcher (crate go-regex) and Go's math, number text, sorting
+The regexes, the label matcher and quoted text (crate go-regex) and Go's math, number text, sorting
 and dates (crate go-std) are in src/crates/go-compat; the NOTICE there states what they
 derive from.
 

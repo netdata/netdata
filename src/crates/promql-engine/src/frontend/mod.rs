@@ -9,10 +9,9 @@ pub mod lexer;
 pub mod literal;
 pub mod number;
 pub mod parser;
-pub(crate) mod quote;
 pub mod token;
 pub mod validate;
-mod work;
+pub(crate) mod work;
 
 /// Half-open byte positions in the original expression.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

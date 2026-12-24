@@ -772,5 +772,5 @@ fn duration(
     if number::duration_out_of_range(value) {
         return Err(failure(expression, root, "duration is out of range"));
     }
-    Ok(number::go_i64(value * 1000.0).wrapping_mul(1_000_000))
+    Ok(go_std::math::go_i64(value * 1000.0).wrapping_mul(1_000_000))
 }

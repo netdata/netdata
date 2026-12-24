@@ -4,13 +4,13 @@ use crate::{
     base::accounting::QueryAccounting,
     frontend::{
         ast::{Cardinality, VectorMatching},
-        quote,
         token::TokenKind,
     },
     model::result::{LabelSet, OwnedLabels, append_bytes_checked, label_position},
     plan::rules::EvaluationError,
     storage::{LabelRef, LabelsRef},
 };
+use go_regex::quote;
 use std::fmt::{self, Write};
 
 pub(crate) fn compare(left: &[u8], right: &[u8], account: &QueryAccounting) -> std::cmp::Ordering {

@@ -16,6 +16,15 @@ pub use {
     hyperbolic::{hyperbolic_dispatch, log1p},
 };
 
+/// Pinned Go/amd64 conversion returns MinInt64 for a nonrepresentable value.
+pub fn go_i64(value: f64) -> i64 {
+    if !value.is_finite() || !(-((1u64 << 63) as f64)..(1u64 << 63) as f64).contains(&value) {
+        i64::MIN
+    } else {
+        value as i64
+    }
+}
+
 #[inline]
 pub fn quiet_nan(value: f64) -> f64 {
     f64::from_bits(value.to_bits() | 0x0008_0000_0000_0000)

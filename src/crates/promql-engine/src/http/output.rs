@@ -8,7 +8,7 @@ use super::{
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     eval::execution::ExecutionError,
-    frontend::{ast::ValueType, quote::quoted},
+    frontend::ast::ValueType,
     histogram::{iterator::AllFloatBucketIterator, work::HistogramWork},
     model::{
         annotations::Severity,
@@ -18,6 +18,7 @@ use crate::{
     plan::rules::EvaluationError,
     storage::{Control, ControlStride, Interrupted, LabelsRef},
 };
+use go_regex::quote::quoted;
 use std::{
     io::Write,
     time::{Duration, Instant},

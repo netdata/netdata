@@ -26,7 +26,8 @@ UTF-8 range encoding uses regex-syntax 0.8.11. Both dependencies are licensed
 under MIT OR Apache-2.0 and retain their notices in their Cargo source packages.
 
 The printability table derives from Go 1.27.1, strconv.IsPrint, using Unicode 17.0.0,
-and the rune decoder follows unicode/utf8. Copyright 2009 The Go Authors.
+the rune decoder follows unicode/utf8, and quoted text derives from strconv/quote.go
+and fmt/format.go. Copyright 2009 The Go Authors.
 Licensed under the Go BSD license; see LICENSE-GO-BSD.
 
 go-std

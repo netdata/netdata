@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus generated_parser.y and parse.go construction semantics; see NOTICE.
 use crate::base::accounting::QueryAccounting;
-use go_regex::Selector;
+use go_regex::{Selector, quote};
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use super::{
     bytes::Bytes,
     functions::function,
     lexer::{Item, Lexer},
-    literal, number, quote,
+    literal, number,
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
@@ -954,7 +954,7 @@ impl<'a, 'w> Parser<'a, 'w> {
                     format_args!("timestamp out of bounds for @ modifier: {text}"),
                 );
             }
-            (Some(number::go_i64((value * 1000.0).round())), None)
+            (Some(go_std::math::go_i64((value * 1000.0).round())), None)
         };
         let Some(owner) = self.modifier_owner(id, "@") else {
             return;

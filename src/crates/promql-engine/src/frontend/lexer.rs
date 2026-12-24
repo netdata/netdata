@@ -5,10 +5,11 @@
 use super::{
     Span,
     bytes::Bytes,
-    quote,
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
+
+use go_regex::quote;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Item<'a> {

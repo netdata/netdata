@@ -4,10 +4,10 @@ use super::{
     Span,
     ast::{Arena, Cardinality, Expr, NodeId, ParseError, ValueType},
     functions::Function,
-    quote,
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
+use go_regex::quote;
 use std::{collections::HashMap, fmt};
 
 #[derive(Clone, Copy)]

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
-use super::{number, quote, work::Work};
-use crate::{base::accounting::QueryAccounting, plan::time::Timestamp};
+use crate::{
+    base::accounting::QueryAccounting,
+    frontend::{number, work::Work},
+    plan::time::Timestamp,
+};
+use go_regex::quote;
 
 pub const MIN_TIME: Timestamp = Timestamp {
     unix_seconds: -9_223_309_901_257_974,
@@ -20,8 +24,8 @@ pub fn parse_time(input: &[u8], account: &QueryAccounting) -> Result<Timestamp, 
         let fraction = (parsed.value - seconds) * 1000.0;
         let nanos = (fraction.round() / 1000.0) * 1_000_000_000.0;
         return Ok(Timestamp::from_unix_parts(
-            number::go_i64(seconds),
-            number::go_i64(nanos),
+            go_std::math::go_i64(seconds),
+            go_std::math::go_i64(nanos),
         ));
     }
     let work = Work::new(Some(account));
@@ -49,7 +53,7 @@ pub fn parse_duration(input: &[u8], account: &QueryAccounting) -> Result<i64, Ve
                 quote::quoted(input)
             )));
         }
-        return Ok(number::go_i64(duration));
+        return Ok(go_std::math::go_i64(duration));
     }
     if let Ok(value) = number::duration_in(input, work) {
         return Ok(value);

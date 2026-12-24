@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus parse.go and common/model/time.go literal algorithms; see NOTICE.
-use super::{quote, work::Work};
+use super::work::Work;
+use go_regex::quote;
+use go_std::math::go_i64;
 use go_std::strconv::{digit, parse_float};
 
 #[derive(Debug)]
@@ -210,15 +212,6 @@ pub fn seconds(nanoseconds: i64) -> f64 {
 pub fn duration_out_of_range(seconds: f64) -> bool {
     seconds > (1u64 << 63) as f64 / 1_000_000_000.0
         || seconds < -((1u64 << 63) as f64) / 1_000_000_000.0
-}
-
-/// Pinned Go/amd64 conversion returns MinInt64 for a nonrepresentable value.
-pub fn go_i64(value: f64) -> i64 {
-    if !value.is_finite() || !(-((1u64 << 63) as f64)..(1u64 << 63) as f64).contains(&value) {
-        i64::MIN
-    } else {
-        value as i64
-    }
 }
 
 pub fn nanoseconds(seconds: f64) -> i64 {
