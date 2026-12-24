@@ -248,7 +248,7 @@
       ]
     },
     "url": {
-      "ui:help": "The address and port in the `--control` option of Unit. Netdata adds `/status`, so leave out the path, unless a reverse proxy serves the status under one, for example `https://www.example.com/unit`. A Unix socket cannot be used."
+      "ui:help": "The address and port in the `--control` option of Unit, or those of the reverse proxy that serves the status. Netdata adds `/status`, so leave out the path, unless the proxy serves the status under one, for example `https://www.example.com/unit`. A Unix socket cannot be used."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."
