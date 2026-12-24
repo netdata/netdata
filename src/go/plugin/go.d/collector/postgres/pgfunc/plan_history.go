@@ -155,7 +155,7 @@ func NewPlanChangesHandler(root string) *eventjournal.LogsHandler {
 		SQLColumns:     []string{fieldStatement},
 		FieldNames:     planChangesFieldNames,
 		RowLinks:       planChangesRowLinks,
-		Subject:        "PostgreSQL plan history",
+		Subject:        "PostgreSQL plan changes",
 	})
 }
 
