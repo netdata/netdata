@@ -204,8 +204,8 @@ var queryColumns = slices.Concat(
 	}.columns(),
 )
 
-// totalTimeColumn adds up a time over all executions. Each total is a chart, because a chart that adds up averages or
-// several different values would be wrong.
+// totalTimeColumn adds up a time over all executions. Each total is a chart of its own, because the dashboard stacks the
+// columns of a chart in one bar, and a total on top of an average means nothing.
 func totalTimeColumn(id, name, tooltip string) queryColumn {
 	return queryColumn{
 		ColumnMeta: funcapi.ColumnMeta{
