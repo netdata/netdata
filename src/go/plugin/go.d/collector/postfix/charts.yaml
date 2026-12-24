@@ -1,0 +1,26 @@
+version: v1
+context_namespace: postfix
+
+groups:
+  - family: queue
+    metrics:
+      - queued_emails
+      - queue_size_kib
+    charts:
+      # Preserve the existing chart IDs and ordering.
+      - id: postfix_queue_emails
+        title: Postfix Queue Emails
+        context: qemails
+        units: emails
+        dimensions:
+          - selector: queued_emails
+            name: emails
+      - id: postfix_queue_size
+        title: Postfix Queue Size
+        context: qsize
+        units: KiB
+        type: area
+        priority: 70001
+        dimensions:
+          - selector: queue_size_kib
+            name: size

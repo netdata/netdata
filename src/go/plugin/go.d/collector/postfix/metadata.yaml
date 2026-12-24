@@ -23,18 +23,20 @@ modules:
         metrics_description: >
           This collector retrieves statistics about the Postfix mail queue using the [postqueue](https://www.postfix.org/postqueue.1.html) command-line tool.
         method_description: >
-          It periodically executes the `postqueue -p` command. The collection interval is set to 10 seconds by default, but this can be configurable.
+          The collector runs `postqueue -p` every 10 seconds by default and reads the message count and total size from the queue summary.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: false
       additional_permissions:
         description: >
-          Postfix has internal access controls for the mail queue. By default, all users can view the queue. If your system has stricter controls, grant the `netdata` user access by adding it to `authorized_mailq_users` in the `/etc/postfix/main.cf `file.
+          Postfix has internal access controls for the mail queue. By default, all users can view the queue. If your system has stricter controls, grant the `netdata` user access by adding it to `authorized_mailq_users` in the `/etc/postfix/main.cf` file.
           For more details, refer to the `authorized_mailq_users` setting in the [Postfix documentation](https://www.postfix.org/postconf.5.html).
       default_behavior:
         auto_detection:
-          description: "The collector executes  `postqueue -p` to get Postfix queue statistics."
+          description: >
+            The stock job looks for `postqueue` in `/usr/sbin`, `/usr/local/sbin`, and the Netdata process's `PATH`.
+            An empty queue also passes detection.
         limits:
           description: ""
         performance_impact:
@@ -53,11 +55,13 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
             - name: binary_path
-              description: Path to the `postqueue` binary. If an absolute path is provided, the collector will use it directly; otherwise, it will search for the binary in directories specified in the PATH environment variable.
+              description: Path to the `postqueue` binary.
+              detailed_description: |
+                Set an absolute path to select a specific executable, or use `postqueue` to search the Netdata process's `PATH`.
               default_value: /usr/sbin/postqueue
               required: true
             - name: timeout
@@ -97,7 +101,7 @@ modules:
               dimensions:
                 - name: emails
             - name: postfix.qsize
-              description: Postfix Queue Emails Size
+              description: Postfix Queue Size
               unit: KiB
               chart_type: area
               dimensions:

@@ -3,8 +3,8 @@
 package postfix
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,60 +12,51 @@ import (
 )
 
 type postqueueStats struct {
-	sizeKbyte int64
-	requests  int64
+	sizeKiB  int64
+	requests int64
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.list()
+func (c *Collector) queryPostqueue(ctx context.Context) (postqueueStats, error) {
+	out, err := c.exec.list(ctx)
 	if err != nil {
-		return nil, err
+		return postqueueStats{}, fmt.Errorf("run postqueue -p: %w", err)
 	}
-
-	stats, err := parsePostqueueOutput(bs)
-	if err != nil {
-		return nil, err
+	if err := ctx.Err(); err != nil {
+		return postqueueStats{}, err
 	}
-
-	mx := make(map[string]int64)
-
-	mx["emails"] = stats.requests
-	mx["size"] = stats.sizeKbyte
-
-	return mx, nil
+	return parsePostqueueOutput(out)
 }
 
-func parsePostqueueOutput(bs []byte) (*postqueueStats, error) {
-	if len(bs) == 0 {
-		return nil, errors.New("empty postqueue output")
+func parsePostqueueOutput(out []byte) (postqueueStats, error) {
+	out = bytes.TrimSpace(out)
+	if len(out) == 0 {
+		return postqueueStats{}, errors.New("empty postqueue output")
 	}
 
-	var lastLine string
-	sc := bufio.NewScanner(bytes.NewReader(bs))
-	for sc.Scan() {
-		if line := strings.TrimSpace(sc.Text()); line != "" {
-			lastLine = strings.TrimSpace(sc.Text())
-		}
-	}
-
+	// Only the last non-empty line is needed. Never include queue entries in errors.
+	start := bytes.LastIndexByte(out, '\n') + 1
+	lastLine := strings.TrimSpace(string(out[start:]))
 	if lastLine == "Mail queue is empty" {
-		return &postqueueStats{}, nil
+		return postqueueStats{}, nil
 	}
 
 	// -- 3 Kbytes in 3 Requests.
 	parts := strings.Fields(lastLine)
 	if len(parts) < 5 {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
+		return postqueueStats{}, errors.New("unexpected postqueue summary")
 	}
 
 	size, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
+		return postqueueStats{}, errors.New("invalid size in postqueue summary")
 	}
 	requests, err := strconv.ParseInt(parts[4], 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
+		return postqueueStats{}, errors.New("invalid request count in postqueue summary")
 	}
 
-	return &postqueueStats{sizeKbyte: size, requests: requests}, nil
+	return postqueueStats{
+		sizeKiB:  size,
+		requests: requests,
+	}, nil
 }

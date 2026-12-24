@@ -3,6 +3,7 @@
 package postfix
 
 import (
+	"context"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -10,7 +11,7 @@ import (
 )
 
 type postqueueBinary interface {
-	list() ([]byte, error)
+	list(context.Context) ([]byte, error)
 }
 
 func newPostqueueExec(binPath string, timeout time.Duration) *postqueueExec {
@@ -27,6 +28,9 @@ type postqueueExec struct {
 	timeout time.Duration
 }
 
-func (p *postqueueExec) list() ([]byte, error) {
-	return ndexec.RunUnprivileged(p.Logger, p.timeout, p.binPath, "-p")
+func (p *postqueueExec) list(ctx context.Context) ([]byte, error) {
+	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(
+		ctx, p.Logger, p.timeout, ndexec.RunOptions{}, p.binPath, "-p",
+	)
+	return out, err
 }
