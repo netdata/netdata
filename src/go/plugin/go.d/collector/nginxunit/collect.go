@@ -9,34 +9,29 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const (
-	urlPathStatus = "/status"
-)
-
 // https://unit.nginx.org/statusapi/
-type nuStatus struct {
+type unitStatus struct {
 	Connections *struct {
-		Accepted int64 `json:"accepted" stm:"accepted"`
-		Active   int64 `json:"active" stm:"active"`
-		Idle     int64 `json:"idle" stm:"idle"`
-		Closed   int64 `json:"closed" stm:"closed"`
-	} `json:"connections" stm:"connections"`
+		Accepted int64 `json:"accepted"`
+		Active   int64 `json:"active"`
+		Idle     int64 `json:"idle"`
+		Closed   int64 `json:"closed"`
+	} `json:"connections"`
 	Requests struct {
-		Total int64 `json:"total" stm:"total"`
-	} `json:"requests"    stm:"requests"`
+		Total int64 `json:"total"`
+	} `json:"requests"`
 }
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathStatus)
+func (c *Collector) fetchStatus(ctx context.Context) (*unitStatus, error) {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/status")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
+		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
 
-	var status nuStatus
+	var status unitStatus
 
 	wc := web.DoHTTP(c.httpClient).OnNokCode(func(resp *http.Response) (bool, error) {
 		var msg struct {
@@ -56,5 +51,5 @@ func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 		return nil, errors.New("unexpected response: no connections available")
 	}
 
-	return stm.ToMap(status), nil
+	return &status, nil
 }

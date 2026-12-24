@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -29,8 +30,7 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataConfigYAML":    dataConfigYAML,
 		"dataVer1291Status": dataVer1291Status,
 	} {
-		require.NotNil(t, data, name)
-
+		require.NotEmpty(t, data, name)
 	}
 }
 
@@ -39,217 +39,135 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		config   Config
+	for name, test := range map[string]struct {
+		config  Config
+		wantErr bool
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
-		},
-	}
-
-	for name, test := range tests {
+		"default config": {config: New().Config},
+		"missing URL":    {wantErr: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			c.Config = test.config
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (collr *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseOk,
-		},
-		"fail on unexpected JSON response": {
-			wantFail: true,
-			prepare:  caseUnexpectedJsonResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare         func(t *testing.T) (collr *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+	var response atomic.Value
+	response.Store(dataVer1291Status)
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/control/status", r.URL.Path)
+		_, _ = w.Write(response.Load().([]byte))
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"connections_accepted_total": 1,
+		"connections_active":         1,
+		"connections_closed_total":   1,
+		"connections_idle":           1,
+		"requests_total":             1,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	response.Store([]byte(`{"requests":{"total":42}}`))
+	_, err = collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+	reader := c.MetricStore().Read()
+	assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
+	assert.EqualValues(t, 1, reader.CollectMeta().LastSuccessSeq)
+	_, ok := reader.Value("requests_total", nil)
+	assert.False(t, ok, "a failed poll must not publish the previous request count")
+
+	response.Store([]byte(`{
+        "connections":{"accepted":123,"active":7,"idle":5,"closed":111},
+        "requests":{"total":891}
+    }`))
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"connections_accepted_total": 123,
+		"connections_active":         7,
+		"connections_closed_total":   111,
+		"connections_idle":           5,
+		"requests_total":             891,
+	}, got)
+}
+
+func TestCollector_StatusErrors(t *testing.T) {
+	for name, test := range map[string]struct {
+		code    int
+		body    string
+		wantErr string
 	}{
-		"success on valid response": {
-			prepare:         caseOk,
-			wantNumOfCharts: len(charts),
-			wantMetrics: map[string]int64{
-				"connections_accepted": 1,
-				"connections_active":   1,
-				"connections_closed":   1,
-				"connections_idle":     1,
-				"requests_total":       1,
-			},
-		},
-		"fail on unexpected JSON response": {
-			prepare:     caseUnexpectedJsonResponse,
-			wantMetrics: nil,
-		},
-		"fail on invalid data response": {
-			prepare:     caseInvalidDataResponse,
-			wantMetrics: nil,
-		},
-		"fail on connection refused": {
-			prepare:     caseConnectionRefused,
-			wantMetrics: nil,
-		},
-		"fail on 404 response": {
-			prepare:     case404,
-			wantMetrics: nil,
-		},
-	}
-
-	for name, test := range tests {
+		"missing connections": {code: http.StatusOK, body: `{"requests":{"total":1}}`, wantErr: "no connections"},
+		"invalid JSON":        {code: http.StatusOK, body: "not JSON", wantErr: "parsing response"},
+		"not found":           {code: http.StatusNotFound, wantErr: "404"},
+		"Unit error":          {code: http.StatusForbidden, body: `{"error":"Access denied"}`, wantErr: "Access denied"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.code)
+				_, _ = w.Write([]byte(test.body))
+			})
 
-			_ = collr.Check(context.Background())
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()), "want charts")
-
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
 		})
 	}
 }
 
-func caseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathStatus:
-				_, _ = w.Write(dataVer1291Status)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_ConnectionRefused(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
 
-	return collr, srv.Close
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+
+	assert.Error(t, c.Check(t.Context()))
+	_, err := collecttest.CollectScalarSeries(c)
+	assert.Error(t, err)
 }
 
-func caseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Cancellation(t *testing.T) {
+	c := newTestCollector(t, http.NotFound)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	return collr, srv.Close
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
-}
-
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c := New()
+	c.URL = srv.URL + "/control"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

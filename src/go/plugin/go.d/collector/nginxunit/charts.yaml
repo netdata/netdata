@@ -1,0 +1,46 @@
+version: v1
+context_namespace: nginxunit
+
+# Keep the existing chart IDs and priorities across the V2 migration.
+groups:
+  - family: requests
+    metrics:
+      - requests_total
+    charts:
+      - id: requests
+        context: requests_rate
+        title: Requests
+        units: requests/s
+        dimensions:
+          - selector: requests_total
+            name: requests
+
+  - family: connections
+    metrics:
+      - connections_accepted_total
+      - connections_closed_total
+      - connections_active
+      - connections_idle
+    charts:
+      - id: connections_rate
+        context: connections_rate
+        title: Connections
+        units: connections/s
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: connections_accepted_total
+            name: accepted
+          - selector: connections_closed_total
+            name: closed
+      - id: connections_current
+        context: connections_current
+        title: Current Connections
+        units: connections
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: connections_active
+            name: active
+          - selector: connections_idle
+            name: idle
