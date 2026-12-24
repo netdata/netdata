@@ -5,289 +5,226 @@ package uwsgi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataStats, _          = os.ReadFile("testdata/stats.json")
-	dataStatsNoWorkers, _ = os.ReadFile("testdata/stats_no_workers.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":     dataConfigJSON,
-		"dataConfigYAML":     dataConfigYAML,
-		"dataStats":          dataStats,
-		"dataStatsNoWorkers": dataStatsNoWorkers,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				return conf
-			}(),
-		},
-	}
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	c = New()
+	c.Address = ""
+	assert.Error(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.conn = prepareMockOk()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.conn = prepareMockOk()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+func TestArtifacts(t *testing.T) {
+	c := New()
+	template := c.ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, template)
+	collecttest.NewChartEngine(t, c)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, map[string][]string{
+		"worker_status":                  workerStatuses,
+		"worker_request_handling_status": requestHandlingStatuses,
+	})
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	// The form enables retries by default. File jobs must opt in.
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["uwsgi"], c.Config, "autodetection_retry")
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockUwsgiConn
-		wantFail    bool
-	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOk,
-		},
-		"success case no workers": {
-			wantFail:    false,
-			prepareMock: prepareMockOkNoWorkers,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.conn = mock
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+	for _, file := range []string{"testdata/stats.json", "testdata/stats_no_workers.json"} {
+		t.Run(file, func(t *testing.T) {
+			c := newTestCollector(t, &mockConn{data: readFile(t, file)})
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock             func() *mockUwsgiConn
-		wantMetrics             map[string]int64
-		wantCharts              int
-		disconnectBeforeCleanup bool
-		disconnectAfterCleanup  bool
+	for name, test := range map[string]struct {
+		data []byte
+		want map[string]float64
 	}{
-		"success case": {
-			prepareMock:             prepareMockOk,
-			wantCharts:              len(charts) + len(workerChartsTmpl)*2,
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"worker_1_average_request_time":                  1,
-				"worker_1_delta_requests":                        1,
-				"worker_1_exceptions":                            1,
-				"worker_1_harakiris":                             1,
-				"worker_1_memory_rss":                            1,
-				"worker_1_memory_vsz":                            1,
-				"worker_1_request_handling_status_accepting":     1,
-				"worker_1_request_handling_status_not_accepting": 0,
-				"worker_1_requests":                              1,
-				"worker_1_respawns":                              1,
-				"worker_1_status_busy":                           0,
-				"worker_1_status_cheap":                          0,
-				"worker_1_status_idle":                           1,
-				"worker_1_status_pause":                          0,
-				"worker_1_status_sig":                            0,
-				"worker_1_tx":                                    1,
-				"worker_2_average_request_time":                  1,
-				"worker_2_delta_requests":                        1,
-				"worker_2_exceptions":                            1,
-				"worker_2_harakiris":                             1,
-				"worker_2_memory_rss":                            1,
-				"worker_2_memory_vsz":                            1,
-				"worker_2_request_handling_status_accepting":     1,
-				"worker_2_request_handling_status_not_accepting": 0,
-				"worker_2_requests":                              1,
-				"worker_2_respawns":                              1,
-				"worker_2_status_busy":                           0,
-				"worker_2_status_cheap":                          0,
-				"worker_2_status_idle":                           1,
-				"worker_2_status_pause":                          0,
-				"worker_2_status_sig":                            0,
-				"worker_2_tx":                                    1,
-				"workers_exceptions":                             2,
-				"workers_harakiris":                              2,
-				"workers_requests":                               2,
-				"workers_respawns":                               2,
-				"workers_tx":                                     2,
+		"distinct worker counters and gauges": {
+			data: []byte(`{"workers":[
+				{"id":2,"requests":21,"delta_requests":22,"exceptions":23,"harakiri_count":24,"rss":25,"vsz":26,
+				 "respawn_count":27,"tx":28,"avg_rt":29,"status":"busy","accepting":1},
+				{"id":1,"requests":11,"delta_requests":12,"exceptions":13,"harakiri_count":14,"rss":15,"vsz":16,
+				 "respawn_count":17,"tx":18,"avg_rt":19,"status":"idle","accepting":0}
+			]}`),
+			want: map[string]float64{
+				"workers_tx":         46,
+				"workers_requests":   32,
+				"workers_harakiris":  38,
+				"workers_exceptions": 36,
+				"workers_respawns":   44,
+
+				`worker_tx{worker_id="1"}`:                           18,
+				`worker_requests{worker_id="1"}`:                     11,
+				`worker_delta_requests{worker_id="1"}`:               12,
+				`worker_average_request_time{worker_id="1"}`:         19,
+				`worker_harakiris{worker_id="1"}`:                    14,
+				`worker_exceptions{worker_id="1"}`:                   13,
+				`worker_respawns{worker_id="1"}`:                     17,
+				`worker_memory_rss{worker_id="1"}`:                   15,
+				`worker_memory_vsz{worker_id="1"}`:                   16,
+				`worker_status{worker_id="1",worker_status="idle"}`:  1,
+				`worker_status{worker_id="1",worker_status="busy"}`:  0,
+				`worker_status{worker_id="1",worker_status="cheap"}`: 0,
+				`worker_status{worker_id="1",worker_status="pause"}`: 0,
+				`worker_status{worker_id="1",worker_status="sig"}`:   0,
+
+				`worker_request_handling_status{worker_id="1",worker_request_handling_status="accepting"}`:     0,
+				`worker_request_handling_status{worker_id="1",worker_request_handling_status="not_accepting"}`: 1,
+
+				`worker_tx{worker_id="2"}`:                           28,
+				`worker_requests{worker_id="2"}`:                     21,
+				`worker_delta_requests{worker_id="2"}`:               22,
+				`worker_average_request_time{worker_id="2"}`:         29,
+				`worker_harakiris{worker_id="2"}`:                    24,
+				`worker_exceptions{worker_id="2"}`:                   23,
+				`worker_respawns{worker_id="2"}`:                     27,
+				`worker_memory_rss{worker_id="2"}`:                   25,
+				`worker_memory_vsz{worker_id="2"}`:                   26,
+				`worker_status{worker_id="2",worker_status="idle"}`:  0,
+				`worker_status{worker_id="2",worker_status="busy"}`:  1,
+				`worker_status{worker_id="2",worker_status="cheap"}`: 0,
+				`worker_status{worker_id="2",worker_status="pause"}`: 0,
+				`worker_status{worker_id="2",worker_status="sig"}`:   0,
+
+				`worker_request_handling_status{worker_id="2",worker_request_handling_status="accepting"}`:     1,
+				`worker_request_handling_status{worker_id="2",worker_request_handling_status="not_accepting"}`: 0,
 			},
 		},
-		"success case no workers": {
-			prepareMock: prepareMockOkNoWorkers,
-			wantCharts:  len(charts),
-			wantMetrics: map[string]int64{
-				"workers_exceptions": 0,
-				"workers_harakiris":  0,
-				"workers_requests":   0,
-				"workers_respawns":   0,
+		"no workers": {
+			data: readFile(t, "testdata/stats_no_workers.json"),
+			want: map[string]float64{
 				"workers_tx":         0,
+				"workers_requests":   0,
+				"workers_harakiris":  0,
+				"workers_exceptions": 0,
+				"workers_respawns":   0,
 			},
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
 		},
-		"unexpected response": {
-			prepareMock:             prepareMockUnexpectedResponse,
-			wantCharts:              len(charts),
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-		},
-		"empty response": {
-			prepareMock:             prepareMockEmptyResponse,
-			wantCharts:              len(charts),
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-		},
-		"err on query stats": {
-			prepareMock:             prepareMockErrOnQueryStats,
-			wantCharts:              len(charts),
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.conn = mock
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
-			assert.Equal(t, test.wantCharts, len(*collr.Charts()), "want charts")
+			c := newTestCollector(t, &mockConn{data: test.data})
+			got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
 		})
 	}
 }
 
-func prepareMockOk() *mockUwsgiConn {
-	return &mockUwsgiConn{
-		statsResponse: dataStats,
+func TestCollector_WorkerStates(t *testing.T) {
+	for _, status := range []string{"cheap", "pause", "sig", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			data := fmt.Sprintf(`{"workers":[{"id":7,"status":%q,"accepting":2}]}`, status)
+			c := newTestCollector(t, &mockConn{data: []byte(data)})
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			r := c.MetricStore().Read()
+			labels := metrix.Labels{"worker_id": "7"}
+			state, ok := r.StateSet("worker_status", labels)
+			require.True(t, ok)
+			assert.Equal(t, map[string]bool{
+				"idle":  false,
+				"busy":  false,
+				"cheap": status == "cheap",
+				"pause": status == "pause",
+				"sig":   status == "sig",
+			}, state.States)
+			handling, ok := r.StateSet("worker_request_handling_status", labels)
+			require.True(t, ok)
+			assert.Equal(t, map[string]bool{"accepting": false, "not_accepting": false}, handling.States)
+		})
 	}
 }
 
-func prepareMockOkNoWorkers() *mockUwsgiConn {
-	return &mockUwsgiConn{
-		statsResponse: dataStatsNoWorkers,
+func TestCollector_Failures(t *testing.T) {
+	for name, conn := range map[string]*mockConn{
+		"socket error":    {err: errors.New("connection failed")},
+		"empty response":  {},
+		"malformed JSON":  {data: []byte(`{"workers":[`)},
+		"missing workers": {data: []byte(`{}`)},
+		"null workers":    {data: []byte(`{"workers":null}`)},
+		"invalid worker":  {data: []byte(`{"workers":[{"id":1},{"id":"bad"}]}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, conn)
+			require.Error(t, c.Check(t.Context()))
+			collectFailure(t, c, t.Context())
+		})
 	}
 }
 
-func prepareMockErrOnQueryStats() *mockUwsgiConn {
-	return &mockUwsgiConn{
-		errOnQueryStats: true,
-	}
+func TestCollector_Canceled(t *testing.T) {
+	c := newTestCollector(t, &mockConn{data: readFile(t, "testdata/stats.json")})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, collectFailure(t, c, ctx), context.Canceled)
 }
 
-func prepareMockUnexpectedResponse() *mockUwsgiConn {
-	return &mockUwsgiConn{
-		statsResponse: []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit."),
-	}
+func collectFailure(t *testing.T, c *Collector, ctx context.Context) error {
+	t.Helper()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	before := store.Read().CollectMeta()
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	err := c.Collect(ctx)
+	cycle.AbortCycle()
+	require.Error(t, err)
+	after := store.Read().CollectMeta()
+	assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+	assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+	return err
 }
 
-func prepareMockEmptyResponse() *mockUwsgiConn {
-	return &mockUwsgiConn{}
+func newTestCollector(t *testing.T, conn *mockConn) *Collector {
+	t.Helper()
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	c.conn = conn
+	return c
 }
 
-type mockUwsgiConn struct {
-	errOnQueryStats bool
-	statsResponse   []byte
+type mockConn struct {
+	data []byte
+	err  error
 }
 
-func (m *mockUwsgiConn) queryStats() ([]byte, error) {
-	if m.errOnQueryStats {
-		return nil, errors.New("mock.queryStats() error")
-	}
-	return m.statsResponse, nil
+func (m *mockConn) queryStats() ([]byte, error) { return m.data, m.err }
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

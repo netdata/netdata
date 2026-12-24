@@ -1,0 +1,184 @@
+version: v1
+context_namespace: uwsgi
+
+groups:
+  - family: workers
+    metrics: [workers_tx, workers_requests, workers_harakiris, workers_exceptions, workers_respawns]
+    charts:
+      - id: transmitted_data
+        context: transmitted_data
+        title: UWSGI Transmitted Data
+        units: bytes/s
+        type: area
+        dimensions:
+          - selector: workers_tx
+            name: tx
+      - id: requests
+        context: requests
+        title: UWSGI Requests
+        units: requests/s
+        priority: 70001
+        dimensions:
+          - selector: workers_requests
+            name: requests
+      - id: harakiris
+        context: harakiris
+        title: UWSGI Dropped Requests
+        units: harakiris/s
+        priority: 70002
+        dimensions:
+          - selector: workers_harakiris
+            name: harakiris
+      - id: exceptions
+        context: exceptions
+        title: UWSGI Raised Exceptions
+        units: exceptions/s
+        priority: 70003
+        dimensions:
+          - selector: workers_exceptions
+            name: exceptions
+      - id: respawns
+        context: respawns
+        title: UWSGI Respawns
+        units: respawns/s
+        priority: 70004
+        dimensions:
+          - selector: workers_respawns
+            name: respawns
+
+  - metrics:
+      - worker_tx
+      - worker_requests
+      - worker_delta_requests
+      - worker_average_request_time
+      - worker_harakiris
+      - worker_exceptions
+      - worker_status
+      - worker_request_handling_status
+      - worker_respawns
+      - worker_memory_rss
+      - worker_memory_vsz
+    chart_defaults:
+      instances:
+        by_labels: [worker_id]
+    charts:
+      - context: worker_transmitted_data
+        family: wrk transmitted data
+        title: UWSGI Worker Transmitted Data
+        units: bytes/s
+        type: area
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_tx
+            name: tx
+      - context: worker_requests
+        family: wrk requests
+        title: UWSGI Worker Requests
+        units: requests/s
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_requests
+            name: requests
+      - context: worker_delta_requests
+        family: wrk requests
+        title: UWSGI Worker Delta Requests
+        units: requests/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_delta_requests
+            name: delta_requests
+      - context: worker_average_request_time
+        family: wrk request time
+        title: UWSGI Worker Average Request Time
+        units: milliseconds
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_average_request_time
+            name: avg
+      - context: worker_harakiris
+        family: wrk harakiris
+        title: UWSGI Worker Dropped Requests
+        units: harakiris/s
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_harakiris
+            name: harakiris
+      - context: worker_exceptions
+        family: wrk exceptions
+        title: UWSGI Worker Raised Exceptions
+        units: exceptions/s
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_exceptions
+            name: exceptions
+      - context: status
+        family: wrk status
+        title: UWSGI Worker Status
+        units: status
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_status{worker_status="idle"}
+            name: idle
+          - selector: worker_status{worker_status="busy"}
+            name: busy
+          - selector: worker_status{worker_status="cheap"}
+            name: cheap
+          - selector: worker_status{worker_status="pause"}
+            name: pause
+          - selector: worker_status{worker_status="sig"}
+            name: sig
+      - context: request_handling_status
+        family: wrk status
+        title: UWSGI Worker Request Handling Status
+        units: status
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_request_handling_status
+      - context: worker_respawns
+        family: wrk respawns
+        title: UWSGI Worker Respawns
+        units: respawns/s
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_respawns
+            name: respawns
+      - context: worker_memory_rss
+        family: wrk memory
+        title: UWSGI Worker Memory RSS (Resident Set Size)
+        units: bytes
+        type: area
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_memory_rss
+            name: rss
+      - context: worker_memory_vsz
+        family: wrk memory
+        title: UWSGI Worker Memory VSZ (Virtual Memory Size)
+        units: bytes
+        type: area
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: worker_memory_vsz
+            name: vsz

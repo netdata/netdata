@@ -146,6 +146,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: harakiris
+            - name: uwsgi.exceptions
+              description: UWSGI Raised Exceptions
+              unit: "exceptions/s"
+              chart_type: line
+              dimensions:
+                - name: exceptions
             - name: uwsgi.respawns
               description: UWSGI Respawns
               unit: "respawns/s"
@@ -194,7 +200,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: exceptions
-            - name: uwsgi.worker_status
+            - name: uwsgi.status
               description: UWSGI Worker Status
               unit: "status"
               chart_type: line
@@ -204,7 +210,7 @@ modules:
                 - name: cheap
                 - name: pause
                 - name: sig
-            - name: uwsgi.worker_request_handling_status
+            - name: uwsgi.request_handling_status
               description: UWSGI Worker Request Handling Status
               unit: "status"
               chart_type: line
