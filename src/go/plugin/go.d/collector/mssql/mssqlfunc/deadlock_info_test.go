@@ -399,7 +399,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 			},
 			after: -5 * time.Hour,
 			want: []notice{
-				{"Not recorded", -5 * time.Hour, "For 2h 0m from this time: SQL Server has no older records."},
+				{"Not recorded", -5 * time.Hour, "For 2h 0m from this time: No older records were available to Netdata."},
 			},
 		},
 		"SQL Server deleted a file during the read": {
@@ -413,7 +413,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 			},
 			after: -5 * time.Hour,
 			want: []notice{
-				{"Not recorded", -5 * time.Hour, "For 2h 0m from this time: SQL Server has no older records."},
+				{"Not recorded", -5 * time.Hour, "For 2h 0m from this time: No older records were available to Netdata."},
 			},
 		},
 		"SQL Server deleted a file after the read of its deadlocks": {
@@ -615,7 +615,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 				{
 					"Not recorded",
 					-5 * time.Hour,
-					`For 1h 0m from this time: SQL Server cannot open the files of the event session "system_health" (error 25718). ` +
+					`For 1h 0m from this time: SQL Server could not read all files of the event session "system_health" (error 25718). ` +
 						"Its ring buffer has no older records.",
 				},
 			},
@@ -658,7 +658,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 			after:  -8 * time.Hour,
 			before: -6 * time.Hour,
 			want: []notice{
-				{"Not recorded", -8 * time.Hour, "For 2h 0m from this time: SQL Server has no older records."},
+				{"Not recorded", -8 * time.Hour, "For 2h 0m from this time: No older records were available to Netdata."},
 			},
 		},
 	}
@@ -1052,6 +1052,27 @@ func TestDeadlockInfo_BeforeRetentionWithoutAfter(t *testing.T) {
 		require.Len(t, rows, 2)
 		assert.Contains(t, rows[0][0], "Not recorded")
 		assert.Contains(t, rows[1][0], "Latest report")
+	}
+}
+
+func TestDeadlockInfo_FallbackBeforeRetainedRecords(t *testing.T) {
+	const day = 24 * time.Hour
+	health := runningSession(day, deadlockEvent{at: -12 * time.Hour})
+	health.oldestErr = mssqlDriver.Error{Number: 25718}
+	server := deadlockServer{
+		health: health,
+		ring: "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" +
+			deadlockTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event></RingBufferTarget>",
+	}
+	for view, column := range map[string]string{"deadlocks": "Query", "patterns": "Queries"} {
+		beforeOnly := deadlockRequest(view)
+		beforeOnly.Args = append(beforeOnly.Args, "before:-172800")
+		for _, req := range []funcapi.RawMethodRequest{beforeOnly, deadlockRequest(view, -3*day, -2*day)} {
+			rows := tableRows(t, server.request(t, req, nil), column)
+			require.NotEmpty(t, rows)
+			assert.Contains(t, rows[0][0], "25718")
+			assert.Contains(t, rows[0][0], "ring buffer")
+		}
 	}
 }
 

@@ -53,15 +53,16 @@ func (r *deadlockReader) gaps(health, extra *deadlockSource) []recordingGap {
 			continue
 		}
 		if !s.oldest.IsZero() && (oldest.IsZero() || s.oldest.Before(oldest)) {
-			oldest, noOlder = s.oldest, s.noOlder
+			oldest = s.oldest
 		}
 		if !s.coveredFrom.IsZero() {
 			to = earlier(to, s.coveredFrom)
 		}
+		noOlder = cmp.Or(noOlder, s.noOlder)
 		doubt = cmp.Or(doubt, s.doubt)
 	}
 
-	noOlder = cmp.Or(noOlder, "SQL Server has no older records.")
+	noOlder = cmp.Or(noOlder, "No older records were available to Netdata.")
 	if r.after.IsZero() && !r.before.IsZero() && !r.before.After(oldest) {
 		// No lower bound was requested and nothing survives up to the
 		// exclusive upper bound. The duration of this gap is unknown.

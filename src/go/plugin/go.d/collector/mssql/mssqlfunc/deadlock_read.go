@@ -163,21 +163,23 @@ func (r *deadlockReader) readHealth(
 		return files, nil
 	case source == nil:
 		return nil, unreadable
-	case files != nil:
-		// Some file rows arrived before fallback. Only the ring can
-		// establish coverage, but keep the earlier retained evidence.
+	case unreadable == nil:
+		source.noOlder = "The ring buffer of SQL Server has no older records."
+		return source, nil
+	}
+
+	// The fallback reason applies even when the file scan returned rows.
+	// Only the ring can establish coverage in this case.
+	source.noOlder = fmt.Sprintf(
+		"SQL Server could not read all files of the event session %q (error %d). Its ring buffer has no older records.",
+		healthSessionName,
+		sqlErrorNumber(unreadable),
+	)
+	if files != nil {
 		if source.oldest.IsZero() || files.oldest.Before(source.oldest) {
 			source.oldest = files.oldest
 		}
-		source.doubt = files.doubt
-	case unreadable != nil:
-		source.noOlder = fmt.Sprintf(
-			"SQL Server cannot open the files of the event session %q (error %d). Its ring buffer has no older records.",
-			healthSessionName,
-			sqlErrorNumber(unreadable),
-		)
-	default:
-		source.noOlder = "The ring buffer of SQL Server has no older records."
+		source.doubt = cmp.Or(source.doubt, files.doubt)
 	}
 	return source, nil
 }
