@@ -16,8 +16,16 @@ type planHistoryQuery struct {
 	limit         int // the most changes to return
 }
 
-// best returns the changes that come first in the order of the request. It reorders its argument.
-func (q planHistoryQuery) best(changes []planChange) []planChange {
+// best discards changes below the cutoff. Ties keep their input order.
+func (q planHistoryQuery) best(changes []planChange, limit int) []planChange {
+	if len(changes) <= limit {
+		return changes
+	}
+	q.rank(changes)
+	return changes[:limit]
+}
+
+func (q planHistoryQuery) rank(changes []planChange) {
 	slices.SortStableFunc(changes, func(a, b planChange) int {
 		if q.sort == planHistoryLastChange {
 			return b.last.Compare(a.last)
@@ -33,7 +41,6 @@ func (q planHistoryQuery) best(changes []planChange) []planChange {
 		}
 		return 0
 	})
-	return changes[:min(len(changes), q.limit)]
 }
 
 // planHistoryReader answers one request.
@@ -76,60 +83,54 @@ func (r *planHistoryReader) addDatabase(
 	db queryStoreDatabase,
 	others []planChange,
 ) ([]planChange, error) {
-	missingText := func(c planChange) bool { return c.hash == "" }
-	for attempt := 0; ; attempt++ {
-		found, trimmed, err := r.findChanges(ctx, conn, db)
+	found, err := r.findChanges(ctx, conn, db)
+	if err != nil {
+		return nil, err
+	}
+	ranked := slices.Concat(others, found)
+	r.query.rank(ranked)
+	candidates, err := r.addQueryTexts(ctx, conn, db, ranked)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) < len(ranked) {
+		// Choose replacements once. If cleanup continues, keep every complete
+		// candidate, including earlier databases' rows below the cutoff.
+		candidates, err = r.addQueryTexts(ctx, conn, db, candidates)
 		if err != nil {
 			return nil, err
 		}
-		// Keep the full sorted slice until the shortlisted changes have their texts.
-		ranked := slices.Concat(others, found)
-		best := r.query.best(ranked)
-		if err := r.addQueryTexts(ctx, conn, db, best); err != nil {
-			return nil, err
-		}
-		if !slices.ContainsFunc(best, missingText) {
-			return best, nil
-		}
-
-		// Query Store removed a query between statements. Only refresh if the local
-		// ranking discarded possible replacements. Never chase ongoing cleanup.
-		if trimmed && attempt == 0 {
-			continue
-		}
-		if err := r.addQueryTexts(ctx, conn, db, ranked[len(best):]); err != nil {
-			return nil, err
-		}
-		ranked = slices.DeleteFunc(ranked, missingText)
-		return ranked[:min(len(ranked), r.query.limit)], nil
+		candidates = slices.DeleteFunc(candidates, func(c planChange) bool { return c.hash == "" })
 	}
+	return candidates[:min(len(candidates), r.query.limit)], nil
 }
 
-// findChanges returns the best changes without texts and whether any others were discarded. It keeps one query
-// at a time. Query Store has at most 200 plans per query by default, and its size limits the number of intervals.
+// findChanges keeps one query's runs at a time. No query can contribute more
+// than limit rows to the result. Keeping twice that many local candidates
+// leaves enough replacements if any one query disappears during text lookup.
 func (r *planHistoryReader) findChanges(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
-) ([]planChange, bool, error) {
+) ([]planChange, error) {
 	rows, err := conn.QueryContext(ctx, planRunsSQL(db))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	var trimmed bool
+	localLimit := 2 * r.query.limit
 	var changes []planChange
 	var runs []planRuns
 	var queryID int64
 	finishQuery := func() {
-		for _, c := range findPlanChanges(runs, r.query.after, r.query.before) {
+		pairs := findPlanChanges(runs, r.query.after, r.query.before)
+		for _, c := range r.query.best(pairs, r.query.limit) {
 			c.database, c.queryID = db.name, queryID
 			changes = append(changes, c)
 		}
-		if len(changes) >= 2*r.query.limit {
-			trimmed = true
-			changes = r.query.best(changes)
+		if len(changes) >= 2*localLimit {
+			changes = r.query.best(changes, localLimit)
 		}
 		runs = runs[:0]
 	}
@@ -140,7 +141,7 @@ func (r *planHistoryReader) findChanges(
 			&id, &run.shape, &run.planID, &run.interval, &run.first.end, &run.last.end, &longest, &last,
 			&run.runs, &run.duration, &run.cpu, &run.reads, &run.rows,
 		); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		run.first.start = run.first.end.Add(-time.Duration(longest) * time.Microsecond)
 		run.last.start = run.last.end.Add(-time.Duration(last) * time.Microsecond)
@@ -151,10 +152,10 @@ func (r *planHistoryReader) findChanges(
 		runs = append(runs, run)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	finishQuery()
-	return r.query.best(changes), trimmed || len(changes) > r.query.limit, nil
+	return r.query.best(changes, localLimit), nil
 }
 
 // planRunsSQL reads the runs of all queries of a database that have plans with different operators, query by query.
@@ -180,31 +181,37 @@ WHERE rs.count_executions > 0
 ORDER BY p.query_id;`, db.prefix, queryStoreShapesSQL(db, changedQueries))
 }
 
-// addQueryTexts completes the changes of a database.
+// addQueryTexts fills the shortlisted changes and all their other pairs in the reserve.
+// It removes all pairs of missing queries and keeps the remaining candidates in order.
 func (r *planHistoryReader) addQueryTexts(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
 	changes []planChange,
-) error {
+) ([]planChange, error) {
 	byQuery := make(map[int64][]*planChange)
 	var ids []int64
 	for i := range changes {
 		c := &changes[i]
-		if c.database != db.name {
+		if c.database != db.name || c.hash != "" {
 			continue
 		}
 		if byQuery[c.queryID] == nil {
+			if i >= r.query.limit {
+				continue
+			}
 			ids = append(ids, c.queryID)
 		}
 		byQuery[c.queryID] = append(byQuery[c.queryID], c)
 	}
 	for batch := range slices.Chunk(ids, queryStoreIDBatch) {
 		if err := r.readQueryTexts(ctx, conn, db, batch, byQuery); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return slices.DeleteFunc(changes, func(c planChange) bool {
+		return c.hash == "" && byQuery[c.queryID] != nil
+	}), nil
 }
 
 func (r *planHistoryReader) readQueryTexts(

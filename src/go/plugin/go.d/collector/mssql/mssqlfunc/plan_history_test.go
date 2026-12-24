@@ -85,12 +85,12 @@ func changedPlan(queryID, milliseconds, runs int64, duration float64) planRunsRo
 
 // expectChangedQueries expects the statement for the texts of the queries. Each row has an ID, a hash, a text and a
 // procedure.
-func expectChangedQueries(mock sqlmock.Sqlmock, database string, queries ...[]driver.Value) {
+func expectChangedQueries(mock sqlmock.Sqlmock, database string, queries ...[]driver.Value) *sqlmock.ExpectedQuery {
 	rows := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure"})
 	for _, q := range queries {
 		rows.AddRow(q...)
 	}
-	mock.ExpectQuery(`FROM \[` + database + `\].+query_store_query_text`).WillReturnRows(rows)
+	return mock.ExpectQuery(`FROM \[` + database + `\].+query_store_query_text`).WillReturnRows(rows)
 }
 
 func TestQueryPlanAndPlanHistory_MetadataDocumentsFunctions(t *testing.T) {
@@ -408,6 +408,15 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 	winner := changedPlan(1, 5000, 1, 5)
 	replacement := changedPlan(2, 4000, 1, 4)
 	text := []driver.Value{2, "0xAB", "replacement", ""}
+	// Five different pairs of one query would fill both the result and its reserve.
+	many := planRunsRows{queryID: 1}
+	for i := range 6 {
+		at := time.UnixMilli(5000 + int64(i)*100)
+		duration := float64(1 + 10*i*i)
+		many.runs = append(many.runs, []driver.Value{
+			fmt.Sprint("shape ", i), i + 1, i + 1, at, at, 1000, 1000, 1, duration, duration, duration, duration,
+		})
+	}
 	for name, tc := range map[string]struct {
 		limit int
 		shop  func(sqlmock.Sqlmock)
@@ -421,12 +430,11 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 			},
 			want: []string{"earlier database"},
 		},
-		"recover a local candidate below the cutoff": {
+		"recover a local candidate below the cutoff without another scan": {
 			limit: 1,
 			shop: func(mock sqlmock.Sqlmock) {
 				expectPlanRuns(mock, "shop", winner, replacement)
 				expectChangedQueries(mock, "shop")
-				expectPlanRuns(mock, "shop", replacement)
 				expectChangedQueries(mock, "shop", text)
 			},
 			want: []string{"replacement"},
@@ -440,12 +448,40 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 			},
 			want: []string{"earlier database", "replacement"},
 		},
-		"stop after one refresh even if cleanup continues": {
+		"one missing query cannot consume every replacement": {
+			limit: 2,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", many, replacement, changedPlan(3, 3500, 1, 3))
+				expectChangedQueries(mock, "shop").WithArgs(1)
+				expectChangedQueries(mock, "shop", text, []driver.Value{3, "0xAC", "second replacement", ""}).
+					WithArgs(2, 3)
+			},
+			want: []string{"replacement", "second replacement"},
+		},
+		"discard missing pairs on both sides of the cutoff": {
+			limit: 2,
+			shop: func(mock sqlmock.Sqlmock) {
+				// The last two pairs of query 1 rank on either side of query 2
+				// in both orders. The earlier pairs must be discarded first.
+				expectPlanRuns(mock, "shop", many, changedPlan(2, 5450, 1, 81), changedPlan(3, 3500, 1, 3))
+				expectChangedQueries(mock, "shop", text).WithArgs(1, 2)
+				expectChangedQueries(mock, "shop", []driver.Value{3, "0xAC", "next query", ""}).WithArgs(3)
+			},
+			want: []string{"replacement", "next query"},
+		},
+		"earlier winner outranks every remaining local row": {
+			limit: 1,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, changedPlan(2, 2500, 1, 1), changedPlan(3, 2400, 1, 1))
+				expectChangedQueries(mock, "shop").WithArgs(1)
+			},
+			want: []string{"earlier database"},
+		},
+		"keep earlier results when cleanup exhausts the reserve": {
 			limit: 1,
 			shop: func(mock sqlmock.Sqlmock) {
 				expectPlanRuns(mock, "shop", winner, replacement)
 				expectChangedQueries(mock, "shop")
-				expectPlanRuns(mock, "shop", replacement, changedPlan(3, 3500, 1, 3))
 				expectChangedQueries(mock, "shop")
 			},
 			want: []string{"earlier database"},
@@ -483,12 +519,13 @@ func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 	expectQueryHistoryDatabases(mock, "shop")
 	const limit = 501
 	var queries []planRunsRows
-	// Spread the winners across the input. Each duration occurs exactly once.
-	byRank := make([]driver.Value, 3*limit)
-	for i := range int64(3 * limit) {
-		duration := i * 7 % (3 * limit)
+	// Force an intermediate trim and spread the winners across the input.
+	const count = 5 * limit
+	byRank := make([]driver.Value, count)
+	for i := range int64(count) {
+		duration := i * 7 % count
 		queries = append(queries, changedPlan(i+1, 4000, 1, float64(duration)))
-		byRank[3*limit-1-duration] = i + 1
+		byRank[count-1-duration] = i + 1
 	}
 	expectPlanRuns(mock, "shop", queries...)
 	for _, ids := range [][]driver.Value{byRank[:500], byRank[500:limit]} {
@@ -508,7 +545,7 @@ func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, limit)
 	for i, row := range rows {
-		assert.Equal(t, float64(3*limit-1-i), row["Avg Duration After"])
+		assert.Equal(t, float64(count-1-i), row["Avg Duration After"])
 		assert.Equal(t, fmt.Sprint("query ", row["Query ID"]), row["Query"])
 	}
 }

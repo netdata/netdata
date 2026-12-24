@@ -84,9 +84,9 @@ func (c planChange) extra() sql.Null[float64] {
 	}
 }
 
-// findPlanChanges returns the plan changes of one query, added up for each pair of plans. runs are all its runs in
-// Query Store, in any order. A change belongs to the timeframe when the first run after it ended at after or later, and
-// earlier than before. The statistics cover the whole use of both plans, not only the part inside the timeframe.
+// findPlanChanges sorts and compacts one query's runs in place and sums changes for each pair of plans.
+// The first completion with the new plan must fall in [after, before). The statistics cover the whole
+// use of both plans, including runs outside the timeframe.
 func findPlanChanges(runs []planRuns, after, before time.Time) []planChange {
 	var changes []planChange
 	indexes := make(map[[2]string]int)
@@ -141,7 +141,6 @@ func planUses(runs []planRuns) []planUse {
 	// use can do so, and its first completion must strictly precede the returning start.
 	var uses []planUse
 	latest := make(map[string]int)
-	firstUse := make([]int, len(runs))
 	for _, p := range planObservations(runs) {
 		i := p.point / 2
 		r := &runs[i]
@@ -150,20 +149,27 @@ func planUses(runs []planRuns) []planUse {
 		if !first {
 			run = r.last
 		}
-		use, seen := latest[r.shape]
+		previous, seen := latest[r.shape]
+		use := previous
 		current := len(uses) - 1
 		if !seen || use != current && uses[current].firstEnd.Before(run.start) {
 			use = len(uses)
-			uses = append(uses, planUse{shape: r.shape})
+			uses = append(uses, planUse{
+				shape:    r.shape,
+				firstEnd: run.end,
+			})
 			latest[r.shape] = use
 		}
-		uses[use].sawRun(r.planID, run.end)
+		uses[use].planID = max(uses[use].planID, r.planID)
 		if first {
-			firstUse[i] = use
-		} else if firstUse[i] == use {
+			continue
+		}
+		// Observations of one shape stay in interval order, first then last.
+		// At the last observation, previous is the use of this interval's first.
+		if previous == use {
 			uses[use].planTotals.add(r.planTotals)
 		} else {
-			uses[firstUse[i]].mixed, uses[use].mixed = true, true
+			uses[previous].mixed, uses[use].mixed = true, true
 		}
 	}
 	return uses
@@ -200,17 +206,9 @@ func planObservations(runs []planRuns) []planObservation {
 	return points
 }
 
-func (u *planUse) sawRun(planID int64, end time.Time) {
-	u.planID = max(u.planID, planID)
-	if u.firstEnd.IsZero() || end.Before(u.firstEnd) {
-		u.firstEnd = end
-	}
-}
-
 // mergePlanRuns returns the runs in the order of the intervals, one element for each plan in an interval. Query Store
 // has several rows for them, for example for runs that failed and for runs that it has not written to disk yet.
 func mergePlanRuns(runs []planRuns) []planRuns {
-	runs = slices.Clone(runs)
 	slices.SortFunc(runs, func(a, b planRuns) int {
 		return cmp.Or(cmp.Compare(a.interval, b.interval), cmp.Compare(a.shape, b.shape))
 	})

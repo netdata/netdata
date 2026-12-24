@@ -1929,7 +1929,8 @@ modules:
 
             Query Store does not record plan changes. Netdata finds them from the times when each plan was used. The
             history therefore goes back as far as Query Store does, 30 days by default, also to the time before Netdata
-            was installed.
+            was installed. If the first runs with two plans overlap, Netdata can infer the wrong order. A return to a
+            previous plan can go undetected when Query Store lacks precise start times.
 
             - Before and after are averages over the whole time that each plan was in use, also outside the timeframe. A
               change in the last few minutes has few runs yet.
@@ -2080,9 +2081,10 @@ modules:
           performance: |
             For each database with Query Store on, Netdata checks the server version and edition, then reads all retained
             runtime statistics for queries with multiple plans. These statistics go to the Agent even for a short timeframe.
-            Netdata fetches query texts only when needed, in batches of up to 500 query IDs. If Query Store removes a
-            query during the read, Netdata can repeat the statistics query once to recover a replacement. Plan History
-            reads no plan XML. The timeout is `functions.plan_history.timeout`.
+            Netdata reads the statistics once per database and fetches query texts in batches of up to 500 query IDs.
+            If Query Store removes a query during the read, Netdata fills the gaps from the remaining candidates.
+            If several queries disappear, some changes may be missing from the results. Plan History reads no plan
+            XML. The timeout is `functions.plan_history.timeout`.
           security: |
             Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
           prerequisites:

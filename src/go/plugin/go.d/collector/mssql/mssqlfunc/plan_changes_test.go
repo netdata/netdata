@@ -231,6 +231,18 @@ func TestFindPlanChanges(t *testing.T) {
 				"B > A, 1 times, 1001 runs 10.49 ms, 1003 runs 1.00 ms, extra -9517.98",
 			},
 		},
+		"a slow run in the next interval ends after a return in a mixed interval": {
+			runs: []madeUpRuns{
+				{"A", 1, 100, 3599900, 1, 2, 1, 0},
+				{"B", 1, 500, 500, 1, 1, 1, 0},
+				// This start sorts before B unless A's observations stay in interval order.
+				{"A", 2, 100, 100, 3599900, 1, 3599900, 0},
+			},
+			want: []string{
+				"A > B, 1 times, 0 runs -, 1 runs 1.00 ms, extra -, mixed",
+				"B > A, 1 times, 1 runs 1.00 ms, 1 runs 3599900.00 ms, extra 3599899.00, mixed",
+			},
+		},
 		"the first run with the new plan starts before the last one with the old plan": {
 			runs: []madeUpRuns{
 				{"A", 1, 100, 3599899, 1, 1000, 1, 0},
@@ -395,6 +407,8 @@ func TestFindPlanChanges(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			rows := madeUpRows(tc.runs)
+			reversed := slices.Clone(rows)
+			slices.Reverse(reversed)
 
 			changes := findPlanChanges(rows, madeUpStart, madeUpStart.Add(10*time.Hour))
 
@@ -408,8 +422,7 @@ func TestFindPlanChanges(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tc.want, got)
-			slices.Reverse(rows)
-			again := findPlanChanges(rows, madeUpStart, madeUpStart.Add(10*time.Hour))
+			again := findPlanChanges(reversed, madeUpStart, madeUpStart.Add(10*time.Hour))
 			assert.Equal(t, changes, again, "rows in another order")
 		})
 	}
