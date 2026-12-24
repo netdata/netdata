@@ -117,7 +117,6 @@ struct Transaction {
     begins: usize,
     points: usize,
     commits: usize,
-    label_events: Option<Vec<(usize, usize)>>,
     require_closed: Option<std::sync::Arc<crate::testing::test_storage::CursorCounts>>,
     cancel_on_chunk: Option<crate::storage::Cancellation>,
     fail_on_chunk: bool,
@@ -130,15 +129,7 @@ impl OutputSink for Transaction {
     }
 
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
-        if let OutputChunk::Series {
-            series_id,
-            labels,
-            points,
-        } = chunk
-        {
-            if let Some(events) = &mut self.label_events {
-                events.push((series_id, labels.len()));
-            }
+        if let OutputChunk::Series { points, .. } = chunk {
             if let Some(counts) = &self.require_closed {
                 assert_eq!(counts.active.load(Ordering::Relaxed), 0);
             }

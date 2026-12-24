@@ -166,7 +166,7 @@ fn label_maps_around_a_fixed_window_timestamp_keep_the_request_clock() {
 }
 
 #[test]
-fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback() {
+fn moving_source_timestamps_publish_the_complete_rewritten_row_once() {
     #[derive(Default)]
     struct Sink {
         points: Vec<(usize, i64, u64)>,
@@ -189,7 +189,11 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
                     (&b"job"[..], &b"worker"[..]),
                     (&b"source"[..], source.as_bytes()),
                 ];
-                assert!(labels.iter().map(|l| (l.name, l.value)).eq(expected));
+                if self.points.iter().any(|point| point.0 == series_id) {
+                    assert!(labels.is_empty());
+                } else {
+                    assert!(labels.iter().map(|l| (l.name, l.value)).eq(expected));
+                }
                 for point in points {
                     let SampleValueRef::Float(value) = point.value else {
                         panic!("expected timestamp")

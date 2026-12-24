@@ -109,40 +109,158 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
 }
 
 #[test]
-fn projected_labels_are_reused_only_for_a_delivered_id() {
+fn the_labels_of_a_series_are_made_for_its_first_point_only() {
     let control = Control::default();
-    let query = CompiledQuery::compile(
-        b"avg_over_time(counter_total[1s])",
-        EngineOptions::default(),
-        &control,
-    )
-    .unwrap();
-    let mut provider = FixtureProvider::new(3, 1, 3);
-    // The middle ordinal first appears at 2s. ID 2 cannot prove ID 1 was sent.
-    provider.series[1].source.count = 2;
-    provider.series[1].source.sample = |i| crate::testing::test_storage::counter(i + 1);
-    let mut sink = Transaction {
-        label_events: Some(Vec::new()),
-        ..Default::default()
-    };
-    let report = query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
-    report.result.unwrap();
-    provider.assert_closed();
-    // Average removes the metric name and keeps instance and job.
-    assert_eq!(
-        sink.label_events.unwrap(),
-        [
-            (0, 2),
-            (2, 2),
-            (0, 0),
-            (1, 2),
-            (2, 2),
-            (0, 0),
-            (1, 0),
-            (2, 0),
-        ]
-    );
-    assert_eq!(sink.commits, 1);
+    for expression in [
+        "counter_total",
+        "avg_over_time(counter_total[1s])",
+        "counter_total * 8",
+        "-counter_total",
+        "topk(3, counter_total)",
+        "sum by (instance) (counter_total)",
+        "counter_total + counter_total",
+        "sort(counter_total)",
+        r#"label_replace(counter_total,"x","$1","instance","(.*)")"#,
+        r#"label_replace(avg_over_time(counter_total[1s]),"x","$1","instance","(.*)")"#,
+        r#"label_replace(counter_total,"x","$1","instance","(.*)") * 8"#,
+        r#"label_join(counter_total,"x","-","instance","job")"#,
+        "avg_over_time(counter_total[1s:1s])",
+        "counter_total @ 3 * 8",
+    ] {
+        for delayed in [false, true] {
+            let options = EngineOptions {
+                delayed_name_removal: delayed,
+                lookback_ms: 1000,
+                ..EngineOptions::default()
+            };
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
+            let mut provider = FixtureProvider::new(100, 17, 3);
+            // The first series starts at 3s, so the IDs do not arrive in their order.
+            provider.series[0].source.count = 98;
+            provider.series[0].source.sample = |i| crate::testing::test_storage::counter(i + 2);
+            let mut sink = LabelledIds::default();
+            let report =
+                query.execute_reported(&provider, range(1000, 9000, 1000), &control, &mut sink);
+            report.result.unwrap();
+            provider.assert_closed();
+            let points = if expression.contains('@') { 27 } else { 25 };
+            assert_eq!(
+                (sink.points, sink.labelled.len()),
+                (points, 3),
+                "{expression} {delayed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rows_that_become_one_series_send_its_labels_once() {
+    let control = Control::default();
+    let named = |input| format!(r#"label_replace({input},"__name__","k","","")"#);
+    let rows = r#"{job="worker"}"#;
+    for (expression, delayed, labelled) in [
+        (named(rows), false, 1),
+        (format!("{} * 8", named(rows)), false, 1),
+        // The rows become one series only after the last step.
+        (named(&format!("abs({rows})")), true, 3),
+    ] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            lookback_ms: 1000,
+            ..EngineOptions::default()
+        };
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
+        // One row after the other has points.
+        let mut provider = FixtureProvider::new(3, 17, 3);
+        provider.series[1].source.sample = |i| crate::testing::test_storage::counter(i + 3);
+        provider.series[2].source.sample = |i| crate::testing::test_storage::counter(i + 6);
+        for (series, name) in provider.series.iter_mut().zip([b"a", b"b", b"c"]) {
+            series.labels[0].1 = name.to_vec();
+            series.labels[1].1 = b"same".to_vec();
+        }
+        let mut sink = LabelledIds::default();
+        let report =
+            query.execute_reported(&provider, range(1000, 9000, 1000), &control, &mut sink);
+        report.result.unwrap();
+        assert_eq!(
+            (sink.points, sink.labelled.len()),
+            (9, labelled),
+            "{expression} {delayed}"
+        );
+    }
+}
+
+/// Fails when a series gets its labels late or twice.
+#[derive(Default)]
+struct LabelledIds {
+    labelled: Vec<usize>,
+    points: usize,
+}
+
+impl OutputSink for LabelledIds {
+    fn begin(&mut self, _: OutputHeader) {}
+
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
+        if let OutputChunk::Series {
+            series_id,
+            labels,
+            points,
+        } = chunk
+        {
+            assert_eq!(labels.is_empty(), self.labelled.contains(&series_id));
+            if !labels.is_empty() {
+                self.labelled.push(series_id);
+            }
+            self.points += points.len();
+        }
+        Ok(())
+    }
+
+    fn final_identity(
+        &mut self,
+        source: usize,
+        _: usize,
+        labels: crate::storage::LabelsRef<'_>,
+    ) -> Result<(), ExecutionError> {
+        assert!(self.labelled.contains(&source) && !labels.is_empty());
+        Ok(())
+    }
+
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_label_call_adds_no_work_to_a_later_step() {
+    let control = Control::default();
+    let call = r#"label_replace(counter_total,"x","$1","instance","(.*)")"#;
+    for (expression, same) in [
+        (call.to_string(), "-counter_total"),
+        (format!("{call} * 8"), "counter_total * 8"),
+        (
+            format!("{} * 8", call.replace("total", "total @ 3")),
+            "counter_total @ 3 * 8",
+        ),
+    ] {
+        let growth = |expression: &str| {
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
+            let [short, long] = [10_000, 90_000].map(|last| {
+                let provider = FixtureProvider::new(100, 17, 3);
+                let request = range(1000, last, 1000);
+                let mut sink = Transaction::default();
+                let report = query.execute_reported(&provider, request, &control, &mut sink);
+                report.result.unwrap();
+                report.observations.work
+            });
+            long - short
+        };
+        // Less than one unit for each of the 240 points between.
+        let (grows, same) = (growth(&expression), growth(same));
+        assert!(grows < same + 240, "{expression}: {grows}, {same}");
+    }
 }
 
 #[test]

@@ -1431,15 +1431,20 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             else {
                 panic!("series output");
             };
-            assert_eq!(labels.len(), 1);
-            assert_eq!(labels[0].name, b"instance");
-            let instance: usize = std::str::from_utf8(labels[0].value)
-                .unwrap()
-                .parse()
-                .unwrap();
-            assert!(instance < self.count);
-            assert_eq!(labels[0].value, instance.to_string().as_bytes());
-            assert_eq!(self.ids[instance].get_or_insert(series_id), &series_id);
+            let known = self.ids.iter().position(|id| *id == Some(series_id));
+            let instance = known.unwrap_or_else(|| {
+                assert_eq!(labels.len(), 1);
+                assert_eq!(labels[0].name, b"instance");
+                let instance: usize = std::str::from_utf8(labels[0].value)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!(instance < self.count);
+                assert_eq!(labels[0].value, instance.to_string().as_bytes());
+                assert_eq!(self.ids[instance].replace(series_id), None);
+                instance
+            });
+            assert_eq!(labels.is_empty(), known.is_some());
             assert_eq!(self.per_tick[instance], self.next / self.count);
             self.per_tick[instance] += 1;
             assert_eq!(points.len(), 1);
@@ -2456,8 +2461,9 @@ fn unique_root_binary_replay_keeps_raw_workspace_independent_of_history() {
             let OutputChunk::Series { labels, points, .. } = chunk else {
                 panic!("series output");
             };
-            assert_eq!(labels.len(), 1);
-            assert_eq!(labels[0].name, b"instance");
+            // The first tick gives the labels of the four rows.
+            assert_eq!(labels.len(), usize::from(self.points < 4));
+            assert!(labels.iter().all(|label| label.name == b"instance"));
             assert_eq!(points.len(), 1);
             assert_eq!(
                 points[0].time_ms,
@@ -2636,14 +2642,21 @@ impl OutputSink for OutputIdSink<'_> {
         else {
             panic!("series identity chunk")
         };
-        assert_eq!(labels.len(), 2);
-        assert_eq!(labels[0].name, b"instance");
-        assert_eq!(labels[1].name, b"job");
-        assert_eq!(labels[1].value, b"worker");
-        let instance = std::str::from_utf8(labels[0].value)
-            .unwrap()
-            .parse()
-            .unwrap();
+        let known = self.rows.iter().find(|row| row.1 == series_id);
+        assert_eq!(labels.is_empty(), known.is_some());
+        let instance = known.map_or_else(
+            || {
+                assert_eq!(labels.len(), 2);
+                assert_eq!(labels[0].name, b"instance");
+                assert_eq!(labels[1].name, b"job");
+                assert_eq!(labels[1].value, b"worker");
+                std::str::from_utf8(labels[0].value)
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            },
+            |row| row.0,
+        );
         assert_eq!(points.len(), 1);
         let crate::model::value::SampleValueRef::Float(value) = points[0].value else {
             panic!("float identity point")

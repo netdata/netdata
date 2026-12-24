@@ -1569,17 +1569,7 @@ fn projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
 ) -> (&'a [u8], Vec<crate::storage::LabelRef<'a>>) {
-    let mut labels = Vec::new();
-    let name = collect_projected_labels(series, projection, &mut labels);
-    (name, labels)
-}
-
-fn collect_projected_labels<'a>(
-    series: &'a impl Series,
-    projection: LabelProjection,
-    labels: &mut Vec<crate::storage::LabelRef<'a>>,
-) -> &'a [u8] {
-    labels.clear();
+    let mut labels = Vec::with_capacity(series.label_count());
     let mut name = &[][..];
     let mut project = |label: crate::storage::LabelRef<'a>| {
         if label.name == b"__name__" {
@@ -1598,5 +1588,5 @@ fn collect_projected_labels<'a>(
             project(series.label(i));
         }
     }
-    name
+    (name, labels)
 }

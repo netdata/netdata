@@ -93,6 +93,20 @@ impl Publication {
     }
 }
 
+/// The series of the answer whose labels the sink has. Making them can cost a regex, and the sink needs them once.
+#[derive(Default)]
+struct SentLabels(Vec<bool>);
+
+impl SentLabels {
+    /// Whether `id` is new. From now on it is not.
+    fn first(&mut self, id: usize) -> bool {
+        if self.0.len() <= id {
+            self.0.resize(id + 1, false);
+        }
+        !std::mem::replace(&mut self.0[id], true)
+    }
+}
+
 // Go's rangeEval keys its output by labels, so ordinals with equal final labels are one series.
 // The map that owns those labels already holds them in collision classes. A class publishes
 // under its lowest ordinal: that first inserted member is the only one a growing roster can
@@ -1592,31 +1606,25 @@ where
         )
     }
 
-    fn publication_binding<'a>(
-        &'a mut self,
-        runs: &'a mut Runs<'r, 'q, Q>,
+    fn publication_id(
+        &mut self,
+        runs: &mut Runs<'r, 'q, Q>,
         publication: &mut Publication,
         sample: &TickSample,
-    ) -> Result<(usize, Vec<LabelRef<'a>>), ExecutionError> {
+    ) -> Result<usize, ExecutionError> {
         let ordinal = sample.ordinal;
-        let id = if let Some(&id) = publication.ids.get(ordinal)
+        if let Some(&id) = publication.ids.get(ordinal)
             && id != usize::MAX
         {
-            id
-        } else {
-            let drop_reserved = self.run.compiled.options.delayed_name_removal
-                && match &self.states[self.root] {
-                    RuntimeState::Histogram(_) => true,
-                    RuntimeState::Binary(state) => state.drop_name(ordinal),
-                    _ => sample.drop_name,
-                };
-            self.final_key(runs, publication, ordinal, drop_reserved)?
-        };
-        let key = &publication.keys[id];
-        Ok((
-            id,
-            self.publication_views(runs, key.ordinal, key.drop_reserved)?,
-        ))
+            return Ok(id);
+        }
+        let drop_reserved = self.run.compiled.options.delayed_name_removal
+            && match &self.states[self.root] {
+                RuntimeState::Histogram(_) => true,
+                RuntimeState::Binary(state) => state.drop_name(ordinal),
+                _ => sample.drop_name,
+            };
+        self.final_key(runs, publication, ordinal, drop_reserved)
     }
 
     /// Whether a label call made the rows that this graph returns: with delayed name removal it is
@@ -1896,15 +1904,6 @@ where
                 .is_some_and(|labels| labels.selector_clock.is_some())
             && !matches!(&self.nodes[self.root].operation, Operation::Stored(_));
         let mut ordinal_owner = None;
-        let roster = self.roster;
-        let mut source_labels = Graph::source_projection(&self.nodes[self.root].operation)
-            .filter(|_| {
-                !ordinal_major && publication.is_none() && provisional.is_none() && !computed_window
-            })
-            .map(|projection| (projection, Vec::new()));
-        // A stored projection is fixed for the roster. Remember only a dense
-        // prefix of delivered IDs. Holes cost a repeat projection, never a bitmap.
-        let reuse_labels = source_labels.is_some();
         // Other merges own their identities; this one serves roots that publish source ordinals.
         // One tick has no later step to join, and its duplicates already failed.
         let mut merge_classes = !delayed
@@ -1914,7 +1913,7 @@ where
             && provisional.is_none()
             && !computed_window;
         let mut class_series: Option<ClassSeries> = None;
-        let mut delivered = 0;
+        let mut sent = SentLabels::default();
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
             let mut fixed_unwrap_failed = false;
@@ -1984,14 +1983,14 @@ where
                             if cleanup_failure.is_some() {
                                 break;
                             }
-                            let (id, _) = match self.publication_binding(runs, index, sample) {
+                            let id = match self.publication_id(runs, index, sample) {
                                 Err(ExecutionError::Evaluation(error))
                                     if delayed && is_reserved_name_failure(&error) =>
                                 {
                                     cleanup_failure = Some(ExecutionError::Evaluation(error));
                                     break;
                                 }
-                                binding => binding?,
+                                id => id?,
                             };
                             cleanup_duplicate |=
                                 index.observe(id, time, sample.value.as_ref().kind_bit());
@@ -2002,26 +2001,24 @@ where
                             // The query fails at the end; nothing more is published.
                             break;
                         }
-                        let owned_labels;
-                        let (series_id, labels): (_, &[_]) = if let Some(marks) = &mut provisional {
+                        // The series, the row that has its labels, and whether they lose the reserved ones.
+                        let (id, ordinal, cleaned) = if let Some(marks) = &mut provisional {
                             let ordinal = sample.ordinal;
                             if marks.len() <= ordinal {
                                 marks.resize(ordinal + 1, None);
                             }
                             marks[ordinal] = Some(sample.drop_name);
-                            owned_labels = self.publication_views(runs, ordinal, false)?;
-                            (ordinal, &owned_labels)
+                            (ordinal, ordinal, false)
                         } else if let Some(publication) = &mut publication {
-                            let (id, labels) =
-                                match self.publication_binding(runs, publication, sample) {
-                                    Err(ExecutionError::Evaluation(error))
-                                        if delayed && is_reserved_name_failure(&error) =>
-                                    {
-                                        cleanup_failure = Some(ExecutionError::Evaluation(error));
-                                        break;
-                                    }
-                                    binding => binding?,
-                                };
+                            let id = match self.publication_id(runs, publication, sample) {
+                                Err(ExecutionError::Evaluation(error))
+                                    if delayed && is_reserved_name_failure(&error) =>
+                                {
+                                    cleanup_failure = Some(ExecutionError::Evaluation(error));
+                                    break;
+                                }
+                                id => id?,
+                            };
                             let duplicate = if mixed_instant {
                                 if sample.value.as_ref().kind_bit() == 1
                                     && publication.keys[id].kinds & 2 != 0
@@ -2047,8 +2044,8 @@ where
                                 )
                                 .into());
                             }
-                            owned_labels = labels;
-                            (id, &owned_labels)
+                            let key = &publication.keys[id];
+                            (id, key.ordinal, key.drop_reserved)
                         } else {
                             if merge_classes {
                                 // Labels exist once a sample does, also in a bare subquery.
@@ -2061,23 +2058,17 @@ where
                                 Some(classes) => classes.id(self, runs, sample.ordinal),
                                 None => sample.ordinal,
                             };
-                            if let Some((projection, labels)) = &mut source_labels {
-                                if id < delivered {
-                                    (id, &[])
-                                } else {
-                                    let series = &roster[sample.ordinal];
-                                    collect_projected_labels(series, *projection, labels);
-                                    (id, labels)
-                                }
-                            } else {
-                                owned_labels = self.labels(runs, sample.ordinal, account)?;
-                                (id, &owned_labels)
-                            }
+                            (id, sample.ordinal, false)
+                        };
+                        let labels = if sent.first(id) {
+                            self.publication_views(runs, ordinal, cleaned)?
+                        } else {
+                            Vec::new()
                         };
                         emit_series_point(
                             sink,
-                            series_id,
-                            labels,
+                            id,
+                            &labels,
                             SampleRef {
                                 time_ms: vector.time_ms,
                                 start_time_ms: 0,
@@ -2085,9 +2076,6 @@ where
                             },
                             control,
                         )?;
-                        if reuse_labels && series_id == delivered {
-                            delivered += 1;
-                        }
                         account.output(1);
                     }
                     Ok::<_, ExecutionError>(())
@@ -2128,13 +2116,13 @@ where
                 .filter(|next| *next <= self.run.plan.last);
         }
         if let Some(owner) = ordinal_owner {
-            let (control, account) = (self.run.control, self.run.account);
+            let (plan, control, account) = (self.run.plan, self.run.control, self.run.account);
             let vector = self.states[owner].take_output();
             let publish = (|| {
                 for sample in &vector.samples {
-                    let mut time = self.run.plan.first;
-                    while time <= self.run.plan.last {
-                        let labels = self.labels(runs, sample.ordinal, account)?;
+                    let labels = self.labels(runs, sample.ordinal, account)?;
+                    let mut time = plan.first;
+                    while time <= plan.last {
                         emit_series_point(
                             sink,
                             sample.ordinal,
@@ -2146,9 +2134,9 @@ where
                             },
                             control,
                         )?;
-                        self.run.account.output(1);
+                        account.output(1);
                         time = time
-                            .checked_add(self.run.plan.schedule.step_ms)
+                            .checked_add(plan.schedule.step_ms)
                             .ok_or(ExecutionError::Internal)?;
                     }
                 }

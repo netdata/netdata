@@ -90,7 +90,9 @@ impl OutputSink for RankingSubsetSink<'_> {
             (1, 3000, 22.0),
         ];
         let tick = self.output.chunks / 2;
-        let identity = labels[0].value[0] - b'0';
+        let known = self.identities.iter().find(|(_, id)| id == series_id);
+        assert_eq!(labels.is_empty(), known.is_some());
+        let identity = known.map_or_else(|| labels[0].value[0] - b'0', |(label, _)| *label);
         let &(_, time, value) = expected[2 * tick..2 * tick + 2]
             .iter()
             .find(|(member, _, _)| *member == identity)
@@ -100,21 +102,15 @@ impl OutputSink for RankingSubsetSink<'_> {
         } else {
             assert_ne!(self.first_in_tick.take(), Some(identity));
         }
-        if let Some((_, prior)) = self.identities.iter().find(|(label, _)| *label == identity) {
-            assert_eq!(*series_id, *prior);
-        } else {
-            assert!(
-                self.identities
-                    .iter()
-                    .all(|(_, prior)| *prior != *series_id)
-            );
+        if known.is_none() {
+            assert!(self.identities.iter().all(|(label, _)| *label != identity));
             self.identities.push((identity, *series_id));
+            assert_eq!(labels.len(), 2);
+            assert_eq!(labels[0].name, b"instance");
+            assert_eq!(labels[0].value, [b'0' + identity]);
+            assert_eq!(labels[1].name, b"job");
+            assert_eq!(labels[1].value, b"worker");
         }
-        assert_eq!(labels.len(), 2);
-        assert_eq!(labels[0].name, b"instance");
-        assert_eq!(labels[0].value, [b'0' + identity]);
-        assert_eq!(labels[1].name, b"job");
-        assert_eq!(labels[1].value, b"worker");
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].time_ms, time);
         assert_eq!(points[0].start_time_ms, 0);
