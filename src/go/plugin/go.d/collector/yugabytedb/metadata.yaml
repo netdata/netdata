@@ -548,7 +548,7 @@ modules:
           description: |
             Lists the YSQL statements that used the most time on the node, with the number of executions, times, and rows. Use it to find slow or frequent statements.
 
-            The numbers cover the time since the statistics were last reset, for example with `pg_stat_statements_reset()`. Statement text is cut at 4096 bytes.
+            The numbers cover the time since the statistics of this node were last reset, for example with `pg_stat_statements_reset()`. The time picker of the dashboard does not change this period. Statement text is cut at 4096 bytes.
           parameters:
             - id: __job
               name: Instance
@@ -559,16 +559,16 @@ modules:
               options: []
             - id: __sort
               name: Filter By
-              description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned.
+              description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. On YugabyteDB 2025.1 and later, the choices name the day of the last reset with the results, such as `Total Time, since 2026-12-20`.
               type: select
               required: true
               default: totalTime
               options:
-                - {id: calls, name: Top queries by Calls}
-                - {id: totalTime, name: Top queries by Total Time, default: true}
-                - {id: meanTime, name: Top queries by Mean Time}
-                - {id: maxTime, name: Top queries by Max Time}
-                - {id: rows, name: Top queries by Rows Returned}
+                - {id: calls, name: "Calls, since last reset"}
+                - {id: totalTime, name: "Total Time, since last reset", default: true}
+                - {id: meanTime, name: "Mean Time, since last reset"}
+                - {id: maxTime, name: "Max Time, since last reset"}
+                - {id: rows, name: "Rows Returned, since last reset"}
           returns:
             description: One row per statement, database, and user. Statements that differ only in their values are one statement.
             columns:

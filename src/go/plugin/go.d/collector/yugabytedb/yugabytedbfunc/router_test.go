@@ -101,8 +101,13 @@ func newTestRouterWithTimeout(
 	return NewRouter(deps, cfg, timeout), mock, deps
 }
 
-// expectTimeColumn answers which name the total time has in pg_stat_statements.
+// expectTimeColumn answers which name the total time has in pg_stat_statements, on a server that does not tell when the
+// statistics were last reset.
 func expectTimeColumn(mock sqlmock.Sqlmock, name string) {
+	expectStatementsView(mock, name, false)
+}
+
+func expectStatementsView(mock sqlmock.Sqlmock, timeColumn string, hasInfo bool) {
 	mock.ExpectQuery(`FROM pg_attribute WHERE attrelid = to_regclass\('pg_stat_statements'\)`).
-		WillReturnRows(sqlmock.NewRows([]string{"attname"}).AddRow(name))
+		WillReturnRows(sqlmock.NewRows([]string{"attname", "info"}).AddRow(timeColumn, hasInfo))
 }

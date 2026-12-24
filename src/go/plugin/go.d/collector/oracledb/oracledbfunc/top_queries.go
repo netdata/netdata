@@ -12,7 +12,8 @@ import (
 
 const (
 	topQueriesMethodID = "top-queries"
-	topQueriesHelp     = "Top SQL statements from V$SQLSTATS"
+	topQueriesHelp     = "The statements that cost the most, from V$SQLSTATS. Each row counts since Oracle loaded the " +
+		"statement into memory, so the start differs. The time picker does not change this."
 )
 
 // topQueriesSQL has verbs for the select list, the join of the schema name, the sort column and the row limit.
@@ -104,7 +105,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.executions, 0)",
 		sortOption: true,
-		sortLabel:  "Top queries by Executions",
+		sortLabel:  "Executions, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -128,7 +129,7 @@ var topQueriesColumns = []queryColumn{
 		selectExpr:  "NVL(s.elapsed_time, 0) / 1000",
 		sortOption:  true,
 		defaultSort: true,
-		sortLabel:   "Top queries by Total Time",
+		sortLabel:   "Total Time, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -146,7 +147,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "CASE WHEN NVL(s.executions,0) = 0 THEN 0 ELSE (s.elapsed_time / s.executions) / 1000 END",
 		sortOption: true,
-		sortLabel:  "Top queries by Avg Time",
+		sortLabel:  "Avg Time, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -168,7 +169,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.cpu_time, 0) / 1000",
 		sortOption: true,
-		sortLabel:  "Top queries by CPU Time",
+		sortLabel:  "CPU Time, since loaded",
 	},
 
 	{
@@ -189,7 +190,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.buffer_gets, 0)",
 		sortOption: true,
-		sortLabel:  "Top queries by Buffer Gets",
+		sortLabel:  "Buffer Gets, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -209,7 +210,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.disk_reads, 0)",
 		sortOption: true,
-		sortLabel:  "Top queries by Disk Reads",
+		sortLabel:  "Disk Reads, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -229,7 +230,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.rows_processed, 0)",
 		sortOption: true,
-		sortLabel:  "Top queries by Rows Processed",
+		sortLabel:  "Rows Processed, since loaded",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -249,7 +250,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		selectExpr: "NVL(s.parse_calls, 0)",
 		sortOption: true,
-		sortLabel:  "Top queries by Parse Calls",
+		sortLabel:  "Parse Calls, since loaded",
 	},
 
 	{

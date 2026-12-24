@@ -23,12 +23,19 @@ type queryTable struct {
 	columns  []queryColumn
 	// sql has a verb for the select list, a verb for the sort column, and the row limit as its argument.
 	sql string
-	// adaptSQL makes the query fit the version of the server. It is optional.
-	adaptSQL func(ctx context.Context, db *sql.DB, query string) (string, error)
+	// adapt makes the view fit the server. It is optional.
+	adapt func(ctx context.Context, db *sql.DB, view tableView) (tableView, error)
 
 	disabled bool
 	timeout  time.Duration
 	limit    int
+}
+
+// tableView is what one response shows: the rows of the query, the help and the parameters.
+type tableView struct {
+	query  string
+	help   string
+	params []funcapi.ParamConfig
 }
 
 // Compile-time interface check.
@@ -60,7 +67,7 @@ func (t *queryTable) Handle(ctx context.Context, method string, params funcapi.R
 	defer cancel()
 
 	sortColumn := resolveSortColumn(t.columns, params.Column(paramSort))
-	rows, err := t.queryRows(ctx, db, sortColumn)
+	view, rows, err := t.queryRows(ctx, db, sortColumn)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return funcapi.ErrorResponse(504, "query timed out")
@@ -74,31 +81,36 @@ func (t *queryTable) Handle(ctx context.Context, method string, params funcapi.R
 	columns := funcapi.Columns(t.columns, func(c queryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              t.function.Help,
+		Help:              view.help,
 		Columns:           columns.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: sortColumn,
-		RequiredParams:    t.function.RequiredParams,
+		RequiredParams:    view.params,
 		ChartingConfig:    columns.BuildCharting(),
 	}
 }
 
-func (t *queryTable) queryRows(ctx context.Context, db *sql.DB, sortColumn string) ([][]any, error) {
-	query := fmt.Sprintf(t.sql, selectList(t.columns), sortColumn)
-	if t.adaptSQL != nil {
+func (t *queryTable) queryRows(ctx context.Context, db *sql.DB, sortColumn string) (tableView, [][]any, error) {
+	view := tableView{
+		query:  fmt.Sprintf(t.sql, selectList(t.columns), sortColumn),
+		help:   t.function.Help,
+		params: t.function.RequiredParams,
+	}
+	if t.adapt != nil {
 		var err error
-		if query, err = t.adaptSQL(ctx, db, query); err != nil {
-			return nil, err
+		if view, err = t.adapt(ctx, db, view); err != nil {
+			return tableView{}, nil, err
 		}
 	}
 
-	rows, err := db.QueryContext(ctx, query, t.limit)
+	rows, err := db.QueryContext(ctx, view.query, t.limit)
 	if err != nil {
-		return nil, err
+		return tableView{}, nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanRows(rows, t.columns)
+	data, err := scanRows(rows, t.columns)
+	return view, data, err
 }
 
 func selectList(columns []queryColumn) string {

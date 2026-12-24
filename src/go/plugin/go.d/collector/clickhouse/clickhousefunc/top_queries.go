@@ -15,7 +15,6 @@ import (
 
 const (
 	topQueriesMethodID      = "top-queries"
-	topQueriesHelp          = "Top SQL queries from ClickHouse system.query_log"
 	topQueriesMaxTextLength = 4096
 )
 
@@ -24,9 +23,9 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
-		Help:           topQueriesHelp,
+		Help:           topQueriesHelp(""),
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
+		RequiredParams: []funcapi.ParamConfig{topQueriesSortParam(topQueriesColumns, "")},
 	}
 }
 
@@ -52,7 +51,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	if err != nil {
 		return nil, err
 	}
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(supportedColumns(logColumns))}, nil
+	return []funcapi.ParamConfig{topQueriesSortParam(supportedColumns(logColumns), "")}, nil
 }
 
 func (f *funcTopQueries) Handle(
@@ -85,13 +84,14 @@ func (f *funcTopQueries) Handle(
 		return funcapi.ErrorResponse(500, "query failed: %v", err)
 	}
 
+	oldestDay := f.oldestLoggedDay(ctx, logColumns)
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              topQueriesHelp,
+		Help:              topQueriesHelp(oldestDay),
 		Columns:           columnSet.BuildColumns(),
 		Data:              result.rows(columns),
 		DefaultSortColumn: sortColumn,
-		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(columns)},
+		RequiredParams:    []funcapi.ParamConfig{topQueriesSortParam(columns, oldestDay)},
 		ChartingConfig:    columnSet.BuildCharting(),
 	}
 }

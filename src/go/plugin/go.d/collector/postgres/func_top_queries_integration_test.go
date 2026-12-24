@@ -161,6 +161,21 @@ func TestTopQueriesFirstParamsFollowTheViewPostgreSQL(t *testing.T) {
 	assert.NotContains(t, sorts, "cpuUserTime", "pg_stat_statements has no CPU time columns")
 }
 
+func TestTopQueriesPeriodPostgreSQL(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
+	_, err := cluster.admin.ExecContext(t.Context(), `SELECT pg_stat_statements_reset()`)
+	require.NoError(t, err)
+	want := "since last reset"
+	if cluster.version >= 140000 {
+		var reset time.Time
+		require.NoError(t, cluster.admin.QueryRowContext(t.Context(),
+			`SELECT stats_reset FROM pg_stat_statements_info`).Scan(&reset))
+		want = "since " + reset.UTC().Format(time.DateOnly)
+	}
+
+	assert.Equal(t, "Number of Calls, "+want, sortChoiceName(t, callTopQueries(t, newTestCollector(t, cluster.dsn), "calls"), "calls"))
+}
+
 func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
@@ -300,6 +315,11 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 		assert.InDelta(t, wantStddev, v, 1e-6)
 	}
 
+	var maxBuckets int
+	require.NoError(t, admin.QueryRowContext(ctx,
+		`SELECT setting::int FROM pg_settings WHERE name = 'pg_stat_monitor.pgsm_max_buckets'`).Scan(&maxBuckets))
+	assert.Equal(t, fmt.Sprintf("Number of Calls, last %d seconds", maxBuckets*bucketSeconds), sortChoiceName(t, resp, "calls"))
+
 	var oldestBucket time.Time
 	require.NoError(t, admin.QueryRowContext(ctx, `
 SELECT min(bucket_start_time) FROM pg_stat_monitor
@@ -316,6 +336,19 @@ func callTopQueries(t *testing.T, c *Collector, sort string) *funcapi.FunctionRe
 	require.NoError(t, err)
 	params = funcapi.MergeParamConfigs(methodRequiredParams("top-queries"), params)
 	return c.funcRouter.Handle(ctx, "top-queries", funcapi.ResolveParams(params, map[string][]string{"__sort": {sort}}))
+}
+
+func sortChoiceName(t *testing.T, resp *funcapi.FunctionResponse, id string) string {
+	t.Helper()
+	require.Equal(t, 200, resp.Status, resp.Message)
+	require.Len(t, resp.RequiredParams, 1)
+	for _, option := range resp.RequiredParams[0].Options {
+		if option.ID == id {
+			return option.Name
+		}
+	}
+	require.Failf(t, "no sort choice", "id %q", id)
+	return ""
 }
 
 func functionRows(t *testing.T, resp *funcapi.FunctionResponse) []map[string]any {

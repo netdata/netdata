@@ -19,9 +19,9 @@ func viewColumns(names string) map[string]bool {
 const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`
 
 func expectStatsSource(mock sqlmock.Sqlmock, src statsView) {
-	rows := sqlmock.NewRows([]string{"extname", "nspname"})
+	rows := sqlmock.NewRows([]string{"extname", "nspname", "exists"})
 	if src.found() {
-		rows.AddRow(string(src.name), src.schema)
+		rows.AddRow(string(src.name), src.schema, src.hasInfo)
 	}
 	mock.ExpectQuery(preferredStatsProviderPattern).WillReturnRows(rows)
 }
@@ -32,6 +32,11 @@ func expectViewColumns(mock sqlmock.Sqlmock, src statsView, view map[string]bool
 		rows.AddRow(name)
 	}
 	mock.ExpectQuery(`information_schema`).WithArgs(src.schema, string(src.name)).WillReturnRows(rows)
+}
+
+// expectRetainedBuckets answers the read of the pg_stat_monitor settings that follows the read of its columns.
+func expectRetainedBuckets(mock sqlmock.Sqlmock, seconds int64) {
+	mock.ExpectQuery(`pg_stat_monitor\.pgsm_max_buckets`).WillReturnRows(sqlmock.NewRows([]string{"seconds"}).AddRow(seconds))
 }
 
 // View columns as information_schema lists them.

@@ -4,6 +4,7 @@ package mysqlfunc
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"testing"
 
@@ -129,5 +130,82 @@ func TestTopQueries_ChartsOnlyTotals(t *testing.T) {
 		if col.Chart != nil {
 			assert.Equal(t, funcapi.FieldSummarySum, col.Summary, col.Name)
 		}
+	}
+}
+
+func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
+	const startQuery = `SELECT UNIX_TIMESTAMP\(MIN\(FIRST_SEEN\)\)`
+	withFirstSeen := []string{"DIGEST", "COUNT_STAR", "FIRST_SEEN"}
+
+	tests := map[string]struct {
+		columns    []string
+		mockStart  func(mock sqlmock.Sqlmock)
+		wantChoice string
+		wantHelp   string
+	}{
+		"first statement": {
+			columns: withFirstSeen,
+			mockStart: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(startQuery).WillReturnRows(sqlmock.NewRows([]string{"start"}).AddRow("1797775509.123456"))
+			},
+			wantChoice: "Number of Calls, since 2026-12-20",
+			wantHelp:   "since 2026-12-20 14:05 UTC, from performance_schema",
+		},
+		"empty table": {
+			columns: withFirstSeen,
+			mockStart: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(startQuery).WillReturnRows(sqlmock.NewRows([]string{"start"}).AddRow(nil))
+			},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "cost the most, from performance_schema",
+		},
+		"zero time": {
+			columns: withFirstSeen,
+			mockStart: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(startQuery).WillReturnRows(sqlmock.NewRows([]string{"start"}).AddRow("0.000000"))
+			},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "cost the most, from performance_schema",
+		},
+		"start cannot be read": {
+			columns: withFirstSeen,
+			mockStart: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(startQuery).WillReturnError(errors.New("denied"))
+			},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "cost the most, from performance_schema",
+		},
+		"server without the column": {
+			columns:    []string{"DIGEST", "COUNT_STAR"},
+			mockStart:  func(sqlmock.Sqlmock) {},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "cost the most, from performance_schema",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			mock.ExpectQuery(regexp.QuoteMeta(querySelectPerformanceSchema)).
+				WillReturnRows(sqlmock.NewRows([]string{"@@performance_schema"}).AddRow("ON"))
+			names := sqlmock.NewRows([]string{"COLUMN_NAME"})
+			for _, column := range test.columns {
+				names.AddRow(column)
+			}
+			mock.ExpectQuery("FROM information_schema.COLUMNS").WillReturnRows(names)
+			mock.ExpectQuery("ORDER BY `calls` DESC").WillReturnRows(sqlmock.NewRows(nil))
+			test.mockStart(mock)
+			deps := newTestDeps()
+			deps.setDB(db)
+
+			resp := newTestTopQueriesHandler(deps).collectData(t.Context(), "calls")
+
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.Contains(t, resp.Help, test.wantHelp)
+			require.Len(t, resp.RequiredParams, 1)
+			assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
 }

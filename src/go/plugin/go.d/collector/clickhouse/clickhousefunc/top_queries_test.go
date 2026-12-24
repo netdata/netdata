@@ -252,12 +252,65 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 	}}, true))
 }
 
+func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
+	tests := map[string]struct {
+		deps       *fakeDeps
+		wantChoice string
+		wantHelp   string
+	}{
+		"oldest day": {
+			deps: &fakeDeps{
+				columns:   []string{"query", "event_date"},
+				oldestDay: `{"day":"2026-12-20"}`,
+			},
+			wantChoice: "Number of Calls, since 2026-12-20",
+			wantHelp:   "since 2026-12-20, the oldest day in system.query_log",
+		},
+		"empty log": {
+			deps: &fakeDeps{
+				columns:   []string{"query", "event_date"},
+				oldestDay: `{"day":"1970-01-01"}`,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+		"oldest day cannot be read": {
+			deps: &fakeDeps{
+				columns: []string{"query", "event_date"},
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+		"user cannot read the date": {
+			deps: &fakeDeps{
+				columns:   []string{"query"},
+				oldestDay: `{"day":"2026-12-20"}`,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := NewRouter(test.deps, FunctionsConfig{
+				Timeout: confopt.Duration(time.Minute),
+			}).Handle(t.Context(), topQueriesMethodID, nil)
+
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.Contains(t, resp.Help, test.wantHelp)
+			require.Len(t, resp.RequiredParams, 1)
+			assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+		})
+	}
+}
+
 // fakeDeps is a server whose system.query_log has the columns and whose Top Queries result has the rows.
 type fakeDeps struct {
-	columns []string
-	rows    string
-	err     error // of the query of system.query_log
-	block   bool  // that query runs until its context ends
+	columns   []string
+	rows      string
+	oldestDay string // the result row of the query for it, which fails without one
+	err       error  // of the query of system.query_log
+	block     bool   // that query runs until its context ends
 
 	queries []string
 }
@@ -275,6 +328,13 @@ func (d *fakeDeps) QueryJSON(ctx context.Context, query string, dest any) error 
 			return err
 		}
 		return json.Unmarshal(data, dest)
+	}
+
+	if strings.Contains(query, "min(event_date)") {
+		if d.oldestDay == "" {
+			return errors.New("HTTP status code 500")
+		}
+		return json.Unmarshal([]byte(`{"data":[`+d.oldestDay+`]}`), dest)
 	}
 
 	if d.block {

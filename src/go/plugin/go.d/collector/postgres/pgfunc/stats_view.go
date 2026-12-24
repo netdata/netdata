@@ -17,10 +17,14 @@ const (
 	extPgStatStatements statsExtension = "pg_stat_statements"
 )
 
+// statsInfoView holds the facts about all of pg_stat_statements, such as the last reset. Extension 1.9 added it.
+const statsInfoView = "pg_stat_statements_info"
+
 // statsView is an installed query statistics extension and the schema holding its view.
 type statsView struct {
-	name   statsExtension
-	schema string
+	name    statsExtension
+	schema  string
+	hasInfo bool // the schema also holds statsInfoView
 }
 
 func (s statsView) found() bool { return s.name != "" }

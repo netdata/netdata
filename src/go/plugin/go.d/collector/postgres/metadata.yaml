@@ -745,6 +745,11 @@ modules:
             | [pg_stat_monitor](https://docs.percona.com/pg-stat-monitor/), used when it is installed in the DSN database | One statement in one database, run by one user from one application and client address, totaled over the retained time buckets: old executions drop out as their buckets expire. | Application, client address, CPU time, errors, query type, comments, tables. |
             | [pg_stat_statements](https://www.postgresql.org/docs/current/pgstatstatements.html) | One statement in one database, run by one user. | None. |
 
+            The time picker of the dashboard does not change the period of the numbers; the sort choices name it. With
+            `pg_stat_statements` it starts at the last reset of all statistics, and PostgreSQL 14 and later tell when that
+            was. A restart keeps the statistics by default, but a crash clears them. With `pg_stat_monitor` it is the time
+            buckets that the extension keeps, the last 10 minutes by default.
+
             Top-level and nested runs of a statement are separate rows on PostgreSQL 14 and later and with
             `pg_stat_monitor`. Without `pg_read_all_stats`, other users' statements share one row per database, user and
             top-level flag. Columns follow the PostgreSQL and extension versions, and query text is cut at 4096
@@ -759,7 +764,7 @@ modules:
               options: []
             - id: __sort
               name: Filter By
-              description: The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source.
+              description: The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices name the period and follow the statistics source.
               type: select
               required: true
               default: totalTime

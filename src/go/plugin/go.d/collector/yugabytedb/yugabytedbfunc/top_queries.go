@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -22,15 +23,14 @@ JOIN pg_user u ON u.usesysid = s.userid
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
-const topQueriesHelp = "Top SQL queries from pg_stat_statements. " +
-	"WARNING: Query text may contain unmasked literals (potential PII)."
-
-// totalTimeColumnSQL finds the column with the total time in the pg_stat_statements view that topQueriesSQL reads. The
-// view is in the pg_catalog schema by default.
-const totalTimeColumnSQL = `
-SELECT attname
+// statementsViewSQL finds the column with the total time in the pg_stat_statements view that topQueriesSQL reads, and
+// whether the server has the view with the time of the last reset. Both are in the pg_catalog schema by default.
+const statementsViewSQL = `
+SELECT attname, to_regclass('pg_stat_statements_info') IS NOT NULL
 FROM pg_attribute
 WHERE attrelid = to_regclass('pg_stat_statements') AND attname IN ('total_exec_time', 'total_time')`
+
+const lastResetSQL = `SELECT stats_reset FROM pg_stat_statements_info`
 
 var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
 	"(run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user")
@@ -40,10 +40,35 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
-		Help:           topQueriesHelp,
+		Help:           topQueriesHelp(time.Time{}),
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
+		RequiredParams: []funcapi.ParamConfig{topQueriesSortParam(time.Time{})},
 	}
+}
+
+// topQueriesHelp describes the table with the time of the last reset, or without it when it is zero.
+func topQueriesHelp(lastReset time.Time) string {
+	since := "since the statistics were last reset"
+	if !lastReset.IsZero() {
+		since = fmt.Sprintf("since %s UTC, when the statistics were last reset",
+			lastReset.UTC().Format("2006-01-02 15:04"))
+	}
+	return "The statements that cost the most on this node " + since + ", from pg_stat_statements. " +
+		"The time picker does not change this period. " +
+		"WARNING: Query text may contain unmasked literals (potential PII)."
+}
+
+// topQueriesSortParam returns the sort options, each with the period that the numbers cover.
+func topQueriesSortParam(lastReset time.Time) funcapi.ParamConfig {
+	period := "since last reset"
+	if !lastReset.IsZero() {
+		period = "since " + lastReset.UTC().Format(time.DateOnly)
+	}
+	param := funcapi.BuildSortParam(topQueriesColumns)
+	for i := range param.Options {
+		param.Options[i].Name += ", " + period
+	}
+	return param
 }
 
 func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *queryTable {
@@ -52,28 +77,38 @@ func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *quer
 		function: topQueriesFunctionConfig(),
 		columns:  topQueriesColumns,
 		sql:      topQueriesSQL,
-		adaptSQL: adaptTopQueriesSQL,
+		adapt:    adaptTopQueries,
 		disabled: cfg.Disabled,
 		timeout:  cfg.timeoutOr(timeout),
 		limit:    cfg.rowLimit(),
 	}
 }
 
-// adaptTopQueriesSQL makes the query fit the server. PostgreSQL 13 renamed the time columns, such as total_time to
-// total_exec_time. YugabyteDB versions that are based on PostgreSQL 11 have the old names.
-func adaptTopQueriesSQL(ctx context.Context, db *sql.DB, query string) (string, error) {
+// adaptTopQueries makes the table fit the server. PostgreSQL 13 renamed the time columns, such as total_time to
+// total_exec_time, and PostgreSQL 14 added the time of the last reset. YugabyteDB versions that are based on
+// PostgreSQL 11 have the old names and no such time.
+func adaptTopQueries(ctx context.Context, db *sql.DB, view tableView) (tableView, error) {
 	var column string
-	err := db.QueryRowContext(ctx, totalTimeColumnSQL).Scan(&column)
+	var hasInfo bool
+	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&column, &hasInfo)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", errNoStatementStatistics
+		return tableView{}, errNoStatementStatistics
 	}
 	if err != nil {
-		return "", err
+		return tableView{}, err
 	}
 	if column == "total_time" {
-		query = strings.ReplaceAll(query, "_exec_time", "_time")
+		view.query = strings.ReplaceAll(view.query, "_exec_time", "_time")
 	}
-	return query, nil
+	if hasInfo {
+		// Without the time, the declared texts still say what the numbers cover.
+		var lastReset time.Time
+		if err := db.QueryRowContext(ctx, lastResetSQL).Scan(&lastReset); err == nil {
+			view.help = topQueriesHelp(lastReset)
+			view.params = []funcapi.ParamConfig{topQueriesSortParam(lastReset)}
+		}
+	}
+	return view, nil
 }
 
 var topQueriesColumns = []queryColumn{
@@ -159,7 +194,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.calls",
 		sortOpt: true,
-		sortLbl: "Top queries by Calls",
+		sortLbl: "Calls",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -183,7 +218,7 @@ var topQueriesColumns = []queryColumn{
 		sqlExpr:     "s.total_exec_time",
 		sortOpt:     true,
 		defaultSort: true,
-		sortLbl:     "Top queries by Total Time",
+		sortLbl:     "Total Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -201,7 +236,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.mean_exec_time",
 		sortOpt: true,
-		sortLbl: "Top queries by Mean Time",
+		sortLbl: "Mean Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -235,7 +270,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.max_exec_time",
 		sortOpt: true,
-		sortLbl: "Top queries by Max Time",
+		sortLbl: "Max Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -255,7 +290,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.rows",
 		sortOpt: true,
-		sortLbl: "Top queries by Rows Returned",
+		sortLbl: "Rows Returned",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
