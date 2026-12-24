@@ -5,9 +5,13 @@
 package lvm
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 )
 
 type lvsReport struct {
@@ -15,7 +19,6 @@ type lvsReport struct {
 		Lv []struct {
 			VGName          string `json:"vg_name"`
 			LVName          string `json:"lv_name"`
-			LVSize          string `json:"lv_size"`
 			DataPercent     string `json:"data_percent"`
 			MetadataPercent string `json:"metadata_percent"`
 			LVAttr          string `json:"lv_attr"`
@@ -23,111 +26,81 @@ type lvsReport struct {
 	} `json:"report"`
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
+type poolID struct {
+	vg, lv string
+}
+
+type poolUsage struct {
+	data, metadata float64
+}
+
+func unavailableUsage() poolUsage {
+	return poolUsage{
+		data:     math.NaN(),
+		metadata: math.NaN(),
+	}
+}
+
+func (c *Collector) queryThinPools(ctx context.Context) (map[poolID]poolUsage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	bs, err := c.exec.lvsReportJson()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get lvs report: %w", err)
 	}
-
 	var report lvsReport
-	if err = json.Unmarshal(bs, &report); err != nil {
-		return nil, err
+	if err := json.Unmarshal(bs, &report); err != nil {
+		return nil, fmt.Errorf("decode lvs report: %w", err)
 	}
 
-	mx := make(map[string]int64)
-
+	pools := make(map[poolID]poolUsage)
+	hasReading := false
 	for _, r := range report.Report {
 		for _, lv := range r.Lv {
-			if lv.VGName == "" || lv.LVName == "" {
+			// Only a lower-case t in the first position identifies a thin pool.
+			if lv.VGName == "" || lv.LVName == "" || !strings.HasPrefix(lv.LVAttr, "t") {
 				continue
 			}
 
-			if !isThinPool(lv.LVAttr) {
-				c.Debugf("skipping lv '%s' vg '%s': not a thin pool", lv.LVName, lv.VGName)
-				continue
+			id := poolID{
+				vg: lv.VGName,
+				lv: lv.LVName,
 			}
-
-			key := fmt.Sprintf("lv_%s_vg_%s", lv.LVName, lv.VGName)
-			if !c.lvmThinPools[key] {
-				c.addLVMThinPoolCharts(lv.LVName, lv.VGName)
-				c.lvmThinPools[key] = true
+			// A repeated row can supply just one of the two percentages.
+			usage, ok := pools[id]
+			if !ok {
+				usage = unavailableUsage()
 			}
-			if v, ok := parseFloat(lv.DataPercent); ok {
-				mx[key+"_data_percent"] = int64(v * 100)
+			if v, ok := percentHundredths(lv.DataPercent); ok {
+				usage.data = v
+				hasReading = true
 			}
-			if v, ok := parseFloat(lv.MetadataPercent); ok {
-				mx[key+"_metadata_percent"] = int64(v * 100)
+			if v, ok := percentHundredths(lv.MetadataPercent); ok {
+				usage.metadata = v
+				hasReading = true
 			}
+			pools[id] = usage
 		}
 	}
-
-	return mx, nil
-}
-
-func isThinPool(lvAttr string) bool {
-	return getLVType(lvAttr) == "thin_pool"
-}
-
-func getLVType(lvAttr string) string {
-	if len(lvAttr) == 0 {
-		return ""
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	// https://man7.org/linux/man-pages/man8/lvs.8.html#NOTES
-	switch lvAttr[0] {
-	case 'C':
-		return "cache"
-	case 'm':
-		return "mirrored"
-	case 'M':
-		return "mirrored_without_initial_sync"
-	case 'o':
-		return "origin"
-	case 'O':
-		return "origin_with_merging_snapshot"
-	case 'g':
-		return "integrity"
-	case 'r':
-		return "raid"
-	case 'R':
-		return "raid_without_initial_sync"
-	case 's':
-		return "snapshot"
-	case 'S':
-		return "merging_snapshot"
-	case 'p':
-		return "pvmove"
-	case 'v':
-		return "virtual"
-	case 'i':
-		return "mirror_or_raid_image"
-	case 'I':
-		return "mirror_or_raid_mage_out_of_sync"
-	case 'l':
-		return "log_device"
-	case 'c':
-		return "under_conversion"
-	case 'V':
-		return "thin_volume"
-	case 't':
-		return "thin_pool"
-	case 'T':
-		return "thin_pool_data"
-	case 'd':
-		return "vdo_pool"
-	case 'D':
-		return "vdo_pool_data"
-	case 'e':
-		return "raid_or_pool_metadata"
-	default:
-		return ""
+	if !hasReading {
+		return nil, errors.New("no metrics collected")
 	}
+	return pools, nil
 }
 
-func parseFloat(s string) (float64, bool) {
-	if s == "-" {
+// Preserve the integer hundredths used by the charts. Missing readings leave gaps.
+func percentHundredths(s string) (float64, bool) {
+	if s == "" || s == "-" {
 		return 0, false
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	return v, err == nil
+	scaled := v * 100
+	if err != nil || math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+		return 0, false
+	}
+	return math.Trunc(scaled), true
 }
