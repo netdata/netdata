@@ -46,6 +46,7 @@ modules:
         limits:
           description: |
             - OpenVPN serves one management client at a time. While another program keeps a connection open, every collection fails, and while Netdata collects, another program waits.
+            - The charts of a user disappear soon after the user disconnects, and come back with the next connection.
             - Several clients can connect with the same username. The charts of that user then show only one of the connections, the last one in the list of OpenVPN.
             - With data channel offload (DCO), a feature of OpenVPN 2.6 and later, OpenVPN does not count the traffic of the clients in its totals. Total Traffic then shows almost nothing. The charts of the users are not affected.
             - A failed collection leaves a gap in the charts, not a zero.
@@ -54,7 +55,7 @@ modules:
             The impact is negligible with the default settings. Two things can add up:
 
             - OpenVPN writes two lines to its log on every collection, or three with `per_user_stats`, unless `verb` is below 3 in its configuration. Collection is every second by default. Raise `update_every` to get fewer lines.
-            - Each user that `per_user_stats` selects adds two charts. On a server with many users, select only those you need.
+            - Each user that `per_user_stats` selects adds two charts, so on a server with many users select only those you need. OpenVPN still sends the list of all its clients on every collection. With thousands of clients, raise `update_every`.
     setup:
       prerequisites:
         list:
@@ -239,8 +240,11 @@ modules:
             cause: The `management` option in the configuration of OpenVPN has a password file after the port.
             fix: Remove the password file from the `management` option, and use a Unix socket with `management-client-user netdata` to keep other users out, as Prerequisites shows.
           - error: "version: read tcp `local address`->`host:port`: i/o timeout"
-            cause: OpenVPN accepted the connection, but did not answer within `timeout`. Another program is connected to the management interface, and OpenVPN serves one at a time. In the log of a running job, the message starts with `load-stats` or `status 3` instead of `version`.
+            cause: OpenVPN accepted the connection, but did not answer within `timeout`. Another program is connected to the management interface, and OpenVPN serves one at a time. In the log of a running job, the message starts with `load-stats` instead of `version`.
             fix: Close the other management connection. If another program needs it all the time, use the OpenVPN status log collector, which reads a file instead.
+          - error: "status 3: read tcp `local address`->`host:port`: i/o timeout"
+            cause: OpenVPN did not send the whole list of clients within `timeout`. It has many clients, or it is busy.
+            fix: Raise `timeout`. If you do not need the charts of the users, remove `per_user_stats`.
           - error: "version: unexpected reply: `reply`"
             cause: The server at `address` is not the management interface of OpenVPN. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
             fix: Set `address` to the address in the `management` option of the OpenVPN configuration.
@@ -277,7 +281,7 @@ modules:
           labels:
             - name: username
               description: |
-                Username of the client, or the common name of its certificate if the client has no username. Most characters other than letters, digits, `-`, `_`, `@` and `+` appear as `:` and their hexadecimal code, so `john.doe` is `john:2Edoe`. The patterns in `per_user_stats` match the original name.
+                Username of the client, or the common name of its certificate if the client has no username. Any character other than ASCII letters, digits, `-`, `_`, `@` and `+` appears as `:` and the hexadecimal code of each of its bytes, so `john.doe` is `john:2Edoe`. The patterns in `per_user_stats` match the original name.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic

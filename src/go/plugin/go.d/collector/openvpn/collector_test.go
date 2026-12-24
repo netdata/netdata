@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,6 +191,15 @@ func TestCollector_Collect(t *testing.T) {
 				`user_connection_time{username="alice"}`: 100,
 			},
 		},
+		"many real-time messages before the reply": {
+			selector: allUsers,
+			status:   strings.Repeat(">CLIENT:ENV,name=value\n", 1000) + statusReply(clientRow("cn", "alice", 30, 40)),
+			want: map[string]float64{
+				`user_bytes_received{username="alice"}`:  30,
+				`user_bytes_sent{username="alice"}`:      40,
+				`user_connection_time{username="alice"}`: 100,
+			},
+		},
 		"username that ends like the reply": {
 			selector: allUsers,
 			status:   statusReply(clientRow("cn", "BACKEND", 10, 20), clientRow("cn", "alice", 30, 40)),
@@ -218,12 +228,13 @@ func TestCollector_Collect(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &managementServer{
+			server := &managementServer{
 				replies: map[string]string{
 					"load-stats": loadStatsReply,
 					"status 3":   tc.status,
 				},
-			})
+			}
+			c := newTestCollector(t, server)
 			c.PerUserStats = tc.selector
 			require.NoError(t, c.Init(t.Context()))
 
@@ -240,6 +251,7 @@ func TestCollector_Collect(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			collecttest.AssertChartCoverage(t, c, charts)
+			assert.EqualValues(t, 1, server.connections.Load(), "connections per collection")
 		})
 	}
 }
@@ -494,7 +506,8 @@ func newTestCollector(t *testing.T, server *managementServer) *Collector {
 
 // managementServer plays the management interface of OpenVPN: one client at a time, and a reply for each command.
 type managementServer struct {
-	greeting string // the greeting of OpenVPN if empty
+	greeting    string // the greeting of OpenVPN if empty
+	connections atomic.Int32
 
 	mu         sync.Mutex
 	replies    map[string]string
@@ -530,6 +543,7 @@ func (s *managementServer) start(t *testing.T) string {
 			if err != nil {
 				return
 			}
+			s.connections.Add(1)
 			s.serve(conn)
 			_ = conn.Close()
 		}
