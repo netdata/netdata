@@ -36,6 +36,9 @@ func defaultConfig() Config {
 			QueryHistory: mssqlfunc.QueryHistoryConfig{
 				Limit: 500,
 			},
+			PlanHistory: mssqlfunc.PlanHistoryConfig{
+				Limit: 500,
+			},
 			SessionHistory: mssqlfunc.DefaultSessionHistoryConfig(),
 		},
 	}

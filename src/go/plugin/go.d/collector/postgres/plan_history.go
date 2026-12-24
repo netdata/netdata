@@ -110,7 +110,7 @@ func (h *PlanHistory) Write(ctx context.Context, job string, ev pgfunc.PlanEvent
 	return h.writer.Write(ctx, &ev)
 }
 
-// Available reports whether the Plan History stream directory exists.
+// Available reports whether the Plan Changes stream directory exists.
 func (h *PlanHistory) Available() bool {
 	info, err := os.Stat(h.dir)
 	return err == nil && info.IsDir()

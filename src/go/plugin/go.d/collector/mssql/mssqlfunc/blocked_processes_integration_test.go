@@ -45,7 +45,11 @@ func newHistoryLab(t *testing.T, lab *sessionLab) *historyLab {
 	var err error
 	h.stream, err = sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
-	t.Cleanup(h.stream.Release)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, h.stream.Release(ctx))
+	})
 	return h
 }
 

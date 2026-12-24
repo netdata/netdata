@@ -281,379 +281,58 @@ SQL
   set -e
 }
 
+# Checks the sessions of the deadlocks on the test tables. With "none" it expects no such deadlock.
 assert_deadlock_info_content() {
   local input="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
-import json
-import re
-import sys
-
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
-
-if status != 200:
-    raise SystemExit(f"expected status 200, got {status}")
-
-if doc.get("errorMessage"):
-    raise SystemExit(f"unexpected errorMessage on status 200: {doc.get('errorMessage')!r}")
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("row_id", "deadlock_id", "process_id", "is_victim", "lock_mode", "lock_status", "query_text", "wait_resource", "database"):
-    if required not in field_to_idx:
-        raise SystemExit(f"missing expected column: {required}")
-
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("deadlock-info returned no rows")
-
-def get_value(row, field):
-    idx = field_to_idx[field]
-    return row[idx] if idx < len(row) else None
-
-def norm(val):
-    return "" if val is None else str(val).strip()
-
-has_waiting = any(str(get_value(row, "lock_status")).upper() == "WAITING" for row in data)
-if not has_waiting:
-    raise SystemExit("no WAITING lock_status found in deadlock-info output")
-
-table_pattern = re.compile(r"deadlock_(a|b)", re.IGNORECASE)
-has_expected_query = any(table_pattern.search(str(get_value(row, "query_text"))) for row in data)
-if not has_expected_query:
-    raise SystemExit("query_text does not reference deadlock tables")
-
-waiting_rows = [row for row in data if str(get_value(row, "lock_status")).upper() == "WAITING"]
-if any(norm(get_value(row, "lock_mode")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include lock_mode")
-if any(norm(get_value(row, "wait_resource")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include wait_resource")
-
-lock_mode_re = re.compile(r"^[A-Za-z0-9_-]+$")
-if any(not lock_mode_re.match(norm(get_value(row, "lock_mode"))) for row in waiting_rows):
-    raise SystemExit("WAITING rows must include a valid lock_mode")
-
-victim_counts = {}
-expected_db = "netdata"
-has_database = False
-for row in data:
-    deadlock_id = norm(get_value(row, "deadlock_id"))
-    if deadlock_id == "":
-        raise SystemExit("deadlock_id missing from deadlock-info output")
-    process_id = norm(get_value(row, "process_id"))
-    if process_id == "":
-        raise SystemExit("process_id missing from deadlock-info output")
-    row_id = norm(get_value(row, "row_id"))
-    if row_id != f"{deadlock_id}:{process_id}":
-        raise SystemExit(f"row_id {row_id} does not match deadlock_id/process_id")
-    victim_counts.setdefault(deadlock_id, 0)
-    if str(get_value(row, "is_victim")).lower() == "true":
-        victim_counts[deadlock_id] += 1
-    db_val = norm(get_value(row, "database")).lower()
-    if db_val:
-        has_database = True
-        if db_val != expected_db:
-            raise SystemExit(f"unexpected database value {db_val!r}, expected {expected_db!r}")
-
-for deadlock_id, count in victim_counts.items():
-    if count != 1:
-        raise SystemExit(f"deadlock_id {deadlock_id} has victim count {count}, expected 1")
-if not has_database:
-    raise SystemExit("expected at least one row with database populated")
-PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import json
-import re
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("row_id", "deadlock_id", "process_id", "is_victim", "lock_mode", "lock_status", "query_text", "wait_resource", "database"):
-    if required not in field_to_idx:
-        raise SystemExit("missing expected column: %s" % required)
-
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("deadlock-info returned no rows")
-
-def get_value(row, field):
-    idx = field_to_idx[field]
-    return row[idx] if idx < len(row) else None
-
-def norm(val):
-    return "" if val is None else str(val).strip()
-
-has_waiting = any(str(get_value(row, "lock_status")).upper() == "WAITING" for row in data)
-if not has_waiting:
-    raise SystemExit("no WAITING lock_status found in deadlock-info output")
-
-table_pattern = re.compile(r"deadlock_(a|b)", re.IGNORECASE)
-has_expected_query = any(table_pattern.search(str(get_value(row, "query_text"))) for row in data)
-if not has_expected_query:
-    raise SystemExit("query_text does not reference deadlock tables")
-
-waiting_rows = [row for row in data if str(get_value(row, "lock_status")).upper() == "WAITING"]
-if any(norm(get_value(row, "lock_mode")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include lock_mode")
-if any(norm(get_value(row, "wait_resource")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include wait_resource")
-
-lock_mode_re = re.compile(r"^[A-Za-z0-9_-]+$")
-if any(not lock_mode_re.match(norm(get_value(row, "lock_mode"))) for row in waiting_rows):
-    raise SystemExit("WAITING rows must include a valid lock_mode")
-
-victim_counts = {}
-expected_db = "netdata"
-has_database = False
-for row in data:
-    deadlock_id = norm(get_value(row, "deadlock_id"))
-    if deadlock_id == "":
-        raise SystemExit("deadlock_id missing from deadlock-info output")
-    process_id = norm(get_value(row, "process_id"))
-    if process_id == "":
-        raise SystemExit("process_id missing from deadlock-info output")
-    row_id = norm(get_value(row, "row_id"))
-    if row_id != "%s:%s" % (deadlock_id, process_id):
-        raise SystemExit("row_id %s does not match deadlock_id/process_id" % row_id)
-    victim_counts.setdefault(deadlock_id, 0)
-    if str(get_value(row, "is_victim")).lower() == "true":
-        victim_counts[deadlock_id] += 1
-    db_val = norm(get_value(row, "database")).lower()
-    if db_val:
-        has_database = True
-        if db_val != expected_db:
-            raise SystemExit("unexpected database value %r, expected %r" % (db_val, expected_db))
-
-for deadlock_id, count in victim_counts.items():
-    if count != 1:
-        raise SystemExit("deadlock_id %s has victim count %s, expected 1" % (deadlock_id, count))
-if not has_database:
-    raise SystemExit("expected at least one row with database populated")
-PY
-}
-
-assert_deadlock_info_empty_success() {
-  local input="$1"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  local expect="${2:-some}"
+  "$(command -v python3 || command -v python)" - "$input" "$expect" <<'PY'
+import io
 import json
 import sys
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
+with io.open(sys.argv[1], encoding="utf-8") as fh:
     doc = json.load(fh)
 
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
+if doc.get("status") != 200 or doc.get("errorMessage"):
+    raise SystemExit("unexpected response: status %r, error %r" % (doc.get("status"), doc.get("errorMessage")))
 
-if status != 200:
-    raise SystemExit(f"expected status 200, got {status}")
+columns = doc["columns"]
+missing = [name for name in ("Row ID", "Parent", "Role", "Query", "Held", "Waited For", "Database") if name not in columns]
+if missing:
+    raise SystemExit("missing expected columns: %s" % ", ".join(missing))
 
-if doc.get("errorMessage"):
-    raise SystemExit(f"unexpected errorMessage on status 200: {doc.get('errorMessage')!r}")
 
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
+def value(row, name):
+    return row[columns[name]["index"]] or ""
 
-data = doc.get("data") or []
-if len(data) == 0:
+
+deadlocks = {}
+for row in doc.get("data") or []:
+    if value(row, "Parent") and "deadlock_" in value(row, "Query"):
+        deadlocks.setdefault(value(row, "Parent"), []).append(row)
+
+if sys.argv[2] == "none":
+    if deadlocks:
+        raise SystemExit("unexpected deadlocks on the test tables: %d" % len(deadlocks))
     raise SystemExit(0)
+if not deadlocks:
+    raise SystemExit("no deadlock on the test tables")
 
-query_idx = field_to_idx.get("query_text", None)
-if query_idx is None:
-    raise SystemExit(f"expected no rows, got {len(data)}")
+row_ids = [value(row, "Row ID") for row in doc["data"]]
+if len(set(row_ids)) != len(row_ids):
+    raise SystemExit("Row ID is not unique")
 
-for row in data:
-    if query_idx >= len(row):
-        continue
-    query = str(row[query_idx]).lower()
-    if "deadlock_a" in query or "deadlock_b" in query:
-        raise SystemExit(f"unexpected deadlock rows for test tables, got {len(data)} rows")
-PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-data = doc.get("data") or []
-if len(data) == 0:
-    raise SystemExit(0)
-
-query_idx = field_to_idx.get("query_text", None)
-if query_idx is None:
-    raise SystemExit("expected no rows, got %s" % len(data))
-
-for row in data:
-    if query_idx >= len(row):
-        continue
-    query = str(row[query_idx]).lower()
-    if "deadlock_a" in query or "deadlock_b" in query:
-        raise SystemExit("unexpected deadlock rows for test tables, got %s rows" % len(data))
-PY
-}
-
-assert_deadlock_info_error_contains() {
-  local input="$1"
-  local expected_status="$2"
-  local expected_substr="$3"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" "$expected_status" "$expected_substr" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-expected_status = int(sys.argv[2])
-expected = sys.argv[3].strip().lower()
-with open(path, "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
-
-if status != expected_status:
-    raise SystemExit(f"expected status {expected_status}, got {status}")
-
-err = str(doc.get("errorMessage") or "").lower()
-if expected not in err:
-    raise SystemExit(f"expected errorMessage to contain {expected!r}, got {err!r}")
-PY
-    return
-  fi
-
-  python - "$input" "$expected_status" "$expected_substr" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-expected_status = int(sys.argv[2])
-expected = sys.argv[3].strip().lower()
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != expected_status:
-    raise SystemExit("expected status %s, got %s" % (expected_status, status))
-
-err = str(doc.get("errorMessage") or "").lower()
-if expected not in err:
-    raise SystemExit("expected errorMessage to contain %r, got %r" % (expected, err))
+for parent, sessions in deadlocks.items():
+    if parent not in row_ids:
+        raise SystemExit("no row for deadlock %s" % parent)
+    if sorted(value(row, "Role") for row in sessions) != ["Survivor", "Victim"]:
+        raise SystemExit("deadlock %s must have one victim and one survivor" % parent)
+    for row in sessions:
+        locks = (value(row, "Held"), value(row, "Waited For"))
+        if not all("netdata.dbo.deadlock_" in lock for lock in locks) or locks[0] == locks[1]:
+            raise SystemExit("unexpected locks %r in deadlock %s" % (locks, parent))
+        if value(row, "Database").lower() != "netdata":
+            raise SystemExit("unexpected database %s" % value(row, "Database"))
 PY
 }
 
@@ -1429,7 +1108,7 @@ verify_deadlock_info_no_deadlock() {
 
   output="$(run_mssql_function_with_retry deadlock-info '__job:local' 'false')"
   validate "$output"
-  assert_deadlock_info_empty_success "$output"
+  assert_deadlock_info_content "$output" none
 }
 
 verify_deadlock_info() {

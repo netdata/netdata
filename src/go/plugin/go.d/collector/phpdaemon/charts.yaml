@@ -1,0 +1,64 @@
+version: v1
+context_namespace: phpdaemon
+
+# Keep the original chart IDs and default priorities.
+groups:
+  - family: workers
+    metrics:
+      - workers_alive
+      - workers_shutdown
+      - workers_idle
+      - workers_busy
+      - workers_reloading
+      - workers_preinit
+      - workers_init
+      - workers_initialized
+    charts:
+      - id: workers
+        context: workers
+        title: Workers
+        units: workers
+        type: stacked
+        dimensions:
+          - selector: workers_alive
+            name: alive
+          - selector: workers_shutdown
+            name: shutdown
+      - id: alive_workers
+        context: alive_workers
+        title: Alive Workers State
+        units: workers
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: workers_idle
+            name: idle
+          - selector: workers_busy
+            name: busy
+          - selector: workers_reloading
+            name: reloading
+      - id: idle_workers
+        context: idle_workers
+        title: Idle Workers State
+        units: workers
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: workers_preinit
+            name: preinit
+          - selector: workers_init
+            name: init
+          - selector: workers_initialized
+            name: initialized
+
+  - family: uptime
+    metrics: [uptime_seconds]
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70003
+        dimensions:
+          - selector: uptime_seconds
+            name: time

@@ -17,14 +17,22 @@ modules:
         description: ""
       keywords:
         - tor
-        - traffic
-        - vpn
+        - tor relay
+        - tor control port
+        - torrc
+        - onion routing
+        - onion service
+        - anonymity network
     overview:
       data_collection:
         metrics_description: |
-          Tracks Tor's download and upload traffic, as well as its uptime.
+          Monitor the traffic and uptime of a Tor process: how much data it receives and sends, and how long it has been up.
+
+          Tor is an anonymity network that routes connections through a chain of relays. The metrics are the same whether the process is a relay, a bridge, a client or the host of an onion service.
         method_description: |
-          It reads the server's response to the [GETINFO](https://spec.torproject.org/control-spec/commands.html#getinfo) command.
+          Netdata connects to the [control port](https://spec.torproject.org/control-spec/) of Tor, by default `127.0.0.1:9051`, and authenticates with the `password` option if it is set. It keeps the connection open, and on every collection sends one [`GETINFO`](https://spec.torproject.org/control-spec/commands.html#getinfo) command for `traffic/read`, `traffic/written` and `uptime`. Netdata only reads: it sends no command that changes Tor.
+
+          Tor writes `New control connection opened` to its log each time Netdata connects.
       supported_platforms:
         include: []
         exclude: []
@@ -34,20 +42,70 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Tor instances running on localhost that are listening on port 9051.
-            On startup, it tries to collect metrics from:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - 127.0.0.1:9051
+            - The `net_listeners` discoverer matches a process named `tor` that listens on port 9051, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of an image whose name ends in `/tor` with port 9051, and creates a job named `docker_` followed by the container name, with the address of the container. The rule is in `go.d/sd/docker.conf`.
+
+            Discovered jobs have no password, so they work only if Tor requires no authentication. If it does, add a job with the password, as the examples show. A job named `local` in `go.d/tor.conf` replaces the discovered one.
         limits:
-          description: ""
+          description: |
+            - Tor does not count traffic with private addresses, such as `127.0.0.1` or `10.0.0.1`, unless `CountPrivateBandwidth` is on in `torrc`. The traffic between Tor and the applications that use its SOCKS port on the same host is therefore not in the chart.
+            - Tor can start its uptime again from zero without a restart: when it wakes from hibernation, when the IP address of a relay changes, or when it can reach no directory server.
+            - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: Enable Control Port
+          - title: Enable the control port of Tor
             description: |
-              Enable `ControlPort` in `/etc/tor/torrc`.
+              Netdata needs Tor 0.3.5 or later with its control port enabled. The port is off by default.
+
+              :::caution
+
+              The control port gives full control of Tor, not only read access. Without a password, any program on the host can use it. Set a password, and keep the port on `127.0.0.1`.
+
+              :::
+
+              1. Generate the hash of a password. The command prints a line that starts with `16:`.
+
+                 ```bash
+                 tor --hash-password 'YOUR_PASSWORD'
+                 ```
+
+              2. Add the port and the hash to `/etc/tor/torrc`:
+
+                 ```text
+                 ControlPort 9051
+                 HashedControlPassword 16:YOUR_HASH
+                 ```
+
+                 Netdata does not support cookie authentication, which the Debian package turns on. Tor accepts either method, so programs that use the cookie continue to work.
+
+              3. Reload Tor:
+
+                 ```bash
+                 sudo systemctl reload tor
+                 ```
+
+              4. Set the `password` option of the job to the password itself, not to its hash.
+          - title: Allow connections from another host or container
+            description: |
+              Needed only when Netdata does not run on the same host as Tor, or when Tor runs in a container.
+
+              The connection is not encrypted, and Netdata sends the password as plain text. If you can, install Netdata on the Tor host, or connect through an SSH tunnel. Otherwise:
+
+              1. Set `ControlPort` in `torrc` to the address that Netdata connects to, for example `ControlPort 192.0.2.10:9051`. Inside a container, use `ControlPort 0.0.0.0:9051`. Tor opens a port like this only if it also has a password or cookie authentication.
+              2. In the firewall of the Tor host, allow TCP port 9051 from the Netdata host only.
+          - title: Allow Netdata to use the Unix socket
+            description: |
+              Needed only when `address` is the path of a Unix socket. The Debian package creates one at `/run/tor/control`, for members of the `debian-tor` group. Add the `netdata` user to the group, and restart Netdata:
+
+              ```bash
+              sudo usermod -aG debian-tor netdata
+              sudo systemctl restart netdata
+              ```
       configuration:
         file:
           name: go.d/tor.conf
@@ -58,38 +116,47 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the control port of Tor, as `host:port`, or the path of its Unix socket.
+              default_value: 127.0.0.1:9051
+              required: true
+              group: Target
+              detailed_description: |
+                The port is the one in `ControlPort` of `torrc`, not the SOCKS port, which is usually 9050. The Unix socket of the Debian package is `/run/tor/control`.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+            - name: password
+              description: Password of the control port, not its hash. Leave it empty if Tor requires no authentication.
+              default_value: ""
+              required: false
+              group: Auth
+              detailed_description: |
+                It is the password that you gave to `tor --hash-password`. The value of `HashedControlPassword` in `torrc`, which starts with `16:`, is its hash and does not work here.
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: address
-              description: The IP address and port where the Tor Control Port listens for connections.
-              default_value: 127.0.0.1:9051
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read, and write timeout duration in seconds. The timeout includes name resolution.
-              default_value: 1
-              required: false
-              group: Target
-
-            - name: password
-              description: Password for authentication.
+              detailed_description: |
+                Set it if Tor can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
-              group: Auth
+              group: Virtual Node
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
-              group: Auth
+              group: Virtual Node
               detailed_description: |
                 A job is identified by the host and port of `address`.
         examples:
@@ -98,38 +165,102 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Tor on the same host. The password comes from an environment variable of Netdata.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:9051
-                    password: somePassword
+                    password: ${env:TOR_CONTROL_PASSWORD}
+            - name: Unix socket
+              description: The control socket that the Debian package creates. The `netdata` user must be in the `debian-tor` group.
+              config: |
+                jobs:
+                  - name: local
+                    address: /run/tor/control
+                    password: ${env:TOR_CONTROL_PASSWORD}
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Tor on the local host and on a remote one, each with its own password. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:9051
-                    password: somePassword
+                    password: ${env:TOR_CONTROL_PASSWORD}
 
                   - name: remote
-                    address: 203.0.113.0:9051
-                    password: somePassword
+                    address: 192.0.2.10:9051
+                    password: ${env:REMOTE_TOR_CONTROL_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the control port of Tor, for example `127.0.0.1:9051`.
+          - error: "connect to the Tor control port: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:9051`.
+          - error: "connect to the Tor control port: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to the Tor control port: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - `ControlPort` is not set in `torrc`, or Tor was not reloaded after the change.
+              - Tor does not run, or its control port has another number.
+              - Tor runs on another host or in a container, and its control port accepts connections on `127.0.0.1` only.
+            fix: Enable the control port as Prerequisites shows, and set `address` to it.
+          - error: "connect to the Tor control port: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow TCP port 9051 from the Netdata host in the firewall of the Tor host, and check that the host is up.
+          - error: "connect to the Tor control port: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: No Unix socket exists at the path in `address`. Tor does not run, or has no `ControlSocket` at that path.
+            fix: Set `address` to the path in `ControlSocket`, usually `/run/tor/control`, or to the control port, usually `127.0.0.1:9051`.
+          - error: "connect to the Tor control port: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user may not use the Unix socket in `address`, or a directory on its path.
+            fix: Add the `netdata` user to the group of the socket, `debian-tor` for the Debian package, and restart Netdata.
+          - error: "Tor requires authentication, and the job has no password: `reply`"
+            cause: Tor uses `HashedControlPassword` or `CookieAuthentication`, and the job has no `password`. Jobs that service discovery creates have none.
+            fix: Set `password` to the password of the control port. If Tor has no `HashedControlPassword`, add one as Prerequisites shows.
+          - error: "Tor rejected the password: `reply`"
+            cause: |
+              One of these, by the reply of Tor:
+
+              - `Password did not match HashedControlPassword value from configuration`: the `password` of the job is not the one whose hash is in `torrc`, or it is the hash itself.
+              - `Wrong length on authentication cookie`: Tor accepts only its authentication cookie, because `torrc` has no `HashedControlPassword`.
+
+              The reply is not in the message when the `password` comes from a secret reference.
+            fix: Generate a new hash with `tor --hash-password`, set it as `HashedControlPassword` in `torrc`, reload Tor, and set `password` to the same password.
+          - error: "AUTHENTICATE: the connection closed before the end of the reply"
+            cause: The server at `address` is not the control port. The SOCKS port of Tor, usually 9050, closes the connection like this.
+            fix: Set `address` to the control port, usually 9051.
+          - error: "AUTHENTICATE: unexpected reply: `reply`"
+            cause: The server at `address` is not Tor. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
+            fix: Set `address` to the control port of Tor, usually 9051.
+          - error: "AUTHENTICATE: read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server at `address` accepted the connection, but did not answer within `timeout`. It is not the control port of Tor, or it is overloaded.
+            fix: Set `address` to the control port of Tor, usually 9051. If it is, raise `timeout`.
+          - error: "GETINFO: unexpected reply: 552 Unrecognized key \"uptime\""
+            cause: Tor is older than 0.3.5, and does not report its uptime.
+            fix: Upgrade Tor to a supported version.
+          - error: "GETINFO: the connection closed before the end of the reply"
+            cause: Tor stopped or restarted since the previous collection, which closed the connection that Netdata keeps. The next collection opens a new one.
+            fix: Nothing, if the error does not repeat. Otherwise, check in the log of Tor why it stops.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: The job failed, and it takes its `password` from a secret reference such as `${env:TOR_CONTROL_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. A missing or rejected password still shows its own message.
+            fix: |
+              To see the full message, copy the job under another name without `password`, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with `Tor requires authentication, and the job has no password`, Netdata reaches Tor, and the original job fails after that point for another reason. Check that Tor is version 0.3.5 or later, and that the secret has no line break inside.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the traffic chart, `read` is the data that Tor received, and `write` is the data that it sent, drawn below zero.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The Tor process.
           labels: []
           metrics:
             - name: tor.traffic

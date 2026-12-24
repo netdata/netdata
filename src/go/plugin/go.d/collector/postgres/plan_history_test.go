@@ -34,8 +34,8 @@ func newTestPlanHistory(t *testing.T) *PlanHistory {
 // payload.
 func queryPlanHistory(t *testing.T, root, payload string) []map[string]any {
 	t.Helper()
-	resp := pgfunc.NewPlanHistoryHandler(root).HandleRaw(context.Background(), funcapi.RawMethodRequest{
-		Method:  pgfunc.PlanHistoryMethodID,
+	resp := pgfunc.NewPlanChangesHandler(root).HandleRaw(context.Background(), funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanChangesMethodID,
 		Payload: []byte(payload),
 		Timeout: 5 * time.Second,
 	})
@@ -161,8 +161,8 @@ func TestPlanHistory_DeclaresPlanComparison(t *testing.T) {
 	}))
 	require.NoError(t, h.Finalize(ctx))
 
-	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
-		Method:  pgfunc.PlanHistoryMethodID,
+	resp := pgfunc.NewPlanChangesHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanChangesMethodID,
 		Payload: []byte(`{"last": 10, "direction": "backward"}`),
 		Timeout: 5 * time.Second,
 	})
@@ -192,8 +192,8 @@ func TestPlanHistory_NamesFields(t *testing.T) {
 	}))
 	require.NoError(t, h.Finalize(ctx))
 
-	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
-		Method:  pgfunc.PlanHistoryMethodID,
+	resp := pgfunc.NewPlanChangesHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanChangesMethodID,
 		Payload: []byte(`{"last": 10, "direction": "backward"}`),
 		Timeout: 5 * time.Second,
 	})
@@ -235,8 +235,8 @@ func TestPlanHistory_LinksQueryPlan(t *testing.T) {
 	}))
 	require.NoError(t, h.Finalize(ctx))
 
-	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
-		Method:  pgfunc.PlanHistoryMethodID,
+	resp := pgfunc.NewPlanChangesHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanChangesMethodID,
 		Payload: []byte(`{"last": 10, "direction": "backward"}`),
 		Timeout: 5 * time.Second,
 	})

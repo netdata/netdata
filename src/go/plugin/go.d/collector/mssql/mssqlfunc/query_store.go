@@ -240,7 +240,7 @@ func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix, where string) s
 	return fmt.Sprintf(`SELECT
   %s
 FROM (
-  SELECT rs.*, q.query_hash, q.query_text_id,
+  SELECT rs.*, q.query_id, q.query_hash, q.query_text_id,
          ROW_NUMBER() OVER (
            PARTITION BY q.query_hash, q.query_text_id
            ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC

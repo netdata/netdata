@@ -331,13 +331,13 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 			"plain": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "WAITFOR DELAY '00:00:20';",
 			},
 			"secret": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "-- Text not available: the module is encrypted",
 			},
 		}, lab.call(t, "").blocking("plain", "secret"))

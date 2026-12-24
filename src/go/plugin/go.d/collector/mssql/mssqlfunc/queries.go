@@ -32,35 +32,6 @@ WITH file_events AS (
 )
 `
 
-// querySystemHealthLatestDeadlockEventFile retrieves the latest xml_deadlock_report event
-// from the system_health Extended Events file target.
-const querySystemHealthLatestDeadlockEventFile = queryMSSQLXEventFileEvents + `
-SELECT TOP (1)
-  event_xml.value('(/event/@timestamp)[1]', 'datetime2(7)') AS deadlock_time,
-  CONVERT(nvarchar(max), event_xml.query('(/event/data[@name="xml_report"]/value/deadlock)[1]')) AS deadlock_xml
-FROM xevents
-ORDER BY deadlock_time DESC;
-`
-
-// querySystemHealthLatestDeadlockRingBuffer retrieves the latest xml_deadlock_report event
-// from the system_health Extended Events ring buffer.
-// Note: This can be slow with large buffers due to XML parsing overhead.
-const querySystemHealthLatestDeadlockRingBuffer = `
-WITH xevents AS (
-  SELECT CAST(xet.target_data AS XML) AS target_data
-  FROM sys.dm_xe_session_targets AS xet
-  JOIN sys.dm_xe_sessions AS xs ON xs.address = xet.event_session_address
-  WHERE xs.name = 'system_health'
-    AND xet.target_name = 'ring_buffer'
-)
-SELECT TOP (1)
-  xevent.value('@timestamp', 'datetime2(7)') AS deadlock_time,
-  CONVERT(nvarchar(max), xevent.query('(data/value/deadlock)[1]')) AS deadlock_xml
-FROM xevents
-CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS T(xevent)
-ORDER BY deadlock_time DESC;
-`
-
 // queryDatabaseNamesByID retrieves database_id to name mappings. READPAST leaves out a
 // database that is being created or restored: without it the read waits until that ends.
 const queryDatabaseNamesByID = `

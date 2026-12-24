@@ -231,8 +231,8 @@ FROM sys.dm_os_wait_stats AS ws WITH(NOLOCK)
 WHERE ws.[waiting_tasks_count] > 0
   AND ws.[wait_time_ms] > 100
   AND ws.[wait_type] NOT IN (
-    'BROKER_EVENTHANDLER', 'BROKER_RECEIVE_WAITFOR', 'BROKER_TASK_STOP',
-    'BROKER_TO_FLUSH', 'BROKER_TRANSMITTER', 'CHECKPOINT_QUEUE',
+    'AZURE_IMDS_VERSIONS', 'BROKER_EVENTHANDLER', 'BROKER_RECEIVE_WAITFOR',
+    'BROKER_TASK_STOP', 'BROKER_TO_FLUSH', 'BROKER_TRANSMITTER', 'CHECKPOINT_QUEUE',
     'CHKPT', 'CLR_AUTO_EVENT', 'CLR_MANUAL_EVENT', 'CLR_SEMAPHORE',
     'DBMIRROR_DBM_EVENT', 'DBMIRROR_EVENTS_QUEUE', 'DBMIRROR_WORKER_QUEUE',
     'DBMIRRORING_CMD', 'DIRTY_PAGE_POLL', 'DISPATCHER_QUEUE_SEMAPHORE',
@@ -246,6 +246,7 @@ WHERE ws.[waiting_tasks_count] > 0
     'PREEMPTIVE_XE_GETTARGETSTATE', 'PREEMPTIVE_XE_SESSIONCOMMIT',
     'PREEMPTIVE_XE_TARGETFINALIZE', 'PREEMPTIVE_XE_TARGETINIT',
     'PWAIT_ALL_COMPONENTS_INITIALIZED', 'PWAIT_DIRECTLOGCONSUMER_GETNEXT',
+    'PWAIT_EXTENSIBILITY_CLEANUP_TASK',
     'QDS_ASYNC_QUEUE', 'QDS_CLEANUP_STALE_QUERIES_TASK_MAIN_LOOP_SLEEP',
     'QDS_PERSIST_TASK_MAIN_LOOP_SLEEP', 'QDS_SHUTDOWN_QUEUE',
     'REDO_THREAD_PENDING_WORK', 'REQUEST_FOR_DEADLOCK_SEARCH',
@@ -253,9 +254,9 @@ WHERE ws.[waiting_tasks_count] > 0
     'SLEEP_DBSTARTUP', 'SLEEP_DCOMSTARTUP', 'SLEEP_MASTERDBREADY',
     'SLEEP_MASTERMDREADY', 'SLEEP_MASTERUPGRADED', 'SLEEP_MSDBSTARTUP',
     'SLEEP_SYSTEMTASK', 'SLEEP_TASK', 'SLEEP_TEMPDBSTARTUP',
-    'SNI_HTTP_ACCEPT', 'SP_SERVER_DIAGNOSTICS_SLEEP',
+    'SNI_HTTP_ACCEPT', 'SOS_WORK_DISPATCHER', 'SP_SERVER_DIAGNOSTICS_SLEEP',
     'SQLTRACE_BUFFER_FLUSH', 'SQLTRACE_INCREMENTAL_FLUSH_SLEEP',
-    'SQLTRACE_WAIT_ENTRIES', 'UCS_SESSION_REGISTRATION',
+    'SQLTRACE_WAIT_ENTRIES', 'STARTUP_DEPENDENCY_MANAGER', 'UCS_SESSION_REGISTRATION',
     'WAIT_FOR_RESULTS', 'WAIT_XTP_CKPT_CLOSE', 'WAIT_XTP_HOST_WAIT',
     'WAIT_XTP_OFFLINE_CKPT_NEW_LOG', 'WAIT_XTP_RECOVERY',
     'WAITFOR', 'WAITFOR_TASKSHUTDOWN', 'XE_BUFFERMGR_ALLPROCESSED_EVENT',
@@ -432,12 +433,14 @@ const queryHadrEnabled = `
 SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
 `
 
+// ISNULL returns the type of its first argument. The states are tinyint, which cannot hold -1, so they
+// become int first. Otherwise SQL Server rejects the whole query.
 const queryAGHealth = `
 SELECT
   ag.name AS ag_name,
-  ISNULL(ags.synchronization_health, -1) AS synchronization_health,
-  ISNULL(ags.primary_recovery_health, -1) AS primary_recovery_health,
-  ISNULL(ags.secondary_recovery_health, -1) AS secondary_recovery_health
+  ISNULL(CAST(ags.synchronization_health AS int), -1) AS synchronization_health,
+  ISNULL(CAST(ags.primary_recovery_health AS int), -1) AS primary_recovery_health,
+  ISNULL(CAST(ags.secondary_recovery_health AS int), -1) AS secondary_recovery_health
 FROM sys.availability_groups AS ag
 INNER JOIN sys.dm_hadr_availability_group_states AS ags
   ON ag.group_id = ags.group_id;
@@ -449,9 +452,9 @@ SELECT
   ar.replica_server_name,
   LOWER(ar.availability_mode_desc) AS availability_mode,
   LOWER(ar.failover_mode_desc) AS failover_mode,
-  ISNULL(ars.role, -1) AS role,
-  ISNULL(ars.connected_state, -1) AS connected_state,
-  ISNULL(ars.synchronization_health, -1) AS synchronization_health
+  ISNULL(CAST(ars.role AS int), -1) AS role,
+  ISNULL(CAST(ars.connected_state AS int), -1) AS connected_state,
+  ISNULL(CAST(ars.synchronization_health AS int), -1) AS synchronization_health
 FROM sys.availability_replicas AS ar
 INNER JOIN sys.availability_groups AS ag
   ON ar.group_id = ag.group_id
@@ -466,14 +469,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  -1 AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  NULL AS secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id
@@ -486,14 +489,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  ISNULL(drs.secondary_lag_seconds, -1) AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  drs.secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id

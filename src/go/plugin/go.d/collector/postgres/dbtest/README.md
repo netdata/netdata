@@ -75,7 +75,7 @@ the test login, create it as the admin and grant that login `USAGE` and `CREATE`
    an `estimate` or `actual` entry for the same database, user, query ID and top-level flag. A scan of `pg_proc`
    can omit this function even when the qualified signature resolves. Check that Query Plan selects the recorded
    plan automatically.
-4. With Plan History enabled, keep the read among the charted statements and repeat it after the first capture.
+4. With Plan Changes enabled, keep the read among the charted statements and repeat it after the first capture.
    Aurora uses the first capture as a baseline. Check the next event for `PGPLAN_SOURCE=aurora` and open its
    Query Plan link. If the ranking also includes an inaccessible database, verify that it does not prevent
    capture of the test statement.
