@@ -197,6 +197,37 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 		assert.NotContains(t, row, "Plan")
 	})
 
+	t.Run("a query that only waited is below one that needs more CPU", func(t *testing.T) {
+		waited := func() { lab.run(t, "SELECT MAX(qty) AS only_waited FROM dbo.stock WHERE sku = 1") }
+		lab.run(t, `CREATE TABLE dbo.stock (id INT PRIMARY KEY, sku INT NOT NULL, qty INT NOT NULL);
+INSERT dbo.stock SELECT id, id, 0 FROM dbo.customers WHERE id <= 100;`)
+		waited()
+		lab.run(t, "CREATE INDEX ix_sku ON dbo.stock (sku) INCLUDE (qty)")
+		blocker, err := lab.admin.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		_, err = blocker.ExecContext(t.Context(), "UPDATE "+databasePrefix(lab.shop)+"dbo.stock SET qty += 1")
+		require.NoError(t, err)
+		time.AfterFunc(2*time.Second, func() { _ = blocker.Rollback() })
+		waited()
+		lab.find(t, lab.admin, planHistoryMethodID, "only_waited")
+
+		order := func(sort string) []string {
+			var queries []string
+			for _, row := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, map[string]string{
+				paramSort: sort,
+			})) {
+				for _, marker := range []string{"only_waited", "changed_plan"} {
+					if strings.Contains(row["Query"].(string), marker) {
+						queries = append(queries, marker)
+					}
+				}
+			}
+			return queries
+		}
+		assert.Equal(t, []string{"changed_plan", "only_waited"}, order(""))
+		assert.Equal(t, []string{"only_waited", "changed_plan"}, order(planHistoryExtraTime))
+	})
+
 	t.Run("rows open their query and plan", func(t *testing.T) {
 		change := lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")
 		history := lab.find(t, lab.admin, queryHistoryMethodID, "changed_plan")
