@@ -258,14 +258,16 @@ modules:
                 - name: waiting
                 - name: open
                 - name: close
-                - name: hard_error
+                - name: hard error
                 - name: keepalive
                 - name: read
-                - name: read_post
+                - name: read post
                 - name: write
-                - name: handle_request
-                - name: request_start
-                - name: request_end
+                - name: handle request
+                - name: request start
+                - name: request end
+                - name: response start
+                - name: response end
             - name: lighttpd.uptime
               description: Uptime
               unit: seconds

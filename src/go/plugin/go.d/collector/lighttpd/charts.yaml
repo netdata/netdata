@@ -1,0 +1,117 @@
+version: v1
+context_namespace: lighttpd
+
+# Keep the existing chart IDs and default order.
+groups:
+  - family: requests
+    metrics:
+      - total_accesses
+    charts:
+      - id: requests
+        context: requests
+        title: Requests
+        units: requests/s
+        algorithm: incremental
+        dimensions:
+          - selector: total_accesses
+            name: requests
+
+  - family: bandwidth
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - total_kilobytes
+    charts:
+      - id: net
+        context: net
+        title: Bandwidth
+        units: kilobits/s
+        type: area
+        algorithm: incremental
+        dimensions:
+          - selector: total_kilobytes
+            name: sent
+            options:
+              multiplier: 8
+
+  - family: servers
+    chart_defaults:
+      priority: 70002
+    metrics:
+      - servers_idle
+      - servers_busy
+    charts:
+      - id: servers
+        context: workers
+        title: Servers
+        units: servers
+        type: stacked
+        dimensions:
+          - selector: servers_idle
+            name: idle
+          - selector: servers_busy
+            name: busy
+
+  - family: connections
+    chart_defaults:
+      priority: 70003
+    metrics:
+      - scoreboard_waiting
+      - scoreboard_open
+      - scoreboard_close
+      - scoreboard_hard_error
+      - scoreboard_keepalive
+      - scoreboard_read
+      - scoreboard_read_post
+      - scoreboard_write
+      - scoreboard_handle_request
+      - scoreboard_request_start
+      - scoreboard_request_end
+      - scoreboard_response_start
+      - scoreboard_response_end
+    charts:
+      - id: scoreboard
+        context: scoreboard
+        title: ScoreBoard
+        units: connections
+        dimensions:
+          - selector: scoreboard_waiting
+            name: waiting
+          - selector: scoreboard_open
+            name: open
+          - selector: scoreboard_close
+            name: close
+          - selector: scoreboard_hard_error
+            name: hard error
+          - selector: scoreboard_keepalive
+            name: keepalive
+          - selector: scoreboard_read
+            name: read
+          - selector: scoreboard_read_post
+            name: read post
+          - selector: scoreboard_write
+            name: write
+          - selector: scoreboard_handle_request
+            name: handle request
+          - selector: scoreboard_request_start
+            name: request start
+          - selector: scoreboard_request_end
+            name: request end
+          - selector: scoreboard_response_start
+            name: response start
+          - selector: scoreboard_response_end
+            name: response end
+
+  - family: uptime
+    chart_defaults:
+      priority: 70004
+    metrics:
+      - uptime_seconds
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        dimensions:
+          - selector: uptime_seconds
+            name: uptime
