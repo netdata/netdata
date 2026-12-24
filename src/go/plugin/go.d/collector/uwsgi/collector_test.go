@@ -186,6 +186,17 @@ func TestCollector_LargeReply(t *testing.T) {
 	})
 }
 
+func TestCollector_Timeout(t *testing.T) {
+	c := New()
+	c.Address = serve(t, func(conn net.Conn) {
+		time.Sleep(1200 * time.Millisecond) // longer than the default timeout
+		_, _ = io.WriteString(conn, `{"workers":[]}`)
+	})
+	c.Timeout = confopt.Duration(30 * time.Second)
+	require.NoError(t, c.Init(t.Context()))
+	assert.NoError(t, c.Check(t.Context()))
+}
+
 func TestCollector_Errors(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reply   string
@@ -221,6 +232,14 @@ func TestCollector_Errors(t *testing.T) {
 		cancel()
 		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
 		assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	})
+
+	t.Run("canceled during the read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := New()
+		c.Address = serve(t, func(net.Conn) { cancel() })
+		require.NoError(t, c.Init(t.Context()))
+		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
 	})
 }
 
@@ -287,6 +306,12 @@ func newTestCollector(t *testing.T, reply string) *Collector {
 // serveStats sends the reply to each connection and closes it, like the uWSGI Stats Server.
 func serveStats(t *testing.T, reply string) string {
 	t.Helper()
+	return serve(t, func(conn net.Conn) { _, _ = io.WriteString(conn, reply) })
+}
+
+// serve calls handle for each connection, and then closes it.
+func serve(t *testing.T, handle func(net.Conn)) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
@@ -299,7 +324,7 @@ func serveStats(t *testing.T, reply string) string {
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				_, _ = io.WriteString(conn, reply)
+				handle(conn)
 			}()
 		}
 	}()

@@ -6,7 +6,7 @@
     "properties": {
       "address": {
         "title": "Address",
-        "description": "Address of the uWSGI Stats Server, as `host:port` or as the path of its Unix socket.",
+        "description": "Address of the uWSGI Stats Server, as `host:port` or as the full path of its Unix socket.",
         "type": "string",
         "default": "127.0.0.1:1717"
       },

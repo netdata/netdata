@@ -47,7 +47,7 @@ modules:
             Add a job yourself if the Stats Server uses another port or a Unix socket, if the process has another name, or if uWSGI runs in a container with its own network.
         limits:
           description: |
-            - The memory charts of a worker show zero unless uWSGI runs with `memory-report` or `reload-on-rss`. uWSGI measures the memory at the end of a request, so they also show zero after a worker starts, until its first request.
+            - The memory charts of a worker show zero unless uWSGI runs with `memory-report` or a memory limit such as `reload-on-rss`. uWSGI usually measures the memory at the end of a request, so they also show zero after a worker starts, until its first request.
             - Each configured worker has charts, also when the [cheaper subsystem](https://uwsgi-docs.readthedocs.io/en/latest/Cheaper.html) has stopped it or has not started it yet. Its status is then `cheap`.
             - The average request time covers mostly the latest requests: with each request, uWSGI sets it to the middle between the previous average and the time of that request.
             - Netdata cannot read the statistics of the uWSGI Emperor (`emperor-stats`), which have no workers. Enable the Stats Server in each application that the Emperor runs, and add a job for each.
@@ -76,7 +76,10 @@ modules:
                  memory-report = true
                  ```
 
-                 `stats-no-cores` leaves out the list of threads and the headers of their requests, which Netdata does not need. `memory-report` fills the memory charts, and adds the memory use to each line of the uWSGI request log.
+                 - `stats-no-cores` leaves out the list of threads and the headers of their requests, which Netdata does not need.
+                 - `memory-report` fills the memory charts, and adds the memory use to each line of the uWSGI request log.
+
+                 The `stats` option also turns on the uWSGI master process. If uWSGI ran without `master` before, add `die-on-term = true`: with a master process, the SIGTERM signal reloads uWSGI instead of stopping it.
 
               2. Restart uWSGI.
 
@@ -89,7 +92,23 @@ modules:
               Each uWSGI application has its own Stats Server. If you run more than one, give each its own port, and add a job for each port other than 1717.
           - title: Give Netdata access to the Unix socket
             description: |
-              Needed only when `stats` is the path of a Unix socket. The `netdata` user needs write permission for the socket. uWSGI sets the mode of the socket from its `chmod-socket` option, for example `chmod-socket = 666`, which also applies to the socket that serves the application.
+              Needed only when `stats` is the path of a Unix socket. The `netdata` user needs write permission for that socket. A TCP address, such as `127.0.0.1:1717`, needs no permission.
+
+              :::caution
+
+              The `chmod-socket` option of uWSGI also applies to the socket that serves the application. Do not set it to `666`: every local user could then send requests to the application past the web server.
+
+              :::
+
+              1. Add `chmod-socket = 660` to the `[uwsgi]` section, and restart uWSGI. The socket then accepts the user and the group that uWSGI runs with. If a web server connects to the application through a Unix socket, its user must be in that group too.
+
+              2. Add the `netdata` user to that group, for example `www-data`:
+
+                 ```bash
+                 sudo usermod -aG www-data netdata
+                 ```
+
+              3. Restart Netdata.
       configuration:
         file:
           name: go.d/uwsgi.conf
@@ -101,7 +120,7 @@ modules:
             enabled: true
           list:
             - name: address
-              description: Address of the uWSGI Stats Server, as `host:port` or as the path of its Unix socket.
+              description: Address of the uWSGI Stats Server, as `host:port` or as the full path of its Unix socket.
               default_value: 127.0.0.1:1717
               required: true
               group: Target
@@ -172,8 +191,8 @@ modules:
             cause: The job has an empty `address`.
             fix: Set `address` to the value of the `stats` option of uWSGI, for example `127.0.0.1:1717`.
           - error: "read the uWSGI statistics: socket.Connect: dial tcp: address `host`: missing port in address"
-            cause: The `address` option has no port.
-            fix: Add the port, for example `127.0.0.1:1717`.
+            cause: The `address` option has no port, or is a relative path of a Unix socket.
+            fix: Add the port, for example `127.0.0.1:1717`, or use the full path of the socket, for example `/run/uwsgi/stats.sock`.
           - error: "read the uWSGI statistics: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
             cause: The Netdata host cannot resolve the host name in `address`.
             fix: Correct the host name, or use the IP address.
@@ -199,7 +218,7 @@ modules:
             fix: Enable the Stats Server as Prerequisites shows, and set `address` to the value of the `stats` option.
           - error: "read the uWSGI statistics: socket.Connect: dial unix `path`: connect: permission denied"
             cause: The `netdata` user has no write permission for the socket of the Stats Server, or cannot enter its directory.
-            fix: Give the `netdata` user write permission for the socket, for example with the `chmod-socket` option of uWSGI, and access to the directory.
+            fix: Add the `netdata` user to the group of uWSGI as Prerequisites shows, and check that this group can enter the directory of the socket.
           - error: "read the uWSGI statistics: bufio.Scanner: token too long"
             cause: uWSGI runs with `stats-minified`, which writes the reply on one line, and the reply is longer than 64 KiB. Netdata cannot read longer lines.
             fix: Remove `stats-minified` from the uWSGI configuration, or add `stats-no-cores` to make the reply shorter.
@@ -207,11 +226,15 @@ modules:
             cause: The reply lists more than 100,000 threads or async cores, or the server at `address` is not a uWSGI Stats Server.
             fix: Add `stats-no-cores` to the uWSGI configuration, and check that `address` is the value of the `stats` option.
           - error: "decode the uWSGI statistics: `reason`"
-            cause: The server at `address` sent something other than the uWSGI statistics.
-            fix: Set `address` to the value of the `stats` option of uWSGI.
+            cause: |
+              One of these:
+
+              - The server at `address` is not a uWSGI Stats Server.
+              - A request in progress has a control character in a header. uWSGI copies it to its reply, which makes the reply invalid JSON until that request ends.
+            fix: Set `address` to the value of the `stats` option of uWSGI. If it is correct, add `stats-no-cores` to the uWSGI configuration, which leaves the headers out.
           - error: "the uWSGI statistics have no list of workers"
-            cause: The `address` is the Stats Server of the uWSGI Emperor (`emperor-stats`), which lists applications, not workers.
-            fix: Enable the Stats Server in each application that the Emperor runs, and set `address` to the value of its `stats` option.
+            cause: The `address` is the Stats Server of the uWSGI Emperor (`emperor-stats`) or of a uWSGI router (for example `http-stats-server`), which have no workers.
+            fix: Enable the Stats Server in the application itself, and set `address` to the value of its `stats` option.
     metrics:
       folding:
         title: Metrics
