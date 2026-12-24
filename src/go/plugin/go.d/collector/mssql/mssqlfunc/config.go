@@ -108,9 +108,10 @@ func (c SessionHistoryRetentionConfig) Policy() (eventjournal.Policy, error) {
 }
 
 type DeadlockInfoConfig struct {
-	Disabled      bool             `yaml:"disabled"          json:"disabled"`
-	Timeout       confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	UseRingBuffer bool             `yaml:"use_ring_buffer"   json:"use_ring_buffer"`
+	Disabled      bool             `yaml:"disabled"               json:"disabled"`
+	Timeout       confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
+	SessionName   string           `yaml:"session_name,omitempty" json:"session_name,omitempty"`
+	UseRingBuffer bool             `yaml:"use_ring_buffer"        json:"use_ring_buffer"`
 }
 
 type ErrorInfoConfig struct {
@@ -192,6 +193,10 @@ func (c FunctionsConfig) topQueriesTimeWindowDays() int {
 
 func (c FunctionsConfig) deadlockInfoTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("deadlock_info", c.DeadlockInfo.Timeout)
+}
+
+func (c FunctionsConfig) deadlockInfoSessionName() string {
+	return cmp.Or(strings.TrimSpace(c.DeadlockInfo.SessionName), "netdata_deadlocks")
 }
 
 func (c FunctionsConfig) errorInfoTimeout() mssqlFunctionTimeout {

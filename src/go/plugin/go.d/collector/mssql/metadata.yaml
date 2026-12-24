@@ -64,7 +64,7 @@ modules:
           | What runs now, and which session blocks which? | `running-queries` |
           | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
-          | What was the latest deadlock? | `deadlock-info` |
+          | Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
           | Which SQL errors were raised? | `error-info`, from an Extended Events session |
         method_description: |
           The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
@@ -122,7 +122,9 @@ modules:
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
               `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes. `error-info`
-              returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
+              returns at most the same number of rows.
+            - `deadlock-info` lists about 1,000 deadlock and session rows or up to 500 repeated patterns. SQL Server
+              controls retention. See [Deadlock Info](#deadlock-info) for how to interpret warnings and retrieve older rows.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
             - `query-plan` and `plan-history` need Query Store too. The plans are the estimated ones that SQL Server
@@ -471,14 +473,24 @@ modules:
               default_value: 30
               required: false
               group: Functions
+            - name: functions.deadlock_info.session_name
+              description: Name of the optional server-scoped Extended Events session that keeps deadlocks for longer.
+              default_value: netdata_deadlocks
+              required: false
+              group: Functions
+              detailed_description: |
+                Create the session as described under [Deadlock Info](#deadlock-info), or enter the name of one that you have
+                already. It needs the `xml_deadlock_report` event and an `event_file` target. Without it, `deadlock-info`
+                reads only the built-in `system_health` session.
             - name: functions.deadlock_info.use_ring_buffer
               description: Read deadlocks from the in-memory `ring_buffer` target of the built-in `system_health` session instead of its event files.
               default_value: false
               required: false
               group: Functions
               detailed_description: |
-                The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner
-                than from the event files. Reading it also costs the server more CPU.
+                The ring buffer holds fewer events, costs more CPU to read and empties on restart or failover.
+                Even with this option off, Netdata tries the ring buffer if `system_health` has no file target or
+                SQL Server cannot open its files. The dedicated session still uses its own files.
             - name: functions.error_info.disabled
               description: Turns off the `error-info` Function.
               default_value: false
@@ -938,7 +950,7 @@ modules:
         [Query Plan](#query-plan) shows how SQL Server runs a query, [Plan History](#plan-history) lists the queries that
         got a new execution plan and what that cost or saved,
         [Running Queries](#running-queries) shows what runs now and which session blocks which,
-        [Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
+        [Deadlock Info](#deadlock-info) lists past deadlocks, and [Error Info](#error-info) lists recent SQL
         errors.
 
         Two more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
@@ -2798,13 +2810,43 @@ modules:
         - id: deadlock-info
           name: Deadlock Info
           description: |
-            Shows the most recent deadlock: the sessions that took part, the query each one ran, the lock it held or waited
-            for, and which one SQL Server rolled back. Use it after a deadlock alert or an application error 1205 to see
-            which queries collided.
+            Lists the deadlocks in the timeframe selected in the dashboard, newest first. Use it after a deadlock alert or an
+            application error 1205 to see which queries collided. Each deadlock is a group with one row per session: its
+            application, host and login, what it ran, which locks it held and waited for, and whether SQL Server chose it as a victim.
 
-            It reads the `system_health` Extended Events session, which SQL Server runs by default. Only the latest
-            deadlock is shown, and old ones disappear as the session's files roll over. Query text and wait resources are
-            cut at 4096 UTF-8 bytes.
+            `Each deadlock` has room for 1,000 deadlock and session rows. Netdata keeps the newest deadlock together
+            even if it alone exceeds that limit. Select `Repeated deadlocks` under `Show` to count the same queries
+            colliding on the same objects across the entire timeframe, including deadlocks omitted from the list.
+            This view shows up to 500 patterns, most frequent first. `More deadlocks` means the response omitted rows.
+            Select a shorter timeframe to see the omitted results.
+
+            SQL Server records deadlocks by itself, in the event files of its built-in `system_health` session, and Netdata
+            reads them when you open the Function. These files also hold other events, and SQL Server deletes the oldest
+            ones. With current updates it keeps up to 1 GB, and before that 20 MB. On a busy server this can be a few hours. To
+            keep deadlocks for longer, [create a session only for them](#keep-deadlocks-for-longer).
+
+            - `Not recorded` marks time before the oldest available records. `May be incomplete` warns of possible gaps.
+              Netdata can check recording only for the current run of an event session, starting with its oldest retained
+              records. Earlier runs can still supply deadlocks, but SQL Server cannot confirm their coverage. If a session
+              has a filter or has dropped events, another session must cover that time to rule out a gap.
+            - If SQL Server cannot open the `system_health` files, Netdata tries its ring buffer. If the buffer is
+              unavailable, a readable dedicated session can still supply results with a warning. Netdata keeps reports
+              from partial file reads and warns about unresolved gaps or dedicated session failures. A timeout,
+              cancellation, lost connection or missing permission to read `system_health` ends the request.
+            - The list comes from the server that answers now. After a failover of an availability group, the earlier
+              deadlocks are on the other replica.
+            - For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
+              before concluding that there were no deadlocks. An unreadable report can hide a deadlock.
+            - The deadlocks chart and its alert count victims. One deadlock can have several, so these numbers can be higher
+              than the number of deadlocks.
+            - `Query` shows the statement that waited. It can be empty if the report lacks a usable stack frame
+              or SQL Server cut the batch before the statement. `Batch` shows the captured text. The report does
+              not identify which earlier statement acquired a lock.
+            - If any waiting statement cannot be identified, the deadlock still appears in `Each deadlock` with
+              `Pattern` and `Same Pattern` empty. In `Repeated deadlocks`, the `Unidentified statements` notice
+              counts these deadlocks separately. They do not take up any of the 500 pattern rows.
+            - `Database` shows the recorded name, `Database ID N` if only the ID was recorded, or nothing if both
+              are missing. SQL Server can reuse IDs, so the current catalog may name a different database.
           parameters:
             - id: __job
               name: Instance
@@ -2813,64 +2855,236 @@ modules:
               required: false
               default: First available job
               options: []
+            - id: view
+              name: Show
+              type: select
+              description: List each deadlock, or count deadlocks of the same queries on the same objects.
+              required: false
+              default: deadlocks
+              options:
+                - id: deadlocks
+                  name: Each deadlock
+                  default: true
+                - id: patterns
+                  name: Repeated deadlocks
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: The oldest record
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
           returns:
-            description: One row per process in the latest deadlock. Empty when no deadlock is on record.
+            description: One row per deadlock and one per session of it, or one row per kind of deadlock with `Repeated deadlocks`, after any rows about missing records. The columns that only `Repeated deadlocks` has come last.
             columns:
+              - name: Deadlock
+                type: string
+                unit: ""
+                description: "A deadlock with its number of sessions and victims, one of its sessions, or a notice about the list."
+              - name: Time
+                type: timestamp
+                unit: ""
+                description: "When SQL Server found the deadlock, by the clock of the server."
+              - name: Role
+                type: string
+                unit: ""
+                description: "Victim or Survivor. SQL Server ended the statement of a victim and rolled its transaction back."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Application name from the connection string."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Name of the client computer, as the client reports it."
+              - name: Login
+                type: string
+                unit: ""
+                description: "SQL Server login of the session."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Recorded database name, Database ID N if only the ID is known, or empty."
+              - name: Procedure
+                type: string
+                unit: ""
+                description: "Stored procedure, function or trigger with the line of the statement. Empty for a query that the client sent."
+              - name: Query
+                type: string
+                unit: ""
+                description: "Statement that waited, when captured, cut at 4096 UTF-8 bytes. In a notice, its text."
+              - name: Held
+                type: string
+                unit: ""
+                description: "Locks that the session held and others waited for: the lock mode, the kind of resource, the object and the index."
+              - name: Waited For
+                type: string
+                unit: ""
+                description: "Locks that the session waited for."
+              - name: Blocked By
+                type: string
+                unit: ""
+                description: "Sessions of the deadlock that held what this one waited for."
+              - name: Wait Time
+                type: duration
+                unit: "milliseconds"
+                description: "How long the session had waited when SQL Server found the deadlock."
+              - name: Same Pattern
+                type: integer
+                unit: "deadlocks"
+                description: "Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified."
+              - name: Batch
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Last batch that the client sent. SQL Server records only its beginning."
+              - name: Isolation Level
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Transaction isolation level of the session."
+              - name: Transaction
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Name of the transaction."
+              - name: Open Transactions
+                type: integer
+                unit: "transactions"
+                visibility: hidden
+                description: "Transactions that the session had open."
+              - name: Log Used
+                type: integer
+                unit: "bytes"
+                visibility: hidden
+                description: "Transaction log of the session. SQL Server prefers a victim with little."
+              - name: Deadlock Priority
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "DEADLOCK_PRIORITY of the session. SQL Server chooses the victim with the lowest value first."
+              - name: Pattern
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Identifies the same queries and waits in both views. Empty if any waiting statement is unidentified."
+              - name: Parent
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Row ID of the deadlock that the session belongs to."
               - name: Row ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Unique row identifier: the deadlock ID and the process ID."
-              - name: Deadlock ID
+                description: "Unique row identifier: the time and number of the deadlock, and the session."
+              - name: Queries
                 type: string
                 unit: ""
-                description: "Identifier shared by the rows of one deadlock, derived from its time."
-              - name: Timestamp
+                description: "Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name."
+              - name: Deadlocks
+                type: integer
+                unit: "deadlocks"
+                description: "Repeated deadlocks: deadlocks in the timeframe with these queries and objects."
+              - name: Victims
+                type: integer
+                unit: "sessions"
+                description: "Repeated deadlocks: sessions chosen as deadlock victims."
+              - name: First
                 type: timestamp
                 unit: ""
-                description: "When the deadlock happened."
-              - name: Process ID
+                description: "Repeated deadlocks: the first one in the timeframe."
+              - name: Last
+                type: timestamp
+                unit: ""
+                description: "Repeated deadlocks: the last one in the timeframe."
+              - name: Objects
                 type: string
                 unit: ""
-                description: "Identifier of the process in the deadlock graph."
-              - name: SPID
-                type: integer
-                unit: ""
-                description: "SQL Server session ID of the process."
-              - name: ECID
-                type: integer
-                unit: ""
-                description: "Execution context ID, which tells the threads of a parallel query apart."
-              - name: Victim
+                description: "Repeated deadlocks: tables and other objects that the sessions waited for."
+              - name: Databases
                 type: string
                 unit: ""
-                description: "true for the process SQL Server rolled back to end the deadlock, otherwise false."
-              - name: Query
+                description: "Repeated deadlocks: recorded database names or Database ID N when the name is missing."
+              - name: Applications
                 type: string
                 unit: ""
-                description: "Text of the query the process ran, cut at 4096 UTF-8 bytes."
-              - name: Lock Mode
+                description: "Repeated deadlocks: applications of all sessions."
+              - name: Victim Applications
                 type: string
                 unit: ""
-                description: "Lock mode from the deadlock graph, such as X (exclusive) or S (shared)."
-              - name: Lock Status
-                type: string
-                unit: ""
-                description: "WAITING when the process was waiting for the lock."
-              - name: Wait Resource
-                type: string
-                unit: ""
-                description: "Resource the process was waiting for, as SQL Server names it."
-              - name: Database
-                type: string
-                unit: ""
-                description: "Database the process was using. Empty while that database is being created or restored."
+                description: "Repeated deadlocks: applications of the sessions chosen as deadlock victims."
           performance: |
-            One read of the `system_health` events per request. On Standard and Enterprise editions its files can hold about 1 GB, and all of them are scanned to find the latest deadlock. Limited by `functions.deadlock_info.timeout`.
+            Netdata reads Extended Events on request and stores no deadlocks. SQL Server scans the retained files even for
+            short timeframes. With two sources, SQL Server 2016 and later and Azure SQL Managed Instance can send
+            a digest for each file report outside the timeframe. Earlier SQL Server versions send the full graphs
+            for comparison in Netdata. When both sources retain a graph, its `system_health` time determines the window.
+            The request is limited by `functions.deadlock_info.timeout`.
           security: |
-            Query text and wait resources can hold literal values and object names. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`.
+            Query text and the names of application locks can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`.
+          prerequisites:
+            list:
+              - title: Keep deadlocks for longer
+                description: |
+                  Optional. When `Not recorded` rows say that SQL Server has no older records, create an Extended Events
+                  session that holds only deadlocks. Run this as an administrator; the monitoring login needs no further grant:
+
+                  ```sql
+                  CREATE EVENT SESSION [netdata_deadlocks] ON SERVER
+                  ADD EVENT sqlserver.xml_deadlock_report
+                  ADD TARGET package0.event_file(
+                    SET filename=N'netdata_deadlocks',
+                        max_file_size=10,
+                        max_rollover_files=20
+                  )
+                  WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
+                  GO
+
+                  ALTER EVENT SESSION [netdata_deadlocks] ON SERVER STATE = START;
+                  GO
+                  ```
+
+                  - A deadlock of two sessions takes about 25 KB on SQL Server 2022 and 10 KB on older versions, so the 200 MB from
+                    this example hold thousands of them.
+                  - If both sessions recorded the same graph, Netdata uses the time from `system_health` to decide which
+                    timeframe contains it. If only one copy remains, Netdata uses that copy's time.
+                  - A file name without a folder puts the files into the log folder of SQL Server. On Azure SQL Managed Instance,
+                    use a blob URL as described under [Error Info](#error-info).
+
+                  If you named the session differently, set `functions.deadlock_info.session_name`.
+
+                  Verify the dedicated session on the monitored server using the monitoring login. Replace
+                  `netdata_deadlocks` below with the exact value of `functions.deadlock_info.session_name`.
+
+                  ```sql
+                  SELECT s.name, t.target_name
+                  FROM sys.dm_xe_sessions AS s
+                  JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address
+                  JOIN sys.server_event_sessions AS cfg ON cfg.name = s.name
+                  JOIN sys.server_event_session_events AS e ON e.event_session_id = cfg.event_session_id
+                  WHERE s.name = N'netdata_deadlocks'
+                    AND t.target_name = N'event_file'
+                    AND e.name = N'xml_deadlock_report'
+                    AND e.predicate IS NULL;
+                  ```
+
+                  Expect one row with the session name and `event_file`. If no row appears, check the name, start
+                  the session and verify its file target and unfiltered `xml_deadlock_report` event. Then open
+                  Deadlock Info and check for read warnings. A missing session name can go unnoticed because
+                  `system_health` alone may cover the selected timeframe.
           availability: |
-            Needs no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
+            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE`
+            (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing and HTTP 504 when the query exceeds
+            `functions.deadlock_info.timeout`. HTTP 503 means the Function is disabled or no recording session is available.
+            If no source can supply history, other query or file failures return HTTP 500 with the original error.
+            If both file reads fail, Netdata reports the `system_health` error unless the request itself was interrupted.
           require_cloud: true
         - id: error-info
           name: Error Info

@@ -107,7 +107,7 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|DeadlockInfo|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -140,13 +140,19 @@ Its small event file stays in the SQL Server log folder. Allow about two minutes
 then releases the lock before the next live sample. It also checks that a blocker seen in reports and live
 samples receives credit only once.
 
+The deadlock tests need a `sysadmin` login. They trigger three deadlocks and read the files, ring buffer and a
+separate event session using only the documented grant. They check repeated deadlocks with different victims,
+a waiting statement beyond the captured batch, and matching reports across a time boundary. A small event file
+stays in the SQL Server log folder. The ring buffer check skips when SQL Server returns only part of the buffer.
+
 Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
 independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
 Agent. SQL Server reports on a best-effort basis, so a successful read cannot prove that every lock wait was reported.
 
 The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
-timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries connection test
-disables idle reuse and checks that one physical connection serves the version probe and every read in a call.
+timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries and Deadlock Info
+connection tests disable idle reuse. Each checks that one physical connection serves the version probe and
+every read in a call on the appropriate pool.
 Isolation tests verify that every handler succeeds while the metrics connection is busy and that metrics collection
 succeeds while a handler queues on the busy Function pool. Additional cases cover concurrent first use and
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.

@@ -1,0 +1,95 @@
+<deadlock>
+ <victim-list>
+  <victimProcess id="process9957768c8"/>
+  <victimProcess id="process980423c28"/>
+  <victimProcess id="process9932b8108"/>
+ </victim-list>
+ <process-list>
+  <process id="process9957768c8" taskpriority="0" logused="0" waitresource="KEY: 5:72057594045857792 (c07b8c04b989)" waittime="31" ownerId="8131" transactionname="user_transaction" lasttranstarted="2026-12-23T23:30:57.180" XDES="0x98ea00470" lockMode="X" schedulerid="8" kpid="928" status="suspended" spid="95" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:57.240" lastbatchcompleted="2026-12-23T23:30:57.180" lastattention="1900-01-01T00:00:00.180" clientapp="report-tool" hostname="desk-08" hostpid="87718" loginname="reports" isolationlevel="serializable (4)" xactid="8131" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtstart="40" stmtend="138" sqlhandle="0x0200000036c1650528f6ca9c02dd898a0de3bfae3cd917c30000000000000000000000000000000000000000">
+unknown    </frame>
+    <frame procname="adhoc" line="1" stmtend="76" sqlhandle="0x020000004acb1608c263998ee2f0a108b8a060c7cf0d01010000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+UPDATE dbo.stock SET qty=5 WHERE id=500; COMMIT   </inputbuf>
+  </process>
+  <process id="process980423c28" taskpriority="0" logused="0" waitresource="KEY: 5:72057594045857792 (c07b8c04b989)" waittime="52" ownerId="8126" transactionname="user_transaction" lasttranstarted="2026-12-23T23:30:57.160" XDES="0x996188470" lockMode="X" schedulerid="6" kpid="924" status="suspended" spid="94" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:57.220" lastbatchcompleted="2026-12-23T23:30:57.160" lastattention="1900-01-01T00:00:00.160" clientapp="report-tool" hostname="desk-07" hostpid="87718" loginname="reports" isolationlevel="serializable (4)" xactid="8126" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtstart="40" stmtend="138" sqlhandle="0x0200000036c1650528f6ca9c02dd898a0de3bfae3cd917c30000000000000000000000000000000000000000">
+unknown    </frame>
+    <frame procname="adhoc" line="1" stmtend="76" sqlhandle="0x020000002c851d0b911fd34ea7f01299b58779d8bdaabc600000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+UPDATE dbo.stock SET qty=4 WHERE id=500; COMMIT   </inputbuf>
+  </process>
+  <process id="process9932b8108" taskpriority="0" logused="0" waitresource="KEY: 5:72057594045857792 (c07b8c04b989)" waittime="73" ownerId="8121" transactionname="user_transaction" lasttranstarted="2026-12-23T23:30:57.137" XDES="0x98d5b8470" lockMode="X" schedulerid="13" kpid="860" status="suspended" spid="93" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:57.200" lastbatchcompleted="2026-12-23T23:30:57.137" lastattention="1900-01-01T00:00:00.137" clientapp="billing-job" hostname="batch-02" hostpid="87718" loginname="billing_app" isolationlevel="serializable (4)" xactid="8121" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtstart="40" stmtend="138" sqlhandle="0x0200000036c1650528f6ca9c02dd898a0de3bfae3cd917c30000000000000000000000000000000000000000">
+unknown    </frame>
+    <frame procname="adhoc" line="1" stmtend="76" sqlhandle="0x02000000d2d8470e396d0807cff0d9d0142319e483c4dd890000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+UPDATE dbo.stock SET qty=3 WHERE id=500; COMMIT   </inputbuf>
+  </process>
+  <process id="process9967088c8" taskpriority="0" logused="0" waitresource="KEY: 5:72057594045857792 (c07b8c04b989)" waittime="95" ownerId="8112" transactionname="user_transaction" lasttranstarted="2026-12-23T23:30:57.120" XDES="0x996180470" lockMode="X" schedulerid="6" kpid="1124" status="suspended" spid="70" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:57.180" lastbatchcompleted="2026-12-23T23:30:57.120" lastattention="1900-01-01T00:00:00.120" clientapp="shop-web" hostname="web-01" hostpid="87718" loginname="web_app" isolationlevel="serializable (4)" xactid="8112" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtstart="40" stmtend="138" sqlhandle="0x0200000036c1650528f6ca9c02dd898a0de3bfae3cd917c30000000000000000000000000000000000000000">
+unknown    </frame>
+    <frame procname="adhoc" line="1" stmtend="76" sqlhandle="0x02000000cd8b42333f2d66f5c504a88679aee22732d3285e0000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+UPDATE dbo.stock SET qty=2 WHERE id=500; COMMIT   </inputbuf>
+  </process>
+ </process-list>
+ <resource-list>
+  <keylock hobtid="72057594045857792" dbid="5" objectname="shop.dbo.stock" indexname="pk_stock" id="lock996920180" mode="S" associatedObjectId="72057594045857792">
+   <owner-list>
+    <owner id="process9967088c8" mode="S"/>
+    <owner id="process9932b8108" mode="S"/>
+    <owner id="process9967088c8" mode="X" requestType="convert"/>
+    <owner id="process9932b8108" mode="X" requestType="convert"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process9957768c8" mode="X" requestType="convert"/>
+   </waiter-list>
+  </keylock>
+  <keylock hobtid="72057594045857792" dbid="5" objectname="shop.dbo.stock" indexname="pk_stock" id="lock996920180" mode="S" associatedObjectId="72057594045857792">
+   <owner-list>
+    <owner id="process9967088c8" mode="S"/>
+    <owner id="process9932b8108" mode="S"/>
+    <owner id="process9967088c8" mode="X" requestType="convert"/>
+    <owner id="process9932b8108" mode="X" requestType="convert"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process980423c28" mode="X" requestType="convert"/>
+   </waiter-list>
+  </keylock>
+  <keylock hobtid="72057594045857792" dbid="5" objectname="shop.dbo.stock" indexname="pk_stock" id="lock996920180" mode="S" associatedObjectId="72057594045857792">
+   <owner-list>
+    <owner id="process9957768c8" mode="S"/>
+    <owner id="process980423c28" mode="S"/>
+    <owner id="process980423c28" mode="X" requestType="convert"/>
+    <owner id="process9957768c8" mode="X" requestType="convert"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process9932b8108" mode="X" requestType="convert"/>
+   </waiter-list>
+  </keylock>
+  <keylock hobtid="72057594045857792" dbid="5" objectname="shop.dbo.stock" indexname="pk_stock" id="lock996920180" mode="S" associatedObjectId="72057594045857792">
+   <owner-list>
+    <owner id="process9957768c8" mode="S"/>
+    <owner id="process980423c28" mode="S"/>
+    <owner id="process980423c28" mode="X" requestType="convert"/>
+    <owner id="process9957768c8" mode="X" requestType="convert"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process9967088c8" mode="X" requestType="convert"/>
+   </waiter-list>
+  </keylock>
+ </resource-list>
+</deadlock>

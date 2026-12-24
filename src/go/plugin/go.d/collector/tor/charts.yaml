@@ -1,0 +1,39 @@
+version: v1
+context_namespace: tor
+
+# Keep the chart IDs, which stored data uses, and the order of the charts.
+groups:
+  - family: traffic
+    metrics:
+      - traffic_read_bytes
+      - traffic_written_bytes
+    charts:
+      - id: traffic
+        context: traffic
+        title: Tor Traffic
+        units: KiB/s
+        type: area
+        dimensions:
+          - selector: traffic_read_bytes
+            name: read
+            options:
+              divisor: 1024
+          - selector: traffic_written_bytes
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1024
+
+  - family: uptime
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - uptime
+    charts:
+      - id: uptime
+        context: uptime
+        title: Tor Uptime
+        units: seconds
+        dimensions:
+          - selector: uptime
+            name: uptime

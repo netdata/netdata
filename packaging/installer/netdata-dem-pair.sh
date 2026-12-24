@@ -96,7 +96,8 @@ dem_pair_as_user() (
         NETDATA_STOCK_CONFIG_DIR="${DP_STOCK:-$DP_PREFIX/usr/lib/netdata/conf.d}" "$@"
     if [ "$(id -u)" != 0 ] || [ "$DP_USER" = root ]; then
         dem_pair_run "$@"
-    elif command -v runuser >/dev/null 2>&1; then
+    elif command -v runuser >/dev/null 2>&1 && runuser -u "$DP_USER" -- true </dev/null >/dev/null 2>&1; then
+        # Probed above: the runuser of EL6 (coreutils) exists but has no -u.
         dem_pair_run runuser -u "$DP_USER" -- "$@"
     elif command -v su >/dev/null 2>&1; then
         # BusyBox hosts (Alpine) have no runuser. The `--` ends su options before
