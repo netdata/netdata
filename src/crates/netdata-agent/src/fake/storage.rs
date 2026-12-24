@@ -105,9 +105,9 @@ impl FakeMetric {
         self.change_stored(|stored| stored.tiers[tier] = pages)
     }
 
-    /// Whether a cursor holds the first page of tier 0.
+    /// Whether a cursor holds a page of tier 0, for a metric that has no other tier.
     #[cfg(any(test, feature = "agent-tests"))]
-    pub(super) fn holds_first_page(self) -> bool {
+    pub(super) fn holds_page(self, number: usize) -> bool {
         with(|state| {
             let address = self.0.address(state);
             let Data::Metric { uuid, .. } = &state.object(address).data else {
@@ -115,13 +115,23 @@ impl FakeMetric {
             };
             let uuid = uuid.expect("a metric without a UUID has no stored data");
             let stored = &state.storage.stored[&uuid];
-            let page = &stored.tiers[0][0];
-            let cursors = state.storage.cursors.values();
-            cursors
-                .filter(|cursor| Rc::ptr_eq(&cursor.stored, stored))
-                .flat_map(|cursor| cursor.readers.iter().flatten())
-                .filter(|reader| reader.tier == 0)
-                .any(|reader| reader.scanned_to >= page.first && reader.keep_from <= page.last())
+            let pages = &stored.tiers[0];
+            let in_window = |reader: &Reader, page: Option<&StoredPage>| {
+                page.is_some_and(|page| {
+                    reader.scanned_to >= page.first && reader.keep_from <= page.last()
+                })
+            };
+            let holds = |only_ends: bool, reader: &Reader| {
+                let is_end = !in_window(reader, number.checked_sub(1).map(|before| &pages[before]))
+                    || !in_window(reader, pages.get(number + 1));
+                in_window(reader, pages.get(number)) && (is_end || !only_ends)
+            };
+            let mut cursors = state.storage.cursors.values();
+            cursors.any(|cursor| {
+                let mut readers = cursor.readers.iter().flatten();
+                Rc::ptr_eq(&cursor.stored, stored)
+                    && readers.any(|reader| holds(cursor.only_ends, reader))
+            })
         })
     }
 
@@ -219,6 +229,8 @@ pub(super) struct Storage {
     read_error: Option<ReadError>,
     /// For each page that was read: the spans that were known of the cursors of the group.
     read_ahead: Vec<Vec<u32>>,
+    /// The spans of the first and the last page that a cursor keeps, each time that they were said.
+    ends: Vec<(u32, u32)>,
 }
 
 /// The cursors of a group, in the order of their creation.
@@ -932,6 +944,11 @@ impl super::Fake {
         with(|state| state.storage.read_ahead.clone())
     }
 
+    /// The spans of the ends of the window, each time that a cursor said them.
+    pub(crate) fn ends(&self) -> Vec<(u32, u32)> {
+        with(|state| state.storage.ends.clone())
+    }
+
     /// The slots that were decoded for all cursors that are open.
     pub(crate) fn decoded(&self) -> u64 {
         with(|state| {
@@ -1164,14 +1181,15 @@ agent_functions! { storage:
 
     fn nd_agent_series_cursor_ends(
         cursor: *mut RRDENG_SERIES_CURSOR,
-        _first_span: u32,
-        _last_span: u32,
+        first_span: u32,
+        last_span: u32,
     ) {
         with(|state| {
             let found = state.cursor("nd_agent_series_cursor_ends", cursor);
             if found.is_some_and(|(cursor, _)| !cursor.only_ends) {
                 state.fault("nd_agent_series_cursor_ends is for a cursor that keeps only the ends");
             }
+            state.storage.ends.push((first_span, last_span));
         });
     }
 

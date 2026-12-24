@@ -4,7 +4,7 @@ use super::{FakeHost, HostState, LabelState, StoredPage, StoredSlot, c_string, w
 use crate::{
     cases::{
         GUID,
-        storage::{BASE, COST_POINTS, PAGE, POINTS, TIERS_END},
+        storage::{BASE, COST_POINTS, PAGE, POINTS, TIERS_END, is_empty, starts_again},
     },
     sys::cases::CasesStep,
 };
@@ -33,6 +33,7 @@ fn make() {
         .set_labels(&labels);
     live.metric("up").set_name("Up").set_counter(true);
     live.metric("level").set_name("Level");
+    live.metric("share").set_name("Share");
     main.instance("cases.plain").metric("one");
     let archived = main.instance("cases.archived");
     archived
@@ -161,6 +162,67 @@ fn add_samples(host: FakeHost) {
                 .set_pages(1, coarse.clone());
         }
     }
+
+    for name in ["empty_gauge", "empty_native", "empty_legacy"] {
+        let metric = chart.metric(name).set_counter(name != "empty_gauge");
+        let is_new = name == "empty_native";
+        let slot = |second| StoredSlot {
+            reset: starts_again(second, is_new),
+            ..if is_empty(second) {
+                StoredSlot::empty()
+            } else {
+                StoredSlot::number((1 + second % 5) as f64)
+            }
+        };
+        metric.set_pages(0, pages(COST_POINTS, COST_POINTS, slot, |_| is_new));
+    }
+
+    let slots = |value: f64, count: u32| StoredSlot {
+        sum: Some(value * f64::from(count)),
+        count,
+        ..StoredSlot::empty()
+    };
+    for (name, start) in [("boundary_native", Some(0.0)), ("boundary_legacy", None)] {
+        let coarse = StoredPage {
+            start,
+            ..page(10, 10, vec![slots(2.0, 10); 6])
+        };
+        let fine = [(52, 56), (57, 64), (65, 72), (73, 80), (81, 88), (89, 90)];
+        let fine = fine.map(|(first, last)| StoredPage {
+            start: start.map(|_| (first - 52) as f64 * 3.0),
+            ..page(first, 1, vec![slots(3.0, 1); (last - first + 1) as usize])
+        });
+        let metric = chart.metric(name).set_counter(true);
+        metric
+            .set_pages(1, vec![coarse])
+            .set_pages(0, fine.to_vec());
+    }
+
+    let coarsest = StoredPage {
+        start: Some(0.0),
+        ..page(30, 30, vec![slots(1.0, 30); 3])
+    };
+    let metric = chart.metric("three_tiers").set_counter(true);
+    metric
+        .set_pages(2, vec![coarsest])
+        .set_pages(1, vec![page(70, 10, vec![slots(-1.0, 10); 6])])
+        .set_pages(0, vec![page(102, 1, vec![slots(-1.0, 1); 29])]);
+
+    let means = (1..=40).map(|at| match at {
+        _ if at % 11 == 0 => StoredSlot::empty(),
+        _ => StoredSlot {
+            count: if at % 7 == 0 { 0 } else { 10 },
+            ..slots(f64::from(at), 10)
+        },
+    });
+    let metric = chart.metric("mean_gauge");
+    metric.set_pages(1, vec![page(10, 10, means.collect())]);
+
+    let seconds = (1..=200).filter(|second| second % 50 <= 40);
+    let samples: Vec<_> = seconds
+        .map(|second| (BASE + second, Some(second as f64)))
+        .collect();
+    chart.metric("holes_gauge").set_samples(&samples);
 }
 
 fn remove() -> bool {
@@ -169,7 +231,7 @@ fn remove() -> bool {
 }
 
 agent_functions! { cases:
-    fn nd_agent_cases_step(step: CasesStep) -> bool {
+    fn nd_agent_cases_step(step: CasesStep, page: u32) -> bool {
         match step {
             CasesStep::Make => {
                 let removed = remove();
@@ -228,7 +290,7 @@ agent_functions! { cases:
             CasesStep::AddSamples => add_samples(host),
             CasesStep::EvictPage => {
                 let samples = host.context("cases.samples").instance("cases.samples");
-                return !samples.metric("native").holds_first_page();
+                return !samples.metric("native").holds_page(page as usize);
             }
         }
         true

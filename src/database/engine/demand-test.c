@@ -7,6 +7,10 @@
 #include "daemon/config/netdata-conf-directories.h"
 #include <stdarg.h>
 
+#ifdef ENABLE_PROMQL
+#include "netdata-agent.h"
+#endif
+
 // One atomic write per JSON record keeps concurrent raw writers from interleaving receipts.
 // Flush and lock stdio before bypassing it so buffered printf records cannot overtake a receipt.
 static void fixture_json(const char *format, ...) {
@@ -580,6 +584,64 @@ static int fixture_extent_peers(struct rrdengine_instance *ctx, bool write, READ
     return errors;
 }
 
+#ifdef ENABLE_PROMQL
+// The first two pages of each metric are in one extent. When the last cursor of a group reads its first page, the others get
+// theirs too, but a cursor gets no page after its `last`.
+static int fixture_cursor_peers(struct rrdengine_instance **contexts, READ_TEST_CONTROL *control, bool second_tier) {
+    enum { FIRST, SHORT, MIDDLE, READING, PEERS };
+    static const unsigned numbers[][PEERS] = {{300, 301, 302, 303}, {0, 2, 4, 5}};
+    const time_t pages[][2] = {{FIXTURE_START, FIXTURE_START + 6}, {fixture_time(1, 0, 1), fixture_time(1, 0, 65)}};
+    const time_t *page = pages[second_tier], end = second_tier ? fixture_time(1, 0, FIXTURE_POINTS) : FIXTURE_START + 11;
+    struct rrdengine_instance *ctx = contexts[second_tier];
+    RRDHOST *host = callocz(1, sizeof(*host));
+    for(unsigned tier = 0; tier <= second_tier; tier++) {
+        host->db[tier].mode = RRD_DB_MODE_DBENGINE;
+        host->db[tier].si = (STORAGE_INSTANCE *)contexts[tier];
+    }
+    // Without a wish for the cadence, tier 1 serves only what comes after tier 0.
+    const nd_agent_series_request_t request = {.first = FIXTURE_START, .last = end, .tier = -1};
+    const nd_agent_poll_t poll = {.context = control, .go_on = read_test_poll};
+    RRDENG_SERIES *series[PEERS] = {0};
+    RRDENG_SERIES_CURSOR *cursors[PEERS] = {0};
+    METRIC *metrics[PEERS] = {0};
+    RRDENG_SERIES_GROUP *group = nd_agent_series_group_create();
+    nd_agent_read_error_t error;
+    int errors = 0;
+    for(unsigned i = 0; !errors && i < PEERS; i++) {
+        nd_uuid_t uuid;
+        fixture_uuid(numbers[second_tier][i], &uuid);
+        nd_agent_series_span_t spans[ND_AGENT_SERIES_MAX_SPANS];
+        uint32_t count = 0;
+        errors += nd_agent_series_open(host, uuid, &request, &poll, &series[i], spans, &count, &error) != ND_AGENT_SERIES_OPEN_READY ||
+                  count != 1U + second_tier || spans[count - 1].tier != second_tier;
+        metrics[i] = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+        if(errors || !metrics[i]) { errors++; break; }
+        cursors[i] = nd_agent_series_cursor_create(group, series[i], i == SHORT ? page[1] - 1 : end, false, false);
+        nd_agent_series_cursor_ahead(cursors[i], second_tier);
+        for(unsigned k = 0; k < 2; k++)
+            errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, metrics[i]), page[k]);
+    }
+    if(!errors) {
+        nd_agent_series_page_t read;
+        errors += !nd_agent_series_reader_open(cursors[READING], second_tier, &poll, &error) ||
+                  nd_agent_series_next_page(cursors[READING], second_tier, page[0], &poll, &read, &error) != ND_AGENT_SERIES_NEXT_PAGE ||
+                  read.first != page[0];
+        for(unsigned i = 0; i < PEERS; i++)
+            for(unsigned k = 0; k < 2; k++)
+                errors += fixture_page_cached(ctx, metrics[i], page[k]) != (i != SHORT || !k);
+    }
+    for(unsigned i = 0; i < PEERS; i++) {
+        if(cursors[i]) nd_agent_series_cursor_free(cursors[i]);
+        if(series[i]) nd_agent_series_close(series[i]);
+        if(metrics[i]) mrg_metric_release(main_mrg, metrics[i]);
+    }
+    nd_agent_series_group_free(group);
+    freez(host);
+    fixture_json("{\"cursor_peers\":\"%s\",\"errors\":%d}\n", second_tier ? "second-tier" : "first-tier", errors);
+    return errors;
+}
+#endif
+
 static int fixture_write(struct rrdengine_instance *ctx, unsigned tier, unsigned first, unsigned last) {
     int errors = 0;
     for(unsigned metric = 0; metric < FIXTURE_METRICS; metric++) {
@@ -1101,6 +1163,25 @@ static int fixture_reader_anchor_window(struct rrdengine_instance *ctx, READ_TES
         for(size_t i = 0; i < acquired; i++)
             errors += !fixture_pin_state(section, id, pages[i].first, false);
     }
+    // A replay asks whether it goes on before it gets back a page between the ends. The error stays.
+    if(rrdeng_reader_open(metric, NULL, first, last, &operation, &reader, &error)) {
+        RRDENG_DEMAND_PAGE pages[3] = {0};
+        rrdeng_reader_window_anchor_pins(reader);
+        for(size_t i = 0; i < _countof(pages); i++)
+            errors += rrdeng_reader_window_next(reader, first, &operation, &pages[i], &error) != RRDENG_DEMAND_READY;
+        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        errors += !rrdeng_reader_window_begin(reader, pages[0].last, pages[1].last, &operation, &error);
+        errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY || point.end_time_s != pages[0].last;
+        control->cancelled = true;
+        for(unsigned i = 0; i < 2; i++) {
+            errors += fixture_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_ERROR ||
+                      error.code != RRDENG_READ_CANCELLED || point.end_time_s != pages[0].last;
+            control->cancelled = false;
+        }
+        rrdeng_reader_close(reader, &operation);
+    }
+    else
+        errors++;
     mrg_metric_release(main_mrg, metric);
     fixture_json("{\"anchor_window\":true,\"errors\":%d}\n", errors);
     return errors;
@@ -1293,6 +1374,27 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_CONT
         }
         errors += !marker_seen;
         rrdeng_reader_close(gap_reader, &op);
+    }
+    // A replay that came to the end goes on with the gap and the page that were found after that.
+    for(unsigned anchor_pins = 0; anchor_pins < 2; anchor_pins++) {
+        RRDENG_READER *late = NULL;
+        RRDENG_DEMAND_PAGE page;
+        if(!rrdeng_reader_open(gap_metric, NULL, first, last, &op, &late, &error)) { errors++; break; }
+        if(anchor_pins) rrdeng_reader_window_anchor_pins(late);
+        errors += rrdeng_reader_window_next(late, first, &op, &page, &error) != RRDENG_DEMAND_READY;
+        errors += !rrdeng_reader_window_begin(late, first, first + 3, &op, &error);
+        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        for(unsigned i = 0; i < 4; i++) errors += fixture_window_read(late, &point, &op, &error) != RRDENG_DEMAND_READY;
+        errors += fixture_window_read(late, &point, &op, &error) != RRDENG_DEMAND_END;
+        errors += rrdeng_reader_window_next(late, first, &op, &page, &error) != RRDENG_DEMAND_GAP;
+        errors += rrdeng_reader_window_next(late, first, &op, &page, &error) != RRDENG_DEMAND_READY;
+        errors += !rrdeng_reader_window_extend(late, first + 9, &error);
+        static const unsigned seconds[] = {4, 8, 9};
+        for(size_t i = 0; i < _countof(seconds); i++)
+            errors += fixture_window_read(late, &point, &op, &error) != RRDENG_DEMAND_READY ||
+                      point.end_time_s != first + (time_t)seconds[i] || !isnan(point.sum) != (i > 0);
+        errors += fixture_window_read(late, &point, &op, &error) != RRDENG_DEMAND_END;
+        rrdeng_reader_close(late, &op);
     }
     for(unsigned n = 0; n < 2; n++) errors += fixture_evict_clean(main_cache, (Word_t)ctx, gap_id, starts[n]);
     mrg_metric_release(main_mrg, gap_metric);
@@ -1971,6 +2073,11 @@ int promql_dbengine_storage_fixture(void) {
         errors += fixture_reader_anchor_window(contexts[0], &control);
     if(!errors && reading_fixture)
         errors += fixture_window_overlap(contexts[0], &control);
+#ifdef ENABLE_PROMQL
+    if(!errors && reading_fixture)
+        for(unsigned second_tier = 0; second_tier < 2; second_tier++)
+            errors += fixture_cursor_peers(contexts, &control, second_tier);
+#endif
     if(!errors && reading_fixture) {
         errors += fixture_reader_failures(contexts[0], &control);
         errors += promql_dbengine_collection_fixture();

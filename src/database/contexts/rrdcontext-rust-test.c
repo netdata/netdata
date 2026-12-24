@@ -112,6 +112,7 @@ static bool make(void) {
     }
     rrddim_add(live, "up", "Up", 1, 1, RRD_ALGORITHM_INCREMENTAL);
     add_gauge(live, "level", "Level");
+    rrddim_add(live, "share", "Share", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
     add_gauge(cases_chart(host, "plain", NULL, "cases.main", "A plain chart", ""), "one", NULL);
 
     nd_uuid_t archived;
@@ -167,7 +168,7 @@ static void set_initial_load(RRDHOST *host, RRD_CONTEXT_LOAD_STATE state) {
     __atomic_store_n(&host->rrdctx.initial_load, state, __ATOMIC_RELEASE);
 }
 
-bool nd_agent_cases_step(nd_agent_cases_step_t step) {
+bool nd_agent_cases_step(nd_agent_cases_step_t step, uint32_t page) {
     switch(step) {
         case ND_AGENT_CASES_STEP_MAKE:
         case ND_AGENT_CASES_STEP_REPLACE:
@@ -249,7 +250,7 @@ bool nd_agent_cases_step(nd_agent_cases_step_t step) {
 
         case ND_AGENT_CASES_STEP_ADD_SAMPLES:
         case ND_AGENT_CASES_STEP_EVICT_PAGE:
-            return nd_agent_cases_samples_step(host, step);
+            return nd_agent_cases_samples_step(host, step, page);
     }
     return true;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cases of the stored samples. `Step::AddSamples` describes the data. Below, a second is one of that data: second 1
 //! is that of the first sample.
-use super::{Step, can, open as open_host, step};
+use super::{Step, can_evict, open as open_host, step};
 use crate::{
     Agent, Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadCause, ReadGroup, Resolution,
     Sample, Series, SeriesRequest, Stop,
@@ -476,7 +476,7 @@ fn gives_up_one_by_one(agent: Agent, pin_window: bool) {
         }
         cursor.release(ms(second) + 1);
         // The last release lets the page go, and does not open the next one.
-        assert_eq!(can(Step::EvictPage), second == PAGE, "second {second}");
+        assert_eq!(can_evict(0), second == PAGE, "second {second}");
         assert_eq!(cursor.usage().pages[0], 1);
     }
     cursor.read(PAGE + 1, PAGE + 1);
@@ -758,5 +758,428 @@ pub(super) fn a_coarse_tier_with_another_cadence_before_is_not_chosen(agent: Age
         reads_tiers(agent, names, 1, None, resolution, &[FINE]);
         // The older page does not matter for a later start.
         reads_tiers(agent, names, 45, None, resolution, &[(50, 60, 10)]);
+    }
+}
+
+// ---- the pages of a window
+
+fn holds(agent: Agent, pin_window: bool, evicted: &[u32]) {
+    let mut samples = Samples::new(agent, "native", Shape::Rising);
+    samples.pin_window = pin_window;
+    let mut cursor = samples.cursor(1);
+    cursor.read(1, 5 * PAGE);
+    let found: Vec<_> = (0..5).filter(|page| can_evict(*page)).collect();
+    assert_eq!(found, evicted);
+    // A page that is gone is read again.
+    cursor.replay(ms(1));
+    cursor.read_again(1, 5 * PAGE);
+}
+
+pub(super) fn a_window_holds_its_pages(agent: Agent) {
+    holds(agent, true, &[]);
+}
+
+pub(super) fn a_window_holds_the_pages_of_its_ends(agent: Agent) {
+    holds(agent, false, &[1, 2, 3]);
+}
+
+// ---- replays and runs over the parts of a series
+
+/// The seconds in the metrics `empty_...` that have no value.
+pub(crate) fn is_empty(second: i64) -> bool {
+    second % 37 == 0 || second == 41 || second == 120
+}
+
+/// The seconds where their counters start again, in the new and in the old format.
+pub(crate) fn starts_again(second: i64, is_new: bool) -> bool {
+    second == 90 || is_new && matches!(second, 41 | 120)
+}
+
+type Values = Vec<(i64, Option<f64>)>;
+
+/// A cursor over the seconds 1 to `last`.
+fn whole(series: &Series, group: &ReadGroup, last: i64, pin_window: bool) -> Cursor {
+    let options = CursorOptions {
+        start_ms: ms(1),
+        end_ms: ms(last),
+        pin_window,
+        absolute: false,
+    };
+    series.cursor(group, options)
+}
+
+/// The next sample of a cursor. Two that are not a number are equal.
+#[track_caller]
+fn one(next: Result<Next, CursorError>) -> Option<(i64, Option<u64>)> {
+    match next.expect("the cursor goes on") {
+        Next::Sample(Sample { time_ms, value }) => Some((time_ms, value.map(bits))),
+        Next::Later | Next::End => None,
+    }
+}
+
+fn bits(value: f64) -> u64 {
+    if value.is_nan() { f64::NAN } else { value }.to_bits()
+}
+
+/// Reads all samples, and then again from some places, before and after a release.
+#[track_caller]
+fn reads_again(agent: Agent, name: &str, expected: &Values, firsts: &[i64]) {
+    let last = expected[expected.len() - 1].0;
+    let (series, stop) = (open(agent, name, 1, last), Stop::never());
+    for pin_window in [true, false] {
+        let mut cursor = whole(&series, &ReadGroup::new(agent), last, pin_window);
+        for &(second, value) in expected {
+            let sample = Some((ms(second), value.map(bits)));
+            assert_eq!(one(cursor.next(ms(last), &stop)), sample, "{name}");
+        }
+        for release in [false, true] {
+            for &first in firsts {
+                if release {
+                    cursor.release(ms(first), &stop).expect("a release");
+                }
+                cursor.replay(ms(first), &stop).expect("a replay");
+                for &(second, value) in expected.iter().filter(|(second, _)| *second >= first) {
+                    let found = one(cursor.replay_next(ms(last), &stop));
+                    let sample = Some((ms(second), value.map(bits)));
+                    assert_eq!(
+                        found, sample,
+                        "{name} from {first}, pin_window {pin_window}"
+                    );
+                }
+                assert_eq!(cursor.replay_next(ms(last), &stop), Ok(Next::End));
+            }
+        }
+    }
+}
+
+pub(super) fn a_replay_goes_on_after_a_hole(agent: Agent) {
+    let samples = Samples::new(agent, "seam", Shape::Rising);
+    let stop = Stop::never();
+    for pin_window in [true, false] {
+        let options = CursorOptions {
+            start_ms: ms(52),
+            end_ms: ms(71),
+            pin_window,
+            absolute: false,
+        };
+        let mut cursor = samples.series.cursor(&samples.group, options);
+        // The second 56 stands for a hole. One more call of `next` would read the page after it, and then the replay
+        // would not come to the end of what was read.
+        for second in 52..=56 {
+            let sample = one(cursor.next(ms(56), &stop));
+            assert_eq!(sample.map(|(time, _)| time), Some(ms(second)));
+        }
+        cursor.replay(ms(55), &stop).expect("a replay");
+        for second in [55, 56] {
+            let sample = one(cursor.replay_next(ms(56), &stop));
+            assert_eq!(sample.map(|(time, _)| time), Some(ms(second)));
+        }
+        for seconds in [[62, 63], [64, 70]] {
+            let until = ms(seconds[1]);
+            let read = seconds.map(|_| one(cursor.next(until, &stop)));
+            assert_eq!(
+                read.map(|sample| sample.map(|(time, _)| time)),
+                seconds.map(|second| Some(ms(second)))
+            );
+            let again = seconds.map(|_| one(cursor.replay_next(until, &stop)));
+            assert_eq!(again, read, "pin_window {pin_window}");
+        }
+    }
+}
+
+/// The sums of `empty_native` or `empty_legacy`, by the second.
+fn sums_with_empty_slots(is_new: bool) -> Vec<Option<u64>> {
+    let mut sum = 0;
+    let sums = (1..=COST_POINTS).map(|second| {
+        if starts_again(second, is_new) {
+            sum = 0;
+        }
+        if is_empty(second) {
+            return None;
+        }
+        sum += 1 + second % 5;
+        Some(bits(sum as f64))
+    });
+    [None].into_iter().chain(sums).collect()
+}
+
+/// Rust takes the sum after a run for a slot without a value, so such a slot has to be the last one of its run.
+pub(super) fn an_empty_slot_ends_what_is_read_at_once(agent: Agent) {
+    step(Step::AddSamples);
+    let stop = Stop::never();
+    for (name, is_new) in [("empty_native", true), ("empty_legacy", false)] {
+        let (series, group) = (open(agent, name, 1, COST_POINTS), ReadGroup::new(agent));
+        let sums = sums_with_empty_slots(is_new);
+        // The slot at 37 comes inside of what is read at once, and as the first one.
+        for (first, replays) in [(30, false), (37, false), (30, true), (37, true)] {
+            let mut cursor = whole(&series, &group, COST_POINTS, true);
+            let mut other = whole(&series, &group, COST_POINTS, true);
+            let before = if replays { 60 } else { first - 1 };
+            while one(cursor.next(ms(before), &stop)).is_some() {}
+            if replays {
+                cursor.replay(ms(first), &stop).expect("a replay");
+            }
+            for second in first..=60 {
+                let next = if replays {
+                    cursor.replay_next(ms(60), &stop)
+                } else {
+                    cursor.next(ms(COST_POINTS), &stop)
+                };
+                let expected = Some((ms(second), sums[second as usize]));
+                assert_eq!(one(next), expected, "{name} from {first}, {replays}");
+                if second == 37 {
+                    // What the first cursor has read ahead is lost, and it goes on from its own counter. The first
+                    // sample of a cursor is read alone, so only the second one does this.
+                    for _ in 0..2 {
+                        one(other.next(ms(COST_POINTS), &stop));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn a_replay_goes_over_the_end_of_a_coarse_slot(agent: Agent) {
+    step(Step::AddSamples);
+    // The slot at 60 has its complete interval, and the fine tier goes on after it.
+    let coarse = (10..=60).step_by(10).map(|second| (second, 2 * second));
+    let fine = (61..=90).map(|second| (second, 120 + 3 * (second - 60)));
+    let expected = coarse.chain(fine);
+    let expected = expected.map(|(second, sum)| (second, Some(sum as f64)));
+    let expected = expected.collect();
+    for name in ["boundary_native", "boundary_legacy"] {
+        reads_again(agent, name, &expected, &[1, 45, 55, 60, 61, 70]);
+    }
+}
+
+pub(super) fn a_counter_goes_over_three_tiers(agent: Agent) {
+    step(Step::AddSamples);
+    // The slot at 110 is the last one of tier 1, and tier 0 has its end. The counter falls after tier 2.
+    let seconds = [30, 60].into_iter().chain((70..=110).step_by(10));
+    let expected = seconds.chain(111..=130).map(|second| {
+        let sum = if second > 60 { 120 - second } else { second };
+        (second, Some(sum as f64))
+    });
+    let expected = expected.collect();
+    reads_again(agent, "three_tiers", &expected, &[1, 65, 95, 105, 111]);
+}
+
+pub(super) fn a_sum_of_no_samples_is_not_an_empty_slot(agent: Agent) {
+    step(Step::AddSamples);
+    let expected = (10..=400).step_by(10).map(|second| match second {
+        _ if second % 110 == 0 => (second, None),
+        _ if second % 70 == 0 => (second, Some(f64::NAN)),
+        _ => (second, Some((second / 10) as f64)),
+    });
+    let expected = expected.collect();
+    reads_again(agent, "mean_gauge", &expected, &[1, 65, 70, 105, 110]);
+}
+
+/// A generator that gives the same numbers in each run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % limit
+    }
+}
+
+/// All samples of a series, read second by second, so that nothing is read ahead.
+struct Plain {
+    name: &'static str,
+    series: Series,
+    absolute: bool,
+    last: i64,
+    samples: Vec<(i64, Option<u64>)>,
+}
+
+/// A cursor over a part of them, and what it has to do.
+struct Walk<'a> {
+    name: &'static str,
+    samples: &'a [(i64, Option<u64>)],
+    cursor: Cursor,
+    /// The number of samples that were returned.
+    read: usize,
+    /// The window goes from here ...
+    from_ms: i64,
+    /// ... to here, and `next` must not be asked for less.
+    to_ms: i64,
+    end_ms: i64,
+    /// The next sample of the replay, and the time up to which it was asked.
+    replay: Option<(usize, i64)>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(random: &mut Random, plain: &'a Plain, group: &ReadGroup) -> Self {
+        let all = &plain.samples;
+        let first = random.below(2) * random.below(all.len());
+        let end = all.len() - random.below(2) * random.below(all.len() - first);
+        let samples = &all[first..end];
+        let options = CursorOptions {
+            start_ms: if first == 0 { ms(1) } else { samples[0].0 },
+            end_ms: if end == all.len() {
+                ms(plain.last)
+            } else {
+                all[end - 1].0
+            },
+            pin_window: random.below(2) == 0,
+            absolute: plain.absolute,
+        };
+        Self {
+            name: plain.name,
+            samples,
+            cursor: plain.series.cursor(group, options),
+            read: 0,
+            from_ms: options.start_ms,
+            to_ms: options.start_ms - 1,
+            end_ms: options.end_ms,
+            replay: None,
+        }
+    }
+
+    /// The time of one of the next samples from `at` on, or half a second after it.
+    fn until(&self, random: &mut Random, at: usize, count: usize) -> i64 {
+        let at = (at + random.below(40)).min(count - 1);
+        self.samples[at].0 + [0, 500][random.below(2)]
+    }
+
+    fn call(&mut self, random: &mut Random, case: &str) {
+        let stop = Stop::never();
+        match random.below(10) {
+            kind @ 0..4 => {
+                let until = self.until(random, self.read, self.samples.len());
+                let until = until.max(self.to_ms);
+                for _ in 0..=random.below(30) {
+                    let next = if kind == 0 {
+                        self.cursor.next_releasing(until, &stop)
+                    } else {
+                        self.cursor.next(until, &stop)
+                    };
+                    let expected = self.samples.get(self.read).copied();
+                    let expected = expected.filter(|sample| sample.0 <= until);
+                    assert_eq!(one(next), expected, "{case}: next({until})");
+                    let Some((time_ms, _)) = expected else {
+                        let ended = next == Ok(Next::End);
+                        self.to_ms = if ended { self.end_ms } else { until };
+                        break;
+                    };
+                    self.to_ms = time_ms;
+                    self.read += 1;
+                    if self.cursor.is_window_empty() {
+                        self.from_ms = time_ms + 1;
+                        self.replay = None;
+                    }
+                }
+            }
+            4 | 5 if self.read > 0 => {
+                let at = self.read - 1 - random.below(self.read.min(40));
+                let from_ms = self.samples[at].0 + random.below(2) as i64;
+                assert_eq!(self.cursor.release(from_ms, &stop), Ok(()), "{case}");
+                if from_ms > self.from_ms {
+                    self.from_ms = from_ms;
+                    self.replay = None;
+                }
+            }
+            6 | 7 if self.read > 0 => {
+                let at = self.read - 1 - random.below(self.read.min(60));
+                let first_ms = self.samples[at].0;
+                if first_ms >= self.from_ms {
+                    assert_eq!(self.cursor.replay(first_ms, &stop), Ok(()), "{case}");
+                    self.replay = Some((at, i64::MIN));
+                }
+            }
+            _ => {
+                let Some((mut at, asked)) = self.replay else {
+                    return;
+                };
+                let until = self.until(random, at, self.read).max(asked);
+                for _ in 0..=random.below(40) {
+                    let expected = self.samples[..self.read].get(at).copied();
+                    let expected = expected.filter(|sample| sample.0 <= until);
+                    let next = self.cursor.replay_next(until, &stop);
+                    assert_eq!(one(next), expected, "{case}: replay_next({until})");
+                    if expected.is_none() {
+                        break;
+                    }
+                    at += 1;
+                }
+                self.replay = Some((at, until));
+            }
+        }
+    }
+}
+
+pub(super) fn random_calls_agree_with_one_plain_read(agent: Agent) {
+    step(Step::AddSamples);
+    let stop = Stop::never();
+    let mut plains = Vec::new();
+    for (name, last) in [
+        ("native", 200),
+        ("legacy", 200),
+        ("legacy_negative", 100),
+        ("mixed", 100),
+        ("reset_gap", 200),
+        ("seam", 71),
+        ("cost_native", COST_POINTS),
+        ("cost_legacy", COST_POINTS),
+        ("cost_gauge", COST_POINTS),
+        ("tiers_gauge", TIERS_END),
+        ("tiers_counter", TIERS_END),
+        ("empty_gauge", COST_POINTS),
+        ("empty_native", COST_POINTS),
+        ("empty_legacy", COST_POINTS),
+        ("boundary_native", 90),
+        ("boundary_legacy", 90),
+        ("three_tiers", 130),
+        ("mean_gauge", 400),
+        ("holes_gauge", 200),
+    ] {
+        let resolution = TWO_TIERS.contains(&name).then(|| at_most(10, 75, true));
+        let series = open_tiers(agent, name, 1, last, None, resolution.flatten());
+        let series = series.expect("there is data");
+        for absolute in [false, true] {
+            let options = CursorOptions {
+                start_ms: ms(1),
+                end_ms: ms(last),
+                pin_window: true,
+                absolute,
+            };
+            let mut cursor = series.cursor(&ReadGroup::new(agent), options);
+            let (mut samples, mut second) = (Vec::new(), 1);
+            loop {
+                match cursor.next(ms(second), &stop) {
+                    Ok(Next::Later) => second += 1,
+                    Ok(Next::End) => break,
+                    next => samples.extend(one(next)),
+                }
+            }
+            let series = series.clone();
+            plains.push(Plain {
+                name,
+                series,
+                absolute,
+                last,
+                samples,
+            });
+        }
+    }
+    for seed in 1..=3000 {
+        let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
+        let group = ReadGroup::new(agent);
+        let count = 1 + random.below(3);
+        let mut walks: Vec<_> = (0..count)
+            .map(|_| {
+                let plain = &plains[random.below(plains.len())];
+                Walk::new(&mut random, plain, &group)
+            })
+            .collect();
+        for call in 0..80 {
+            let walk = &mut walks[random.below(count)];
+            let case = format!("seed {seed}, call {call}, {}", walk.name);
+            walk.call(&mut random, &case);
+        }
     }
 }

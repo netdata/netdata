@@ -125,6 +125,14 @@ AGENT_CASES = {
     "a_coarse_tier_is_chosen_until_it_is_too_old",
     "a_fine_tier_serves_the_end_of_a_coarse_one",
     "a_coarse_tier_with_another_cadence_before_is_not_chosen",
+    "a_window_holds_its_pages",
+    "a_window_holds_the_pages_of_its_ends",
+    "a_replay_goes_on_after_a_hole",
+    "an_empty_slot_ends_what_is_read_at_once",
+    "a_replay_goes_over_the_end_of_a_coarse_slot",
+    "a_counter_goes_over_three_tiers",
+    "a_sum_of_no_samples_is_not_an_empty_slot",
+    "random_calls_agree_with_one_plain_read",
 }
 METADATA_REF_CASES = {
     "retiring-chart-stored-row",
@@ -278,6 +286,7 @@ READ_CASES = {
     "api_route_case": API_ROUTE_CASES,
     "same_page_readers": {"shared", "private"},
     "grown_page": {"gauge", "counter"},
+    "cursor_peers": {"first-tier", "second-tier"},
     "storage_geometry": {"singleton-intervals"},
 }
 
@@ -458,6 +467,15 @@ def check_census(rows, codec):
             raise RuntimeError(f"unexpected stored format or coverage for census request {i}: {kinds}, {formats}")
 
 
+def phase_failure(rows, result, codec, phase, root):
+    """The error of a failed phase: the rows with errors, and each panic with the line of its message."""
+    lines = (root / f"{phase}.stderr").read_text(errors="replace").splitlines()
+    panics = [line for i, first in enumerate(lines) if "panicked" in first for line in lines[i:i + 2]]
+    failed = [json.dumps(row) for row in rows if row["errors"]]
+    return RuntimeError("\n".join([f"{codec}/{phase} failed with exit code {result}; retained logs in {root}",
+                                   *failed, *panics]))
+
+
 def check_journal_order(rows, result, codec, root):
     cases = [row for row in rows if "journal_order_case" in row]
     page_cases = [row for row in rows if "journal_page_case" in row]
@@ -466,11 +484,14 @@ def check_journal_order(rows, result, codec, root):
             or {row["journal_order_case"] for row in cases} != {"unchecked", "checked", "demand"}
             or any(row["errors"] for row in rows)
             or any(row.get("found", 1) != 1 for row in cases)):
-        raise RuntimeError(f"{codec}/journal-order failed; retained logs in {root}")
+        raise phase_failure(rows, result, codec, "journal-order", root)
 
 
 def check_rows(rows, result, codec, phase, root):
     """The closed set of cases of the write, read and append phases."""
+    # A failed row can keep others from being written, so it comes before what is missing.
+    if any(row["errors"] for row in rows):
+        raise phase_failure(rows, result, codec, phase, root)
     # The 40 pages of 20 metrics share one extent. The look-ahead of one demand read caches them all, or in two stages.
     # A page that collides with a cached one stays with its own demand read.
     peers = [tuple(row[key] for key in ("extent_peers", "metrics", "pages", "demand_reads", "errors"))
@@ -514,12 +535,11 @@ def check_rows(rows, result, codec, phase, root):
         + len(expected_singletons)
         + len(expected_collections)
         + (sum(map(len, READ_CASES.values())) if phase == "read" else 0)
-        or any(row["errors"] for row in rows)
         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
         or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
         or any(row["releases"] != 1 for row in rows if "mqtt_source_case" in row)
     ):
-        raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
+        raise phase_failure(rows, result, codec, phase, root)
 
 
 class Storage:

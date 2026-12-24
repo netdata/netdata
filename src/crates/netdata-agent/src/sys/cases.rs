@@ -14,7 +14,8 @@ pub enum CasesStep {
     /// - in it the context `cases.main` with three instances, in this order:
     ///   1. `cases.live`, a chart with the name `cases.live_name`, the title `A live chart`, the units `things/s` and
     ///      the labels `l00`=`v00`, `l01`=`v01` and so on to `l39`=`v39`. Its metrics are `up`, a counter with the name
-    ///      `Up`, and then `level`, a gauge with the name `Level`;
+    ///      `Up`, then `level`, a gauge with the name `Level`, and then `share`, a gauge with the name `Share` that is
+    ///      collected as a percentage of the growth of its chart;
     ///   2. `cases.plain`, a chart with the name `cases.plain`, empty units and the gauge `one`;
     ///   3. `cases.archived`, an instance without a chart, with the gauge `old`. Its label `place`=`shelf` is in the
     ///      database and not in memory;
@@ -74,14 +75,28 @@ pub enum CasesStep {
     ///   seconds 30, 40, 50 and 60, each with 10 samples of the value 3.
     /// - `changed_gauge` and `changed_counter` differ from them in tier 1: one page has the seconds 30, 35 and 40, each
     ///   with 5 samples, and the next one has the seconds 50 and 60, each with 10 samples.
+    /// - `empty_gauge`, `empty_native` and `empty_legacy` have the seconds 1 to 256 in tier 0, on one page. Second `n` has
+    ///   the value `1 + n % 5`. The multiples of 37, and the seconds 41 and 120, have no value. The counters start again at
+    ///   second 90. `empty_native`, which is new, does so also at 41 and 120: in the old format, a slot without a value
+    ///   cannot say it.
+    /// - `boundary_native`, which is new, and `boundary_legacy`, which is old, have in tier 1 the seconds 10, 20 and so on
+    ///   to 60, each with 10 samples of the value 2. Tier 0 has the seconds 52 to 90 with the value 3, and a page of it
+    ///   ends at each multiple of 8.
+    /// - `three_tiers` has in tier 2 the seconds 30, 60 and 90, each with 30 samples of the value 1, in the new format. The
+    ///   others are old: tier 1 has the seconds 70, 80 and so on to 120, each with 10 samples of the value -1, and tier 0
+    ///   has the seconds 102 to 130 with the value -1.
+    /// - `mean_gauge` has only tier 1, with the seconds 10, 20 and so on to 400, each with 10 samples of the value `n / 10`.
+    ///   The multiples of 110 have no value. The multiples of 70 have a sum, and say that it is made of no samples.
+    /// - `holes_gauge` is in tier 0. Each second `n` from 1 to 200 has the value `n`, but 41 to 49, 91 to 99, 141 to 149 and
+    ///   191 to 199 are missing.
     AddSamples,
-    /// Takes the first page of `native` out of the page cache. Returns false when a cursor holds it.
+    /// Takes one page of `native` out of the page cache. Returns false when a cursor holds it.
     EvictPage,
 }
 
 unsafe extern "C" {
     /// Does one step on the thread of the caller. Returns false when it cannot, and the case then fails.
     ///
-    /// The case may hold handles while it calls this, but no lock.
-    pub fn nd_agent_cases_step(step: CasesStep) -> bool;
+    /// The case may hold handles while it calls this, but no lock. `page` is for `EvictPage`, and 0 is the first one.
+    pub fn nd_agent_cases_step(step: CasesStep, page: u32) -> bool;
 }

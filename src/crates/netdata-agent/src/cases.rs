@@ -126,6 +126,14 @@ cases! {
     a_coarse_tier_is_chosen_until_it_is_too_old,
     a_fine_tier_serves_the_end_of_a_coarse_one,
     a_coarse_tier_with_another_cadence_before_is_not_chosen,
+    a_window_holds_its_pages,
+    a_window_holds_the_pages_of_its_ends,
+    a_replay_goes_on_after_a_hole,
+    an_empty_slot_ends_what_is_read_at_once,
+    a_replay_goes_over_the_end_of_a_coarse_slot,
+    a_counter_goes_over_three_tiers,
+    a_sum_of_no_samples_is_not_an_empty_slot,
+    random_calls_agree_with_one_plain_read,
 }
 
 /// The names of all cases.
@@ -154,7 +162,13 @@ pub fn run(agent: Agent, name: &str) -> Outcome {
 
 fn can(step: Step) -> bool {
     // SAFETY: the cases are called with an `Agent`, so this thread may work on its data and holds no lock.
-    unsafe { nd_agent_cases_step(step) }
+    unsafe { nd_agent_cases_step(step, 0) }
+}
+
+/// Takes a page of `native` out of the page cache, if no cursor holds it.
+fn can_evict(page: u32) -> bool {
+    // SAFETY: as in `can`.
+    unsafe { nd_agent_cases_step(Step::EvictPage, page) }
 }
 
 #[track_caller]
@@ -303,7 +317,7 @@ fn walks_keep_the_order(agent: Agent) {
     assert_eq!(instances, ["cases.live", "cases.plain", "cases.archived"]);
 
     let mut metrics = instance(agent, "cases.live").metrics();
-    assert_eq!(ids(metrics.by_ref(), Metric::id), ["up", "level"]);
+    assert_eq!(ids(metrics.by_ref(), Metric::id), ["up", "level", "share"]);
     assert!(metrics.next().is_none(), "a walk does not begin again");
 }
 
@@ -332,15 +346,15 @@ fn a_walk_goes_on_from_a_deleted_metric(agent: Agent) {
     let mut metrics = live.metrics();
     let up = metrics.next().expect("a metric");
     step(Step::DeleteMetric);
-    assert_eq!(ids(metrics, Metric::id), ["level"]);
+    assert_eq!(ids(metrics, Metric::id), ["level", "share"]);
     assert_eq!(up.id(), b"up");
-    assert_eq!(ids(live.metrics(), Metric::id), ["level"]);
+    assert_eq!(ids(live.metrics(), Metric::id), ["level", "share"]);
 }
 
 fn a_walk_meets_what_is_added(agent: Agent) {
     let mut metrics = instance(agent, "cases.live").metrics();
-    let level = metrics.nth(1).expect("a metric");
-    assert_eq!(level.id(), b"level");
+    let share = metrics.nth(2).expect("a metric");
+    assert_eq!(share.id(), b"share");
     step(Step::AddMetric);
     assert_eq!(ids(metrics.by_ref(), Metric::id), ["late"]);
     assert!(metrics.next().is_none());
@@ -513,6 +527,10 @@ fn a_metric_has_a_uuid_a_name_and_a_kind(agent: Agent) {
         (up.is_counter(), level.is_counter()),
         (Some(true), Some(false))
     );
+    // Its samples are percentages, and they do not add up.
+    let share = metric(agent, "share");
+    assert_eq!(share.is_counter(), Some(false));
+    assert!(!share.info().expect("a UUID").counter);
     let up = up.info().expect("a UUID");
     let level = level.info().expect("a UUID");
     assert_eq!((up.name.as_bytes(), up.counter), (&b"Up"[..], true));

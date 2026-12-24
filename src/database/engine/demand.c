@@ -1376,6 +1376,17 @@ bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ
         return false;
     }
     view->last = last;
+    if(!view->owner) {
+        // The replay was at the end of what was read then, and the reader can have found more since.
+        READER_PAGE *front = published_front(reader);
+        view->owner = retained_page_at(reader, view->delivered + 1, front);
+        view->decoder = (PGDC){.position = view->owner ? page_first_position(view->owner, view->delivered + 1) : 0};
+        if(!view->gap_valid) {
+            view->gap = retained_gap(reader, view->owner, front, &view->gap_valid);
+            // The replay has given a gap that is not after its last point.
+            view->gap_valid = view->gap_valid && view->gap.first > view->delivered;
+        }
+    }
     view->end = !view->owner && !view->gap_valid;
     return true;
 }

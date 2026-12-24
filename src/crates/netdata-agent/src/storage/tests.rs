@@ -1010,6 +1010,21 @@ fn others_know_it_after_the_last_sample_of_a_tier() {
 }
 
 #[test]
+fn the_ends_of_a_window_are_in_the_tiers_of_its_first_and_last_sample() {
+    let fake = Fake::start();
+    two_tiers(&fake, false, vec![page(61, 1, None, &[1.0; 5])]);
+    let series = open(&fake, &request(1, 99, false));
+    let options = CursorOptions {
+        pin_window: false,
+        ..options(1, 99)
+    };
+    let mut cursor = series.cursor(&ReadGroup::new(fake.agent()), options);
+    read(&mut cursor, 62);
+    cursor.release(61_000, &Stop::never()).unwrap();
+    assert_eq!(fake.ends(), [(0, 0), (0, 1), (1, 1)]);
+}
+
+#[test]
 fn others_do_not_read_for_a_cursor_that_is_done() {
     let ends: [fn(&mut Cursor, &Stop<'_>); 2] = [
         |cursor, stop| assert_eq!(cursor.release(5001, stop), Ok(())),
