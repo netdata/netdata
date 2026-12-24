@@ -148,9 +148,10 @@ modules:
             usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
             transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
             `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
-            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan` and
-            `plan-history` aggregate everything that Query Store keeps, and `error-info` and `deadlock-info` read Extended
-            Events files, which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
+            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan`
+            aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of all queries with
+            multiple plans to the Agent, and `error-info` and `deadlock-info` read Extended Events files, which for the
+            built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
             compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
             `functions.<name>.disabled: yes` for Functions you do not need.
 
@@ -2077,7 +2078,7 @@ modules:
                 visibility: hidden
                 description: "ID of the new plan in Query Store."
           performance: |
-            One query per database with Query Store on. It reads all retained runtime statistics for queries with multiple plans, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
+            Two queries per database with Query Store on: one for the runs, one for the texts of the queries in the answer. The first reads all retained runtime statistics for queries with multiple plans and sends them to the Agent, so a shorter timeframe does not reduce the work. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`.
           security: |
             Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`.
           prerequisites:
