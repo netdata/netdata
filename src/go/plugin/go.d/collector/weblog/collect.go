@@ -4,176 +4,169 @@ package weblog
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
 
-func (c *Collector) collectLogLines(ctx context.Context) (int, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	n, err := c.readLines(ctx)
+	if err != nil {
+		if n == 0 {
+			return fmt.Errorf("read log: %w", err)
+		}
+		// The reader does not return these lines again, so publish them.
+		c.Limit("weblog:partial-read", 1, time.Hour).Warningf("read log after %d lines: %v", n, err)
+	}
+	c.metrics.write()
+	return nil
+}
+
+// readLines counts the lines written to the log since the last poll. It returns the number of lines.
+func (c *Collector) readLines(ctx context.Context) (int, error) {
 	loggedUnmatched := false
 	for n := 0; ; n++ {
 		if err := ctx.Err(); err != nil {
 			return n, err
 		}
+
 		c.line.reset()
 		err := c.parser.ReadLine(c.line)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return n, nil
 		}
 		if err != nil && !logs.IsParseError(err) {
 			return n, err
 		}
-		c.mx.requests++
-		if err != nil || c.line.empty() {
-			if err != nil && !loggedUnmatched {
-				loggedUnmatched = true
-				c.Limit("weblog:unmatched", 1, time.Hour).Infof("unmatched line: %v (parser: %s)", err, c.parser.Info())
-			}
-			c.mx.unmatched++
+
+		c.metrics.requests.add(1)
+		if err == nil && !c.line.empty() {
+			c.countLine(c.line)
 			continue
 		}
-		c.collectLogLine()
+		c.metrics.unmatched.add(1)
+		if err != nil && !loggedUnmatched {
+			loggedUnmatched = true
+			c.Limit("weblog:unmatched", 1, time.Hour).Infof("unmatched line: %v (parser: %s)", err, c.parser.Info())
+		}
 	}
 }
 
-func (c *Collector) collectLogLine() {
-	l, m := c.line, c.mx
-	// Switching protocols measures the connection lifetime (issue 17716).
-	if l.respCode == http.StatusSwitchingProtocols {
-		l.reqProcTime = emptyNumber
-	}
-	if l.hasVhost() {
-		c.addDimension(m.vhosts, l.vhost)
-	}
-	if l.hasPort() {
-		m.ports.add(l.port)
-	}
-	if l.hasReqMethod() {
-		m.methods.add(l.reqMethod)
-	}
-	if l.hasReqProto() {
-		m.versions.add(l.reqProto)
-	}
-	if l.hasSSLProto() {
-		m.sslProtocols.add(l.sslProto)
-	}
-	if l.hasSSLCipherSuite() {
-		c.addDimension(m.ciphers, l.sslCipherSuite)
-	}
-	if l.hasReqScheme() {
-		m.schemes.add(l.reqScheme)
-	}
-	if l.hasReqClient() && m.clients != nil {
-		if strings.ContainsRune(l.reqClient, ':') {
-			m.clients.ipv6++
-			m.clients.unique6.Insert([]byte(l.reqClient))
-		} else {
-			// Hostnames count as IPv4, as in the original collector.
-			m.clients.ipv4++
-			m.clients.unique4.Insert([]byte(l.reqClient))
-		}
+func (c *Collector) countLine(line *logLine) {
+	if line.respCode == http.StatusSwitchingProtocols {
+		// The time of such a request is the lifetime of the connection: https://github.com/netdata/netdata/issues/17716
+		line.reqProcTime = emptyNumber
 	}
 	var code string
-	if l.hasRespCode() {
-		code = strconv.Itoa(l.respCode)
-		m.addResponse(l.respCode, code)
+	if line.hasRespCode() {
+		code = strconv.Itoa(line.respCode)
+		c.metrics.responses.add(line.respCode, code)
 	}
-	m.traffic.add(l)
-	if l.hasUpsRespTime() {
-		m.upstream.add(l.upsRespTime, l.upsRespTime)
+	c.countRequest(line)
+	c.countConnection(line)
+	c.metrics.traffic.add(line)
+	if line.hasUpsRespTime() {
+		c.metrics.upstreamTime.add(line.upsRespTime)
 	}
-	if l.hasReqURL() {
-		for _, p := range c.urlPatterns {
-			if p.MatchString(l.reqURL) {
-				m.matches.add(p.name)
-				u := m.urls[p.name]
-				u.traffic.add(l)
-				if code != "" {
-					u.codes.add(code)
-				}
-				if l.hasReqMethod() {
-					u.methods.add(l.reqMethod)
-				}
-				break
-			}
-		}
-	}
-	for _, field := range l.custom.values {
-		c.collectCustomField(field)
+	c.countURLPattern(line, code)
+	for _, field := range line.custom.values {
+		c.countCustomField(field)
 	}
 }
 
-// A rejected log value must never reach diagnostics or become a dimension.
-func (c *Collector) addDimension(counts counts, value string) {
-	if counts.totals == nil {
+func (c *Collector) countRequest(line *logLine) {
+	if line.hasVhost() {
+		c.countLoggedValue(c.metrics.vhosts, line.vhost)
+	}
+	if line.hasPort() {
+		c.metrics.ports.inc(line.port)
+	}
+	if line.hasReqScheme() {
+		c.metrics.schemes.inc(line.reqScheme)
+	}
+	if line.hasReqMethod() {
+		c.metrics.methods.inc(line.reqMethod)
+	}
+	if line.hasReqProto() {
+		c.metrics.versions.inc(line.reqProto)
+	}
+}
+
+func (c *Collector) countConnection(line *logLine) {
+	if line.hasReqClient() {
+		c.metrics.clients.add(line.reqClient)
+	}
+	if line.hasSSLProto() {
+		c.metrics.sslProtocols.inc(line.sslProto)
+	}
+	if line.hasSSLCipherSuite() {
+		c.countLoggedValue(c.metrics.sslCiphers, line.sslCipherSuite)
+	}
+}
+
+// countLoggedValue counts a value that the parser takes from the log without checking it.
+func (c *Collector) countLoggedValue(totals *totalsByLabel, value string) {
+	if !totals.inc(value) {
+		// Do not log the value: it can be any text from the log file.
+		c.Limit("weblog:invalid-dimension", 1, time.Hour).
+			Warning("a host name or SSL cipher has a space, not counting it as a dimension")
+	}
+}
+
+func (c *Collector) countURLPattern(line *logLine, code string) {
+	if !line.hasReqURL() {
 		return
 	}
-	d := counts.totals[value]
-	if d == nil {
-		if strings.IndexFunc(value, unicode.IsSpace) >= 0 {
-			c.Limit("weblog:invalid-dimension", 1, time.Hour).Warning("skipping invalid dimension")
-			return
-		}
-		d = counts.bind(value)
-	}
-	d.value++
-}
-
-func (m *metrics) addResponse(status int, code string) {
-	if m.responses == nil {
+	i := firstMatch(c.urlPatterns, line.reqURL)
+	if i < 0 {
 		return
 	}
-	r := m.responses
-	switch {
-	case status < 300, status == 304, status == 401, status == 429:
-		r.types.add("success")
-	case status < 400:
-		r.types.add("redirect")
-	case status < 500:
-		r.types.add("bad")
-	case status < 600:
-		r.types.add("error")
+	c.metrics.urlPatterns.inc(c.urlPatterns[i].name)
+
+	m := c.metrics.urlPatternDetails[i]
+	if code != "" {
+		m.codes.inc(code)
 	}
-	class := status / 100
-	if class <= 5 {
-		r.classes[class-1]++
+	if line.hasReqMethod() {
+		m.methods.inc(line.reqMethod)
 	}
-	if r.grouped {
-		if class <= 5 {
-			r.codes[class-1].add(code)
-		}
-	} else {
-		r.codes[0].add(code)
-	}
+	m.traffic.add(line)
 }
 
-func (c *Collector) collectCustomField(field customValue) {
-	m := c.mx
+func (c *Collector) countCustomField(field customValue) {
 	if patterns, ok := c.customFields[field.name]; ok {
-		for _, p := range patterns {
-			if p.MatchString(field.value) {
-				m.fields[field.name].add(p.name)
-				break
-			}
+		if i := firstMatch(patterns, field.value); i >= 0 {
+			c.metrics.customFields[field.name].inc(patterns[i].name)
 		}
 		return
 	}
-	v, err := strconv.ParseFloat(field.value, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+
+	value, err := strconv.ParseFloat(field.value, 64)
+	if err != nil {
 		return
 	}
-	if t, ok := m.times[field.name]; ok {
-		// Custom summaries use the parsed value. Only histogram samples are normalized.
-		if isTimeValid(v) {
-			t.add(v, v*timeMultiplier(field.value))
+	if m, ok := c.metrics.customTimeFields[field.name]; ok {
+		if isTimeValid(value) {
+			// The summary takes the time as logged. Only the histogram knows that a time with a dot is in seconds.
+			m.summary.add(value)
+			m.histogram.add(value * timeMultiplier(field.value) / 1e6)
 		}
-	} else if f, ok := m.numbers[field.name]; ok {
-		f.add(v*f.multiplier, 0)
+	} else if m, ok := c.metrics.customNumericFields[field.name]; ok {
+		m.summary.add(value * m.multiplier)
 	}
+}
+
+// firstMatch returns the index of the first pattern that matches value, or -1.
+func firstMatch(patterns []*pattern, value string) int {
+	for i, p := range patterns {
+		if p.MatchString(value) {
+			return i
+		}
+	}
+	return -1
 }

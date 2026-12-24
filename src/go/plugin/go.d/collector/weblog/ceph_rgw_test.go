@@ -5,7 +5,8 @@ package weblog
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
 
@@ -34,6 +35,10 @@ func TestCollector_CephRGWAccessLogParsesTotalTimeMilliseconds(t *testing.T) {
 	collr.Config = cfg
 	startLog(t, collr, string(readFile(t, cfg.Path)))
 	appendLog(t, collr, string(record))
-	collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
-	assertMetrics(t, collr, map[string]float64{"numeric_0_min": 17, "numeric_0_max": 17, "numeric_0_avg": 17})
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"custom_numeric_field_0_value_min": 17,
+		"custom_numeric_field_0_value_max": 17,
+		"custom_numeric_field_0_value_avg": 17,
+	})
 }

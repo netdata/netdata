@@ -1,8 +1,8 @@
 version: v1
 context_namespace: web_log
 
-# Keep existing chart IDs and priorities. Heatmaps use new IDs because
-# their buckets represent disjoint ranges instead of cumulative totals.
+# The groups of URL patterns and custom fields are at the end. charts.go makes a copy of them for each configured pattern
+# and field, replaces the {{placeholders}} and adds a prefix to the metric names.
 groups:
   - family: requests
     metrics:
@@ -346,3 +346,124 @@ groups:
         dimensions:
           - selector: req_url_ptn
             name_from_label: pattern
+
+  - family: url ptn {{pattern_name}}
+    metrics:
+      - resp_code
+      - req_method
+      - bytes_received
+      - bytes_sent
+      - req_proc_time_min
+      - req_proc_time_max
+      - req_proc_time_avg
+    charts:
+      - id: url_pattern_{{pattern_name}}_responses_by_status_code
+        context: url_pattern_status_code_responses
+        title: Responses By Status Code
+        units: responses/s
+        type: stacked
+        priority: 70028
+        dimensions:
+          - selector: resp_code
+            name_from_label: code
+      - id: url_pattern_{{pattern_name}}_requests_by_http_method
+        context: url_pattern_http_method_requests
+        title: Requests By HTTP Method
+        units: requests/s
+        type: stacked
+        priority: 70029
+        dimensions:
+          - selector: req_method
+            name_from_label: method
+      - id: url_pattern_{{pattern_name}}_bandwidth
+        context: url_pattern_bandwidth
+        title: Bandwidth
+        units: kilobits/s
+        type: area
+        priority: 70030
+        dimensions:
+          - selector: bytes_received
+            name: received
+            options: {multiplier: 8, divisor: 1000}
+          - selector: bytes_sent
+            name: sent
+            options: {multiplier: -8, divisor: 1000}
+      - id: url_pattern_{{pattern_name}}_request_processing_time
+        context: url_pattern_request_processing_time
+        title: Request Processing Time
+        units: milliseconds
+        priority: 70031
+        dimensions:
+          - selector: req_proc_time_min
+            name: min
+            options: {divisor: 1000}
+          - selector: req_proc_time_max
+            name: max
+            options: {divisor: 1000}
+          - selector: req_proc_time_avg
+            name: avg
+            options: {divisor: 1000}
+
+  - family: custom field ptn
+    metrics:
+      - requests
+    charts:
+      - id: custom_field_{{field_name}}_requests_by_pattern
+        context: custom_field_pattern_requests
+        title: Custom Field {{field_name}} Requests By Pattern
+        units: requests/s
+        type: stacked
+        priority: 70024
+        dimensions:
+          - selector: requests
+            name_from_label: pattern
+
+  - family: custom time field
+    metrics:
+      - time_min
+      - time_max
+      - time_avg
+      - time_hist_bucket
+    charts:
+      - id: custom_time_field_{{field_name}}_summary
+        context: custom_time_field_summary
+        title: Custom Time Field "{{field_name}}" Summary
+        units: milliseconds
+        priority: 70025
+        dimensions:
+          - selector: time_min
+            name: min
+            options: {divisor: 1000}
+          - selector: time_max
+            name: max
+            options: {divisor: 1000}
+          - selector: time_avg
+            name: avg
+            options: {divisor: 1000}
+      - id: web_log_custom_time_field_histogram_{{field_name}}
+        context: custom_time_field_histogram
+        title: Custom Time Field "{{field_name}}" Histogram
+        units: observations
+        type: heatmap
+        priority: 70026
+        dimensions:
+          - selector: time_hist_bucket
+
+  - family: custom numeric fields
+    metrics:
+      - value_min
+      - value_max
+      - value_avg
+    charts:
+      - id: custom_numeric_field_{{field_name}}_summary
+        context: custom_numeric_field_{{field_name}}_summary
+        title: Custom Numeric Field Summary
+        units: "{{units}}"
+        priority: 70029
+        dimensions:
+          - selector: value_min
+            name: min
+          - selector: value_max
+            name: max
+          - selector: value_avg
+            name: avg

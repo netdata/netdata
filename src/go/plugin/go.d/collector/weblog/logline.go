@@ -75,6 +75,9 @@ func newEmptyLogLine() *logLine {
 	return &l
 }
 
+// keepCustomField makes the line keep the values of a field that is not a known one.
+func (l *logLine) keepCustomField(name string) { l.custom.fields[name] = struct{}{} }
+
 type (
 	logLine struct {
 		web
@@ -380,7 +383,10 @@ func (l *logLine) assignCustom(field, value string) error {
 		return nil
 	}
 	if _, ok := l.custom.fields[field]; ok {
-		l.custom.values = append(l.custom.values, customValue{name: field, value: value})
+		l.custom.values = append(l.custom.values, customValue{
+			name:  field,
+			value: value,
+		})
 	}
 	return nil
 }

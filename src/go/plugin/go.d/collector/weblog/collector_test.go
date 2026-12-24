@@ -11,21 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-func readFile(t testing.TB, path string) []byte {
-	t.Helper()
-	v, err := os.ReadFile(path)
-	require.NoError(t, err)
-	return v
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(
@@ -37,81 +30,163 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	collr := New()
+	tests := map[string]struct {
+		setup   func(*Collector)
+		wantErr string
+	}{
+		"default configuration": {
+			setup: func(*Collector) {},
+		},
+		"URL pattern without a name": {
+			setup:   func(c *Collector) { c.URLPatterns = []userPattern{{Match: "* !*"}} },
+			wantErr: "url_patterns: ",
+		},
+		"URL pattern with a bad expression": {
+			setup:   func(c *Collector) { c.URLPatterns = []userPattern{{Name: "api", Match: "~ ("}} },
+			wantErr: "url_patterns: ",
+		},
+		"custom field without a name": {
+			setup: func(c *Collector) {
+				c.CustomFields = []customField{{Patterns: []userPattern{{Name: "p1", Match: "* *"}}}}
+			},
+			wantErr: "custom_fields: ",
+		},
+		"custom field with a pattern without a match": {
+			setup: func(c *Collector) {
+				c.CustomFields = []customField{{Name: "side", Patterns: []userPattern{{Name: "dark"}}}}
+			},
+			wantErr: "custom_fields: ",
+		},
+		"custom time field without a name": {
+			setup:   func(c *Collector) { c.CustomTimeFields = []customTimeField{{}} },
+			wantErr: "custom_time_fields: ",
+		},
+		"custom numeric field without units is not fatal": {
+			setup: func(c *Collector) { c.CustomNumericFields = []customNumericField{{Name: "size"}} },
+		},
+	}
 
-	assert.NoError(t, collr.Init(context.Background()))
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			test.setup(collr)
 
-func TestCollector_Init_ErrorOnCreatingURLPatterns(t *testing.T) {
-	collr := New()
-	collr.URLPatterns = []userPattern{{Match: "* !*"}}
+			err := collr.Init(t.Context())
 
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_Init_ErrorOnCreatingCustomFields(t *testing.T) {
-	collr := New()
-	collr.CustomFields = []customField{{Patterns: []userPattern{{Name: "p1", Match: "* !*"}}}}
-
-	assert.Error(t, collr.Init(context.Background()))
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestCollector_Check(t *testing.T) {
+	const jsonLine = `{"status":200,"side":"dark","time":1,"size":1}` + "\n"
+	setupJSON := func(setup func(*Collector)) func(*Collector) {
+		return func(c *Collector) {
+			c.LogType = logs.TypeJSON
+			setup(c)
+		}
+	}
+
+	tests := map[string]struct {
+		log     string
+		setup   func(*Collector)
+		wantErr string
+	}{
+		"known format": {
+			log:   string(readFile(t, "testdata/common.log")),
+			setup: func(*Collector) {},
+		},
+		"no log file": {
+			setup:   func(c *Collector) { c.Path = "testdata/not_exists.log" },
+			wantErr: "no matched files",
+		},
+		"empty log": {
+			log:     "\n\n",
+			setup:   func(*Collector) {},
+			wantErr: "the log is empty",
+		},
+		"unknown format": {
+			log:     string(readFile(t, "testdata/custom.log")),
+			setup:   func(*Collector) {},
+			wantErr: "cannot auto-detect log format",
+		},
+		"format without known fields": {
+			log: string(readFile(t, "testdata/custom.log")),
+			setup: func(c *Collector) {
+				c.LogType = logs.TypeCSV
+				c.CSV.Format = "$one $two"
+			},
+			wantErr: errEmptyLine.Error(),
+		},
+		"bad regular expression": {
+			log: jsonLine,
+			setup: func(c *Collector) {
+				c.LogType = logs.TypeRegExp
+				c.RegExp.Pattern = "("
+			},
+			wantErr: "failed to create parser",
+		},
+		"two URL patterns with one name": {
+			log: jsonLine,
+			setup: setupJSON(func(c *Collector) {
+				c.URLPatterns = []userPattern{{Name: "api", Match: "* /api/*"}, {Name: "api", Match: "* *"}}
+			}),
+			wantErr: "url_patterns: name 'api' is used more than once",
+		},
+		"custom time field name with a space": {
+			log:     jsonLine,
+			setup:   setupJSON(func(c *Collector) { c.CustomTimeFields = []customTimeField{{Name: "time"}, {Name: "a b"}} }),
+			wantErr: "custom_time_fields: name 'a b' is empty or has a space",
+		},
+		"histogram with an infinite bound": {
+			log:     jsonLine,
+			setup:   setupJSON(func(c *Collector) { c.Histogram = []float64{0.1, math.Inf(1)} }),
+			wantErr: "histogram: +Inf is not a finite number",
+		},
+		"names of custom fields that the log does not have": {
+			log:   `{"status":200}` + "\n",
+			setup: setupJSON(func(c *Collector) { c.CustomTimeFields = []customTimeField{{Name: "a b"}} }),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			writeLog(t, collr, test.log)
+			test.setup(collr)
+			require.NoError(t, collr.Init(t.Context()))
+
+			err := collr.Check(t.Context())
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCollector_Check_canBeRepeated(t *testing.T) {
 	collr := New()
-	defer collr.Cleanup(context.Background())
-	collr.Path = "testdata/common.log"
-	require.NoError(t, collr.Init(context.Background()))
+	writeLog(t, collr, "")
+	require.NoError(t, collr.Init(t.Context()))
+	require.Error(t, collr.Check(t.Context()))
 
-	assert.NoError(t, collr.Check(context.Background()))
+	appendLog(t, collr, string(readFile(t, "testdata/common.log")))
+
+	require.NoError(t, collr.Check(t.Context()))
 }
 
-func TestCollector_Check_ErrorOnCreatingLogReaderNoLogFile(t *testing.T) {
+func TestCollector_Cleanup(t *testing.T) {
 	collr := New()
-	defer collr.Cleanup(context.Background())
-	collr.Path = "testdata/not_exists.log"
-	require.NoError(t, collr.Init(context.Background()))
 
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Check_ErrorOnCreatingParserUnknownFormat(t *testing.T) {
-	collr := New()
-	defer collr.Cleanup(context.Background())
-	collr.Path = "testdata/custom.log"
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Check_ErrorOnCreatingParserEmptyLine(t *testing.T) {
-	collr := New()
-	defer collr.Cleanup(context.Background())
-	collr.Path = "testdata/custom.log"
-	collr.ParserConfig.LogType = logs.TypeCSV
-	collr.ParserConfig.CSV.Format = "$one $two"
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Cleanup(t *testing.T) { New().Cleanup(t.Context()) }
-
-func startLog(t testing.TB, c *Collector, sample string) {
-	t.Helper()
-	c.Path = filepath.Join(t.TempDir(), "access.log")
-	require.NoError(t, os.WriteFile(c.Path, []byte(sample), 0600))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-}
-
-func appendLog(t testing.TB, c *Collector, lines string) {
-	t.Helper()
-	f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
-	require.NoError(t, err)
-	_, err = f.WriteString(lines)
-	require.NoError(t, f.Close())
-	require.NoError(t, err)
+	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { collr.Cleanup(t.Context()) })
 }
 
 func setupFullLog(c *Collector) {
@@ -135,7 +210,7 @@ func customPatterns() []customField {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	for name, tc := range map[string]struct {
+	tests := map[string]struct {
 		file  string
 		setup func(*Collector)
 		want  map[string]float64
@@ -178,18 +253,18 @@ func TestCollector_Collect(t *testing.T) {
 				`req_ssl_proto{protocol="TLSv1.2"}`:         73,
 				`req_url_ptn{pattern="com"}`:                120,
 				`req_url_ptn{pattern="not_match"}`:          0,
-				`url_0_req_method{method="GET"}`:            38,
-				`url_0_resp_code{code="200"}`:               13,
-				"url_0_bytes_received":                      379864,
-				"url_0_bytes_sent":                          372669,
-				"url_0_req_proc_time_avg":                   209,
-				"url_3_req_proc_time_avg":                   0,
-				`field_0{pattern="dark"}`:                   231,
-				`field_1{pattern="beer"}`:                   221,
-				"time_0_avg":                                230,
+				`url_pattern_0_req_method{method="GET"}`:    38,
+				`url_pattern_0_resp_code{code="200"}`:       13,
+				"url_pattern_0_bytes_received":              379864,
+				"url_pattern_0_bytes_sent":                  372669,
+				"url_pattern_0_req_proc_time_avg":           209,
+				"url_pattern_3_req_proc_time_avg":           0,
+				`custom_field_0_requests{pattern="dark"}`:   231,
+				`custom_field_1_requests{pattern="beer"}`:   221,
+				"custom_time_field_0_time_avg":              230,
 				"req_proc_time_hist_count":                  402,
 				"upstream_resp_time_hist_count":             452,
-				"time_0_hist_count":                         452,
+				"custom_time_field_0_time_hist_count":       452,
 			},
 		},
 		"common": {
@@ -230,221 +305,419 @@ func TestCollector_Collect(t *testing.T) {
 				c.CustomFields = customPatterns()
 			},
 			want: map[string]float64{
-				"requests":                 100,
-				"req_unmatched":            8,
-				`field_0{pattern="dark"}`:  46,
-				`field_0{pattern="light"}`: 46,
-				`field_1{pattern="beer"}`:  52,
-				`field_1{pattern="wine"}`:  40,
+				"requests":      100,
+				"req_unmatched": 8,
+				`custom_field_0_requests{pattern="dark"}`:  46,
+				`custom_field_0_requests{pattern="light"}`: 46,
+				`custom_field_1_requests{pattern="beer"}`:  52,
+				`custom_field_1_requests{pattern="wine"}`:  40,
 			},
 		},
 		"times": {
 			file: "custom_time_fields.log",
 			setup: func(c *Collector) {
 				c.CSV.Format = "$time1 $time2"
-				c.CustomTimeFields = []customTimeField{{Name: "time1", Histogram: []float64{.001}}, {Name: "time2", Histogram: []float64{.0001, .0002}}}
+				c.CustomTimeFields = []customTimeField{
+					{Name: "time1", Histogram: []float64{.001}},
+					{Name: "time2", Histogram: []float64{.0001, .0002}},
+				}
 			},
 			want: map[string]float64{
-				"requests":                        72,
-				"time_0_min":                      121,
-				"time_0_max":                      431,
-				"time_0_avg":                      224,
-				"time_1_min":                      123,
-				"time_1_max":                      321,
-				"time_1_avg":                      255,
-				`time_0_hist_bucket{le="0.001"}`:  72,
-				`time_1_hist_bucket{le="0.0001"}`: 0,
+				"requests":                                          72,
+				"custom_time_field_0_time_min":                      121,
+				"custom_time_field_0_time_max":                      431,
+				"custom_time_field_0_time_avg":                      224,
+				"custom_time_field_1_time_min":                      123,
+				"custom_time_field_1_time_max":                      321,
+				"custom_time_field_1_time_avg":                      255,
+				`custom_time_field_0_time_hist_bucket{le="0.001"}`:  72,
+				`custom_time_field_1_time_hist_bucket{le="0.0001"}`: 0,
 			},
 		},
 		"numeric": {
 			file: "custom_time_fields.log",
 			setup: func(c *Collector) {
 				c.CSV.Format = "$numeric1 $numeric2"
-				c.CustomNumericFields = []customNumericField{{Name: "numeric1", Units: "bytes"}, {Name: "numeric2", Units: "requests"}}
+				c.CustomNumericFields = []customNumericField{
+					{Name: "numeric1", Units: "bytes"},
+					{Name: "numeric2", Units: "requests"},
+				}
 			},
 			want: map[string]float64{
-				"requests":      72,
-				"numeric_0_min": 121,
-				"numeric_0_max": 431,
-				"numeric_0_avg": 224,
-				"numeric_1_min": 123,
-				"numeric_1_max": 321,
-				"numeric_1_avg": 255,
+				"requests":                         72,
+				"custom_numeric_field_0_value_min": 121,
+				"custom_numeric_field_0_value_max": 431,
+				"custom_numeric_field_0_value_avg": 224,
+				"custom_numeric_field_1_value_min": 123,
+				"custom_numeric_field_1_value_max": 321,
+				"custom_numeric_field_1_value_avg": 255,
 			},
 		},
-	} {
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.LogType = logs.TypeCSV
-			tc.setup(c)
-			lines := string(readFile(t, "testdata/"+tc.file))
-			startLog(t, c, lines)
-			collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-			appendLog(t, c, lines)
-			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-			assertMetrics(t, c, tc.want)
+			collr := New()
+			collr.LogType = logs.TypeCSV
+			test.setup(collr)
+			lines := string(readFile(t, "testdata/"+test.file))
+			startLog(t, collr, lines)
+			appendLog(t, collr, lines)
+
+			assert.Subset(t, collectSeries(t, collr), test.want)
+			collecttest.AssertChartTemplateSchema(t, collr.ChartTemplateYAML())
+			collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func assertMetrics(t *testing.T, c *Collector, want map[string]float64) {
+func TestCollector_Collect_polls(t *testing.T) {
+	const (
+		first  = `{"remote_addr":"192.0.2.1","status":200,"request_time":"0.100","time":"300","size":"2.5"}` + "\n"
+		second = `{"remote_addr":"192.0.2.1","status":200,"request_time":"0.200","time":"500","size":"3.5"}` + "\n"
+	)
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	collr.CustomTimeFields = []customTimeField{{Name: "time"}}
+	collr.CustomNumericFields = []customNumericField{{Name: "size", Units: "bytes", Multiplier: 100}}
+	startLog(t, collr, first)
+
+	idle := map[string]float64{
+		"uniq_ipv4":                        0,
+		"req_proc_time_min":                0,
+		"req_proc_time_max":                0,
+		"req_proc_time_avg":                0,
+		"custom_time_field_0_time_avg":     0,
+		"custom_numeric_field_0_value_avg": 0,
+		"requests":                         0,
+		"req_ipv4":                         0,
+		`req_type{type="success"}`:         0,
+	}
+	assert.Subset(t, collectSeries(t, collr), idle, "lines from before the start are not counted")
+
+	appendLog(t, collr, first+second)
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"uniq_ipv4":                        1,
+		"req_proc_time_min":                100000,
+		"req_proc_time_max":                200000,
+		"req_proc_time_avg":                150000,
+		"custom_time_field_0_time_avg":     400,
+		"custom_numeric_field_0_value_avg": 300,
+		"requests":                         2,
+		"req_ipv4":                         2,
+		`req_type{type="success"}`:         2,
+	})
+
+	idle["requests"], idle["req_ipv4"], idle[`req_type{type="success"}`] = 2, 2, 2
+	for range 12 {
+		assert.Subset(t, collectSeries(t, collr), idle, "totals stay and poll statistics are 0 without new lines")
+	}
+}
+
+func TestCollector_Collect_responses(t *testing.T) {
+	tests := map[string]struct {
+		statuses []string
+		want     map[string]float64
+	}{
+		"success": {
+			statuses: []string{"100", "200", "299", "304", "401", "429"},
+			want:     map[string]float64{"success": 6, "redirect": 0, "bad": 0, "error": 0},
+		},
+		"redirect": {
+			statuses: []string{"301", "399"},
+			want:     map[string]float64{"success": 0, "redirect": 2, "bad": 0, "error": 0},
+		},
+		"bad": {
+			statuses: []string{"400", "403", "499"},
+			want:     map[string]float64{"success": 0, "redirect": 0, "bad": 3, "error": 0},
+		},
+		"error": {
+			statuses: []string{"500", "599"},
+			want:     map[string]float64{"success": 0, "redirect": 0, "bad": 0, "error": 2},
+		},
+		"no type": {
+			statuses: []string{"600"},
+			want:     map[string]float64{"success": 0, "redirect": 0, "bad": 0, "error": 0},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.LogType = logs.TypeJSON
+			startLog(t, collr, `{"status":200}`+"\n")
+			for _, status := range test.statuses {
+				appendLog(t, collr, `{"status":`+status+"}\n")
+			}
+
+			series := collectSeries(t, collr)
+
+			got := make(map[string]float64)
+			for typ := range test.want {
+				got[typ] = series[`req_type{type="`+typ+`"}`]
+			}
+			assert.Equal(t, test.want, got)
+			assert.Equal(t, float64(len(test.statuses)), series["requests"])
+			assert.Zero(t, series["req_unmatched"])
+		})
+	}
+}
+
+func TestCollector_Collect_histogram(t *testing.T) {
+	// Bounds are in seconds. nginx logs seconds with a dot, Apache logs microseconds.
+	tests := map[string]struct {
+		bounds []float64
+		time   string
+		want   map[string]float64
+	}{
+		"below the first bound": {
+			bounds: []float64{0.1, 0.5}, time: "0.050",
+			want: map[string]float64{"0.1": 1, "0.5": 0, "+Inf": 0},
+		},
+		"seconds on a bound": {
+			bounds: []float64{0.1, 0.57}, time: "0.570",
+			want: map[string]float64{"0.1": 0, "0.57": 1, "+Inf": 0},
+		},
+		"microseconds on a bound": {
+			bounds: []float64{0.1, 1.001}, time: "1001000",
+			want: map[string]float64{"0.1": 0, "1.001": 1, "+Inf": 0},
+		},
+		"above the last bound": {
+			bounds: []float64{0.1, 0.5}, time: "0.501",
+			want: map[string]float64{"0.1": 0, "0.5": 0, "+Inf": 1},
+		},
+		"unsorted bounds with a duplicate": {
+			bounds: []float64{0.5, 0.1, 0.5}, time: "0.200",
+			want: map[string]float64{"0.1": 0, "0.5": 1, "+Inf": 0},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			line := strings.ReplaceAll(`{"request_time":"T","upstream_response_time":"T","time":"T"}`+"\n", "T", test.time)
+			collr := New()
+			collr.LogType = logs.TypeJSON
+			collr.Histogram = test.bounds
+			collr.CustomTimeFields = []customTimeField{{Name: "time", Histogram: test.bounds}}
+			startLog(t, collr, line)
+			appendLog(t, collr, line)
+
+			series := collectSeries(t, collr)
+
+			for _, name := range []string{"req_proc_time_hist", "upstream_resp_time_hist", "custom_time_field_0_time_hist"} {
+				got := make(map[string]float64)
+				for bound := range test.want {
+					got[bound] = series[name+`_bucket{le="`+bound+`"}`]
+				}
+				assert.Equal(t, test.want, got, name)
+			}
+		})
+	}
+}
+
+func TestCollector_Collect_upgradedConnectionHasNoRequestTime(t *testing.T) {
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, `{"status":200,"request_time":"0.100"}`+"\n")
+	appendLog(t, collr, `{"status":200,"request_time":"0.100"}`+"\n"+`{"status":101,"request_time":"3600.000"}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"requests":          2,
+		"req_proc_time_max": 100000,
+	})
+}
+
+func TestCollector_Collect_sslFieldsAfterStart(t *testing.T) {
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, `{"status":200}`+"\n")
+	appendLog(t, collr, `{"status":200,"ssl_protocol":"TLSv1.3","ssl_cipher":"TLS_AES_256_GCM_SHA384"}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		`req_ssl_proto{protocol="TLSv1.3"}`:                     1,
+		`req_ssl_cipher_suite{cipher="TLS_AES_256_GCM_SHA384"}`: 1,
+	})
+}
+
+func TestCollector_Collect_valuesThatAreNotFinite(t *testing.T) {
+	const line = `{"request_time":"0.100","time":"100","size":"5"}` + "\n"
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	collr.CustomTimeFields = []customTimeField{{Name: "time", Histogram: []float64{1}}}
+	collr.CustomNumericFields = []customNumericField{{Name: "size", Units: "bytes"}}
+	startLog(t, collr, line)
+	appendLog(t, collr, line+
+		`{"time":"inf","size":"inf"}`+"\n"+
+		`{"time":"nan","size":"nan"}`+"\n"+
+		`{"size":"1.7e308"}`+"\n"+
+		`{"size":"1.7e308"}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"requests":                          5,
+		"custom_time_field_0_time_max":      100,
+		"custom_time_field_0_time_hist_sum": 0.0001,
+		"custom_numeric_field_0_value_min":  5,
+		"custom_numeric_field_0_value_max":  1.7e308,
+	})
+}
+
+func TestCollector_Collect_firstMatchingPattern(t *testing.T) {
+	const line = `{"request":"GET /api/v1 HTTP/1.1","status":200,"request_time":"0.100","side":"dark side"}` + "\n"
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	collr.URLPatterns = []userPattern{{Name: "api", Match: "* /api/*"}, {Name: "any", Match: "* *"}}
+	collr.CustomFields = []customField{
+		{Name: "side", Patterns: []userPattern{{Name: "dark", Match: "* dark*"}, {Name: "any", Match: "* *"}}},
+	}
+	startLog(t, collr, line)
+	appendLog(t, collr, line+`{"request":"POST / HTTP/1.1","status":404,"request_time":"0.200","side":"light"}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		`req_url_ptn{pattern="api"}`:              1,
+		`req_url_ptn{pattern="any"}`:              1,
+		`url_pattern_0_req_method{method="GET"}`:  1,
+		`url_pattern_0_resp_code{code="200"}`:     1,
+		"url_pattern_0_req_proc_time_avg":         100000,
+		`url_pattern_1_req_method{method="POST"}`: 1,
+		`url_pattern_1_resp_code{code="404"}`:     1,
+		"url_pattern_1_req_proc_time_avg":         200000,
+		`custom_field_0_requests{pattern="dark"}`: 1,
+		`custom_field_0_requests{pattern="any"}`:  1,
+	})
+}
+
+func TestCollector_Collect_patternNamesKeepTheirCharts(t *testing.T) {
+	const line = `{"request":"GET /api/v1 HTTP/1.1","request_time":"0.100"}` + "\n"
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	// Both names are the same after the characters of a metric name are normalized.
+	collr.URLPatterns = []userPattern{{Name: "api.v1", Match: "* /api/*"}, {Name: "api_v1", Match: "* *"}}
+	startLog(t, collr, line)
+	appendLog(t, collr, line+`{"request":"GET / HTTP/1.1","request_time":"0.200"}`+"\n")
+
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
+
+	got := make(map[string]int64)
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if !ok {
+			continue
+		}
+		for _, value := range update.Values {
+			got[update.ChartID+"/"+value.Name] = value.Int64
+		}
+	}
+	assert.Subset(t, got, map[string]int64{
+		"url_pattern_api.v1_request_processing_time/avg": 100000,
+		"url_pattern_api_v1_request_processing_time/avg": 200000,
+	})
+}
+
+func TestCollector_Collect_readErrors(t *testing.T) {
+	const (
+		line    = `{"status":200}` + "\n"
+		badLine = "{bad\n"
+	)
+	tests := map[string]struct {
+		appended string
+		cancel   bool
+		wantErr  string
+		want     map[string]float64
+	}{
+		"error after some lines publishes them": {
+			appended: line + badLine,
+			want:     map[string]float64{"requests": 1},
+		},
+		"error before the first line": {
+			appended: badLine + line,
+			wantErr:  "json parse",
+		},
+		"canceled before the first line": {
+			appended: line,
+			cancel:   true,
+			wantErr:  context.Canceled.Error(),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.LogType = logs.TypeJSON
+			startLog(t, collr, line)
+			appendLog(t, collr, test.appended)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.cancel {
+				cancel()
+			}
+			store, ok := metrix.AsCycleManagedStore(collr.MetricStore())
+			require.True(t, ok)
+			store.CycleController().BeginCycle()
+
+			err := collr.Collect(ctx)
+
+			if test.wantErr != "" {
+				store.CycleController().AbortCycle()
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, store.CycleController().CommitCycleSuccess())
+			assert.Subset(t, readSeries(collr), test.want)
+		})
+	}
+}
+
+func readFile(t testing.TB, path string) []byte {
 	t.Helper()
-	got := make(map[string]float64)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-		labels.Range(func(key, v string) bool {
-			if key != "measure_field" {
-				name += fmt.Sprintf("{%s=%q}", key, v)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
+// writeLog makes collr read a new log file with these lines.
+func writeLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+	collr.Path = filepath.Join(t.TempDir(), "access.log")
+	require.NoError(t, os.WriteFile(collr.Path, []byte(lines), 0600))
+	t.Cleanup(func() { collr.Cleanup(context.Background()) })
+}
+
+// startLog starts collr on a log with these lines. The collector takes the fields from them and does not count them.
+func startLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+	writeLog(t, collr, lines)
+	require.NoError(t, collr.Init(t.Context()))
+	require.NoError(t, collr.Check(t.Context()))
+}
+
+func appendLog(t testing.TB, collr *Collector, lines string) {
+	t.Helper()
+	f, err := os.OpenFile(collr.Path, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = f.WriteString(lines)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}
+
+func collectSeries(t testing.TB, collr *Collector) map[string]float64 {
+	t.Helper()
+	_, err := collecttest.CollectScalarSeries(collr, metrix.ReadFlatten())
+	require.NoError(t, err)
+	return readSeries(collr)
+}
+
+// readSeries returns the last values by metric name and labels, without the label that only repeats the summary field.
+func readSeries(collr *Collector) map[string]float64 {
+	series := make(map[string]float64)
+	collr.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		labels.Range(func(key, value string) bool {
+			if key != metrix.MeasureSetFieldLabel {
+				name += fmt.Sprintf("{%s=%q}", key, value)
 			}
 			return true
 		})
-		got[name] = value
+		series[name] = value
 	})
-	assert.Subset(t, got, want)
-}
-
-func TestCollector_Intervals(t *testing.T) {
-	c := New()
-	c.LogType = logs.TypeJSON
-	c.Histogram = []float64{.1, .2}
-	c.URLPatterns = []userPattern{{Name: "api.v1", Match: "* /api/*"}, {Name: "api_v1", Match: "* *"}}
-	c.CustomTimeFields = []customTimeField{{Name: "timer", Histogram: []float64{.05, .1}}}
-	c.CustomNumericFields = []customNumericField{{Name: "cost", Units: "credits", Multiplier: 100, Divisor: 10}}
-	const sample = `{"remote_addr":"192.0.2.1","request":"GET /api/v1 HTTP/1.1","status":200,"request_time":"0.100","upstream_response_time":"0.05, 0.05","timer":"0.100","cost":"2.50"}` + "\n"
-	startLog(t, c, sample)
-	engine := collecttest.NewChartEngine(t, c)
-	collecttest.CollectPlan(t, c, engine)
-	assertMetrics(
-		t,
-		c,
-		map[string]float64{
-			"requests":                             0,
-			"req_proc_time_avg":                    0,
-			"uniq_ipv4":                            0,
-			`req_proc_time_hist_bucket{le="+Inf"}`: 0,
-		},
-	)
-	appendLog(t, c, sample+
-		`{"remote_addr":"192.0.2.1","request":"POST / HTTP/1.1","status":429,"request_time":"0.200","ssl_protocol":"TLSv1.3","ssl_cipher":"TLS_AES_256_GCM_SHA384"}`+"\n"+
-		`{"remote_addr":"2001:db8::1","status":500,"request_time":"0.201","upstream_response_time":"0.400"}`+"\n"+
-		`{"status":101,"request_time":"12.000"}`+"\n")
-	plan := collecttest.CollectPlan(t, c, engine)
-	assertMetrics(t, c, map[string]float64{
-		"requests":                                  4,
-		"uniq_ipv4":                                 1,
-		"uniq_ipv6":                                 1,
-		"req_ipv4":                                  2,
-		"req_ipv6":                                  1,
-		`req_type{type="success"}`:                  3,
-		`req_type{type="error"}`:                    1,
-		"req_proc_time_avg":                         167000,
-		"req_proc_time_max":                         201000,
-		`req_proc_time_hist_bucket{le="0.1"}`:       1,
-		`req_proc_time_hist_bucket{le="0.2"}`:       1,
-		`req_proc_time_hist_bucket{le="+Inf"}`:      1,
-		`upstream_resp_time_hist_bucket{le="0.1"}`:  1,
-		`upstream_resp_time_hist_bucket{le="+Inf"}`: 1,
-		`time_0_hist_bucket{le="0.1"}`:              1,
-		"numeric_0_avg":                             250,
-		`req_ssl_proto{protocol="TLSv1.3"}`:         1,
-		`req_ssl_cipher_suite{cipher="TLS_AES_256_GCM_SHA384"}`: 1,
-		`req_url_ptn{pattern="api.v1"}`:                         1,
-		`req_url_ptn{pattern="api_v1"}`:                         1,
-		"url_0_req_proc_time_avg":                               100000,
-		"url_1_req_proc_time_avg":                               200000,
-	})
-	// Both pattern names must survive chart ID normalization.
-	averages := make(map[string]int64)
-	for _, a := range plan.Actions {
-		if update, ok := a.(chartengine.UpdateChartAction); ok {
-			for _, v := range update.Values {
-				if v.Name == "avg" && strings.HasPrefix(update.ChartID, "url_pattern_") {
-					averages[update.ChartID] = v.Int64
-				}
-			}
-		}
-	}
-	assert.Equal(t, map[string]int64{
-		"url_pattern_api.v1_request_processing_time": 100000,
-		"url_pattern_api_v1_request_processing_time": 200000,
-	}, averages)
-	for range 12 {
-		collecttest.CollectPlan(t, c, engine)
-	}
-	assertMetrics(t, c, map[string]float64{
-		"requests":                            4,
-		"uniq_ipv4":                           0,
-		"uniq_ipv6":                           0,
-		"req_proc_time_avg":                   0,
-		"upstream_resp_time_max":              0,
-		"time_0_max":                          0,
-		"numeric_0_min":                       0,
-		"url_0_req_proc_time_avg":             0,
-		`req_ssl_proto{protocol="TLSv1.3"}`:   1,
-		`req_proc_time_hist_bucket{le="0.1"}`: 1,
-	})
-	appendLog(t, c, sample)
-	collecttest.CollectPlan(t, c, engine)
-	assertMetrics(
-		t,
-		c,
-		map[string]float64{
-			"requests":                            5,
-			"req_proc_time_avg":                   100000,
-			"uniq_ipv4":                           1,
-			`req_proc_time_hist_bucket{le="0.1"}`: 2,
-		},
-	)
-}
-
-func TestCollector_ReadErrors(t *testing.T) {
-	c := New()
-	c.LogType = logs.TypeJSON
-	const record = `{"status":200}` + "\n"
-	startLog(t, c, record)
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	appendLog(t, c, record+"{bad\n")
-	cycle.BeginCycle()
-	require.NoError(t, c.Collect(t.Context()))
-	require.NoError(t, cycle.CommitCycleSuccess())
-	assertMetrics(t, c, map[string]float64{"requests": 1})
-	appendLog(t, c, "{bad\n"+record)
-	cycle.BeginCycle()
-	require.ErrorContains(t, c.Collect(t.Context()), "json parse")
-	cycle.AbortCycle()
-	_, fresh := c.MetricStore().Read().Value("requests", nil)
-	assert.False(t, fresh)
-	last, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("requests", nil)
-	require.True(t, ok)
-	assert.Equal(t, 1.0, last)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	cycle.BeginCycle()
-	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
-	cycle.AbortCycle()
-	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	assertMetrics(t, c, map[string]float64{"requests": 2})
-}
-
-func TestCollector_ChartConfig(t *testing.T) {
-	for name, setup := range map[string]func(*Collector){
-		"duplicate pattern": func(c *Collector) {
-			c.URLPatterns = []userPattern{{Name: "api", Match: "* *"}, {Name: "api", Match: "* *"}}
-		},
-		"invalid field":   func(c *Collector) { c.CustomTimeFields = []customTimeField{{Name: "a b"}} },
-		"nonfinite bound": func(c *Collector) { c.Histogram = []float64{math.Inf(1)} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.LogType = logs.TypeJSON
-			setup(c)
-			c.Path = filepath.Join(t.TempDir(), "access.log")
-			require.NoError(t, os.WriteFile(c.Path, []byte(`{"status":200,"a b":1}`+"\n"), 0600))
-			defer c.Cleanup(context.Background())
-			require.NoError(t, c.Init(t.Context()))
-			require.Error(t, c.Check(t.Context()))
-		})
-	}
+	return series
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -26,7 +25,6 @@ func init() {
 
 func New() *Collector {
 	return &Collector{
-		store: metrix.NewCollectorStore(),
 		Config: Config{
 			ExcludePath:    "*.gz",
 			GroupRespCodes: true,
@@ -46,57 +44,24 @@ func New() *Collector {
 				JSON:   logs.JSONConfig{},
 			},
 		},
+		store: metrix.NewCollectorStore(),
 	}
 }
-
-type (
-	Config struct {
-		UpdateEvery         int    `yaml:"update_every,omitempty" json:"update_every"`
-		Path                string `yaml:"path" json:"path"`
-		ExcludePath         string `yaml:"exclude_path,omitempty" json:"exclude_path"`
-		logs.ParserConfig   `yaml:",inline" json:""`
-		URLPatterns         []userPattern        `yaml:"url_patterns,omitempty" json:"url_patterns"`
-		CustomFields        []customField        `yaml:"custom_fields,omitempty" json:"custom_fields"`
-		CustomTimeFields    []customTimeField    `yaml:"custom_time_fields,omitempty" json:"custom_time_fields"`
-		CustomNumericFields []customNumericField `yaml:"custom_numeric_fields,omitempty" json:"custom_numeric_fields"`
-		Histogram           []float64            `yaml:"histogram,omitempty" json:"histogram"`
-		GroupRespCodes      bool                 `yaml:"group_response_codes" json:"group_response_codes"`
-	}
-	userPattern struct {
-		Name  string `yaml:"name" json:"name"`
-		Match string `yaml:"match" json:"match"`
-	}
-	customField struct {
-		Name     string        `yaml:"name" json:"name"`
-		Patterns []userPattern `yaml:"patterns" json:"patterns"`
-	}
-	customTimeField struct {
-		Name      string    `yaml:"name" json:"name"`
-		Histogram []float64 `yaml:"histogram" json:"histogram"`
-	}
-	customNumericField struct {
-		Name       string `yaml:"name" json:"name"`
-		Units      string `yaml:"units" json:"units"`
-		Multiplier int    `yaml:"multiplier,omitempty" json:"multiplier"`
-		Divisor    int    `yaml:"divisor,omitempty" json:"divisor"`
-	}
-)
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store    metrix.CollectorStore
-	template string
+	urlPatterns  []*pattern
+	customFields map[string][]*pattern
 
 	file   *logs.Reader
 	parser logs.Parser
 	line   *logLine
 
-	urlPatterns  []*pattern
-	customFields map[string][]*pattern
-
-	mx *metrics
+	store         metrix.CollectorStore
+	metrics       *collectorMetrics
+	chartTemplate string
 }
 
 func (c *Collector) Configuration() any {
@@ -105,63 +70,43 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(context.Context) error {
 	c.line = newEmptyLogLine()
-	if err := c.createURLPatterns(); err != nil {
-		return fmt.Errorf("init failed: %v", err)
-	}
 
-	if err := c.createCustomFields(); err != nil {
-		return fmt.Errorf("init failed: %v", err)
+	if err := c.initURLPatterns(); err != nil {
+		return fmt.Errorf("url_patterns: %w", err)
 	}
-
-	if err := c.createCustomTimeFields(); err != nil {
-		return fmt.Errorf("init failed: %v", err)
+	if err := c.initCustomFields(); err != nil {
+		return fmt.Errorf("custom_fields: %w", err)
 	}
-
-	if err := c.createCustomNumericFields(); err != nil {
-		c.Errorf("init failed: %v", err)
+	if err := c.initCustomTimeFields(); err != nil {
+		return fmt.Errorf("custom_time_fields: %w", err)
 	}
-
+	if err := c.initCustomNumericFields(); err != nil {
+		// Not fatal: the job collects everything else.
+		c.Errorf("custom_numeric_fields: %v", err)
+	}
 	return nil
 }
 
+// Check opens the log and finds out what its lines have. It starts over on every call, because a failed Check is
+// repeated when autodetection_retry is set.
 func (c *Collector) Check(context.Context) error {
-	// Note: these inits are here to make auto-detection retry working
-	if err := c.createLogReader(); err != nil {
-		return fmt.Errorf("failed to create log reader: %v", err)
+	if err := c.openLog(); err != nil {
+		return err
 	}
-
-	if err := c.createParser(); err != nil {
-		return fmt.Errorf("failed to create parser: %v", err)
+	if err := c.detectParser(); err != nil {
+		return err
 	}
-
-	template, err := c.chartTemplate()
-	if err != nil {
-		return fmt.Errorf("create chart template: %w", err)
-	}
-	c.template = template
-	c.mx = c.newMetrics(c.line)
-	return nil
+	return c.initMetrics()
 }
-
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-func (c *Collector) ChartTemplateYAML() string          { return c.template }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	c.mx.resetPoll()
-	n, err := c.collectLogLines(ctx)
-	if err != nil {
-		if n == 0 {
-			return fmt.Errorf("read log: %w", err)
-		}
-		// The reader has already consumed these records and cannot replay them.
-		c.Limit("weblog:partial-read", 1, time.Hour).Warningf("read log after %d lines: %v", n, err)
-	}
-	c.mx.publish()
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.file != nil {
-		_ = c.file.Close()
-	}
+	c.closeLog()
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return c.chartTemplate }
