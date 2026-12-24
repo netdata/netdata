@@ -61,7 +61,7 @@
                     "title": "Format",
                     "description": "Log format.",
                     "type": "string",
-                    "default": "$remote_addr - - [$time_local] \"$request\" $status $body_bytes_sent"
+                    "default": "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type"
                   },
                   "delimiter": {
                     "title": "Delimiter",
