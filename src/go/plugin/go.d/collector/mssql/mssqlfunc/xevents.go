@@ -6,7 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // mssqlXEventReadTarget identifies an Extended Events session target.
@@ -103,4 +106,106 @@ func (r *router) mssqlRingBufferAvailable(ctx context.Context, sessionName strin
 	var count int
 	err := r.deps.DB().QueryRowContext(ctx, query, sql.Named("sessionName", sessionName)).Scan(&count)
 	return count > 0, err
+}
+
+// eventSession is an event session that writes an event to files, and the evidence about what it recorded.
+type eventSession struct {
+	serverStart time.Time
+	target      mssqlXEventReadTarget // empty when it writes no file
+
+	hasEvent    bool
+	filtered    bool // the event has a predicate
+	latency     time.Duration
+	flushesLate bool      // events can stay in memory until its buffer is full
+	started     time.Time // zero when the event session does not run
+	dropped     int64     // events since it was started
+	currentFile string    // empty when the event session does not run
+}
+
+// readEventSession returns nil when there is no such event session. SQL Server writes the events that are still in
+// memory to the file during this read.
+func readEventSession(ctx context.Context, db Queryer, server ServerInfo, name, event string) (*eventSession, error) {
+	session := &eventSession{}
+	var latencyMs, dropped sql.NullInt64
+	var file, target sql.NullString
+	var started sql.NullTime
+	err := db.QueryRowContext(
+		ctx,
+		server.sessionQueries().eventSession,
+		sql.Named("sessionName", name),
+		sql.Named("eventName", event),
+	).Scan(&session.serverStart, &latencyMs, &file, &session.hasEvent, &session.filtered, &started, &dropped, &target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	session.target = eventFileReadTarget(file.String)
+	session.latency = milliseconds(latencyMs.Int64)
+	session.flushesLate = latencyMs.Int64 == 0
+	session.dropped = dropped.Int64
+	if started.Valid {
+		session.started = started.Time.UTC()
+		session.currentFile = eventFileName.FindString(target.String)
+	}
+	return session, nil
+}
+
+const queryEventSession = `
+SELECT
+  %s,
+  ses.max_dispatch_latency,
+  (SELECT TOP (1) CONVERT(nvarchar(2048), fld.value)
+    FROM sys.server_event_session_targets AS tgt
+    INNER JOIN sys.server_event_session_fields AS fld
+      ON fld.event_session_id = tgt.event_session_id AND fld.object_id = tgt.target_id
+    WHERE tgt.event_session_id = ses.event_session_id AND tgt.name = N'event_file' AND fld.name = N'filename'),
+  CASE WHEN EXISTS (
+    SELECT * FROM sys.server_event_session_events AS e
+    WHERE e.event_session_id = ses.event_session_id AND e.name = @eventName
+  ) THEN 1 ELSE 0 END,
+  CASE WHEN EXISTS (
+    SELECT * FROM sys.server_event_session_events AS e
+    WHERE e.event_session_id = ses.event_session_id AND e.name = @eventName AND e.predicate IS NOT NULL
+  ) THEN 1 ELSE 0 END,
+  %s,
+  CONVERT(bigint, x.dropped_event_count) + x.dropped_buffer_count,
+  (SELECT TOP (1) CONVERT(nvarchar(max), t.target_data)
+    FROM sys.dm_xe_session_targets AS t
+    WHERE t.event_session_address = x.address AND t.target_name = N'event_file')
+FROM sys.server_event_sessions AS ses
+CROSS JOIN sys.dm_os_sys_info AS i
+LEFT JOIN sys.dm_xe_sessions AS x ON x.name = ses.name
+WHERE ses.name = @sessionName;
+`
+
+// eventFileName matches the end of the name that SQL Server gives an event file. The number is the time of its
+// creation in units of 100 ns since 1601, in UTC.
+var eventFileName = regexp.MustCompile(`_0_([0-9]{18})\.xel`)
+
+// eventFileCreated returns when an event file was created, or the zero time.
+func eventFileCreated(name string) time.Time {
+	match := eventFileName.FindStringSubmatch(name)
+	if match == nil {
+		return time.Time{}
+	}
+	ticks, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	const ticksPerSecond, secondsTo1970 = 10_000_000, 11_644_473_600
+	return time.Unix(ticks/ticksPerSecond-secondsTo1970, ticks%ticksPerSecond*100).UTC()
+}
+
+// wrote reports whether the file belongs to the event session. The pattern also matches the files of a session whose
+// file name starts with the same characters.
+func (t mssqlXEventReadTarget) wrote(file string) bool {
+	base := file[strings.LastIndexAny(file, `/\`)+1:]
+	number, ok := strings.CutPrefix(base, t.filePrefix)
+	if !ok {
+		return false
+	}
+	number, ok = strings.CutSuffix(number, ".xel")
+	return ok && number != "" && strings.Trim(number, "0123456789") == ""
 }

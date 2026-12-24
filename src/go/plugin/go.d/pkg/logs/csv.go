@@ -3,6 +3,7 @@
 package logs
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/csv"
 	"errors"
@@ -18,17 +19,26 @@ func (f CSVCheckFieldFunc) IsZero() bool { return true }
 
 type (
 	CSVConfig struct {
-		FieldsPerRecord  int               `yaml:"fields_per_record,omitempty" json:"fields_per_record"`
+		FieldsPerRecord  int               `yaml:"fields_per_record" json:"fields_per_record"`
 		Delimiter        string            `yaml:"delimiter,omitempty" json:"delimiter"`
-		TrimLeadingSpace bool              `yaml:"trim_leading_space,omitempty" json:"trim_leading_space"`
+		TrimLeadingSpace bool              `yaml:"trim_leading_space" json:"trim_leading_space"`
 		Format           string            `yaml:"format,omitempty" json:"format"`
 		CheckField       CSVCheckFieldFunc `yaml:"-" json:"-"`
+		LazyQuotes       bool              `yaml:"-" json:"-"` // for logs that do not escape quotes, see csv.Reader
 	}
 
 	CSVParser struct {
 		Config CSVConfig
+		lines  *csvLines
 		reader *csv.Reader
 		format *csvFormat
+	}
+
+	// csvLines ends the input of the CSV reader after each line. In CSV, a quote that is not closed continues on the next
+	// line. In a log it is a part of one bad line, and must not hide the lines after it.
+	csvLines struct {
+		in    *bufio.Reader
+		ended bool
 	}
 
 	csvFormat struct {
@@ -53,20 +63,50 @@ func NewCSVParser(config CSVConfig, in io.Reader) (*CSVParser, error) {
 		return nil, fmt.Errorf("bad csv format '%s': %v", config.Format, err)
 	}
 
+	lines := &csvLines{in: bufio.NewReader(in)}
 	p := &CSVParser{
 		Config: config,
-		reader: newCSVReader(in, config),
+		lines:  lines,
+		reader: newCSVReader(lines, config),
 		format: format,
 	}
 	return p, nil
 }
 
 func (p *CSVParser) ReadLine(line LogLine) error {
-	record, err := p.reader.Read()
+	record, err := p.readRecord()
 	if err != nil {
 		return handleCSVReaderError(err)
 	}
 	return p.format.parse(record, line)
+}
+
+func (p *CSVParser) readRecord() ([]string, error) {
+	for {
+		p.lines.ended = false
+		record, err := p.reader.Read()
+		if err == io.EOF && p.lines.ended {
+			continue // The CSV reader skips empty lines.
+		}
+		return record, err
+	}
+}
+
+func (l *csvLines) Read(p []byte) (int, error) {
+	if l.ended {
+		return 0, io.EOF
+	}
+	if _, err := l.in.Peek(1); err != nil {
+		return 0, err
+	}
+	data, _ := l.in.Peek(min(len(p), l.in.Buffered()))
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		data = data[:i+1]
+		l.ended = true
+	}
+	n := copy(p, data)
+	_, _ = l.in.Discard(n)
+	return n, nil
 }
 
 func (p *CSVParser) Parse(row []byte, line LogLine) error {
@@ -104,6 +144,7 @@ func newCSVReader(in io.Reader, config CSVConfig) *csv.Reader {
 	}
 	r.TrimLeadingSpace = config.TrimLeadingSpace
 	r.FieldsPerRecord = config.FieldsPerRecord
+	r.LazyQuotes = config.LazyQuotes
 	r.ReuseRecord = true
 	return r
 }

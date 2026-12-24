@@ -33,14 +33,16 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		return value
 	}
 	reader := &queryHistoryReader{
-		store: newQueryStore(&testDeps{
-			db: queryStoreFixture{
-				DB: db,
-			},
-		}),
-		databases: []queryStoreDatabase{
-			{
-				name: "shop",
+		queryStoreReader: &queryStoreReader{
+			store: newQueryStore(&testDeps{
+				db: queryStoreFixture{
+					DB: db,
+				},
+			}),
+			databases: []queryStoreDatabase{
+				{
+					name: "shop",
+				},
 			},
 		},
 	}

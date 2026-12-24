@@ -35,6 +35,16 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
+// topQueriesStatementColumn is one query ID of the row, for the link to Query Plan.
+var topQueriesStatementColumn = queryColumn{
+	ColumnMeta: funcapi.ColumnMeta{
+		Name: statementIDColumn,
+		Type: funcapi.FieldTypeInteger,
+	},
+	IsIdentity: true,
+	expression: "MIN(rs.query_id)",
+}
+
 // funcTopQueries implements funcapi.MethodHandler for MSSQL top-queries.
 // All function-related logic is encapsulated here, keeping Collector focused on metrics collection.
 type funcTopQueries struct {
@@ -138,6 +148,9 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	}
 
 	validatedSortColumn := resolveSortColumn(sortColumn, cols)
+	if source == statsSourceQueryStore {
+		cols = append(cols, topQueriesStatementColumn)
+	}
 
 	timeWindowDays := f.router.cfg.topQueriesTimeWindowDays()
 	limit := f.router.cfg.topQueriesLimit()
@@ -191,6 +204,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	queryIdx := -1
 	queryHashIdx := -1
 	dbIdx := -1
+	statementIdx := -1
 	for i, col := range cols {
 		switch col.Name {
 		case "query":
@@ -199,6 +213,8 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 			queryHashIdx = i
 		case "database":
 			dbIdx = i
+		case statementIDColumn:
+			statementIdx = i
 		}
 	}
 
@@ -272,14 +288,28 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 
 	sortParam := funcapi.BuildSortParam(cols)
 	cs := queryColumnSet(decorateQueryColumns(cols))
+	columns := cs.BuildColumns()
+	var links []funcapi.RowLink
+	if statementIdx >= 0 {
+		for _, row := range data {
+			statement := queryStoreStatement{
+				database: rowString(row[dbIdx]),
+				queryID:  row[statementIdx].(int64),
+			}
+			row[statementIdx] = statement.optionID()
+		}
+		columns[statementIDColumn] = linkColumn(statementIdx, "Statement ID")
+		links = f.router.queryPlanLink("Query Plan", "Show the plans of this query", "")
+	}
 
 	return &funcapi.FunctionResponse{
 		Status:            200,
 		Help:              topQueriesHelp(source),
-		Columns:           cs.BuildColumns(),
+		Columns:           columns,
 		Data:              data,
 		DefaultSortColumn: defaultSortColumn(sortParam),
 		RequiredParams:    []funcapi.ParamConfig{sortParam},
+		RowLinks:          links,
 		ChartingConfig:    cs.BuildCharting(),
 	}
 }

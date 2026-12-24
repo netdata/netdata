@@ -19,6 +19,7 @@ import (
 
 	"github.com/netdata/gosnmp"
 
+	"github.com/netdata/netdata/go/plugins/internal/ianapen"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 )
@@ -408,33 +409,22 @@ func loadEnterpriseNumbers(path string) (map[string]string, error) {
 
 func parseEnterpriseNumbers(r io.Reader) (map[string]string, error) {
 	mapping := make(map[string]string, 65000)
-	var id string
+	var parser ianapen.Parser
 
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		id, org, ok := parser.ParseLine(sc.Text())
+		if !ok {
 			continue
 		}
-
-		if _, err := strconv.Atoi(line); err == nil {
-			if id == "" {
-				id = line
-				if _, ok := mapping[id]; ok {
-					log.Warningf("skipping duplicate IANA PEN registry entry %q", id)
-					id = ""
-				}
-			}
+		if _, exists := mapping[id]; exists {
+			log.Warningf("skipping duplicate IANA PEN registry entry %q", id)
 			continue
 		}
-		if id != "" {
-			if line == "---none---" || line == "Reserved" || line == "Unassigned" {
-				id = ""
-				continue
-			}
-			mapping[id] = line
-			id = ""
+		if org == "---none---" || org == "Reserved" || org == "Unassigned" {
+			continue
 		}
+		mapping[id] = org
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err

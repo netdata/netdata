@@ -1,0 +1,231 @@
+version: v1
+context_namespace: vcsa
+
+# Without explicit IDs, the chart IDs would start with the context namespace. The priorities set the order of the charts.
+groups:
+  - family: system
+    metrics:
+      - system_status_green
+      - system_status_red
+      - system_status_yellow
+      - system_status_orange
+      - system_status_gray
+      - system_status_unknown
+    charts:
+      - id: system_health_status
+        context: system_health_status
+        title: VCSA Overall System health status
+        units: status
+        dimensions:
+          - selector: system_status_green
+            name: green
+          - selector: system_status_red
+            name: red
+          - selector: system_status_yellow
+            name: yellow
+          - selector: system_status_orange
+            name: orange
+          - selector: system_status_gray
+            name: gray
+          - selector: system_status_unknown
+            name: unknown
+
+  - family: appliance mgmt service
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - applmgmt_status_green
+      - applmgmt_status_red
+      - applmgmt_status_yellow
+      - applmgmt_status_orange
+      - applmgmt_status_gray
+      - applmgmt_status_unknown
+    charts:
+      - id: applmgmt_health_status
+        context: applmgmt_health_status
+        title: VCSA Appliance Management Service (applmgmt) health status
+        units: status
+        dimensions:
+          - selector: applmgmt_status_green
+            name: green
+          - selector: applmgmt_status_red
+            name: red
+          - selector: applmgmt_status_yellow
+            name: yellow
+          - selector: applmgmt_status_orange
+            name: orange
+          - selector: applmgmt_status_gray
+            name: gray
+          - selector: applmgmt_status_unknown
+            name: unknown
+
+  - family: load
+    chart_defaults:
+      priority: 70002
+    metrics:
+      - load_status_green
+      - load_status_red
+      - load_status_yellow
+      - load_status_orange
+      - load_status_gray
+      - load_status_unknown
+    charts:
+      - id: load_health_status
+        context: load_health_status
+        title: VCSA Load health status
+        units: status
+        dimensions:
+          - selector: load_status_green
+            name: green
+          - selector: load_status_red
+            name: red
+          - selector: load_status_yellow
+            name: yellow
+          - selector: load_status_orange
+            name: orange
+          - selector: load_status_gray
+            name: gray
+          - selector: load_status_unknown
+            name: unknown
+
+  - family: mem
+    chart_defaults:
+      priority: 70003
+    metrics:
+      - mem_status_green
+      - mem_status_red
+      - mem_status_yellow
+      - mem_status_orange
+      - mem_status_gray
+      - mem_status_unknown
+    charts:
+      - id: mem_health_status
+        context: mem_health_status
+        title: VCSA Memory health status
+        units: status
+        dimensions:
+          - selector: mem_status_green
+            name: green
+          - selector: mem_status_red
+            name: red
+          - selector: mem_status_yellow
+            name: yellow
+          - selector: mem_status_orange
+            name: orange
+          - selector: mem_status_gray
+            name: gray
+          - selector: mem_status_unknown
+            name: unknown
+
+  - family: swap
+    chart_defaults:
+      priority: 70004
+    metrics:
+      - swap_status_green
+      - swap_status_red
+      - swap_status_yellow
+      - swap_status_orange
+      - swap_status_gray
+      - swap_status_unknown
+    charts:
+      - id: swap_health_status
+        context: swap_health_status
+        title: VCSA Swap health status
+        units: status
+        dimensions:
+          - selector: swap_status_green
+            name: green
+          - selector: swap_status_red
+            name: red
+          - selector: swap_status_yellow
+            name: yellow
+          - selector: swap_status_orange
+            name: orange
+          - selector: swap_status_gray
+            name: gray
+          - selector: swap_status_unknown
+            name: unknown
+
+  - family: db storage
+    chart_defaults:
+      priority: 70005
+    metrics:
+      - database_storage_status_green
+      - database_storage_status_red
+      - database_storage_status_yellow
+      - database_storage_status_orange
+      - database_storage_status_gray
+      - database_storage_status_unknown
+    charts:
+      - id: database_storage_health_status
+        context: database_storage_health_status
+        title: VCSA Database Storage health status
+        units: status
+        dimensions:
+          - selector: database_storage_status_green
+            name: green
+          - selector: database_storage_status_red
+            name: red
+          - selector: database_storage_status_yellow
+            name: yellow
+          - selector: database_storage_status_orange
+            name: orange
+          - selector: database_storage_status_gray
+            name: gray
+          - selector: database_storage_status_unknown
+            name: unknown
+
+  - family: storage
+    chart_defaults:
+      priority: 70006
+    metrics:
+      - storage_status_green
+      - storage_status_red
+      - storage_status_yellow
+      - storage_status_orange
+      - storage_status_gray
+      - storage_status_unknown
+    charts:
+      - id: storage_health_status
+        context: storage_health_status
+        title: VCSA Storage health status
+        units: status
+        dimensions:
+          - selector: storage_status_green
+            name: green
+          - selector: storage_status_red
+            name: red
+          - selector: storage_status_yellow
+            name: yellow
+          - selector: storage_status_orange
+            name: orange
+          - selector: storage_status_gray
+            name: gray
+          - selector: storage_status_unknown
+            name: unknown
+
+  - family: software packages
+    chart_defaults:
+      priority: 70007
+    metrics:
+      - software_packages_status_green
+      - software_packages_status_red
+      - software_packages_status_orange
+      - software_packages_status_gray
+      - software_packages_status_unknown
+    charts:
+      - id: software_packages_health_status
+        context: software_packages_health_status
+        title: VCSA Software Updates health status
+        units: status
+        dimensions:
+          - selector: software_packages_status_green
+            name: green
+          - selector: software_packages_status_red
+            name: red
+          - selector: software_packages_status_orange
+            name: orange
+          - selector: software_packages_status_gray
+            name: gray
+          - selector: software_packages_status_unknown
+            name: unknown

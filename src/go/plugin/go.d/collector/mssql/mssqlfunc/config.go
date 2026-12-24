@@ -16,6 +16,8 @@ import (
 type FunctionsConfig struct {
 	TopQueries     TopQueriesConfig     `yaml:"top_queries,omitempty"     json:"top_queries"`
 	QueryHistory   QueryHistoryConfig   `yaml:"query_history,omitempty"   json:"query_history"`
+	QueryPlan      QueryPlanConfig      `yaml:"query_plan,omitempty"      json:"query_plan"`
+	PlanHistory    PlanHistoryConfig    `yaml:"plan_history,omitempty"    json:"plan_history"`
 	RunningQueries RunningQueriesConfig `yaml:"running_queries,omitempty" json:"running_queries"`
 	SessionHistory SessionHistoryConfig `yaml:"session_history,omitempty" json:"session_history"`
 	DeadlockInfo   DeadlockInfoConfig   `yaml:"deadlock_info,omitempty"   json:"deadlock_info"`
@@ -30,6 +32,18 @@ type TopQueriesConfig struct {
 }
 
 type QueryHistoryConfig struct {
+	Disabled bool             `yaml:"disabled"          json:"disabled"`
+	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
+}
+
+type QueryPlanConfig struct {
+	Disabled   bool             `yaml:"disabled"          json:"disabled"`
+	Timeout    confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	ShowValues bool             `yaml:"show_values"       json:"show_values"`
+}
+
+type PlanHistoryConfig struct {
 	Disabled bool             `yaml:"disabled"          json:"disabled"`
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
@@ -94,9 +108,10 @@ func (c SessionHistoryRetentionConfig) Policy() (eventjournal.Policy, error) {
 }
 
 type DeadlockInfoConfig struct {
-	Disabled      bool             `yaml:"disabled"          json:"disabled"`
-	Timeout       confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	UseRingBuffer bool             `yaml:"use_ring_buffer"   json:"use_ring_buffer"`
+	Disabled      bool             `yaml:"disabled"               json:"disabled"`
+	Timeout       confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
+	SessionName   string           `yaml:"session_name,omitempty" json:"session_name,omitempty"`
+	UseRingBuffer bool             `yaml:"use_ring_buffer"        json:"use_ring_buffer"`
 }
 
 type ErrorInfoConfig struct {
@@ -140,6 +155,21 @@ func (c FunctionsConfig) queryHistoryTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("query_history", c.QueryHistory.Timeout)
 }
 
+func (c FunctionsConfig) queryPlanTimeout() mssqlFunctionTimeout {
+	return newMSSQLFunctionTimeout("query_plan", c.QueryPlan.Timeout)
+}
+
+func (c FunctionsConfig) planHistoryTimeout() mssqlFunctionTimeout {
+	return newMSSQLFunctionTimeout("plan_history", c.PlanHistory.Timeout)
+}
+
+func (c FunctionsConfig) planHistoryLimit() int {
+	if c.PlanHistory.Limit <= 0 {
+		return defaultQueryLimit
+	}
+	return c.PlanHistory.Limit
+}
+
 func (c FunctionsConfig) runningQueriesTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("running_queries", c.RunningQueries.Timeout)
 }
@@ -163,6 +193,10 @@ func (c FunctionsConfig) topQueriesTimeWindowDays() int {
 
 func (c FunctionsConfig) deadlockInfoTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("deadlock_info", c.DeadlockInfo.Timeout)
+}
+
+func (c FunctionsConfig) deadlockInfoSessionName() string {
+	return cmp.Or(strings.TrimSpace(c.DeadlockInfo.SessionName), "netdata_deadlocks")
 }
 
 func (c FunctionsConfig) errorInfoTimeout() mssqlFunctionTimeout {

@@ -107,6 +107,8 @@ func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[queryHistoryMethodID] = newFuncQueryHistory(r)
+	r.handlers[queryPlanMethodID] = newFuncQueryPlan(r)
+	r.handlers[planHistoryMethodID] = newFuncPlanHistory(r)
 	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)
 	r.handlers[errorInfoMethodID] = newFuncErrorInfo(r)
@@ -148,6 +150,8 @@ func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		queryHistoryFunctionConfig(),
+		queryPlanFunctionConfig(),
+		planHistoryFunctionConfig(),
 		runningQueriesFunctionConfig(),
 		deadlockInfoFunctionConfig(),
 		errorInfoFunctionConfig(),
