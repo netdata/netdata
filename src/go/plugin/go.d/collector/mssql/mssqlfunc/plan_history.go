@@ -4,6 +4,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,8 +18,12 @@ const (
 	planHistoryHelp     = "Queries that started to use another execution plan in the selected timeframe, from Query Store. " +
 		"Before and after are averages per run over the whole time that each plan was in use, also outside the timeframe. " +
 		"Extra Time compares the runs with the new plan to the average before the change. " +
+		"Note says when runs could not be counted. " +
 		"Another plan is not always the reason: compare the rows per run, too. " +
 		"WARNING: Query text may contain unmasked literals (potential PII)."
+
+	planHistoryMixedNote = "The query went back and forth between these plans within one Query Store interval. " +
+		"Query Store does not record the order of the runs, so the runs of the plan that came back are not counted there."
 
 	// planHistoryDefaultRange applies to a request without `after`.
 	planHistoryDefaultRange = 24 * time.Hour
@@ -110,7 +115,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 		"How much longer all runs with the new plan took than the same number of runs with the previous plan. "+
 			"Negative when the new plan is faster.",
 		true,
-		func(c planChange) any { return c.extra },
+		func(c planChange) any { return nullable(c.extra) },
 	)
 	extra.sortLabel = "Queries that lost the most time after a plan change"
 	extra.Summary = funcapi.FieldSummarySum
@@ -149,30 +154,40 @@ var planHistoryColumns = func() []planHistoryColumn {
 			"Avg Duration Before",
 			"Average duration"+before,
 			true,
-			func(c planChange) any { return c.old.duration },
+			func(c planChange) any { return nullable(c.old.duration) },
 		),
 		duration(
 			"Avg Duration After",
 			"Average duration"+after,
 			true,
-			func(c planChange) any { return c.new.duration },
+			func(c planChange) any { return nullable(c.new.duration) },
 		),
-		duration("Avg CPU Before", "Average CPU time"+before, true, func(c planChange) any { return c.old.cpu }),
-		duration("Avg CPU After", "Average CPU time"+after, true, func(c planChange) any { return c.new.cpu }),
+		duration(
+			"Avg CPU Before",
+			"Average CPU time"+before,
+			true,
+			func(c planChange) any { return nullable(c.old.cpu) },
+		),
+		duration(
+			"Avg CPU After",
+			"Average CPU time"+after,
+			true,
+			func(c planChange) any { return nullable(c.new.cpu) },
+		),
 		average(
 			"Avg Reads Before",
 			"Average logical reads (8 KB pages)"+before,
 			true,
-			func(c planChange) any { return c.old.reads },
+			func(c planChange) any { return nullable(c.old.reads) },
 		),
 		average(
 			"Avg Reads After",
 			"Average logical reads (8 KB pages)"+after,
 			true,
-			func(c planChange) any { return c.new.reads },
+			func(c planChange) any { return nullable(c.new.reads) },
 		),
-		average("Avg Rows Before", "Average rows"+before, true, func(c planChange) any { return c.old.rows }),
-		average("Avg Rows After", "Average rows"+after, true, func(c planChange) any { return c.new.rows }),
+		average("Avg Rows Before", "Average rows"+before, true, func(c planChange) any { return nullable(c.old.rows) }),
+		average("Avg Rows After", "Average rows"+after, true, func(c planChange) any { return nullable(c.new.rows) }),
 		number("Runs Before", "Runs with the previous plan", true, func(c planChange) any { return c.old.runs }),
 		number("Runs After", "Runs with the new plan", true, func(c planChange) any { return c.new.runs }),
 		number(
@@ -180,6 +195,17 @@ var planHistoryColumns = func() []planHistoryColumn {
 			"How often the query changed from the previous to the new plan in the timeframe",
 			true,
 			func(c planChange) any { return c.changes },
+		),
+		text(
+			"Note",
+			"Why runs are left out of the averages",
+			true,
+			func(c planChange) any {
+				if !c.mixed {
+					return nil
+				}
+				return planHistoryMixedNote
+			},
 		),
 		text("Query Hash", "Query hash", false, func(c planChange) any { return c.hash }),
 		number("Query ID", "Query ID in Query Store", false, func(c planChange) any { return c.queryID }),
@@ -206,6 +232,13 @@ var planHistoryColumns = func() []planHistoryColumn {
 		plan,
 	}
 }()
+
+func nullable(value sql.Null[float64]) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.V
+}
 
 func emptyAsNil(text string) any {
 	if text == "" {
@@ -338,7 +371,7 @@ func (f *funcPlanHistory) response(
 				row[j] = notice
 			}
 		}
-		data = append(data, append(row, rowSeverity("warning"), fmt.Sprintf("warning:%d", i), nil, nil, nil))
+		data = append(data, append(row, rowSeverity("warning"), fmt.Sprintf("warning:%d", i), noStatementID, nil, nil))
 	}
 	for _, c := range changes {
 		row := make([]any, 0, len(planHistoryColumns)+5)

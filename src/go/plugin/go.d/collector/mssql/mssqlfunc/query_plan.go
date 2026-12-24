@@ -148,6 +148,9 @@ func parseQueryPlanRequest(req funcapi.RawMethodRequest) (queryPlanRequest, erro
 			return queryPlanRequest{}, errors.New("plan must be auto or a plan ID")
 		}
 	}
+	if statement == noStatementID {
+		return queryPlanRequest{}, errors.New("this row names databases without data, so it has no query plan")
+	}
 	if statement != "" {
 		id, ok := parseQueryStoreStatement(statement)
 		if !ok {
@@ -197,6 +200,7 @@ func (f *funcQueryPlan) respond(
 		return nil, err
 	}
 	shape := statement.plans[0]
+	planID := shape.latestPlan()
 	if request.planID != 0 {
 		i := slices.IndexFunc(
 			statement.plans,
@@ -206,8 +210,9 @@ func (f *funcQueryPlan) respond(
 			return nil, errPlanGone
 		}
 		shape = statement.plans[i]
+		planID = request.planID // Plans with the same operators can have other parameter values and estimates.
 	}
-	text, err := reader.planText(ctx, statement.database, shape.latestPlan())
+	text, err := reader.planText(ctx, statement.database, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +228,7 @@ func (f *funcQueryPlan) respond(
 	}
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              f.help(statement, shape, reader.queryStoreReader, note),
+		Help:              f.help(statement, shape, planID, reader.queryStoreReader, note),
 		Columns:           queryPlanColumnSet().BuildColumns(),
 		Data:              queryPlanData(plan, queryPlanOperators),
 		DefaultSortColumn: queryPlanOrderColumn,
@@ -263,6 +268,10 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 		return unusable("Netdata cannot read this plan"), ""
 	}
 
+	var notes []string
+	if plan.Cursor {
+		notes = append(notes, "This is a cursor. SQL Server counts its OPEN and FETCH statements as separate runs.")
+	}
 	var values []string
 	for _, parameter := range plan.Parameters {
 		if parameter.Value != "" {
@@ -272,17 +281,18 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 	switch {
 	case len(values) > 0:
 		// Query Store keeps the values of the first compile, also when the same plan is compiled again.
-		note = "SQL Server first compiled this plan for " + strings.Join(values, ", ") + "."
+		notes = append(notes, "SQL Server first compiled this plan for "+strings.Join(values, ", ")+".")
 	case !f.router.cfg.QueryPlan.ShowValues:
-		note = "A question mark (?) stands for a value that the query text does not show. " +
-			"To see all values, turn on functions.query_plan.show_values."
+		notes = append(notes, "A question mark (?) stands for a value that the query text does not show. "+
+			"To see all values, turn on functions.query_plan.show_values.")
 	}
-	return plan, note
+	return plan, strings.Join(notes, "\n\n")
 }
 
 func (f *funcQueryPlan) help(
 	statement *plannedStatement,
 	shape queryPlanShape,
+	planID int64,
 	store *queryStoreReader,
 	note string,
 ) string {
@@ -291,7 +301,7 @@ func (f *funcQueryPlan) help(
 		"This is the estimated plan that SQL Server compiled for the query. Its costs and rows are estimates. " +
 			"Query Store measures whole runs, not single operators.",
 		statement.runsHelp(shape),
-		statement.identityHelp(shape),
+		statement.identityHelp(shape, planID),
 	}
 	if shape.forced {
 		text := "SQL Server is told to always use this plan (forced plan)."
@@ -340,7 +350,7 @@ func (s *plannedStatement) runsHelp(shape queryPlanShape) string {
 }
 
 // identityHelp tells a database administrator where to find the plan in other tools.
-func (s *plannedStatement) identityHelp(shape queryPlanShape) string {
+func (s *plannedStatement) identityHelp(shape queryPlanShape, planID int64) string {
 	list := func(name string, ids []int64) string {
 		const most = 10
 		texts := make([]string, 0, most+1)
@@ -362,12 +372,16 @@ func (s *plannedStatement) identityHelp(shape queryPlanShape) string {
 			text += fmt.Sprintf(" (query ID %d)", s.queryID)
 		}
 	}
+	planIDs := list("plan ID", shape.planIDs)
+	if len(shape.planIDs) > 1 {
+		planIDs += fmt.Sprintf(" (this is plan %d)", planID)
+	}
 	return fmt.Sprintf(
 		"%s, %s, query hash %s, %s, plan hash %s. First compiled %s.",
 		text,
 		list("query ID", s.queryIDs),
 		s.hash,
-		list("plan ID", shape.planIDs),
+		planIDs,
 		shape.hash,
 		formatUTC(shape.compiled),
 	)
@@ -441,7 +455,7 @@ func planOptions(plans []queryPlanShape, selected int64) []funcapi.ParamOption {
 		}
 		options = append(options, funcapi.ParamOption{
 			ID:      strconv.FormatInt(id, 10),
-			Name:    plan.label(total),
+			Name:    plan.label(total, id),
 			Default: displayed,
 		})
 	}

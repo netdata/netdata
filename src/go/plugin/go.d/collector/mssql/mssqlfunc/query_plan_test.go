@@ -127,7 +127,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"Query: " + testPlanQuery,
 		"3 runs with this plan (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
 		"This plan has 75% of the total time of the query, which has 2 plans.",
-		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9, plan hash 0x01.",
+		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9 (this is plan 9), plan hash 0x01.",
 		missingPermission + ": secret",
 		"functions.query_plan.show_values",
 	} {
@@ -182,7 +182,7 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatement(mock, 71)
-			expectPlanText(mock, 9, testPlanXML(t))
+			expectPlanText(mock, 4, testPlanXML(t)) // Plan 9 has the same operators, but can have other values.
 			expectListedStatements(mock, "shop", tc.listed)
 
 			response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 71), "4")
@@ -195,6 +195,8 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 			plans, selected := planOptionNames(response.RequiredParams[1])
 			assert.Equal(t, []string{"auto", "4", "5"}, plans)
 			assert.Equal(t, "4", selected)
+			assert.Contains(t, response.RequiredParams[1].Options[1].Name, "plan 4")
+			assert.Contains(t, response.Help, "plan IDs 4, 9 (this is plan 4)")
 		})
 	}
 }
@@ -316,6 +318,11 @@ func TestQueryPlan_Errors(t *testing.T) {
 			statement:   "70",
 			wantStatus:  400,
 			wantMessage: "statement is not one of the listed queries",
+		},
+		"row that names databases without data": {
+			statement:   noStatementID,
+			wantStatus:  400,
+			wantMessage: "this row names databases without data",
 		},
 		"invalid plan": {
 			statement:   statement,

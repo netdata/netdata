@@ -63,6 +63,10 @@ func parseQueryStoreStatement(optionID string) (queryStoreStatement, bool) {
 	return statement, statement.database != "" && statement.queryID > 0
 }
 
+// noStatementID is the statement ID of a row that names databases without data. The dashboard offers the links of a
+// table on every row. Without a value, Query Plan would show its first query, which has nothing to do with the row.
+const noStatementID = "none"
+
 // Columns for row links and row colors. The dashboard does not show them.
 const (
 	statementIDColumn = "statementId"
@@ -207,7 +211,7 @@ type queryPlanShape struct {
 
 // label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
 // 12:30 UTC · plan 14.
-func (s queryPlanShape) label(allDuration float64) string {
+func (s queryPlanShape) label(allDuration float64, planID int64) string {
 	var parts []string
 	if s.runs == 0 {
 		parts = append(parts, "no recorded runs")
@@ -222,7 +226,7 @@ func (s queryPlanShape) label(allDuration float64) string {
 			formatPeriod(s.first, s.last),
 		)
 	}
-	parts = append(parts, fmt.Sprintf("plan %d", s.latestPlan()))
+	parts = append(parts, fmt.Sprintf("plan %d", planID))
 	if s.forced {
 		parts = append(parts, "forced")
 	}

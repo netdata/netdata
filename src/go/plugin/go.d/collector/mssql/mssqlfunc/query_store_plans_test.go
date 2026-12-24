@@ -96,9 +96,9 @@ func TestGroupPlans(t *testing.T) {
 	assert.Equal(
 		t,
 		"58% of time · 23.33 ms mean · 3 runs · 2026-01-01 10:01 to 10:09 UTC · plan 9 · forced",
-		shapes[0].label(120),
+		shapes[0].label(120, 9),
 	)
-	assert.Equal(t, "no recorded runs · plan 5", shapes[2].label(120))
+	assert.Equal(t, "no recorded runs · plan 5", shapes[2].label(120, 5))
 }
 
 func TestFormatPeriod(t *testing.T) {

@@ -273,7 +273,7 @@ func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryC
 		notice := make([]any, len(cols), len(cols)+4)
 		notice[queryIndex] = text
 		id := fmt.Sprintf("warning:%d", i)
-		data = append(data, append(notice, rowSeverity("warning"), id, nil, nil))
+		data = append(data, append(notice, rowSeverity("warning"), id, noStatementID, nil))
 	}
 	for _, row := range rows {
 		// A plan belongs to one query in one database. The last plan therefore

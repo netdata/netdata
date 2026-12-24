@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func planHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[str
 }
 
 var planHistorySQLColumns = []string{
-	"query_id", "hash", "text", "procedure", "changes", "last_change", "extra",
+	"query_id", "hash", "text", "procedure", "changes", "last_change", "extra", "mixed",
 	"old_shape", "old_plan_id", "old_runs", "old_duration", "old_cpu", "old_reads", "old_rows",
 	"shape", "plan_id", "runs", "duration", "cpu", "reads", "row_count",
 }
@@ -98,14 +99,14 @@ func TestPlanHistory(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 2 .+FROM \[sales\].+ORDER BY extra DESC`).
 		WithArgs(args[0], args[1]).
 		WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
-			AddRow(1, "0xAA", "SELECT 1", "", 1, 1000, 5.0, "0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0).
-			AddRow(2, "0xAB", "SELECT 2", "", 1, 1000, -5.0, "0x01", 4, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 5, 5, 0.0, 0.0, 0.0, 0.0),
+			AddRow(1, "0xAA", "SELECT 1", "", 1, 1000, 5.0, false, "0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0).
+			AddRow(2, "0xAB", "SELECT 2", "", 1, 1000, -5.0, false, "0x01", 4, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 5, 5, 0.0, 0.0, 0.0, 0.0),
 		)
 	mock.ExpectQuery(`FROM \[secret\]`).WillReturnError(errNoUser)
 	mock.ExpectQuery(`FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
 			AddRow(
-				70, "0xAC", testPlanQuery, "dbo.find_customer", 2, 2000, 90.0,
+				70, "0xAC", testPlanQuery, "dbo.find_customer", 2, 2000, 90.0, false,
 				"0x03", 4, 100, 1.5, 1.0, 10.0, 3.0, "0x04", 5, 10, 10.5, 9.0, 800.0, 30.0,
 			))
 	mock.ExpectQuery(`query_plan.+FROM \[sales\].+IN \(@p1,@p2\)`).WithArgs(2, 3).WillReturnError(errReplica)
@@ -123,7 +124,7 @@ func TestPlanHistory(t *testing.T) {
 	require.Len(t, rows, 3)
 	assert.Equal(t, missingPermission+": secret", rows[0]["Query"])
 	assert.Equal(t, map[string]any{"severity": "warning"}, rows[0][rowOptionsColumn])
-	assert.Nil(t, rows[0][statementIDColumn])
+	assert.Equal(t, noStatementID, rows[0][statementIDColumn])
 	assert.Equal(t, map[string]any{
 		"Last Change":             int64(2000),
 		"Query":                   testPlanQuery,
@@ -141,6 +142,7 @@ func TestPlanHistory(t *testing.T) {
 		"Runs Before":             int64(100),
 		"Runs After":              int64(10),
 		"Changes":                 int64(2),
+		"Note":                    nil,
 		"Query Hash":              "0xAC",
 		"Query ID":                int64(70),
 		"Previous Plan Hash":      "0x03",
@@ -162,6 +164,132 @@ func TestPlanHistory(t *testing.T) {
 	assert.Len(t, response.RowLinks, 2)
 }
 
+// The runs of a plan that came back within an interval are not counted. Without them there is nothing to rank by.
+func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	expectQueryHistoryDatabases(mock, "sales", "shop")
+	mock.ExpectQuery(`FROM \[sales\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
+		1, "0xAA", "came back", "", 1, 1000, nil, true,
+		"0x01", 2, 0, nil, nil, nil, nil, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
+	))
+	mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
+		1, "0xAA", "faster", "", 1, 1000, -5.0, false,
+		"0x01", 2, 1, 3.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
+	))
+	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
+	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
+
+	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, rows, 2)
+	assert.Equal(t, []any{"faster", "came back"}, []any{rows[0]["Query"], rows[1]["Query"]})
+	assert.Nil(t, rows[0]["Note"])
+	assert.Equal(t, planHistoryMixedNote, rows[1]["Note"])
+	assert.Equal(t, int64(0), rows[1]["Runs Before"])
+	for _, column := range []string{"Extra Time", "Avg Duration Before", "Avg CPU Before", "Avg Reads Before", "Avg Rows Before"} {
+		assert.Nil(t, rows[1][column], column)
+	}
+	assert.Equal(t, 2.0, rows[1]["Avg Duration After"])
+}
+
+// A database that fails loses only its own comparisons, also when the changes do not fit into one batch.
+func TestPlanHistoryReader_AddTexts_ContinuesWithoutAFailedDatabase(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	sales, shop := queryStoreDatabase{
+		name:   "sales",
+		prefix: "[sales].",
+	}, queryStoreDatabase{
+		name:   "shop",
+		prefix: "[shop].",
+	}
+	var changes []planChange
+	for i := range int64(planHistoryTextBatch) + 2 {
+		c := planChange{
+			database: shop,
+		}
+		if i%planHistoryTextBatch == 0 {
+			c.database = sales
+		}
+		c.old.planID, c.new.planID = 2*i+1, 2*i+2
+		changes = append(changes, c)
+	}
+	mock.ExpectQuery(`FROM \[sales\]`).WillReturnError(errReplica)
+	for range 2 {
+		plans := sqlmock.NewRows([]string{"plan_id", "query_plan"})
+		for _, c := range changes {
+			plans.AddRow(c.old.planID, testPlanXML(t)).AddRow(c.new.planID, testPlanXML(t))
+		}
+		mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(plans)
+	}
+	reader := planHistoryReader{
+		queryStoreReader: &queryStoreReader{
+			store: &queryStore{
+				deps: &testDeps{
+					db: db,
+				},
+			},
+			databases: []queryStoreDatabase{sales, shop},
+		},
+	}
+
+	err = reader.addTexts(t.Context(), changes)
+
+	require.ErrorContains(t, err, "database sales")
+	require.NoError(t, mock.ExpectationsWereMet())
+	for i, c := range changes {
+		assert.Equal(t, c.database == shop, c.old.text != "" && c.new.text != "", "change %d", i)
+	}
+}
+
+// When the size is used up, the changes that rank first have their comparison, whatever database they are from.
+func TestPlanHistoryReader_AddTexts_KeepsTheRanking(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	first, second := queryStoreDatabase{
+		name:   "sales",
+		prefix: "[sales].",
+	}, queryStoreDatabase{
+		name:   "shop",
+		prefix: "[shop].",
+	}
+	scan := `<RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan"><TableScan><Object Table="[` + strings.Repeat(
+		"t",
+		4000,
+	) + `]"/>`
+	large := `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT"><QueryPlan>` +
+		`<RelOp PhysicalOp="Concatenation" LogicalOp="Concatenation"><Concat>` +
+		strings.Repeat(scan+`</TableScan></RelOp>`, 200) +
+		`</Concat></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	changes := make([]planChange, 2) // Each has two plans with 0.8 MB of text, and 2 MB is the limit.
+	changes[0].database, changes[0].old.planID, changes[0].new.planID = second, 1, 2
+	changes[1].database, changes[1].old.planID, changes[1].new.planID = first, 3, 4
+	mock.ExpectQuery(`FROM \[sales\]`).
+		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(3, large).AddRow(4, large))
+	mock.ExpectQuery(`FROM \[shop\]`).
+		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).AddRow(1, large).AddRow(2, large))
+	reader := planHistoryReader{
+		queryStoreReader: &queryStoreReader{
+			store: &queryStore{
+				deps: &testDeps{
+					db: db,
+				},
+			},
+			databases: []queryStoreDatabase{first, second},
+		},
+	}
+
+	require.Error(t, reader.addTexts(t.Context(), changes))
+
+	assert.NotEmpty(t, changes[0].new.text)
+	assert.Empty(t, changes[1].new.text)
+}
+
 func TestPlanHistory_SortByLastChange(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
@@ -170,7 +298,7 @@ func TestPlanHistory_SortByLastChange(t *testing.T) {
 	for i, name := range []string{"sales", "shop"} {
 		mock.ExpectQuery(`FROM \[` + name + `\].+ORDER BY last_change DESC`).
 			WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
-				1, "0xAA", name, "", 1, 1000+i, 5.0-float64(i),
+				1, "0xAA", name, "", 1, 1000+i, 5.0-float64(i), false,
 				"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
 			))
 	}

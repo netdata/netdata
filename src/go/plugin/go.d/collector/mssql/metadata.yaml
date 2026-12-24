@@ -1786,7 +1786,9 @@ modules:
             - The costs and rows of operators are estimates. Query Store measures only whole runs. The help text
               shows how often the plan ran, and its average duration, CPU time, reads and rows.
             - Plans with the same operators and indexes are one choice in the Plan list, also when SQL Server compiled
-              them several times.
+              them several times. The measured runs are those of all these plans. The rows of the table are from one of
+              them: the plan ID that was opened, or else the latest one.
+            - SQL Server counts every OPEN and every FETCH statement of a cursor as a run.
             - `?` stands for a value that the query text does not show, such as the parameter values that the plan was
               compiled for. A whole condition reads `?` when Netdata cannot tell a value in it from a name. Turn on
               `functions.query_plan.show_values` to see the values.
@@ -1821,8 +1823,9 @@ modules:
                 - {id: auto, name: The plan with the most total time, default: true}
           returns:
             description: |
-              One row per operator. The first row is the statement. Start with the highest `Cost %`, then compare the
-              estimated rows with the rows per run in the help text. A large difference often explains a bad plan.
+              One row per operator. The first row is the statement. Start with the highest `Cost %`. The rows per run in
+              the help text are the rows that the whole query returned or changed. Compare them only with the `Est. Rows`
+              of the operator right below the statement: a large difference there means that SQL Server estimated wrong.
             columns:
               - name: Order
                 type: integer
@@ -1981,7 +1984,7 @@ modules:
               - name: Extra Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster."
+                description: "Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans."
               - name: Avg Duration Before
                 type: duration
                 unit: "milliseconds"
@@ -2017,15 +2020,19 @@ modules:
               - name: Runs Before
                 type: integer
                 unit: ""
-                description: "Runs with the previous plan, up to the change."
+                description: "Runs with the previous plan, up to the change. See Note for runs that are not counted."
               - name: Runs After
                 type: integer
                 unit: ""
-                description: "Runs with the new plan, from the change until the query used another plan or until now."
+                description: "Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted."
               - name: Changes
                 type: integer
                 unit: ""
                 description: "How often the query changed from this previous plan to this new plan in the timeframe."
+              - name: Note
+                type: string
+                unit: ""
+                description: "Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, averages and Extra Time leave out the runs of the plan that came back in that interval."
               - name: Query Hash
                 type: string
                 unit: ""

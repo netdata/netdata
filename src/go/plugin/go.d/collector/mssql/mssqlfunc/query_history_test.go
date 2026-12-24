@@ -222,7 +222,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	assertQueryHistoryRowKeys(t, response)
 	notice := func(id, text string) []any {
-		return []any{nil, text, nil, nil, nil, map[string]any{"severity": "warning"}, id, nil, nil}
+		return []any{nil, text, nil, nil, nil, map[string]any{"severity": "warning"}, id, noStatementID, nil}
 	}
 	normal := map[string]any{"severity": "normal"}
 	assert.Equal(t, [][]any{
@@ -308,7 +308,7 @@ func TestQueryHistory_PartialDatabaseReadCannotDisplaceReadableQueries(t *testin
 
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, [][]any{
-		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}, "warning:0", nil, nil},
+		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}, "warning:0", noStatementID, nil},
 		{"0x02", "second", "shop", int64(2), 1.0, 0.0, "None", map[string]any{"severity": "normal"}, "query:shop:1", statementID("shop", 10), "1"},
 		{"0x03", "third", "shop", int64(1), 1.0, 0.0, nil, map[string]any{"severity": "normal"}, "query:shop:2", statementID("shop", 20), "2"},
 	}, response.Data)

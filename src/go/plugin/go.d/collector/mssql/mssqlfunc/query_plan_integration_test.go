@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -118,7 +119,7 @@ func (l *planLab) call(
 func (l *planLab) find(t *testing.T, db Queryer, method, column, marker string) map[string]any {
 	t.Helper()
 	var found map[string]any
-	require.Eventually(t, func() bool {
+	waitFor(t, func() bool {
 		for _, row := range planHistoryRows(t, l.call(t, db, FunctionsConfig{}, method, nil)) {
 			if text, _ := row[column].(string); strings.Contains(text, marker) {
 				found = row
@@ -126,8 +127,20 @@ func (l *planLab) find(t *testing.T, db Queryer, method, column, marker string) 
 			}
 		}
 		return false
-	}, 15*time.Second, 200*time.Millisecond, "%s has no query with %s", method, marker)
+	}, "%s has no query with %s", method, marker)
 	return found
+}
+
+// waitFor calls ready until it returns true. Unlike require.Eventually it stays on the goroutine of the test, so ready
+// can use require, and never runs after the test has ended.
+func waitFor(t *testing.T, ready func() bool, format string, args ...any) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if ready() {
+			return
+		}
+	}
+	require.Failf(t, "timeout", format, args...)
 }
 
 // Creates its own databases and a login, and drops them. Run with MSSQL_DSN of a login that may create them and
@@ -138,8 +151,8 @@ func TestIntegration_QueryPlans(t *testing.T) {
 		lab.run(t, "ALTER DATABASE SCOPED CONFIGURATION SET PARAMETER_SENSITIVE_PLAN_OPTIMIZATION = OFF")
 	}
 
-	// The seek is the best plan for a customer with one order. The plan for customer 1 reads the whole table, and the
-	// other customers get it, too, after SQL Server has compiled the query for customer 1.
+	// The seek is the best plan for a customer with one order. The plan for customer 1 reads the whole table. SQL Server
+	// sometimes compiles a single run again. With the same customer it gets the same plan.
 	orders := func(count, customer int) {
 		t.Helper()
 		lab.run(t, fmt.Sprintf(`DECLARE @r TABLE (n INT); DECLARE @i INT = 0;
@@ -148,8 +161,7 @@ WHILE @i < %d BEGIN INSERT @r EXEC dbo.customer_orders %d; SET @i += 1; END`, co
 	lab.run(t, "EXEC sp_recompile N'dbo.customer_orders'")
 	orders(20, 5)
 	lab.run(t, "EXEC sp_recompile N'dbo.customer_orders'")
-	orders(1, 1)
-	orders(5, 5)
+	orders(6, 1)
 
 	t.Run("a plan change with its cost", func(t *testing.T) {
 		row := lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")
@@ -157,8 +169,8 @@ WHILE @i < %d BEGIN INSERT @r EXEC dbo.customer_orders %d; SET @i += 1; END`, co
 		assert.Equal(t, lab.shop, row["Database"])
 		assert.Equal(t, "dbo.customer_orders", row["Procedure"])
 		assert.Equal(t, int64(1), row["Changes"])
-		// SQL Server can use the old plan once more after it has compiled the new one, so only the sum is known.
-		assert.Equal(t, int64(26), row["Runs Before"].(int64)+row["Runs After"].(int64))
+		assert.Nil(t, row["Note"])
+		assert.Equal(t, []any{int64(20), int64(6)}, []any{row["Runs Before"], row["Runs After"]})
 		for _, plan := range []struct{ id, runs, duration, reads, rows string }{
 			{"Previous Plan ID", "Runs Before", "Avg Duration Before", "Avg Reads Before", "Avg Rows Before"},
 			{"Plan ID", "Runs After", "Avg Duration After", "Avg Reads After", "Avg Rows After"},
@@ -245,13 +257,13 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 		for _, marker := range []string{"recompiled_value", "compiled_value FROM dbo.customers WHERE email = @email"} {
 			var id queryStoreStatement
 			id.database = lab.shop
-			require.Eventually(t, func() bool {
+			waitFor(t, func() bool {
 				return lab.admin.QueryRowContext(t.Context(), fmt.Sprintf(`
 SELECT TOP 1 q.query_id FROM %[1]ssys.query_store_query q
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
 WHERE t.query_sql_text LIKE N'(@email%%' + @marker + N'%%' AND EXISTS (SELECT 1 FROM %[1]ssys.query_store_plan p WHERE p.query_id = q.query_id)`,
 					databasePrefix(lab.shop)), sql.Named("marker", marker)).Scan(&id.queryID) == nil
-			}, 15*time.Second, 200*time.Millisecond, marker)
+			}, "no plan for %s", marker)
 			for _, show := range []bool{false, true} {
 				response := lab.call(t, lab.admin, FunctionsConfig{
 					QueryPlan: QueryPlanConfig{
@@ -340,6 +352,84 @@ EXEC sp_executesql N'SELECT COUNT(*) AS typed_values FROM dbo.typed WHERE c1 = @
 		}
 	})
 
+	t.Run("a plan that comes back within an interval", func(t *testing.T) {
+		lab.run(t, `CREATE PROCEDURE dbo.back_and_forth @customer INT AS
+SELECT COUNT(pad) AS returned_plan FROM dbo.orders WHERE customer = @customer AND status = 1`)
+		for _, customer := range []int{5, 1, 5} {
+			lab.run(t, "EXEC sp_recompile N'dbo.back_and_forth'")
+			lab.run(t, fmt.Sprintf(`DECLARE @r TABLE (n INT); DECLARE @i INT = 0;
+WHILE @i < 3 BEGIN INSERT @r EXEC dbo.back_and_forth %d; SET @i += 1; END; WAITFOR DELAY '00:00:00.050'`, customer))
+		}
+		var changes []map[string]any
+		waitFor(t, func() bool {
+			changes = nil
+			for _, row := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, nil)) {
+				if text, _ := row["Query"].(string); strings.Contains(text, "returned_plan") {
+					changes = append(changes, row)
+				}
+			}
+			return len(changes) == 2
+		}, "the plan went and came back")
+		if changes[0]["Runs After"] == int64(0) {
+			slices.Reverse(changes)
+		}
+		there, back := changes[0], changes[1]
+		assert.Equal(t, []any{int64(0), int64(3)}, []any{there["Runs Before"], there["Runs After"]})
+		assert.Equal(t, []any{int64(3), int64(0)}, []any{back["Runs Before"], back["Runs After"]})
+		assert.Equal(t, there["Plan ID"], back["Previous Plan ID"])
+		for _, change := range changes {
+			assert.Nil(t, change["Extra Time"])
+			assert.Equal(t, planHistoryMixedNote, change["Note"])
+		}
+	})
+
+	t.Run("a plan ID shows the plan of that compile", func(t *testing.T) {
+		values := map[string]int{
+			"ON":  101,
+			"OFF": 202,
+		}
+		for setting, value := range values {
+			lab.run(t, fmt.Sprintf(
+				"SET ARITHABORT %s; EXEC sp_executesql N'SELECT pad AS two_settings FROM dbo.orders WHERE id = @id', N'@id INT', %d",
+				setting,
+				value,
+			))
+		}
+		plans := make(map[string]string)
+		waitFor(t, func() bool {
+			rows, err := lab.admin.QueryContext(t.Context(), fmt.Sprintf(`
+SELECT CONVERT(VARCHAR(20), p.plan_id), CASE WHEN p.query_plan LIKE N'%%ParameterCompiledValue="(101)"%%' THEN N'101' ELSE N'202' END
+FROM %[1]ssys.query_store_plan p
+JOIN %[1]ssys.query_store_query q ON q.query_id = p.query_id
+JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
+WHERE t.query_sql_text LIKE N'(@id int)SELECT pad AS two_settings%%'`, databasePrefix(lab.shop)))
+			require.NoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				var id, value string
+				require.NoError(t, rows.Scan(&id, &value))
+				plans[id] = value
+			}
+			require.NoError(t, rows.Err())
+			return len(plans) == 2
+		}, "the query has no plan for each setting")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "two_settings")
+		for id, value := range plans {
+			response := lab.call(t, lab.admin, FunctionsConfig{
+				QueryPlan: QueryPlanConfig{
+					ShowValues: true,
+				},
+			}, queryPlanMethodID, map[string]string{
+				paramStatement: row[statementIDColumn].(string),
+				paramPlan:      id,
+			})
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.Contains(t, response.Help, "2 runs with this plan")
+			assert.Contains(t, response.Help, "@id = "+value)
+			assert.Contains(t, response.Help, "(this is plan "+id+")")
+		}
+	})
+
 	t.Run("a cursor has one plan", func(t *testing.T) {
 		for range 2 {
 			lab.run(t, `DECLARE c CURSOR STATIC FOR SELECT id AS cursor_query FROM dbo.customers WHERE id > 1990;
@@ -353,6 +443,8 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 		require.Equal(t, 200, response.Status, response.Message)
 		plans, _ := planOptionNames(response.RequiredParams[1])
 		assert.Len(t, plans, 2, "auto and the only plan")
+		assert.Contains(t, response.Help, "6 runs with this plan", "2 times OPEN and 2 times 2 FETCH")
+		assert.Contains(t, response.Help, "SQL Server counts its OPEN and FETCH statements as separate runs")
 		for _, change := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, nil)) {
 			assert.NotContains(t, change["Query"], "cursor_query")
 		}
@@ -375,13 +467,13 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 			}
 		}
 		var variants int
-		require.Eventually(t, func() bool {
+		waitFor(t, func() bool {
 			err := lab.admin.QueryRowContext(t.Context(), fmt.Sprintf(
 				"SELECT COUNT(DISTINCT query_variant_query_id) FROM %ssys.query_store_query_variant",
 				databasePrefix(lab.shop),
 			)).Scan(&variants)
 			return err == nil && variants >= 2
-		}, 15*time.Second, 200*time.Millisecond)
+		}, "no variants")
 		seen := 0
 		for _, row := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, queryHistoryMethodID, nil)) {
 			if text, _ := row["query"].(string); strings.Contains(text, "variant_query") &&
@@ -409,7 +501,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 		assert.Nil(t, change["Procedure"], "the login cannot see definitions")
 		var notices []string
 		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, planHistoryMethodID, nil)) {
-			if row[statementIDColumn] == nil {
+			if row[statementIDColumn] == noStatementID {
 				notices = append(notices, row["Query"].(string))
 			}
 		}
@@ -465,10 +557,23 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 			paramStatement: change[statementIDColumn].(string),
 			paramPlan:      strconv.FormatInt(change["Previous Plan ID"].(int64), 10),
 		}
-		require.Eventually(t, func() bool {
-			response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, selections)
-			require.Equal(t, 200, response.Status, response.Message)
-			return strings.Contains(response.Help, "It failed to do so 1 time, last because of NO_INDEX")
-		}, 15*time.Second, 200*time.Millisecond)
+		// SQL Server can try more than once.
+		var failures int64
+		var reason string
+		waitFor(t, func() bool {
+			require.NoError(t, lab.admin.QueryRowContext(t.Context(), fmt.Sprintf(
+				"SELECT force_failure_count, last_force_failure_reason_desc FROM %ssys.query_store_plan WHERE plan_id = @plan",
+				databasePrefix(lab.shop),
+			), sql.Named("plan", change["Previous Plan ID"])).Scan(&failures, &reason))
+			return failures > 0
+		}, "SQL Server did not try to force the plan")
+		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, selections)
+		require.Equal(t, 200, response.Status, response.Message)
+		assert.Equal(t, "NO_INDEX", reason)
+		assert.Contains(
+			t,
+			response.Help,
+			fmt.Sprintf("It failed to do so %s, last because of %s", formatCount(failures, "time", "times"), reason),
+		)
 	})
 }
