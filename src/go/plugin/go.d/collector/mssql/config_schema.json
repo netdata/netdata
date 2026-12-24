@@ -521,7 +521,7 @@
           "ui:help": "Netdata always reads the built-in `system_health` session. It also holds other events, so deadlocks can disappear from it after hours or days.\n\nAn administrator can create a session only for deadlocks. The statements are on the integration page."
         },
         "use_ring_buffer": {
-          "ui:help": "The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner than from the event files. Reading it also costs the server more CPU. When the event files cannot be read, the Function uses the ring buffer by itself."
+          "ui:help": "The ring buffer holds fewer events, costs more CPU to read and empties on restart or failover. Even with this option off, Netdata tries the ring buffer if `system_health` has no file target or SQL Server cannot open its files. The dedicated session still uses its own files."
         }
       },
       "error_info": {

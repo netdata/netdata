@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewStatement(t *testing.T) {
@@ -85,9 +86,12 @@ func TestNewStatement(t *testing.T) {
 		},
 		"no stack": {
 			batch: "\nDBCC CHECKDB   ",
-			want: Statement{
-				Text: "DBCC CHECKDB",
-			},
+			want:  Statement{},
+		},
+		"unidentified frame": {
+			frames: []frame{{Procedure: "unknown", Text: "unknown"}},
+			batch:  "SELECT 1; UPDATE dbo.orders SET v = 2",
+			want:   Statement{},
 		},
 	}
 
@@ -168,10 +172,10 @@ func TestPattern(t *testing.T) {
 			},
 		}
 	}
-	base := newPattern([]Session{
+	base := Deadlock{Sessions: []Session{
 		waits("UPDATE a SET v = 1 WHERE id = 1", "a"),
 		waits("UPDATE b SET v = 1 WHERE id = 2", "b"),
-	})
+	}}.Pattern(true)
 
 	same := map[string][]Session{
 		"other values and another order": {
@@ -190,7 +194,7 @@ func TestPattern(t *testing.T) {
 	}
 	for name, sessions := range same {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, base.ID, newPattern(sessions).ID)
+			assert.Equal(t, base.ID, Deadlock{Sessions: sessions}.Pattern(false).ID)
 		})
 	}
 
@@ -206,17 +210,27 @@ func TestPattern(t *testing.T) {
 	}
 	for name, sessions := range other {
 		t.Run(name, func(t *testing.T) {
-			assert.NotEqual(t, base.ID, newPattern(sessions).ID)
+			assert.NotEqual(t, base.ID, Deadlock{Sessions: sessions}.Pattern(false).ID)
 		})
 	}
 }
 
+func TestPattern_OmitsCommentOnlyText(t *testing.T) {
+	d := Deadlock{Sessions: []Session{{Statement: Statement{Text: "/* truncated"}}}}
+	full := d.Pattern(true)
+	idOnly := d.Pattern(false)
+	require.Len(t, full.Sides, 1)
+	assert.Empty(t, full.Sides[0].Statement.Text)
+	assert.Equal(t, full.ID, idOnly.ID)
+	assert.Empty(t, idOnly.Sides)
+}
+
 func TestPatternSQLTokens(t *testing.T) {
 	pattern := func(sql string) Pattern {
-		return newPattern([]Session{{
+		return Deadlock{Sessions: []Session{{
 			Statement: Statement{Text: sql},
 			Waited:    []Lock{{Kind: "keylock", Object: "dbo.t", Mode: "X"}},
-		}})
+		}}}.Pattern(true)
 	}
 	for name, tc := range map[string]struct {
 		left, right string

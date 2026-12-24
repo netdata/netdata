@@ -336,61 +336,6 @@ for parent, sessions in deadlocks.items():
 PY
 }
 
-assert_deadlock_info_error_contains() {
-  local input="$1"
-  local expected_status="$2"
-  local expected_substr="$3"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" "$expected_status" "$expected_substr" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-expected_status = int(sys.argv[2])
-expected = sys.argv[3].strip().lower()
-with open(path, "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit(f"unexpected status value: {doc.get('status')!r}")
-
-if status != expected_status:
-    raise SystemExit(f"expected status {expected_status}, got {status}")
-
-err = str(doc.get("errorMessage") or "").lower()
-if expected not in err:
-    raise SystemExit(f"expected errorMessage to contain {expected!r}, got {err!r}")
-PY
-    return
-  fi
-
-  python - "$input" "$expected_status" "$expected_substr" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-expected_status = int(sys.argv[2])
-expected = sys.argv[3].strip().lower()
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != expected_status:
-    raise SystemExit("expected status %s, got %s" % (expected_status, status))
-
-err = str(doc.get("errorMessage") or "").lower()
-if expected not in err:
-    raise SystemExit("expected errorMessage to contain %r, got %r" % (expected, err))
-PY
-}
-
 assert_error_info_not_enabled() {
   local input="$1"
 

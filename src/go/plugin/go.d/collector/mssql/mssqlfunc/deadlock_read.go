@@ -23,7 +23,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/deadlock"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -38,7 +37,9 @@ const (
 	eventTimeLayout = "2006-01-02T15:04:05.000Z"
 )
 
-var errNoDeadlockSource = errors.New("SQL Server has no event session that records deadlocks")
+type deadlockUnavailable string
+
+func (e deadlockUnavailable) Error() string { return string(e) }
 
 // deadlockReader reads the deadlocks that SQL Server recorded in a timeframe.
 type deadlockReader struct {
@@ -53,24 +54,37 @@ type deadlockReader struct {
 
 type recordedDeadlock struct {
 	deadlock.Deadlock
-	id string
-	at time.Time
+	id, patternID string
+	at            time.Time
 }
 
 // deadlockHistory is what SQL Server recorded in the timeframe.
 type deadlockHistory struct {
-	deadlocks  []recordedDeadlock // the newest
 	total      int
-	patterns   map[string]*deadlockPattern
 	unreadable int
 	latest     time.Time // of all deadlocks that SQL Server still has, also outside of the timeframe
 	gaps       []recordingGap
 	problems   []string
+	seen       map[[sha256.Size]byte]bool
 
-	databases map[int]string
-	seen      map[[sha256.Size]byte]bool
-	rows      int // of deadlocks
-	limit     int
+	// The list needs counts for the whole interval but details only for the newest deadlocks.
+	repeats     map[string]int
+	deadlocks   []recordedDeadlock
+	rows, limit int
+
+	// Only the patterns view needs representative statements and application names.
+	patterns map[string]*deadlockPattern
+}
+
+func newDeadlockHistory(view string) *deadlockHistory {
+	h := &deadlockHistory{seen: make(map[[sha256.Size]byte]bool)}
+	if view == deadlockViewPatterns {
+		h.patterns = make(map[string]*deadlockPattern)
+	} else {
+		h.repeats = make(map[string]int)
+		h.limit = deadlockListLimit
+	}
+	return h
 }
 
 // deadlockPattern counts the deadlocks of the same statements on the same objects.
@@ -82,20 +96,9 @@ type deadlockPattern struct {
 	applications, victimApplications, databases nameList
 }
 
-func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
-	history := &deadlockHistory{
-		patterns: make(map[string]*deadlockPattern),
-		seen:     make(map[[sha256.Size]byte]bool),
-		limit:    deadlockListLimit,
-	}
-	var err error
-	if history.databases, err = readDatabaseNames(ctx, r.db); err != nil {
-		if deadlockReadAborted(ctx, err) {
-			return nil, err
-		}
-		r.log.Debugf("deadlock-info: cannot read the names of databases: %v", err)
-	}
-
+func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistory, error) {
+	history := newDeadlockHistory(view)
+	var unavailable deadlockUnavailable = "SQL Server has no event session that records deadlocks"
 	healthSession, err := readEventSession(ctx, r.db, r.server, healthSessionName, deadlockEventName)
 	if err != nil {
 		return nil, err
@@ -108,7 +111,8 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 			return nil, extraErr
 		}
 		if extraSession != nil && extraSession.target.filePath == "" {
-			history.addProblem("The event session %q writes no event file.", r.extraSession)
+			unavailable = deadlockUnavailable(fmt.Sprintf("The event session %q writes no event file.", r.extraSession))
+			history.addProblem("%s", unavailable)
 			extraSession = nil
 		}
 	}
@@ -132,7 +136,7 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 		return nil, extraErr
 	}
 	if health == nil && extra == nil {
-		return nil, cmp.Or(healthErr, errNoDeadlockSource)
+		return nil, cmp.Or(healthErr, extraErr, error(unavailable))
 	}
 	if healthErr != nil {
 		history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
@@ -146,7 +150,9 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 		}
 		history.addProblem("Cannot read the event session %q%s.", r.extraSession, reason)
 	}
-	history.trim()
+	if history.repeats != nil {
+		history.trim()
+	}
 	history.gaps = r.gaps(health, extra)
 	return history, ctx.Err()
 }
@@ -252,6 +258,11 @@ CROSS APPLY (
 WHERE f.object_name = N'xml_deadlock_report';
 `
 
+// Managed Instance can report version 12 even though it supports large HASHBYTES inputs.
+func (s ServerInfo) supportsLargeHashInputs() bool {
+	return s.AzureSQLManagedInstance || s.MajorVersion >= 13
+}
+
 func (r *deadlockReader) readFiles(
 	ctx context.Context,
 	history *deadlockHistory,
@@ -276,7 +287,7 @@ func (r *deadlockReader) readFiles(
 		to = r.before.UTC().Format(eventTimeLayout)
 	}
 	match = match && (!r.after.IsZero() || !r.before.IsZero())
-	if match && r.server.MajorVersion < 13 {
+	if match && !r.server.supportsLargeHashInputs() {
 		// Before SQL Server 2016, HASHBYTES accepts at most 8,000 bytes.
 		// Read both streams in full and compare their graphs in Go.
 		match = false
@@ -462,45 +473,43 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 		h.unreadable++
 		return
 	}
+	h.total += len(deadlocks)
 	for i, d := range deadlocks {
-		h.addDeadlock(recordedDeadlock{
-			Deadlock: d,
-			id:       fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1),
-			at:       when,
+		pattern := d.Pattern(h.patterns != nil)
+		if h.patterns != nil {
+			h.addPattern(pattern, d, when)
+			continue
+		}
+		h.repeats[pattern.ID]++
+		h.deadlocks = append(h.deadlocks, recordedDeadlock{
+			Deadlock:  d,
+			id:        fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1),
+			at:        when,
+			patternID: pattern.ID,
 		})
+		h.rows += 1 + len(d.Sessions)
+		if h.rows > 2*h.limit {
+			h.trim()
+		}
 	}
 }
 
-func (h *deadlockHistory) addDeadlock(d recordedDeadlock) {
-	pattern, ok := h.patterns[d.Pattern.ID]
-	if !ok {
-		pattern = &deadlockPattern{
-			Pattern: d.Pattern,
-			first:   d.at,
-			last:    d.at,
-		}
-		h.patterns[d.Pattern.ID] = pattern
+func (h *deadlockHistory) addPattern(p deadlock.Pattern, d deadlock.Deadlock, at time.Time) {
+	pattern := h.patterns[p.ID]
+	if pattern == nil {
+		pattern = &deadlockPattern{Pattern: p, first: at, last: at}
+		h.patterns[p.ID] = pattern
 	}
 	pattern.deadlocks++
-	pattern.victims += d.Victims()
-	pattern.first, pattern.last = earlier(pattern.first, d.at), later(pattern.last, d.at)
+	pattern.first, pattern.last = earlier(pattern.first, at), later(pattern.last, at)
 	for i := range d.Sessions {
 		s := &d.Sessions[i]
-		s.Database = cmp.Or(s.Database, h.databases[s.DatabaseID])
-		s.Statement.Text = strmutil.TruncateText(s.Statement.Text, maxQueryTextLength)
-		s.Batch = strmutil.TruncateText(s.Batch, maxQueryTextLength)
 		pattern.databases.add(s.Database)
 		pattern.applications.add(s.Application)
 		if s.Victim {
+			pattern.victims++
 			pattern.victimApplications.add(s.Application)
 		}
-	}
-
-	h.total++
-	h.deadlocks = append(h.deadlocks, d)
-	h.rows += 1 + len(d.Sessions)
-	if h.rows > 2*h.limit {
-		h.trim()
 	}
 }
 

@@ -138,7 +138,7 @@ func TestParse_SeveralVictims(t *testing.T) {
 		assert.True(t, s.Victim, "session %d", s.ID)
 	}
 	// All of them ran the same statement.
-	assert.Len(t, d.Pattern.Sides, 1)
+	assert.Len(t, d.Pattern(true).Sides, 1)
 }
 
 func TestParse_SessionDetails(t *testing.T) {
@@ -151,7 +151,6 @@ func TestParse_SessionDetails(t *testing.T) {
 		Application: "billing-job",
 		Host:        "batch-02",
 		Login:       "billing_app",
-		DatabaseID:  5,
 		Database:    "shop",
 		Statement: Statement{
 			Procedure: "shop.dbo.touch_order",
@@ -238,6 +237,32 @@ func TestParse_IndependentDeadlocks(t *testing.T) {
 			blockedBy: []int{54},
 		},
 	}, summarize(deadlocks[1]))
+}
+
+func TestParse_ParallelWorkersAndIndependentGroups(t *testing.T) {
+	// Process order determines group order, even when resources are listed in reverse.
+	processes := processXML("a", "51", "0") + processXML("x", "52", "0") +
+		processXML("y", "52", "1") + processXML("b", "53", "0") + processXML("c", "54", "0") +
+		`<process id="w" spid="51" ecid="2" waittime="87" currentdbname="source" waitresource="APPLICATION: 5:0:[invoice 7]:(abc)"/>`
+	resources := `<SyncPoint><owner-list><owner id="x"/></owner-list><waiter-list><waiter id="y"/></waiter-list></SyncPoint>` +
+		`<exchangeEvent><owner-list><owner id="a"/></owner-list><waiter-list><waiter id="w"/></waiter-list></exchangeEvent>` +
+		`<applicationlock><owner-list><owner id="c" mode="S"/><owner id="b" mode="S"/><owner id="b" mode="S"/></owner-list>` +
+		`<waiter-list><waiter id="w" mode="X"/><waiter id="b" mode="X"/></waiter-list></applicationlock>`
+	groups, err := Parse(graphXML(`<victimProcess id="w"/>`, processes, resources))
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	require.Len(t, groups[0].Sessions, 3)
+	first := groups[0].Sessions[0]
+	assert.True(t, first.Victim)
+	assert.Equal(t, "source", first.Database)
+	assert.Equal(t, 87*time.Millisecond, first.Wait)
+	assert.Empty(t, first.Held)
+	assert.Equal(t, []Lock{{Kind: "applicationlock", Object: "invoice 7", Mode: "X"}}, first.Waited)
+	assert.Equal(t, []int{53, 54}, first.BlockedBy)
+	assert.Equal(t, []int{54}, groups[0].Sessions[1].BlockedBy)
+	require.Len(t, groups[1].Sessions, 1)
+	assert.Equal(t, 52, groups[1].Sessions[0].ID)
+	assert.Equal(t, []Lock{{Kind: "SyncPoint"}}, groups[1].Sessions[0].Waited)
 }
 
 func TestParse_Resources(t *testing.T) {
@@ -375,6 +400,19 @@ func TestParse_KeepsLineEndsThatOffsetsCount(t *testing.T) {
 	require.Len(t, deadlocks, 1)
 	assert.Equal(t, "UPDATE b SET v = 2", deadlocks[0].Sessions[0].Statement.Text)
 	assert.Equal(t, batch, deadlocks[0].Sessions[0].Batch)
+}
+
+func TestParse_UnidentifiedStatementKeepsBatch(t *testing.T) {
+	const batch = "SELECT 1; UPDATE dbo.orders SET v = 2"
+	text := graphXML("", `<process id="p1" spid="51"><inputbuf>`+batch+`</inputbuf></process>`, "")
+	parsed, err := Parse(text)
+	require.NoError(t, err)
+	require.Len(t, parsed, 1)
+	require.Len(t, parsed[0].Sessions, 1)
+	s := parsed[0].Sessions[0]
+	assert.Equal(t, batch, s.Batch)
+	assert.Empty(t, s.Statement)
+	assert.Empty(t, parsed[0].Pattern(true).Sides[0].Statement)
 }
 
 func TestParse_Errors(t *testing.T) {

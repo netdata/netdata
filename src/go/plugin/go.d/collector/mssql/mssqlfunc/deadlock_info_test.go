@@ -76,7 +76,6 @@ func eventText(t *testing.T, at time.Duration, graph string) string {
 }
 
 func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
-	mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(5, "shop"))
 	s.health.expectSession(mock, healthSessionName)
 	if s.health.err != nil {
 		return
@@ -283,21 +282,28 @@ func TestDeadlockInfo_SessionsBelongToTheirDeadlock(t *testing.T) {
 	}
 }
 
-func TestDeadlockInfo_CompletesWhatTheGraphLacks(t *testing.T) {
-	text := eventText(t, -20*time.Minute, "procedures")
-	text = strings.ReplaceAll(text, ` currentdbname="shop"`, "")               // some versions write only the ID
-	text = strings.ReplaceAll(text, "EXEC dbo.charge_customer", "EXEC &#x1;x") // not valid in XML
-	server := deadlockServer{
-		health: runningSession(10*time.Hour, deadlockEvent{at: -20 * time.Minute, text: text}),
+func TestDeadlockInfo_RecordedDatabase(t *testing.T) {
+	const at = -20 * time.Minute
+	base := eventText(t, at, "procedures")
+	base = strings.ReplaceAll(base, "EXEC dbo.charge_customer", "EXEC &#x1;x") // invalid XML before repair
+	for name, tc := range map[string]struct {
+		attributes string
+		want       any
+	}{
+		"recorded name": {`currentdb="5" currentdbname="archived"`, "archived"},
+		"ID only":       {`currentdb="5"`, "Database ID 5"},
+		"unknown":       {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.ReplaceAll(base, `currentdb="5" currentdbname="shop"`, tc.attributes)
+			require.NotEqual(t, base, text)
+			server := deadlockServer{health: runningSession(time.Hour, deadlockEvent{at: at, text: text})}
+			list := server.request(t, deadlockRequest("deadlocks", -time.Hour), nil)
+			assert.Equal(t, [][]any{{"2 sessions, 1 victim", nil}, {"Session 93", tc.want}, {"Session 70", tc.want}}, tableRows(t, list, "Deadlock", "Database"))
+			patterns := server.request(t, deadlockRequest("patterns", -time.Hour), nil)
+			assert.Equal(t, [][]any{{tc.want}}, tableRows(t, patterns, "Databases"))
+		})
 	}
-
-	response := server.request(t, deadlockRequest("", -time.Hour), nil)
-
-	assert.Equal(
-		t,
-		[][]any{{"2 sessions, 1 victim", nil}, {"Session 93", "shop"}, {"Session 70", "shop"}},
-		tableRows(t, response, "Deadlock", "Database"),
-	)
 }
 
 func TestDeadlockInfo_TwoEventSessionsRecordTheSameDeadlock(t *testing.T) {
@@ -756,16 +762,29 @@ func TestDeadlockInfo_RingBuffer(t *testing.T) {
 	}
 }
 
-func TestDeadlockInfo_LimitsTheList(t *testing.T) {
-	history := &deadlockHistory{
-		patterns: make(map[string]*deadlockPattern),
-		seen:     make(map[[32]byte]bool),
-		limit:    10, // three deadlocks of two sessions
+func TestDeadlockInfo_RingCoversEmptyWindowAfterFileFailure(t *testing.T) {
+	server := deadlockServer{
+		health: eventSessionState{exists: true, started: -4 * time.Hour, filesErr: mssqlDriver.Error{Number: 25718}},
+		ring:   `<RingBufferTarget truncated="0">` + eventText(t, -3*time.Hour, "procedures") + `</RingBufferTarget>`,
 	}
+	for view, column := range map[string]string{"deadlocks": "Deadlock", "patterns": "Queries"} {
+		resp := server.request(t, deadlockRequest(view, -time.Hour), nil)
+		rows := tableRows(t, resp, column)
+		require.Len(t, rows, 1)
+		assert.Contains(t, rows[0][0], "No deadlocks")
+	}
+}
+
+func TestDeadlockInfo_LimitsTheList(t *testing.T) {
+	history := newDeadlockHistory(deadlockViewList)
+	history.limit = 10 // three deadlocks of two sessions
+	summary := newDeadlockHistory(deadlockViewPatterns)
 	for minute := range 20 {
 		at := time.Duration(-60+minute) * time.Minute
 		text := strings.ReplaceAll(eventText(t, at, "procedures"), "7891", fmt.Sprint(8000+minute))
-		history.add(deadlockTime(at).UTC().Format(eventTimeLayout), text, nil, time.Time{}, time.Time{})
+		stamp := deadlockTime(at).UTC().Format(eventTimeLayout)
+		history.add(stamp, text, nil, time.Time{}, time.Time{})
+		summary.add(stamp, text, nil, time.Time{}, time.Time{})
 	}
 	history.trim()
 
@@ -776,9 +795,14 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	assert.True(t, rows[0].at.Equal(deadlockTime(-43*time.Minute)))
 	assert.True(t, rows[1].at.Equal(deadlockTime(-41*time.Minute)))
 	assert.Equal(t, 20, rows[1].repeats)
-	patterns := history.patternRows()
+	assert.Nil(t, history.patterns)
+	assert.Nil(t, summary.repeats)
+	assert.Empty(t, summary.deadlocks)
+	patterns := summary.patternRows()
 	require.Len(t, patterns, 1)
+	assert.Equal(t, rows[1].deadlock.patternID, patterns[0].pattern.ID)
 	assert.Equal(t, 20, patterns[0].pattern.deadlocks)
+	assert.Equal(t, 20, patterns[0].pattern.victims)
 
 	// A single deadlock may exceed the budget. Keep its summary and every session.
 	history.limit = 2
@@ -949,9 +973,23 @@ func TestDeadlockInfo_WithoutQueries(t *testing.T) {
 func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 	text := func(at time.Duration) string { return deadlockTime(at).UTC().Format(eventTimeLayout) }
 	tests := map[string]struct {
-		timeframe []time.Duration
-		from, to  string
+		timeframe   []time.Duration
+		from, to    string
+		server      ServerInfo
+		dual, match bool
 	}{
+		"native SQL Server 2014 needs full graphs": {
+			timeframe: []time.Duration{-time.Hour}, server: ServerInfo{MajorVersion: 12},
+			dual: true, to: "~",
+		},
+		"Managed Instance 12 supports large digests": {
+			timeframe: []time.Duration{-time.Hour}, server: ServerInfo{MajorVersion: 12, AzureSQLManagedInstance: true},
+			dual: true, match: true, from: text(-time.Hour), to: "~",
+		},
+		"native SQL Server 2016 supports large digests": {
+			timeframe: []time.Duration{-time.Hour}, server: ServerInfo{MajorVersion: 13},
+			dual: true, match: true, from: text(-time.Hour), to: "~",
+		},
 		"up to now": {
 			timeframe: []time.Duration{-time.Hour},
 			from:      text(-time.Hour),
@@ -973,14 +1011,15 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			mock.MatchExpectationsInOrder(false)
-			mock.ExpectQuery("FROM sys.databases").WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
 			mock.ExpectQuery("sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
 				WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil))
-			mock.ExpectQuery("sys.server_event_sessions").WithArgs("netdata_deadlocks", "xml_deadlock_report").WillReturnRows(sqlmock.NewRows(make([]string, 8)))
-			mock.ExpectQuery("WHERE f.object_name").WithArgs("health_0_*.xel", test.from, test.to, false).
+			eventSessionState{exists: test.dual}.expectSession(mock, "netdata_deadlocks")
+			mock.ExpectQuery("WHERE f.object_name").WithArgs("health_0_*.xel", test.from, test.to, test.match).
 				WillReturnError(errors.New("done"))
 
-			response := newTestRouter(db).HandleRaw(t.Context(), deadlockRequest("", test.timeframe...))
+			router := newTestRouter(db)
+			router.deps.(*testDeps).info = test.server
+			response := router.HandleRaw(t.Context(), deadlockRequest("", test.timeframe...))
 
 			assert.Equal(t, 500, response.Status)
 			assert.NoError(t, mock.ExpectationsWereMet())
@@ -1044,13 +1083,14 @@ func TestDeadlockInfo_EmptyIncompleteWindow(t *testing.T) {
 func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 	const cut = -20 * time.Minute
 	for name, tc := range map[string]struct {
-		healthAt, extraAt time.Duration
-		ring, legacy      bool
+		healthAt, extraAt     time.Duration
+		ring, legacy, managed bool
 	}{
-		"health first":    {healthAt: cut - time.Millisecond, extraAt: cut},
-		"optional first":  {healthAt: cut, extraAt: cut - time.Millisecond},
-		"ring":            {healthAt: cut - time.Millisecond, extraAt: cut, ring: true},
-		"SQL Server 2014": {healthAt: cut - time.Millisecond, extraAt: cut, legacy: true},
+		"health first":        {healthAt: cut - time.Millisecond, extraAt: cut},
+		"optional first":      {healthAt: cut, extraAt: cut - time.Millisecond},
+		"ring":                {healthAt: cut - time.Millisecond, extraAt: cut, ring: true},
+		"Managed Instance 12": {healthAt: cut - time.Millisecond, extraAt: cut, managed: true},
+		"SQL Server 2014":     {healthAt: cut - time.Millisecond, extraAt: cut, legacy: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			read := func(from, to time.Duration) [][]any {
@@ -1073,8 +1113,8 @@ func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 				}
 				resp := server.request(t, deadlockRequest("patterns", from, to), func(r *router) {
 					r.cfg.DeadlockInfo.UseRingBuffer = tc.ring
-					if tc.legacy {
-						r.deps.(*testDeps).info.MajorVersion = 12
+					if tc.legacy || tc.managed {
+						r.deps.(*testDeps).info = ServerInfo{MajorVersion: 12, AzureSQLManagedInstance: tc.managed}
 					}
 				})
 				return tableRows(t, resp, "Deadlocks", "First")
@@ -1209,6 +1249,40 @@ func TestDeadlockInfo_DedicatedSessionSurvivesMissingHealthTargets(t *testing.T)
 			require.Len(t, patterns, 2)
 			assert.Contains(t, patterns[0][0], "system_health")
 			assert.Equal(t, 1, patterns[1][1])
+		})
+	}
+}
+
+func TestDeadlockInfo_OnlyDedicatedSessionFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server  deadlockServer
+		status  int
+		message string
+	}{
+		"lookup denied": {
+			server: deadlockServer{extra: eventSessionState{err: mssqlDriver.Error{Number: 297}}},
+			status: 403, message: "GRANT VIEW SERVER PERFORMANCE STATE",
+		},
+		"missing files": {
+			server: deadlockServer{extra: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing dedicated file"}}},
+			status: 500, message: "missing dedicated file",
+		},
+		"missing ring and failed dedicated read": {
+			server: deadlockServer{health: eventSessionState{exists: true, noFile: true}, ring: "", extra: eventSessionState{exists: true, filesErr: errors.New("dedicated read failed")}},
+			status: 500, message: "dedicated read failed",
+		},
+		"no file target": {
+			server: deadlockServer{extra: eventSessionState{exists: true, noFile: true}},
+			status: 503, message: "writes no event file",
+		},
+		"both absent": {status: 503, message: "no event session"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, view := range []string{"deadlocks", "patterns"} {
+				resp := tc.server.request(t, deadlockRequest(view, -time.Hour), nil)
+				assert.Equal(t, tc.status, resp.Status, view)
+				assert.Contains(t, resp.Message, tc.message, view)
+			}
 		})
 	}
 }

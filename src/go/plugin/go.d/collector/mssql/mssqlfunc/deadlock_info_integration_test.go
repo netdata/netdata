@@ -215,9 +215,12 @@ func TestIntegration_DeadlockInfoWindow(t *testing.T) {
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	var major int
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)").Scan(&major))
-	if major < 13 {
+	var server ServerInfo
+	var edition int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int),
+		CAST(SERVERPROPERTY('EngineEdition') AS int)`).Scan(&server.MajorVersion, &edition))
+	server.AzureSQLManagedInstance = edition == 8
+	if !server.supportsLargeHashInputs() {
 		t.Skip("older servers compare full graphs in Go")
 	}
 	const cut = "2026-01-01T00:00:01.000Z"

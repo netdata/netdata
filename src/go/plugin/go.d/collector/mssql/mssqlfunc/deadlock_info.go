@@ -21,7 +21,7 @@ import (
 
 const (
 	deadlockInfoMethodID = "deadlock-info"
-	deadlockInfoHelp     = "Deadlocks in the selected timeframe, as SQL Server recorded them in its Extended Events files. " +
+	deadlockInfoHelp     = "Deadlocks recorded by SQL Server Extended Events in the selected timeframe. " +
 		"Not recorded and May be incomplete rows flag gaps and uncertain coverage, including earlier event session runs. " +
 		"The deadlocks chart counts victims, and one deadlock can have several. " +
 		"WARNING: Query text and lock names may contain unmasked literals (potential PII)."
@@ -132,7 +132,7 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			before:        query.before,
 		}
 		var readErr error
-		history, readErr = reader.read(queryCtx)
+		history, readErr = reader.read(queryCtx, query.view)
 		if readErr != nil {
 			failure = f.errorResponse(queryCtx, timeout, server, readErr)
 		}
@@ -143,13 +143,13 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 	if failure != nil {
 		return failure
 	}
-	return deadlockResponse(history, query.view)
+	return deadlockResponse(history)
 }
 
-func deadlockResponse(history *deadlockHistory, view string) *funcapi.FunctionResponse {
+func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
 	var columns map[string]any
 	var data [][]any
-	if view == deadlockViewPatterns {
+	if history.patterns != nil {
 		columns, data = buildTable(deadlockPatternColumns, history.patternRows(), func(row *deadlockPatternRow) string {
 			return cmp.Or(row.severity, deadlockDefaultSeverity)
 		})
@@ -181,15 +181,14 @@ func (f *funcDeadlockInfo) errorResponse(
 	if response := timeout.contextError(ctx, err); response != nil {
 		return response
 	}
-	switch {
-	case errors.Is(err, errNoDeadlockSource):
+	if _, ok := errors.AsType[deadlockUnavailable](err); ok {
 		return funcapi.UnavailableResponse(err.Error())
-	case isPermissionError(err):
-		return funcapi.ErrorResponse(403, "%s", server.deadlockPermissionMessage())
-	default:
-		f.router.log.Warningf("deadlock-info: query failed: %v", err)
-		return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
 	}
+	if isPermissionError(err) {
+		return funcapi.ErrorResponse(403, "%s", server.deadlockPermissionMessage())
+	}
+	f.router.log.Warningf("deadlock-info: query failed: %v", err)
+	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
 }
 
 type deadlockQuery struct {
@@ -354,7 +353,7 @@ func (h *deadlockHistory) deadlockRows() []*deadlockRow {
 	}
 	for i := range h.deadlocks {
 		d := &h.deadlocks[i]
-		repeats := h.patterns[d.Pattern.ID].deadlocks
+		repeats := h.repeats[d.patternID]
 		rows = append(rows, &deadlockRow{
 			id:       d.id,
 			name:     counted(len(d.Sessions), "session") + ", " + counted(d.Victims(), "victim"),
@@ -446,9 +445,6 @@ func (p *deadlockPattern) text() string {
 	lines := make([]string, len(p.Sides))
 	for i, side := range p.Sides {
 		statement := strmutil.TruncateText(side.Statement.Text, maxQueryTextLength/8)
-		if statement == "…" { // all that SQL Server recorded of the statement is a comment
-			statement = ""
-		}
 		if name := statementName(side.Statement); name != "" {
 			statement = strings.TrimSuffix(name+": "+statement, ": ")
 		}
@@ -570,7 +566,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value:      session(func(s *deadlock.Session) any { return optional(s.Login) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Database", "The database that the session used"),
+			ColumnMeta: textColumnMeta("Database", "Recorded database name, Database ID N if only the ID is known, or empty"),
 			value:      session(func(s *deadlock.Session) any { return optional(s.Database) }),
 		},
 		{
@@ -584,14 +580,14 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		{
 			ColumnMeta: queryColumnMeta(
 				"Query",
-				"The statement that waited, when captured. An earlier statement of the same transaction can have taken the locks that the "+
-					"session held: SQL Server does not record it.",
+				"The waiting statement. If the stack or batch cannot identify it, only the captured Batch is shown. "+
+					"SQL Server does not identify which earlier statement took a lock.",
 			),
 			value: func(r *deadlockRow) any {
 				if r.session == nil {
 					return optional(r.notice)
 				}
-				return optional(r.session.Statement.Text)
+				return optional(strmutil.TruncateText(r.session.Statement.Text, maxQueryTextLength))
 			},
 		},
 		{
@@ -634,7 +630,9 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		visible,
 		column{
 			ColumnMeta: queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning."),
-			value:      session(func(s *deadlock.Session) any { return optional(s.Batch) }),
+			value: session(func(s *deadlock.Session) any {
+				return optional(strmutil.TruncateText(s.Batch, maxQueryTextLength))
+			}),
 		},
 		column{
 			ColumnMeta: textColumnMeta("Isolation Level", "Transaction isolation level of the session"),
@@ -661,7 +659,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		},
 		column{
 			ColumnMeta: textColumnMeta("Pattern", "The same value for deadlocks of the same queries on the same objects"),
-			value:      ofDeadlock(func(r *deadlockRow) any { return r.deadlock.Pattern.ID }),
+			value:      ofDeadlock(func(r *deadlockRow) any { return r.deadlock.patternID }),
 		},
 		column{
 			ColumnMeta: textColumnMeta(deadlockColParent, "Row ID of the deadlock"),
@@ -724,7 +722,7 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.objects()) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Databases", "Databases that the sessions used"),
+			ColumnMeta: textColumnMeta("Databases", "Recorded database names or Database ID N when the name is missing"),
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.databases.String()) }),
 		},
 		{

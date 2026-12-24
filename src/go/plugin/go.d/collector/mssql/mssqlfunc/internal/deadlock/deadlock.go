@@ -7,9 +7,9 @@ import (
 	"cmp"
 	"encoding/xml"
 	"errors"
-	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +17,6 @@ import (
 // Deadlock is one set of sessions that waited for each other.
 type Deadlock struct {
 	Sessions []Session // victims first
-	Pattern  Pattern
 }
 
 // Victims returns how many sessions SQL Server ended to resolve the deadlock.
@@ -39,7 +38,6 @@ type Session struct {
 	Application string
 	Host        string
 	Login       string
-	DatabaseID  int
 	Database    string // some versions write only the ID
 
 	Statement Statement
@@ -101,6 +99,8 @@ type graph struct {
 
 // process is one worker of a request.
 type process struct {
+	index int // request in first-seen order
+
 	ID               string  `xml:"id,attr"`
 	Session          int     `xml:"spid,attr"`
 	Request          int     `xml:"sbid,attr"`
@@ -122,6 +122,8 @@ type process struct {
 }
 
 type resource struct {
+	internalSync *process // workers of a single request exchanging data
+
 	XMLName xml.Name
 	Object  string `xml:"objectname,attr"`
 	Index   string `xml:"indexname,attr"`
@@ -158,44 +160,54 @@ func Parse(text string) ([]Deadlock, error) {
 		return nil, errors.New("the deadlock graph has no processes")
 	}
 
-	keys := make(map[string]sessionKey, len(g.Processes)) // by process
-	workers := make(map[sessionKey][]*process)
-	var order []sessionKey
+	processes := make(map[string]*process, len(g.Processes))
+	requests := make(map[sessionKey]int)
+	var workers [][]*process
 	for i := range g.Processes {
 		p := &g.Processes[i]
+		processes[p.ID] = p
 		key := sessionKey{p.Session, p.Request}
-		keys[p.ID] = key
-		if workers[key] == nil {
-			order = append(order, key)
+		index, ok := requests[key]
+		if !ok {
+			index = len(workers)
+			requests[key] = index
+			workers = append(workers, nil)
 		}
-		workers[key] = append(workers[key], p)
+		p.index = index
+		workers[index] = append(workers[index], p)
 	}
-	groups := g.connectedSessions(keys, order)
 
-	sessions := make(map[sessionKey]*Session, len(order))
-	for _, key := range order {
-		sessions[key] = newSession(workers[key])
+	groups := g.connectedSessions(processes, len(workers))
+	sessions := make([]*Session, len(workers))
+	sizes := make([]int, len(workers))
+	for i := range workers {
+		sessions[i] = newSession(workers[i])
+		sizes[groups[i]]++
 	}
 	for _, victim := range g.Victims {
-		if key, ok := keys[victim.ID]; ok {
-			sessions[key].Victim = true
+		if p := processes[victim.ID]; p != nil {
+			sessions[p.index].Victim = true
 		}
 	}
 	for i := range g.Resources.List {
-		g.addLocks(&g.Resources.List[i], keys, workers, sessions, groups)
+		r := &g.Resources.List[i]
+		// Coordination between workers matters only in a single-request deadlock.
+		if p := r.internalSync; p != nil && sizes[groups[p.index]] > 1 {
+			continue
+		}
+		r.addLocks(processes, sessions)
 	}
 
 	var deadlocks []Deadlock
-	index := make(map[sessionKey]int) // of the deadlock, by the first session of a group
-	for _, key := range order {
-		first := groups[key]
-		i, ok := index[first]
+	index := make(map[int]int)
+	for i, group := range groups {
+		j, ok := index[group]
 		if !ok {
-			i = len(deadlocks)
-			index[first] = i
-			deadlocks = append(deadlocks, Deadlock{})
+			j = len(deadlocks)
+			index[group] = j
+			deadlocks = append(deadlocks, Deadlock{Sessions: make([]Session, 0, sizes[group])})
 		}
-		deadlocks[i].Sessions = append(deadlocks[i].Sessions, *sessions[key])
+		deadlocks[j].Sessions = append(deadlocks[j].Sessions, *sessions[i])
 	}
 	for i := range deadlocks {
 		d := &deadlocks[i]
@@ -209,73 +221,66 @@ func Parse(text string) ([]Deadlock, error) {
 				return 1
 			}
 		})
-		d.Pattern = newPattern(d.Sessions)
 	}
 	return deadlocks, nil
 }
 
-// connectedSessions returns, for every session, the first session of the group that is connected with it through
-// resources. Sessions without a resource make one group.
-func (g *graph) connectedSessions(keys map[string]sessionKey, order []sessionKey) map[sessionKey]sessionKey {
-	parent := make(map[sessionKey]sessionKey, len(order))
-	position := make(map[sessionKey]int, len(order))
-	for i, key := range order {
-		parent[key], position[key] = key, i
+// connectedSessions groups requests that share resources, directly or indirectly.
+// A request without any known resource joins the other unconnected requests.
+func (g *graph) connectedSessions(processes map[string]*process, count int) []int {
+	parent := make([]int, count)
+	for i := range parent {
+		parent[i] = -1 // no resource
 	}
-	find := func(key sessionKey) sessionKey {
-		for parent[key] != key {
-			parent[key] = parent[parent[key]]
-			key = parent[key]
+	find := func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
 		}
-		return key
-	}
-	union := func(a, b sessionKey) {
-		a, b = find(a), find(b)
-		if position[a] > position[b] {
-			a, b = b, a
-		}
-		parent[b] = a
-	}
-
-	loose := make(map[sessionKey]bool, len(order))
-	for _, key := range order {
-		loose[key] = true
+		return i
 	}
 	for i := range g.Resources.List {
-		var first *sessionKey
-		for _, p := range slices.Concat(g.Resources.List[i].Owners, g.Resources.List[i].Waiters) {
-			key, ok := keys[p.Process]
-			if !ok {
-				continue
+		r := &g.Resources.List[i]
+		var first *process
+		shared := false
+		for _, participants := range [][]participant{r.Owners, r.Waiters} {
+			for _, part := range participants {
+				p := processes[part.Process]
+				if p == nil {
+					continue
+				}
+				if parent[p.index] == -1 {
+					parent[p.index] = p.index
+				}
+				if first == nil {
+					first = p
+				} else if first.index != p.index {
+					shared = true
+					parent[find(p.index)] = find(first.index)
+				}
 			}
-			delete(loose, key)
-			if first == nil {
-				first = &key
+		}
+		if !shared && (r.XMLName.Local == "exchangeEvent" || r.XMLName.Local == "SyncPoint") {
+			r.internalSync = first
+		}
+	}
+	loose := -1
+	for i := range parent {
+		if parent[i] == -1 {
+			if loose == -1 {
+				loose = i
 			}
-			union(*first, key)
+			parent[i] = loose
+		} else {
+			parent[i] = find(i)
 		}
 	}
-	var first *sessionKey
-	for _, key := range order {
-		if !loose[key] {
-			continue
-		}
-		if first == nil {
-			first = &key
-		}
-		union(*first, key)
-	}
-
-	groups := make(map[sessionKey]sessionKey, len(order))
-	for _, key := range order {
-		groups[key] = find(key)
-	}
-	return groups
+	return parent
 }
 
 // newSession merges the workers of a request. Each of them can lack some attributes.
 func newSession(workers []*process) *Session {
-	workers = slices.SortedStableFunc(slices.Values(workers), func(a, b *process) int {
+	slices.SortStableFunc(workers, func(a, b *process) int {
 		return cmp.Compare(a.Worker, b.Worker)
 	})
 	first := workers[0]
@@ -286,11 +291,12 @@ func newSession(workers []*process) *Session {
 		LogUsed:          first.LogUsed,
 		Priority:         first.Priority,
 	}
+	var databaseID int
 	for _, p := range workers {
 		s.Application = cmp.Or(s.Application, p.Application)
 		s.Host = cmp.Or(s.Host, p.Host)
 		s.Login = cmp.Or(s.Login, p.Login)
-		s.DatabaseID = cmp.Or(s.DatabaseID, p.DatabaseID)
+		databaseID = cmp.Or(databaseID, p.DatabaseID)
 		s.Database = cmp.Or(s.Database, p.Database)
 		s.Batch = cmp.Or(s.Batch, strings.TrimSpace(p.Batch))
 		s.IsolationLevel = cmp.Or(s.IsolationLevel, p.IsolationLevel)
@@ -299,74 +305,52 @@ func newSession(workers []*process) *Session {
 			s.Statement = newStatement(p.Frames, p.Batch)
 		}
 	}
+	if s.Database == "" && databaseID > 0 {
+		s.Database = "Database ID " + strconv.Itoa(databaseID)
+	}
 	return s
 }
 
 // addLocks adds a resource to the sessions that held it or waited for it.
-func (g *graph) addLocks(
-	r *resource,
-	keys map[string]sessionKey,
-	workers map[sessionKey][]*process,
-	sessions map[sessionKey]*Session,
-	groups map[sessionKey]sessionKey,
-) {
-	involved := make(map[sessionKey]bool)
-	for _, p := range slices.Concat(r.Owners, r.Waiters) {
-		if key, ok := keys[p.Process]; ok {
-			involved[key] = true
-		}
-	}
-	if len(involved) == 1 && (r.XMLName.Local == "exchangeEvent" || r.XMLName.Local == "SyncPoint") {
-		// The workers of one request coordinate through this resource. That matters only when no other session
-		// takes part.
-		for key := range involved {
-			for other, group := range groups {
-				if other != key && group == groups[key] {
-					return
-				}
-			}
-		}
-	}
-
+func (r *resource) addLocks(processes map[string]*process, sessions []*Session) {
 	lock := newLock(r)
-	if lock.Kind == "applicationlock" {
-		for _, p := range r.Waiters {
-			for _, worker := range workers[keys[p.Process]] {
-				if worker.ID == p.Process {
-					lock.Object = cmp.Or(lock.Object, applicationLockName(worker.WaitResource))
+	if lock.Kind == "applicationlock" && lock.Object == "" {
+		for _, waiter := range r.Waiters {
+			if p := processes[waiter.Process]; p != nil {
+				if lock.Object = applicationLockName(p.WaitResource); lock.Object != "" {
+					break
 				}
 			}
 		}
 	}
 
-	holders := make(map[int]bool)
-	for _, p := range r.Owners {
-		key, ok := keys[p.Process]
-		if !ok || p.Request != "" {
+	var holders []int
+	for _, owner := range r.Owners {
+		p := processes[owner.Process]
+		if p == nil || owner.Request != "" {
 			continue
 		}
-		holders[key.id] = true
-		lock.Mode = p.Mode
-		sessions[key].Held = appendNew(sessions[key].Held, lock)
+		s := sessions[p.index]
+		holders = append(holders, s.ID)
+		lock.Mode = owner.Mode
+		s.Held = appendNew(s.Held, lock)
 	}
-	for _, p := range r.Waiters {
-		key, ok := keys[p.Process]
-		if !ok {
+	slices.Sort(holders)
+	holders = slices.Compact(holders)
+	for _, waiter := range r.Waiters {
+		p := processes[waiter.Process]
+		if p == nil {
 			continue
 		}
-		s := sessions[key]
-		lock.Mode = p.Mode
+		s := sessions[p.index]
+		lock.Mode = waiter.Mode
 		if len(s.Waited) == 0 {
 			// Only the worker that waits for the lock knows how long that took.
-			for _, worker := range workers[key] {
-				if worker.ID == p.Process {
-					s.Wait = time.Duration(worker.WaitTimeMs) * time.Millisecond
-				}
-			}
+			s.Wait = time.Duration(p.WaitTimeMs) * time.Millisecond
 		}
 		s.Waited = appendNew(s.Waited, lock)
-		for _, id := range slices.Sorted(maps.Keys(holders)) {
-			if id != key.id {
+		for _, id := range holders {
+			if id != s.ID {
 				s.BlockedBy = appendNew(s.BlockedBy, id)
 			}
 		}

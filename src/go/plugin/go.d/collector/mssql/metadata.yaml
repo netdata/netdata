@@ -439,9 +439,9 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner
-                than from the event files. Reading it also costs the server more CPU. When the event files cannot be read,
-                the Function uses the ring buffer by itself.
+                The ring buffer holds fewer events, costs more CPU to read and empties on restart or failover.
+                Even with this option off, Netdata tries the ring buffer if `system_health` has no file target or
+                SQL Server cannot open its files. The dedicated session still uses its own files.
             - name: functions.error_info.disabled
               description: Turns off the `error-info` Function.
               default_value: false
@@ -2458,9 +2458,11 @@ modules:
               before concluding that there were no deadlocks. An unreadable report can hide a deadlock.
             - The deadlocks chart and its alert count victims. One deadlock can have several, so these numbers can be higher
               than the number of deadlocks.
-            - `Query` shows the statement that waited. SQL Server can cut the batch before this statement. In that case
-              `Query` is empty and `Batch` shows the captured prefix. The report does not identify which earlier statement
-              acquired a lock.
+            - `Query` shows the statement that waited. It can be empty if the report lacks a usable stack frame
+              or SQL Server cut the batch before the statement. `Batch` shows the captured text. The report does
+              not identify which earlier statement acquired a lock.
+            - `Database` shows the recorded name, `Database ID N` if only the ID was recorded, or nothing if both
+              are missing. SQL Server can reuse IDs, so the current catalog may name a different database.
           parameters:
             - id: __job
               name: Instance
@@ -2525,7 +2527,7 @@ modules:
               - name: Database
                 type: string
                 unit: ""
-                description: "Database that the session used."
+                description: "Recorded database name, Database ID N if only the ID is known, or empty."
               - name: Procedure
                 type: string
                 unit: ""
@@ -2626,7 +2628,7 @@ modules:
               - name: Databases
                 type: string
                 unit: ""
-                description: "Repeated deadlocks: databases that the sessions used."
+                description: "Repeated deadlocks: recorded database names or Database ID N when the name is missing."
               - name: Applications
                 type: string
                 unit: ""
@@ -2637,8 +2639,9 @@ modules:
                 description: "Repeated deadlocks: applications of the sessions that SQL Server ended."
           performance: |
             Netdata reads Extended Events on request and stores no deadlocks. SQL Server scans the retained files even for
-            short timeframes. With two file sources, SQL Server 2016 and later can compare graph identifiers without
-            transferring older graphs. Earlier versions transfer both sets of graphs for comparison in Netdata.
+            short timeframes. With two sources, SQL Server 2016 and later and Azure SQL Managed Instance can send
+            a digest for each file report outside the timeframe. Earlier SQL Server versions send the full graphs
+            for comparison in Netdata. When both sources retain a graph, its `system_health` time determines the window.
             The request is limited by `functions.deadlock_info.timeout`.
           security: |
             Query text and the names of application locks can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`.
@@ -2696,8 +2699,8 @@ modules:
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE`
             (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing and HTTP 504 when the query exceeds
             `functions.deadlock_info.timeout`. HTTP 503 means the Function is disabled or no recording session is available.
-            If SQL Server cannot open the `system_health` files and neither its ring buffer nor a dedicated session can
-            supply history, the Function returns HTTP 500 with the file error.
+            If no source can supply history, other query or file failures return HTTP 500 with the original error.
+            If both file reads fail, Netdata reports the `system_health` error unless the request itself was interrupted.
           require_cloud: true
         - id: error-info
           name: Error Info

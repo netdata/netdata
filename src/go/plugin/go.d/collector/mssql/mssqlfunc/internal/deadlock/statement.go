@@ -50,35 +50,26 @@ func (f *frame) text() string {
 }
 
 func newStatement(frames []frame, batch string) Statement {
+	var outer *frame
 	for i := range frames {
 		f := &frames[i]
 		switch {
 		case f.Procedure == "", f.Procedure == "unknown", strings.HasPrefix(f.Procedure, "mssqlsystemresource."):
+			continue
 		case f.Procedure != "adhoc":
-			return Statement{
-				Procedure: f.Procedure,
-				Line:      f.Line,
-				Text:      f.text(),
-			}
-		case f.text() != "":
-			return Statement{
-				Text: f.text(),
-			}
+			return Statement{Procedure: f.Procedure, Line: f.Line, Text: f.text()}
 		}
+		if text := f.text(); text != "" {
+			return Statement{Text: text}
+		}
+		outer = f
 	}
 
-	// The outermost text from the client is the batch.
-	batch = withoutFirstLineEnd(batch)
-	for i := len(frames) - 1; i >= 0; i-- {
-		if frames[i].Procedure == "adhoc" {
-			// A truncated batch can end before this statement. Its earlier
-			// commands belong in Batch, never in Query or the pattern.
-			return Statement{Text: cutStatement(batch, &frames[i])}
-		}
+	// Only the outermost client frame has offsets into the captured batch.
+	if outer != nil {
+		return Statement{Text: cutStatement(withoutFirstLineEnd(batch), outer)}
 	}
-	return Statement{
-		Text: strings.TrimSpace(batch),
-	}
+	return Statement{}
 }
 
 // withoutFirstLineEnd removes the line end that SQL Server writes before a text.
@@ -123,17 +114,19 @@ type Side struct {
 	Waited    []Lock
 }
 
-func newPattern(sessions []Session) Pattern {
-	sides := make(map[string]Side, len(sessions))
-	for i := range sessions {
-		s := &sessions[i]
-		side := Side{
-			Statement: s.Statement,
-		}
-		text, key := patternSQL(s.Statement.Text)
-		side.Statement.Text = text
-		if side.Statement.Text == "" && s.Statement.Text != "" {
-			side.Statement.Text = "…" // SQL Server cut the batch inside a comment
+// Pattern identifies the collision. Only the patterns view displays the sides.
+func (d Deadlock) Pattern(includeSides bool) Pattern {
+	keys := make([]string, 0, len(d.Sessions))
+	var sides map[string]Side
+	if includeSides {
+		sides = make(map[string]Side, len(d.Sessions))
+	}
+	for i := range d.Sessions {
+		s := &d.Sessions[i]
+		side := Side{Statement: s.Statement}
+		var sqlKey string
+		if includeSides || s.Statement.Procedure == "" {
+			side.Statement.Text, sqlKey = patternSQL(s.Statement.Text)
 		}
 		for _, lock := range s.Waited {
 			if lock.Kind == "applicationlock" {
@@ -141,19 +134,20 @@ func newPattern(sessions []Session) Pattern {
 			}
 			side.Waited = appendNew(side.Waited, lock)
 		}
-		sides[side.key(key)] = side
-	}
-	var keys []string
-	for key := range sides {
+		key := side.key(sqlKey)
 		keys = append(keys, key)
+		if includeSides {
+			sides[key] = side
+		}
 	}
 	slices.Sort(keys)
+	keys = slices.Compact(keys)
 	digest := sha256.Sum256([]byte(strings.Join(keys, "\n")))
-	pattern := Pattern{
-		ID: hex.EncodeToString(digest[:6]),
-	}
-	for _, key := range keys {
-		pattern.Sides = append(pattern.Sides, sides[key])
+	pattern := Pattern{ID: hex.EncodeToString(digest[:6])}
+	if includeSides {
+		for _, key := range keys {
+			pattern.Sides = append(pattern.Sides, sides[key])
+		}
 	}
 	return pattern
 }
