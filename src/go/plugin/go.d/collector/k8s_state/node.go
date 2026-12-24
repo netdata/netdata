@@ -82,10 +82,7 @@ type nodePods struct {
 func (n *nodePods) add(p *podState) {
 	n.total++
 
-	n.resources.cpuRequests += p.resources.cpuRequests
-	n.resources.cpuLimits += p.resources.cpuLimits
-	n.resources.memRequests += p.resources.memRequests
-	n.resources.memLimits += p.resources.memLimits
+	n.resources = n.resources.plus(p.resources)
 
 	n.ready += boolInt(p.ready)
 	n.scheduled += boolInt(p.scheduled)

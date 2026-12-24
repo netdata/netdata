@@ -129,7 +129,7 @@ func (m *collectorMetrics) writeDeployment(deploy *deploymentState, now time.Tim
 		"progressing":     boolFloat(deploy.progressing),
 		"replica_failure": boolFloat(deploy.replicaFailure),
 
-		"replicas_desired": float64(deploy.replicas),
+		"replicas_desired": float64(deploy.desiredReplicas),
 		"replicas_current": float64(deploy.availableReplicas),
 		"replicas_ready":   float64(deploy.readyReplicas),
 	}, deploy.labels)
