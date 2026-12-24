@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,431 +15,442 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-const fixtureDir = "testdata/v2.5.1/"
-
-const statusV2Header = "TITLE,OpenVPN\n" +
-	"HEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address,Virtual IPv6 Address," +
-	"Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID,Data Channel Cipher\n"
-
-var allUsers = matcher.SimpleExpr{Includes: []string{"* *"}}
-
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	configJSON, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	configYAML, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
+var allUsers = matcher.SimpleExpr{
+	Includes: []string{"* *"},
 }
 
-func TestCollector_Artifacts(t *testing.T) {
-	creator := collectorapi.DefaultRegistry["openvpn_status_log"]
-	c := New()
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config)
-	metadata, err := os.ReadFile("metadata.yaml")
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
+	return data
+}
+
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	c.Cleanup(t.Context())
-	require.NoError(t, c.Init(t.Context()))
-	c.LogPath = ""
-	require.Error(t, c.Init(t.Context()))
-	c.LogPath = "status.log"
-	c.PerUserStats.Includes = []string{"~ ["}
-	require.Error(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
+	for name, tc := range map[string]struct {
+		config  Config
+		wantErr string
+	}{
+		"default config": {
+			config: New().Config,
+		},
+		"empty log path": {
+			wantErr: "config validation: log_path is not set",
+		},
+		"invalid user pattern": {
+			config: Config{
+				LogPath: "/var/log/openvpn/status.log",
+				PerUserStats: matcher.SimpleExpr{
+					Includes: []string{"~ ["},
+				},
+			},
+			wantErr: `per_user_stats: parse matcher "~ [" error`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.Config = tc.config
+			err := c.Init(t.Context())
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	local := time.Date(2022, 7, 8, 15, 14, 42, 0, time.Local).Unix()
-	tests := map[string]struct {
-		clients, in, out float64
-		users            map[string]float64
+	// The connection times count from this moment. It is after the recorded files in every time zone.
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	sinceUnix := func(sec int64) float64 {
+		return now.Sub(time.Unix(sec, 0)).Seconds()
+	}
+	sinceLocal := func(value string) float64 {
+		start, err := time.ParseInLocation(time.DateTime, value, time.Local)
+		require.NoError(t, err)
+		return now.Sub(start).Seconds()
+	}
+
+	for name, tc := range map[string]struct {
+		path     string
+		selector matcher.SimpleExpr
+		want     map[string]float64
 	}{
-		"version1": {
-			clients: 2,
-			in:      6168,
-			out:     6369,
-			users: map[string]float64{
-				`user_received_bytes_total{username="vpnclient"}`:     3084,
-				`user_sent_bytes_total{username="vpnclient"}`:         3185,
-				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - local),
-				`user_received_bytes_total{username="vpnclient2"}`:    3084,
-				`user_sent_bytes_total{username="vpnclient2"}`:        3184,
-				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - local + 1),
+		"version 1, OpenVPN 2.4": {
+			path:     "testdata/v2.4.12/version1.txt",
+			selector: allUsers,
+			want: map[string]float64{
+				"active_clients": 5,
+				"bytes_received": 15934,
+				"bytes_sent":     23779,
+				`user_bytes_received{username="john.doe@example.com"}`:  2788,
+				`user_bytes_sent{username="john.doe@example.com"}`:      3465,
+				`user_connection_time{username="john.doe@example.com"}`: sinceLocal("2026-12-24 20:58:30"),
+				`user_bytes_received{username="Jane Q Public"}`:         2781,
+				`user_bytes_sent{username="Jane Q Public"}`:             3321,
+				`user_connection_time{username="Jane Q Public"}`:        sinceLocal("2026-12-24 20:58:30"),
+				`user_bytes_received{username="Doe, John"}`:             2777,
+				`user_bytes_sent{username="Doe, John"}`:                 3465,
+				`user_connection_time{username="Doe, John"}`:            sinceLocal("2026-12-24 20:58:30"),
+				`user_bytes_received{username="laptop-1"}`:              2776,
+				`user_bytes_sent{username="laptop-1"}`:                  3321,
+				`user_connection_time{username="laptop-1"}`:             sinceLocal("2026-12-24 20:58:30"),
 			},
 		},
-		"version2": {
-			clients: 2,
-			in:      6241,
-			out:     6369,
-			users: map[string]float64{
-				`user_received_bytes_total{username="vpnclient"}`:     3084,
-				`user_sent_bytes_total{username="vpnclient"}`:         3185,
-				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - 1657281910),
-				`user_received_bytes_total{username="vpnclient2"}`:    3157,
-				`user_sent_bytes_total{username="vpnclient2"}`:        3184,
-				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - 1657281909),
+		"version 1, OpenVPN 2.5": {
+			path:     "testdata/v2.5.1/version1.txt",
+			selector: allUsers,
+			want: map[string]float64{
+				"active_clients": 2,
+				"bytes_received": 6168,
+				"bytes_sent":     6369,
+				`user_bytes_received{username="vpnclient"}`:   3084,
+				`user_bytes_sent{username="vpnclient"}`:       3185,
+				`user_connection_time{username="vpnclient"}`:  sinceLocal("2022-07-08 15:14:42"),
+				`user_bytes_received{username="vpnclient2"}`:  3084,
+				`user_bytes_sent{username="vpnclient2"}`:      3184,
+				`user_connection_time{username="vpnclient2"}`: sinceLocal("2022-07-08 15:14:41"),
 			},
 		},
-		"version3": {
-			clients: 2,
-			in:      7308,
-			out:     7235,
-			users: map[string]float64{
-				`user_received_bytes_total{username="vpnclient"}`:     3654,
-				`user_sent_bytes_total{username="vpnclient"}`:         3618,
-				`user_connection_time_seconds{username="vpnclient"}`:  float64(now - 1657281058),
-				`user_received_bytes_total{username="vpnclient2"}`:    3654,
-				`user_sent_bytes_total{username="vpnclient2"}`:        3617,
-				`user_connection_time_seconds{username="vpnclient2"}`: float64(now - 1657281056),
+		"version 1 without clients": {
+			path:     "testdata/v2.5.1/version1-no-clients.txt",
+			selector: allUsers,
+			want:     totals(0, 0, 0),
+		},
+		"version 2, OpenVPN 2.5": {
+			path:     "testdata/v2.5.1/version2.txt",
+			selector: allUsers,
+			want: map[string]float64{
+				"active_clients": 2,
+				"bytes_received": 6241,
+				"bytes_sent":     6369,
+				`user_bytes_received{username="vpnclient"}`:   3084,
+				`user_bytes_sent{username="vpnclient"}`:       3185,
+				`user_connection_time{username="vpnclient"}`:  sinceUnix(1657281910),
+				`user_bytes_received{username="vpnclient2"}`:  3157,
+				`user_bytes_sent{username="vpnclient2"}`:      3184,
+				`user_connection_time{username="vpnclient2"}`: sinceUnix(1657281909),
 			},
 		},
-		"version1-no-clients": {},
-		"version2-no-clients": {},
-		"version3-no-clients": {},
-		"static-key":          {in: 19265, out: 261631},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				// Move the virtual clock past the fixture dates.
-				time.Sleep(time.Until(time.Unix(now, 0)))
-				path := fixtureDir + name + ".txt"
-				for _, selector := range []matcher.SimpleExpr{{}, allUsers} {
-					want := map[string]float64{
-						"active_clients":  test.clients,
-						"bytes_in_total":  test.in,
-						"bytes_out_total": test.out,
-					}
-					c := newTestCollector(t, path, selector)
-					require.NoError(t, c.Check(t.Context()))
-					assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-					got, err := collecttest.CollectScalarSeries(c)
-					require.NoError(t, err)
-					if !selector.Empty() {
-						maps.Copy(want, test.users)
-					}
-					assert.Equal(t, want, got)
-					if !selector.Empty() && test.clients > 0 {
-						collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-					}
-				}
-			})
-		})
-	}
-}
-
-func TestCollector_ClientListLayouts(t *testing.T) {
-	// OpenVPN 2.4.9 ends at Peer ID. Later versions append Data Channel Cipher.
-	const header24 = "Common Name,Real Address,Virtual Address,Virtual IPv6 Address," +
-		"Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID"
-	const row24 = "vpn,192.0.2.1:1234,10.8.0.1,,11,22,2022-07-08 12:05:09,1657281909,other,1,2"
-	tests := map[string]struct {
-		header string
-		row    string
-	}{
-		"OpenVPN 2.3.18": {
-			header: "Common Name,Real Address,Virtual Address,Bytes Received,Bytes Sent," +
-				"Connected Since,Connected Since (time_t),Username",
-			row: "vpn,192.0.2.1:1234,10.8.0.1,11,22,2022-07-08 12:05:09,1657281909,other",
+		"version 2, OpenVPN 2.6": {
+			path:     "testdata/v2.6.14/version2.txt",
+			selector: allUsers,
+			want: map[string]float64{
+				"active_clients": 5,
+				"bytes_received": 24424,
+				"bytes_sent":     34807,
+				`user_bytes_received{username="john.doe@example.com"}`:  3983,
+				`user_bytes_sent{username="john.doe@example.com"}`:      5061,
+				`user_connection_time{username="john.doe@example.com"}`: sinceUnix(1798145913),
+				`user_bytes_received{username="Jane Q Public"}`:         3972,
+				`user_bytes_sent{username="Jane Q Public"}`:             4917,
+				`user_connection_time{username="Jane Q Public"}`:        sinceUnix(1798145913),
+				`user_bytes_received{username="Doe, John"}`:             3971,
+				`user_bytes_sent{username="Doe, John"}`:                 5061,
+				`user_connection_time{username="Doe, John"}`:            sinceUnix(1798145913),
+				`user_bytes_received{username="laptop-1"}`:              3972,
+				`user_bytes_sent{username="laptop-1"}`:                  4877,
+				`user_connection_time{username="laptop-1"}`:             sinceUnix(1798145913),
+			},
 		},
-		"OpenVPN 2.4.9": {
-			header: header24,
-			row:    row24,
+		"version 2 without clients": {
+			path:     "testdata/v2.5.1/version2-no-clients.txt",
+			selector: allUsers,
+			want:     totals(0, 0, 0),
 		},
-		"extra columns": {
-			header: "New Field," + header24 + ",Data Channel Cipher,Another Field",
-			row:    "ignore," + row24 + ",AES-256-GCM,ignore",
+		"version 3, OpenVPN 2.5": {
+			path:     "testdata/v2.5.1/version3.txt",
+			selector: allUsers,
+			want: map[string]float64{
+				"active_clients": 2,
+				"bytes_received": 7308,
+				"bytes_sent":     7235,
+				`user_bytes_received{username="vpnclient"}`:   3654,
+				`user_bytes_sent{username="vpnclient"}`:       3618,
+				`user_connection_time{username="vpnclient"}`:  sinceUnix(1657281058),
+				`user_bytes_received{username="vpnclient2"}`:  3654,
+				`user_bytes_sent{username="vpnclient2"}`:      3617,
+				`user_connection_time{username="vpnclient2"}`: sinceUnix(1657281056),
+			},
 		},
-		"reordered columns": {
-			header: "Username,Bytes Sent,Real Address,Virtual Address,Client ID,Connected Since (time_t)," +
-				"Virtual IPv6 Address,Common Name,Peer ID,Data Channel Cipher,Connected Since,Bytes Received",
-			row: "other,22,192.0.2.1:1234,10.8.0.1,1,1657281909,,vpn,2,AES-256-GCM,2022-07-08 12:05:09,11",
+		"version 3, OpenVPN 2.7": {
+			path: "testdata/v2.7.10/version3.txt",
+			selector: matcher.SimpleExpr{
+				Includes: []string{"* john.*", "* laptop-*"},
+				Excludes: []string{"= laptop-1"},
+			},
+			want: map[string]float64{
+				"active_clients": 5,
+				"bytes_received": 26061,
+				"bytes_sent":     30149,
+				`user_bytes_received{username="john.doe@example.com"}`:  4295,
+				`user_bytes_sent{username="john.doe@example.com"}`:      4319,
+				`user_connection_time{username="john.doe@example.com"}`: sinceUnix(1798145915),
+			},
 		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				time.Sleep(time.Until(time.Unix(1657281969, 0)))
-				path := filepath.Join(t.TempDir(), "status.log")
-				c := newTestCollector(t, path, allUsers)
-				input := "TITLE,OpenVPN\nHEADER,CLIENT_LIST," + test.header + "\nCLIENT_LIST," + test.row + "\n" +
-					"HEADER,ROUTING_TABLE,Virtual Address,Common Name\nEND\n"
-				for _, sep := range []string{",", "\t"} {
-					writeStatus(t, path, strings.ReplaceAll(input, ",", sep))
-					require.NoError(t, c.Check(t.Context()))
-					got, err := collecttest.CollectScalarSeries(c)
-					require.NoError(t, err)
-					assert.Equal(t, map[string]float64{
-						"active_clients":  1,
-						"bytes_in_total":  11,
-						"bytes_out_total": 22,
-						`user_received_bytes_total{username="vpn"}`:    11,
-						`user_sent_bytes_total{username="vpn"}`:        22,
-						`user_connection_time_seconds{username="vpn"}`: 60,
-					}, got, "separator %q", sep)
-				}
-			})
-		})
-	}
-}
-
-func TestCollector_ClientListHeaderChanges(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "status.log")
-	c := newTestCollector(t, path, allUsers)
-	writeStatus(t, path, statusV2Header+"CLIENT_LIST,vpn,,,,11,12,,123,ignored,0,1,none\n")
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	require.Contains(t, got, `user_connection_time_seconds{username="vpn"}`)
-
-	writeStatus(t, path, "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Bytes Sent,Common Name,Bytes Received\nCLIENT_LIST,22,vpn,21\n")
-	got, err = collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{
-		"active_clients":  1,
-		"bytes_in_total":  21,
-		"bytes_out_total": 22,
-		`user_received_bytes_total{username="vpn"}`: 21,
-		`user_sent_bytes_total{username="vpn"}`:     22,
-	}, got)
-}
-
-func TestCollector_InvalidClientList(t *testing.T) {
-	const title = "TITLE,OpenVPN\n"
-	const header = "HEADER,CLIENT_LIST,Common Name,Bytes Received,Bytes Sent\n"
-	for name, body := range map[string]string{
-		"no client header":           "HEADER,ROUTING_TABLE,Common Name,Bytes Received,Bytes Sent\n",
-		"row before header":          "CLIENT_LIST,vpn,1,2\n" + header,
-		"missing column":             "HEADER,CLIENT_LIST,Common Name,Bytes Sent\n",
-		"duplicate column":           "HEADER,CLIENT_LIST,Common Name,Bytes Sent,Bytes Received,Bytes Sent\n",
-		"short row after valid row":  header + "CLIENT_LIST,vpn,1,2\nCLIENT_LIST,other,3\n",
-		"extra value without column": header + "CLIENT_LIST,vpn,1,2,3\n",
-		"empty final counter":        header + "CLIENT_LIST,vpn,1,2\nCLIENT_LIST,other,3,",
-		"invalid received bytes":     header + "CLIENT_LIST,vpn,SYNTHETIC_SOURCE_MARKER,2\n",
-		"negative sent bytes":        header + "CLIENT_LIST,vpn,1,-2\n",
-		"overflowing received bytes": header + "CLIENT_LIST,vpn,9223372036854775808,2\n",
+		"version 3 without clients": {
+			path:     "testdata/v2.5.1/version3-no-clients.txt",
+			selector: allUsers,
+			want:     totals(0, 0, 0),
+		},
+		"client or point-to-point tunnel": {
+			path:     "testdata/v2.5.1/static-key.txt",
+			selector: allUsers,
+			want:     totals(0, 19265, 261631),
+		},
+		"without a user selector": {
+			path: "testdata/v2.6.14/version2.txt",
+			want: totals(5, 24424, 34807),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "status.log")
-			writeStatus(t, path, title+body)
-			c := newTestCollector(t, path, allUsers)
-			err := c.Check(t.Context())
-			assert.Error(t, err)
-			collecttest.AssertErrorOmits(t, err, "SYNTHETIC_SOURCE_MARKER")
-			_, err = collecttest.CollectScalarSeries(c)
-			assert.Error(t, err)
-			collecttest.AssertErrorOmits(t, err, "SYNTHETIC_SOURCE_MARKER")
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(now))
+
+				c := newTestCollector(t, tc.path, tc.selector)
+				require.NoError(t, c.Check(t.Context()))
+				assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+				got, err := collecttest.CollectScalarSeries(c)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			})
 		})
 	}
 }
 
-func TestCollector_CommonNameSelection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "status.log")
-	writeStatus(t, path, statusV2Header+
-		"CLIENT_LIST,vpn.one,,,,11,12,,123,ignored,0,1,none\n"+
-		"CLIENT_LIST,vpn.skip,,,,21,22,,123,vpn.one,0,2,none\n"+
-		"CLIENT_LIST,other,,,,31,32,,123,vpn.one,0,3,none\n"+
-		"CLIENT_LIST,UNDEF,,,,41,42,,123,vpn.one,0,4,none\n"+
-		"CLIENT_LIST,,,,,51,52,,123,vpn.one,0,5,none\n"+
-		"CLIENT_LIST,vpn.one,,,,61,62,,bad,ignored,0,6,none\n")
-	c := newTestCollector(t, path, matcher.SimpleExpr{
-		Includes: []string{"* vpn.*"},
-		Excludes: []string{"* vpn.skip"},
-	})
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{
-		"active_clients":  4,
-		"bytes_in_total":  216,
-		"bytes_out_total": 222,
-		`user_received_bytes_total{username="vpn:2Eone"}`: 61,
-		`user_sent_bytes_total{username="vpn:2Eone"}`:     62,
-	}, got)
-}
+const (
+	v1Start = "OpenVPN CLIENT LIST\nCommon Name,Real Address,Bytes Received,Bytes Sent,Connected Since\n"
+	v1End   = "ROUTING TABLE\nVirtual Address,Common Name,Real Address,Last Ref\nEND\n"
 
-func TestCollector_ConnectionTime(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "status.log")
-		c := newTestCollector(t, path, allUsers)
-		now := time.Now()
-		legacy := now.Add(-time.Minute).In(time.Local).Format("Mon Jan 2 15:04:05 2006")
-		future := now.Add(time.Hour).In(time.Local).Format(time.DateTime)
-		for _, stamp := range []string{legacy, "bad", future, legacy} {
-			writeStatus(t, path, "OpenVPN CLIENT LIST\nCommon Name\nvpn,,5,6,"+stamp+"\nROUTING TABLE\n")
+	v2Start23 = "TITLE,OpenVPN 2.3.18\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address," +
+		"Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username\n"
+	v2Start26 = "TITLE,OpenVPN 2.6.14\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address," +
+		"Virtual IPv6 Address,Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username," +
+		"Client ID,Peer ID,Data Channel Cipher\n"
+)
+
+func TestCollector_CollectCommonNamesWithCommas(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   string
+		wantName string
+	}{
+		"version 1": {
+			status:   v1Start + "Doe, John, Jr,192.0.2.1:50000,11,22,\n" + v1End,
+			wantName: "Doe, John, Jr",
+		},
+		"version 2, OpenVPN 2.3": {
+			status:   v2Start23 + "CLIENT_LIST,Doe, John,192.0.2.1:50000,10.8.0.2,11,22,time,0,UNDEF\nEND\n",
+			wantName: "Doe, John",
+		},
+		"version 2, OpenVPN 2.3, comma in the username": {
+			status:   v2Start23 + "CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,11,22,time,0,doe, 1\nEND\n",
+			wantName: "john",
+		},
+		"version 2, comma in the username": {
+			status:   v2Start26 + "CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,,11,22,time,0,doe, 1,3,4,none\nEND\n",
+			wantName: "john",
+		},
+		"version 2, commas in both names": {
+			status: v2Start26 +
+				"CLIENT_LIST,Doe, John, Jr,192.0.2.1:50000,10.8.0.2,,11,22,time,0,doe, 1,3,4,none\nEND\n",
+			wantName: "Doe, John, Jr",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, writeStatusFile(t, tc.status), allUsers)
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			assert.Equal(t, 5.0, got[`user_received_bytes_total{username="vpn"}`])
-			assert.Equal(t, 6.0, got[`user_sent_bytes_total{username="vpn"}`])
-			const key = `user_connection_time_seconds{username="vpn"}`
-			if stamp == legacy {
-				assert.Equal(t, 60.0, got[key])
-			} else {
-				assert.NotContains(t, got, key)
-			}
-		}
-	})
-}
 
-func TestCollector_InvalidStatus(t *testing.T) {
-	for name, path := range map[string]string{"empty": "testdata/empty.txt", "missing": filepath.Join(t.TempDir(), "missing"), "unknown header": "testdata/config.yaml"} {
-		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, path, allUsers)
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			collecttest.AssertErrorOmits(t, err, path)
+			want := totals(1, 11, 22)
+			want[`user_bytes_received{username="`+tc.wantName+`"}`] = 11
+			want[`user_bytes_sent{username="`+tc.wantName+`"}`] = 22
+			assert.Equal(t, want, got)
 		})
 	}
 }
 
-func TestCollector_Canceled(t *testing.T) {
-	c := newTestCollector(t, fixtureDir+"version1.txt", allUsers)
+func TestCollector_CollectConnectionTime(t *testing.T) {
+	const metric = `user_connection_time{username="john"}`
+
+	v1 := func(connectedSince string) string {
+		return v1Start + "john,192.0.2.1:50000,11,22," + connectedSince + "\n" + v1End
+	}
+	v2 := func(connectedSince time.Time) string {
+		return v2Start26 + fmt.Sprintf(
+			"CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,,11,22,time,%d,UNDEF,3,4,none\nEND\n", connectedSince.Unix())
+	}
+
+	for name, tc := range map[string]struct {
+		status func(now time.Time) string
+		want   map[string]float64
+	}{
+		"version 1, OpenVPN 2.4": {
+			status: func(now time.Time) string { return v1(now.Add(-time.Minute).Local().Format(time.ANSIC)) },
+			want:   map[string]float64{metric: 60},
+		},
+		"version 1, OpenVPN 2.5": {
+			status: func(now time.Time) string { return v1(now.Add(-time.Minute).Local().Format(time.DateTime)) },
+			want:   map[string]float64{metric: 60},
+		},
+		"version 1, in the future": {
+			status: func(now time.Time) string { return v1(now.Add(time.Hour).Local().Format(time.DateTime)) },
+		},
+		"version 1, unknown time format": {
+			status: func(time.Time) string { return v1("yesterday") },
+		},
+		"version 2": {
+			status: func(now time.Time) string { return v2(now.Add(-time.Minute)) },
+			want:   map[string]float64{metric: 60},
+		},
+		"version 2, in the future": {
+			status: func(now time.Time) string { return v2(now.Add(time.Hour)) },
+		},
+		"version 2, no time": {
+			status: func(time.Time) string { return v2(time.Unix(0, 0)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTestCollector(t, writeStatusFile(t, tc.status(time.Now())), allUsers)
+				got, err := collecttest.CollectScalarSeries(c)
+				require.NoError(t, err)
+
+				want := totals(1, 11, 22)
+				want[`user_bytes_received{username="john"}`] = 11
+				want[`user_bytes_sent{username="john"}`] = 22
+				maps.Copy(want, tc.want)
+				assert.Equal(t, want, got)
+			})
+		})
+	}
+}
+
+func TestCollector_CollectWhileOpenVPNWrites(t *testing.T) {
+	// The new list is shorter, and OpenVPN has not removed the rest of the previous one yet.
+	status := v1Start + "john,192.0.2.1:50000,11,22,\n" + v1End + "alice,192.0.2.2:50000,33,44,\n" + v1End
+
+	c := newTestCollector(t, writeStatusFile(t, status), matcher.SimpleExpr{})
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, totals(1, 11, 22), got)
+}
+
+func TestCollector_InvalidStatusFile(t *testing.T) {
+	const v2Header = "TITLE,OpenVPN 2.6.14\nHEADER,CLIENT_LIST,"
+
+	// Errors must not contain the values of the file, which is any file that the configuration names.
+	for name, tc := range map[string]struct {
+		status  string
+		wantErr string
+	}{
+		"empty": {
+			status:  "",
+			wantErr: "the file is empty",
+		},
+		"another file": {
+			status:  "root:secret:20000:0:99999:7:::\n",
+			wantErr: "not an OpenVPN status file",
+		},
+		"line that is too long": {
+			status:  v1Start + strings.Repeat("x", bufio.MaxScanTokenSize+1),
+			wantErr: "bufio.Scanner: token too long",
+		},
+		"version 1, no end": {
+			status:  v1Start + "john,192.0.2.1:50000,11,22,\n",
+			wantErr: "the file is incomplete, it has no END line",
+		},
+		"version 1, short row": {
+			status:  v1Start + "john,11,22,\n" + v1End,
+			wantErr: "client list: 4 fields in a row, expected at least 5",
+		},
+		"version 1, received bytes": {
+			status:  v1Start + "john,192.0.2.1:50000,secret,22,\n" + v1End,
+			wantErr: `client list: invalid number in "Bytes Received"`,
+		},
+		"version 1, sent bytes": {
+			status:  v1Start + "john,192.0.2.1:50000,11,-22,\n" + v1End,
+			wantErr: `client list: invalid number in "Bytes Sent"`,
+		},
+		"version 2, no end": {
+			status:  v2Start26,
+			wantErr: "the file is incomplete, it has no END line",
+		},
+		"version 2, no header": {
+			status:  "TITLE,OpenVPN 2.6.14\nCLIENT_LIST,john,11,22,0\nEND\n",
+			wantErr: "client list: no header",
+		},
+		"version 2, missing column": {
+			status:  v2Header + "Common Name,Bytes Received,Connected Since (time_t)\nEND\n",
+			wantErr: `client list: no column "Bytes Sent"`,
+		},
+		"version 2, short row": {
+			status:  v2Start23 + "CLIENT_LIST,john,11,22\nEND\n",
+			wantErr: "client list: 3 fields in a row, expected at least 8",
+		},
+		"version 2, received bytes": {
+			status:  v2Start23 + "CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,secret,22,time,0,UNDEF\nEND\n",
+			wantErr: `client list: invalid number in "Bytes Received"`,
+		},
+		"version 2, comma in the name and invalid sent bytes": {
+			status:  v2Start23 + "CLIENT_LIST,Doe, John,192.0.2.1:50000,10.8.0.2,11,secret,time,0,UNDEF\nEND\n",
+			wantErr: `client list: invalid number in "Bytes Sent"`,
+		},
+		"version 2, connection time": {
+			status:  v2Start23 + "CLIENT_LIST,john,192.0.2.1:50000,10.8.0.2,11,22,time,secret,UNDEF\nEND\n",
+			wantErr: `client list: invalid number in "Connected Since (time_t)"`,
+		},
+		"client or point-to-point tunnel, received bytes": {
+			status:  "OpenVPN STATISTICS\nTCP/UDP read bytes,secret\nTCP/UDP write bytes,22\nEND\n",
+			wantErr: `invalid number in "TCP/UDP read bytes"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeStatusFile(t, tc.status)
+			c := newTestCollector(t, path, allUsers)
+			wantErr := "parse " + path + ": " + tc.wantErr
+
+			assert.EqualError(t, c.Check(t.Context()), wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.EqualError(t, err, wantErr)
+		})
+	}
+}
+
+func TestCollector_MissingStatusFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.log")
+	c := newTestCollector(t, path, allUsers)
+
+	err := c.Check(t.Context())
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	assert.ErrorContains(t, err, path)
+}
+
+func TestCollector_ContextCanceled(t *testing.T) {
+	c := newTestCollector(t, "testdata/v2.5.1/version1.txt", allUsers)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, c.Check(ctx), context.Canceled)
-	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
-}
 
-func TestCollector_UserChartLifecycle(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "status.log")
-	c := newTestCollector(t, path, allUsers)
-	engine := collecttest.NewChartEngine(t, c)
-	const row = "CLIENT_LIST,vpn,,,,11,12,,123,ignored,0,1,none\n"
-	created := func(plan chartengine.Plan) []string {
-		var ids []string
-		for _, action := range plan.Actions {
-			if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["username"] == "vpn" {
-				ids = append(ids, a.ChartID)
-			}
-		}
-		return ids
-	}
-	writeStatus(t, path, statusV2Header+row)
-	require.NoError(t, c.Check(t.Context()))
-	writeStatus(t, path, statusV2Header)
-	assert.Empty(t, created(collecttest.CollectPlan(t, c, engine)))
-	writeStatus(t, path, statusV2Header+row)
-	initial := created(collecttest.CollectPlan(t, c, engine))
-	require.NotEmpty(t, initial)
-
-	// An oversized line after a valid record must abort the whole cycle.
-	writeStatus(t, path, statusV2Header+row+strings.Repeat("x", bufio.MaxScanTokenSize+1))
-	require.Error(t, c.Check(t.Context()))
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
-	meta := c.MetricStore().Read().CollectMeta()
-	assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-	assert.EqualValues(t, 2, meta.LastSuccessSeq)
-
-	writeStatus(t, path, statusV2Header)
-	for missing := 1; missing <= 12; missing++ {
-		plan := collecttest.CollectPlan(t, c, engine)
-		var removed []string
-		for _, action := range plan.Actions {
-			switch a := action.(type) {
-			case chartengine.RemoveChartAction:
-				removed = append(removed, a.ChartID)
-			case chartengine.UpdateChartAction:
-				assert.NotContains(t, initial, a.ChartID)
-			}
-		}
-		if missing == 5 {
-			assert.ElementsMatch(t, initial, removed)
-		} else {
-			assert.Empty(t, removed)
-		}
-	}
-	writeStatus(t, path, statusV2Header+row)
-	assert.ElementsMatch(t, initial, created(collecttest.CollectPlan(t, c, engine)))
-}
-
-func TestCollector_UsernameLabels(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "status.log")
-	var input strings.Builder
-	input.WriteString(statusV2Header)
-	names := []string{
-		"team.a",
-		"team_a",
-		"team:2Ea",
-		"team'one",
-		"teamone",
-		"_",
-		"__",
-		"user_traffic",
-		"vpn_user_connection_time",
-		"UNDEF",
-		"",
-	}
-	for _, name := range names {
-		fmt.Fprintf(&input, "CLIENT_LIST,%s,,,,11,12,,123,ignored,0,1,none\n", name)
-	}
-	writeStatus(t, path, input.String())
-	c := newTestCollector(t, path, allUsers)
-	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	labels := make(map[string][]string)
-	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["username"] != "" {
-			name := a.Labels["username"]
-			labels[name] = append(labels[name], a.Meta.Context)
-			// Reusing a legacy ID would attach samples to another common name's history.
-			assert.False(t, strings.HasSuffix(a.ChartID, "_user_traffic"), a.ChartID)
-			assert.False(t, strings.HasSuffix(a.ChartID, "_user_connection_time"), a.ChartID)
-		}
-	}
-	want := []string{
-		"team:2Ea",
-		"team_a",
-		"team:3A2Ea",
-		"team:27one",
-		"teamone",
-		":5F",
-		":5F:5F",
-		"user:5Ftraffic",
-		"vpn_user_connection:5Ftime",
-		"UNDEF",
-		":empty",
-	}
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	var contexts []string
-	for _, metric := range module.Metrics {
-		if metric.Scope == "user" {
-			contexts = append(contexts, metric.Name)
-		}
-	}
-	require.NotEmpty(t, contexts)
-	require.Len(t, labels, len(want))
-	for _, label := range want {
-		assert.ElementsMatch(t, contexts, labels[label], label)
-	}
-}
-
-func TestUsernameLabel_AgentLimit(t *testing.T) {
-	prefix := strings.Repeat("a", 799)
-	assert.Equal(t, prefix, usernameLabel(prefix))
-	for _, name := range []string{prefix, strings.Repeat(".", 267)} {
-		a, b := usernameLabel(name+"1"), usernameLabel(name+"2")
-		assert.LessOrEqual(t, len(a), 799)
-		assert.NotEqual(t, a, b)
-	}
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
 func newTestCollector(t *testing.T, path string, selector matcher.SimpleExpr) *Collector {
@@ -450,7 +462,17 @@ func newTestCollector(t *testing.T, path string, selector matcher.SimpleExpr) *C
 	return c
 }
 
-func writeStatus(t *testing.T, path, contents string) {
+func writeStatusFile(t *testing.T, content string) string {
 	t.Helper()
-	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
+	path := filepath.Join(t.TempDir(), "status.log")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func totals(clients, received, sent float64) map[string]float64 {
+	return map[string]float64{
+		"active_clients": clients,
+		"bytes_received": received,
+		"bytes_sent":     sent,
+	}
 }

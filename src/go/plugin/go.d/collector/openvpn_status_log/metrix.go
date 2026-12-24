@@ -3,48 +3,54 @@
 package openvpn_status_log
 
 import (
-	"time"
-
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type metrics struct {
-	meter              metrix.SnapshotMeter
-	clients            metrix.SnapshotGauge
-	bytesIn            metrix.SnapshotCounter
-	bytesOut           metrix.SnapshotCounter
-	userReceived       metrix.SnapshotCounter
-	userSent           metrix.SnapshotCounter
+type collectorMetrics struct {
+	meter metrix.SnapshotMeter
+
+	activeClients metrix.SnapshotGauge
+	bytesReceived metrix.SnapshotCounter
+	bytesSent     metrix.SnapshotCounter
+
+	userBytesReceived  metrix.SnapshotCounter
+	userBytesSent      metrix.SnapshotCounter
 	userConnectionTime metrix.SnapshotGauge
 }
 
-func newMetrics(store metrix.CollectorStore) metrics {
+func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
-	return metrics{
-		meter:              meter,
-		clients:            meter.Gauge("active_clients"),
-		bytesIn:            meter.Counter("bytes_in_total"),
-		bytesOut:           meter.Counter("bytes_out_total"),
-		userReceived:       meter.Counter("user_received_bytes_total"),
-		userSent:           meter.Counter("user_sent_bytes_total"),
-		userConnectionTime: meter.Gauge("user_connection_time_seconds"),
+	return &collectorMetrics{
+		meter: meter,
+
+		activeClients: meter.Gauge("active_clients"),
+		bytesReceived: meter.Counter("bytes_received"),
+		bytesSent:     meter.Counter("bytes_sent"),
+
+		userBytesReceived:  meter.Counter("user_bytes_received"),
+		userBytesSent:      meter.Counter("user_bytes_sent"),
+		userConnectionTime: meter.Gauge("user_connection_time"),
 	}
 }
 
-func (c *Collector) observeUser(user clientInfo, now int64) {
-	m := &c.metrics
-	// Keep labels local to the observation so disconnected users can expire.
-	label := metrix.Label{
+func (m *collectorMetrics) writeTotals(status *vpnStatus) {
+	m.activeClients.Observe(float64(len(status.sessions)))
+	m.bytesReceived.ObserveTotal(float64(status.bytesReceived))
+	m.bytesSent.ObserveTotal(float64(status.bytesSent))
+}
+
+func (m *collectorMetrics) userLabels(commonName string) metrix.LabelSet {
+	return m.meter.LabelSet(metrix.Label{
 		Key:   "username",
-		Value: usernameLabel(user.commonName),
-	}
-	labels := []metrix.LabelSet{m.meter.LabelSet(label)}
-	m.userReceived.ObserveTotal(float64(user.bytesReceived), labels...)
-	m.userSent.ObserveTotal(float64(user.bytesSent), labels...)
-	if user.connectedSince <= 0 || user.connectedSince > now {
-		c.Limit("invalid-connected-since", 1, time.Hour).
-			Warning("skipping connection time for invalid status timestamps")
-		return
-	}
-	m.userConnectionTime.Observe(float64(now-user.connectedSince), labels...)
+		Value: commonName,
+	})
+}
+
+func (m *collectorMetrics) writeUserTraffic(session clientSession, labels metrix.LabelSet) {
+	m.userBytesReceived.ObserveTotal(float64(session.bytesReceived), labels)
+	m.userBytesSent.ObserveTotal(float64(session.bytesSent), labels)
+}
+
+func (m *collectorMetrics) writeUserConnectionTime(seconds int64, labels metrix.LabelSet) {
+	m.userConnectionTime.Observe(float64(seconds), labels)
 }

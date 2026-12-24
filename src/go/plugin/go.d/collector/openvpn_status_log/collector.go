@@ -33,14 +33,8 @@ func New() *Collector {
 			LogPath: "/var/log/openvpn/status.log",
 		},
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	UpdateEvery  int                `yaml:"update_every,omitempty"   json:"update_every"`
-	LogPath      string             `yaml:"log_path"                 json:"log_path"`
-	PerUserStats matcher.SimpleExpr `yaml:"per_user_stats,omitempty" json:"per_user_stats"`
 }
 
 type Collector struct {
@@ -48,37 +42,37 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics metrics
+	metrics *collectorMetrics
 
-	perUserMatcher matcher.Matcher
+	userMatcher matcher.Matcher // nil when per_user_stats is not set
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("validate config: %w", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	m, err := c.initPerUserStatsMatcher()
-	if err != nil {
-		return fmt.Errorf("create per_user_stats matcher: %w", err)
+	if !c.PerUserStats.Empty() {
+		m, err := c.PerUserStats.Parse()
+		if err != nil {
+			return fmt.Errorf("per_user_stats: %w", err)
+		}
+		c.userMatcher = m
 	}
-	c.perUserMatcher = m
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := parse(ctx, c.LogPath)
-	return err
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
 	return c.collect(ctx)
 }
 
+// Cleanup has nothing to close: Check and Collect do not keep the file open.
 func (c *Collector) Cleanup(context.Context) {}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }

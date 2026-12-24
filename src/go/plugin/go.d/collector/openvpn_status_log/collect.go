@@ -4,51 +4,53 @@ package openvpn_status_log
 
 import (
 	"context"
-	"strings"
 	"time"
-	"unicode"
 )
 
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.readStatus(ctx)
+	return err
+}
+
 func (c *Collector) collect(ctx context.Context) error {
-	clients, err := parse(ctx, c.LogPath)
+	status, err := c.readStatus(ctx)
 	if err != nil {
 		return err
 	}
 
-	var active, in, out int64
-	for _, client := range clients {
-		in += client.bytesReceived
-		out += client.bytesSent
-		if client.commonName != "" && client.commonName != "UNDEF" {
-			active++
-		}
+	c.metrics.writeTotals(status)
+	if c.userMatcher != nil {
+		c.writeUserMetrics(status.sessions)
 	}
-	c.metrics.clients.Observe(float64(active))
-	c.metrics.bytesIn.ObserveTotal(float64(in))
-	c.metrics.bytesOut.ObserveTotal(float64(out))
-
-	if c.perUserMatcher != nil && active > 0 {
-		c.collectUsers(clients)
-	}
-	return ctx.Err()
+	return nil
 }
 
-func (c *Collector) collectUsers(clients []clientInfo) {
-	// The last row for a common name supplies all its samples, even if its time is missing.
+func (c *Collector) readStatus(ctx context.Context) (*vpnStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return readStatusFile(c.LogPath)
+}
+
+// writeUserMetrics writes the sessions of the selected users. If a user has several, the last one stays.
+func (c *Collector) writeUserMetrics(sessions []clientSession) {
 	now := time.Now().Unix()
-	seen := make(map[string]bool)
-	for i := len(clients) - 1; i >= 0; i-- {
-		user := clients[i]
-		name := user.commonName
-		if seen[name] || !c.perUserMatcher.MatchString(name) {
+
+	for _, session := range sessions {
+		if !c.userMatcher.MatchString(session.commonName) {
 			continue
 		}
-		seen[name] = true
-		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
-			c.Limit("invalid-common-name", 1, time.Hour).
-				Warning("skipping per-user charts for common names containing whitespace")
+
+		labels := c.metrics.userLabels(session.commonName)
+		c.metrics.writeUserTraffic(session, labels)
+
+		if session.connectedSince <= 0 || session.connectedSince > now {
+			c.Limit("invalid-connected-since", 1, time.Hour).Warning(
+				"skipping the connection time of some users: the status file has no valid start time for them, " +
+					"or OpenVPN and Netdata use different time zones",
+			)
 			continue
 		}
-		c.observeUser(user, now)
+		c.metrics.writeUserConnectionTime(now-session.connectedSince, labels)
 	}
 }
