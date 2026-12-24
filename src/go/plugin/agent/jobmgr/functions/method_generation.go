@@ -159,7 +159,7 @@ func (mg *methodGeneration) handle(ctx context.Context, input HandlerInput) (lif
 	if err != nil {
 		return functionResponseError(err)
 	}
-	return bundle.invoke(ctx, func(callCtx context.Context) (lifecycle.SealedResult, error) {
+	return bundle.invoke(ctx, method.ID, func(callCtx context.Context) (lifecycle.SealedResult, error) {
 		return mg.invokeResolved(callCtx, input, method, jobName, job, bundle.handler)
 	})
 }

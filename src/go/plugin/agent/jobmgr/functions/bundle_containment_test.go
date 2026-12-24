@@ -76,7 +76,7 @@ func TestFunctionBundleDoesNotStartInvocationAfterCallerCancellation(t *testing.
 		nil,
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "bundle", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "bundle", "module"))
 	t.Cleanup(func() {
 		bundle.retire()
 		require.NoError(t, bundle.wait(context.Background()))
@@ -85,7 +85,7 @@ func TestFunctionBundleDoesNotStartInvocationAfterCallerCancellation(t *testing.
 	cancel()
 	var calls atomic.Int32
 
-	_, err = bundle.invoke(ctx, func(context.Context) (lifecycle.SealedResult, error) {
+	_, err = bundle.invoke(ctx, "method", func(context.Context) (lifecycle.SealedResult, error) {
 		calls.Add(1)
 		return lifecycle.NewSealedResult(200, "application/json", nil)
 	})
@@ -112,11 +112,11 @@ func TestFunctionBundlePanicPermanentlyClosesBundleWithoutInvocationTombstones(t
 		nil,
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 
 	calls := 0
 	for range 3 {
-		_, err = bundle.invoke(context.Background(), func(context.Context) (lifecycle.SealedResult, error) {
+		_, err = bundle.invoke(context.Background(), "method", func(context.Context) (lifecycle.SealedResult, error) {
 			calls++
 			panic("handler failed")
 		})
@@ -168,7 +168,7 @@ func TestStuckFunctionInvocationRejectsAvailabilityPoll(t *testing.T) {
 		release := make(chan struct{})
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() {
-			_, _ = bundle.invoke(ctx, func(context.Context) (lifecycle.SealedResult, error) {
+			_, _ = bundle.invoke(ctx, "method", func(context.Context) (lifecycle.SealedResult, error) {
 				<-release
 				return lifecycle.NewSealedResult(200, "application/json", nil)
 			})
@@ -205,7 +205,7 @@ func TestStuckAvailabilityPollRejectsFunctionInvocations(t *testing.T) {
 		calls := 0
 		invoke := func() {
 			t.Helper()
-			_, err := bundle.invoke(t.Context(), func(context.Context) (lifecycle.SealedResult, error) {
+			_, err := bundle.invoke(t.Context(), "method", func(context.Context) (lifecycle.SealedResult, error) {
 				calls++
 				return lifecycle.NewSealedResult(200, "application/json", nil)
 			})
@@ -256,7 +256,7 @@ func TestFunctionCallbackReportsFirstStuckCallback(t *testing.T) {
 
 func TestCrashedFunctionHandlerRejectsAvailabilityPoll(t *testing.T) {
 	bundle := newPolledFunctionBundle(t, func() bool { return true })
-	_, err := bundle.invoke(t.Context(), func(context.Context) (lifecycle.SealedResult, error) { panic("sensitive") })
+	_, err := bundle.invoke(t.Context(), "method", func(context.Context) (lifecycle.SealedResult, error) { panic("sensitive") })
 	require.NoError(t, err)
 
 	_, err = bundle.startAvailabilityPoll()
@@ -277,7 +277,7 @@ func newPolledFunctionBundle(t *testing.T, available func() bool) *functionBundl
 		[]funcapi.FunctionConfig{{ID: "method", Available: available}},
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 	t.Cleanup(func() {
 		bundle.retire()
 		require.NoError(t, bundle.wait(context.Background()))
@@ -323,7 +323,7 @@ func TestContainedAvailabilityPollFinisherDoesNotWaitForPhysicalRelease(t *testi
 		}},
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 	blocking.Store(true)
 	poll, err := bundle.startAvailabilityPoll()
 	require.NoError(t, err)
@@ -385,7 +385,7 @@ func TestFunctionBundleAvailabilityPollIsPerBundleBusy(t *testing.T) {
 		}},
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 	blocking.Store(true)
 
 	poll, err := bundle.startAvailabilityPoll()
@@ -434,7 +434,7 @@ func TestFunctionBundleCutAvailabilityPollCannotPublishLateResult(t *testing.T) 
 		}},
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 	available.Store(true)
 	blocking.Store(true)
 
@@ -476,7 +476,7 @@ func TestFunctionBundleAvailabilityPollPreventsConcurrentCleanup(t *testing.T) {
 		}},
 	)
 	require.NoError(t, err)
-	require.NoError(t, bundle.bindContainment(attempts, 1, "1/module/agent", "module"))
+	require.NoError(t, bundle.bindContainment(attempts, nil, 1, "1/module/agent", "module"))
 	blocking.Store(true)
 
 	poll, err := bundle.startAvailabilityPoll()

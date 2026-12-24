@@ -47,6 +47,7 @@ type functionBundle struct {
 	cleanupErr     error
 	cleanupDone    chan struct{}
 	attempts       jobmgr.ProcessAttemptAuthority
+	diagnostics    jobmgr.DiagnosticObserver
 	identityKey    string
 	resource       string
 	target         uint64
@@ -78,6 +79,7 @@ type functionInvocationResult struct {
 
 func (fb *functionBundle) bindContainment(
 	attempts jobmgr.ProcessAttemptAuthority,
+	diagnostics jobmgr.DiagnosticObserver,
 	target uint64,
 	key string,
 	resource string,
@@ -95,6 +97,7 @@ func (fb *functionBundle) bindContainment(
 		return errors.New("jobmgr Function bundle: duplicate containment binding")
 	}
 	fb.attempts = attempts
+	fb.diagnostics = diagnostics
 	fb.identityKey = key
 	fb.resource = resource
 	fb.target = target
@@ -160,6 +163,7 @@ func (fb *functionBundle) startAvailabilityPoll() (functionAvailabilityPoll, err
 
 func (fb *functionBundle) invoke(
 	ctx context.Context,
+	method string,
 	call func(context.Context) (lifecycle.SealedResult, error),
 ) (lifecycle.SealedResult, error) {
 	if fb == nil || ctx == nil || call == nil {
@@ -188,6 +192,7 @@ func (fb *functionBundle) invoke(
 	key := fb.identityKey
 	resource := fb.resource
 	target := fb.target
+	diagnostics := fb.diagnostics
 	callback := &functionCallback{bundle: fb}
 	fb.mu.Unlock()
 
@@ -207,9 +212,16 @@ func (fb *functionBundle) invoke(
 			stop := context.AfterFunc(ctx, func() {
 				cancel(context.Cause(ctx))
 			})
-			sealed, callErr, panicked := callFunctionInvocation(callCtx, call)
-			if panicked {
+			sealed, callErr, panicErr := callFunctionInvocation(callCtx, method, call)
+			if panicErr != nil {
 				fb.markCrashed()
+				jobmgr.ObserveDiagnostic(diagnostics, jobmgr.DiagnosticEvent{
+					Level:      jobmgr.DiagnosticError,
+					Name:       DiagnosticHandlerPanicked,
+					Resource:   resource,
+					Generation: target,
+					Err:        panicErr,
+				})
 				sealed, callErr = fb.crashedResult()
 			}
 			stop()
@@ -302,17 +314,18 @@ func (fc *functionCallback) complete() {
 
 func callFunctionInvocation(
 	ctx context.Context,
+	method string,
 	call func(context.Context) (lifecycle.SealedResult, error),
-) (result lifecycle.SealedResult, err error, panicked bool) {
+) (result lifecycle.SealedResult, err error, panicErr error) {
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			result = lifecycle.SealedResult{}
 			err = nil
-			panicked = true
+			panicErr = functionPanic(method, recovered)
 		}
 	}()
 	result, err = call(ctx)
-	return result, err, false
+	return result, err, nil
 }
 
 func newAgentFunctionBundle(

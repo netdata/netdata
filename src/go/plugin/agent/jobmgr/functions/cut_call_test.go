@@ -5,7 +5,9 @@ package functions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -116,6 +118,44 @@ func TestCrashedFunctionHandlerStaysListedAndClosed(t *testing.T) {
 			assert.Contains(t, h.answer(t, 503, nil).ErrorMessage, "a request crashed",
 				"a request without a job must not get the data of another job")
 			h.requireOtherJobsAnswer(t, handler)
+			h.requirePanicLogged(t, handler, "panic with a value of type string")
+		})
+	}
+}
+
+func TestFunctionHandlerPanicIsLogged(t *testing.T) {
+	for name, test := range map[string]struct {
+		run    func()
+		reason string
+	}{
+		"runtime error": {
+			run: func() {
+				var row *cutCallHandler
+				_ = row.name
+			},
+			reason: "runtime error: invalid memory address or nil pointer dereference",
+		},
+		"text": {
+			run:    func() { panic("sensitive") },
+			reason: "panic with a value of type string",
+		},
+		"error": {
+			run:    func() { panic(errors.New("sensitive")) },
+			reason: "panic with a value of type *errors.errorString",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newCutCallHarness(t, "shared")
+				ctx, cancel := context.WithCancel(t.Context())
+				h.start(t, ctx, "alpha", func(ctx context.Context) {
+					<-ctx.Done()
+					test.run()
+				})
+				cancel()
+				synctest.Wait()
+				h.requirePanicLogged(t, "alpha", test.reason)
+			})
 		})
 	}
 }
@@ -214,6 +254,22 @@ func (h *cutCallHarness) answer(t *testing.T, status int, selection []byte, args
 	var answer cutCallAnswer
 	require.NoError(t, json.Unmarshal(h.call(t, args, selection, status), &answer))
 	return answer
+}
+
+// requirePanicLogged requires one error that names the handler, the Function, the reason and the place of the panic, but
+// not the panic value.
+func (h *cutCallHarness) requirePanicLogged(t *testing.T, handler, reason string) {
+	t.Helper()
+	require.Len(t, h.diagnostics.events, 1)
+	event := h.diagnostics.events[0]
+	assert.Equal(t, DiagnosticHandlerPanicked, event.Name)
+	assert.Equal(t, jobmgr.DiagnosticError, event.Level)
+	assert.EqualValues(t, 1, event.Generation)
+	assert.Contains(t, event.Resource, handler)
+	require.Error(t, event.Err)
+	place := `, in functions\.\S+ \(cut_call_test\.go:\d+\) < .*invokeResolved`
+	assert.Regexp(t, `^Function "method": `+regexp.QuoteMeta(reason)+place, event.Err.Error())
+	assert.NotContains(t, event.Err.Error(), "sensitive")
 }
 
 // requireAnswers checks that the handler serves requests that name its job and requests that name none, and that every

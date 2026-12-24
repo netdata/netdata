@@ -1644,7 +1644,8 @@ agent-level module) stages one stable process-owned handler bundle outside contr
   for the server to confirm a cancel;
 - a panic from a handler invocation is recovered at the bundle boundary and permanently closes that bundle. Later
   requests get 503 without re-entering the handler or accumulating one process-lifetime quarantine tombstone per
-  request;
+  request. The panic is logged as one error with the Function and the calls that led to it. The text of a Go runtime
+  error is included. Of any other panic value only the type is, because the value can contain credentials;
 - a stuck or crashed handler still exists: its job stays published and selectable, and requests without a job keep
   their default. Only `invoke` rejects, and its message gives the reason.
 

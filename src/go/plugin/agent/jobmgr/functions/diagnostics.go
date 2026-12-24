@@ -4,6 +4,10 @@ package functions
 
 import (
 	"errors"
+	"fmt"
+	"path"
+	"runtime"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
@@ -16,6 +20,36 @@ const (
 	DiagnosticAvailabilityAttemptFailed        = "Function availability attempt failed"
 	DiagnosticAvailabilityReconciliationFailed = "Function availability reconciliation failed"
 )
+
+// DiagnosticHandlerPanicked needs no such bound: a panic closes the handler.
+const DiagnosticHandlerPanicked = "Function handler panicked"
+
+// functionPanic describes a panic of a Function handler: the Function, what went wrong, and the calls that led to it,
+// innermost first. The deferred function that recovers must call it directly.
+//
+// Errors of the Go runtime hold only types, numbers and addresses. Any other value can hold the text of a query or
+// credentials, so only its type is given.
+func functionPanic(method string, recovered any) error {
+	reason := fmt.Sprintf("panic with a value of type %T", recovered)
+	if runtimeErr, ok := recovered.(runtime.Error); ok {
+		reason = runtimeErr.Error()
+	}
+	var pcs [32]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	var calls []string
+	for more := true; more; {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		if strings.HasSuffix(frame.Function, ".callFunctionInvocation") {
+			break
+		}
+		if strings.HasPrefix(frame.Function, "runtime.") {
+			continue
+		}
+		calls = append(calls, fmt.Sprintf("%s (%s:%d)", path.Base(frame.Function), path.Base(frame.File), frame.Line))
+	}
+	return fmt.Errorf("Function %q: %s, in %s", method, reason, strings.Join(calls, " < "))
+}
 
 func (c *Controller) observeAvailabilityFailure(name string, bundle *functionBundle, err error) {
 	if c == nil || c.diagnostics == nil || err == nil {
