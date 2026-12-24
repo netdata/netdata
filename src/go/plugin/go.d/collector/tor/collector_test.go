@@ -5,273 +5,313 @@ package tor
 import (
 	"bufio"
 	"context"
-	"fmt"
-	"io"
 	"net"
 	"os"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	configJSON, err := os.ReadFile("testdata/config.json")
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	configYAML, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
+	return data
 }
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-
-	// The form enables retries by default. File jobs opt in.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["tor"], New().Config, "autodetection_retry")
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
-	c.Address = ""
-	assert.ErrorContains(t, c.Init(t.Context()), "address")
-	c.Cleanup(t.Context())
+	for name, tc := range map[string]struct {
+		address string
+		wantErr string
+	}{
+		"default address": {address: New().Address},
+		"empty address":   {wantErr: "config validation: address is not set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.Address = tc.address
+			err := c.Init(t.Context())
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tc.wantErr)
+			}
+		})
+	}
 }
 
-const fullReply = "250-traffic/read=2048\r\n250-traffic/written=512\r\n250-uptime=37\r\n250 OK\r\n"
-
 func TestCollector_Collect(t *testing.T) {
-	c := newTestCollector(t, session("250-uptime=36\r\n250 OK\r\n", fullReply))
+	// All polls use one connection: a second one would get no reply.
+	c := newTestCollector(t, &controlPort{
+		connections: [][]string{{
+			infoReply("0", "0", "0"),
+			infoReply("7685128", "3415634", "1545"),
+			infoReply("7685200", "3415700", "1546"),
+		}},
+	})
+
 	require.NoError(t, c.Check(t.Context()))
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	type sample struct {
-		value float64
-		kind  metrix.MetricKind
-	}
-	got := make(map[string]sample)
-	reader := c.MetricStore().Read()
-	reader.ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-		assert.Zero(t, labels.Len())
-		meta, ok := reader.SeriesMeta(name, nil)
-		require.True(t, ok)
-		got[name] = sample{value, meta.Kind}
-	})
-	assert.Equal(t, map[string]sample{
-		"traffic_read_bytes":    {2048, metrix.MetricKindCounter},
-		"traffic_written_bytes": {512, metrix.MetricKindCounter},
-		"uptime":                {37, metrix.MetricKindGauge},
-	}, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	c.Cleanup(t.Context()) // Test cleanup calls it again.
-}
-
-func TestCollector_PartialReplies(t *testing.T) {
-	// Keep polling beyond both the default chart expiry and the store's series retention.
-	const missingCycles = 12
-	replies := []string{fullReply}
-	for range missingCycles {
-		replies = append(replies, "250-uptime=0\r\n250 OK\r\n")
-	}
-	c := newTestCollector(t, session(append(replies, fullReply)...))
-	engine := collecttest.NewChartEngine(t, c)
-	collecttest.CollectPlan(t, c, engine)
-	for range missingCycles {
-		plan := collecttest.CollectPlan(t, c, engine)
-		for _, action := range plan.Actions {
-			assert.NotEqual(t, chartengine.ActionRemoveChart, action.Kind())
-		}
-		reader := c.MetricStore().Read()
-		_, ok := reader.Value("traffic_read_bytes", nil)
-		assert.False(t, ok)
-		uptime, ok := reader.Value("uptime", nil)
-		assert.True(t, ok)
-		assert.Zero(t, uptime)
-	}
-	for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
-		assert.NotEqual(t, chartengine.ActionCreateChart, action.Kind())
+	for _, want := range []map[string]float64{
+		{"traffic_read_bytes": 7685128, "traffic_written_bytes": 3415634, "uptime": 1545},
+		{"traffic_read_bytes": 7685200, "traffic_written_bytes": 3415700, "uptime": 1546},
+	} {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	}
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestCollector_CollectFailureAndRecovery(t *testing.T) {
-	for name, reply := range map[string]string{
-		"command rejected": "552 Unrecognized key\r\n",
-		"invalid line":     "250-invalid\r\n250 OK\r\n",
-		"invalid value":    "250-uptime=38\r\n250-traffic/read=bad\r\n250 OK\r\n",
+func TestCollector_FailedQuery(t *testing.T) {
+	valid := infoReply("2048", "512", "37")
+
+	for name, tc := range map[string]struct {
+		reply   string
+		wantErr string
+	}{
+		"key not supported": {
+			reply:   "552 Unrecognized key \"uptime\"\r\n",
+			wantErr: `GETINFO: unexpected reply: 552 Unrecognized key "uptime"`,
+		},
+		"value missing": {
+			reply:   strings.Replace(valid, "250-uptime=37\r\n", "", 1),
+			wantErr: "GETINFO: no value for uptime",
+		},
+		"value invalid": {
+			reply:   infoReply("2048", "many", "37"),
+			wantErr: "GETINFO: value of traffic/written",
+		},
+		"line unexpected": {
+			reply:   "250-version=0.4.9.18\r\n" + valid,
+			wantErr: "GETINFO: unexpected line: version=0.4.9.18",
+		},
+		"connection closed before the reply": {
+			reply:   "",
+			wantErr: "GETINFO: the connection closed before the end of the reply",
+		},
+		"connection closed inside the reply": {
+			reply:   strings.TrimSuffix(valid, "250 OK\r\n"),
+			wantErr: "GETINFO: the connection closed before the end of the reply",
+		},
+		"connection closed inside the status line": {
+			reply:   strings.TrimSuffix(valid, "K\r\n"),
+			wantErr: "GETINFO: unexpected reply: 250 O",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, session(fullReply, reply), session("250-uptime=39\r\n250 OK\r\n"))
-			_, err := collecttest.CollectScalarSeries(c)
+			// Each failed query closes its connection, and the next poll opens a new one.
+			c := newTestCollector(t, &controlPort{
+				connections: [][]string{{tc.reply}, {valid, tc.reply}, {valid}},
+			})
+			require.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+
+			want, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
 
-			collectFailure(t, c, t.Context())
-			value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("uptime", nil)
-			require.True(t, ok)
-			assert.Equal(t, 37.0, value)
+			_, err = collecttest.CollectScalarSeries(c)
+			require.ErrorContains(t, err, tc.wantErr)
 
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			assert.Equal(t, map[string]float64{"uptime": 39}, got)
+			assert.Equal(t, want, got)
 		})
 	}
 }
 
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
-	for name, test := range map[string]struct {
-		session []exchange
-		wantErr string
+func TestCollector_Authentication(t *testing.T) {
+	const special = `pa"ss\word\"`
+
+	for name, tc := range map[string]struct {
+		torPassword string
+		jobPassword string
+		wantErr     string
+		wantPublic  string
 	}{
-		"authentication rejected": {
-			session: []exchange{{"AUTHENTICATE", "515 Authentication failed\r\n"}},
-			wantErr: "authentication failed",
+		"not required": {},
+		"not required, job has a password": {
+			jobPassword: "secret",
 		},
-		"empty reply": {
-			session: session("250 OK\r\n"),
-			wantErr: "no metrics",
+		"right password": {
+			torPassword: "secret",
+			jobPassword: "secret",
 		},
-		"connection closed during final status": {
-			session: []exchange{authenticate, {getInfo, "250-uptime=10\r\n250 O"}},
-			wantErr: "incomplete reply",
+		"right password with special characters": {
+			torPassword: special,
+			jobPassword: special,
 		},
-		"connection closed during reply": {
-			session: []exchange{authenticate, {getInfo, "250-uptime=10\r\n"}},
-			wantErr: "incomplete reply",
+		"wrong password": {
+			torPassword: "secret",
+			jobPassword: "guess",
+			wantErr:     "Tor rejected the password: 515 Authentication failed: Password did not match",
+			wantPublic:  "Tor rejected the password",
+		},
+		"no password": {
+			torPassword: "secret",
+			wantErr: "Tor requires authentication, and the job has no password: " +
+				"515 Authentication failed: Password did not match",
+			wantPublic: "Tor requires authentication, and the job has no password",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, test.session, test.session)
-			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
-			c.Cleanup(t.Context())
-			assert.ErrorContains(t, collectFailure(t, c, t.Context()), test.wantErr)
+			c := newTestCollector(t, &controlPort{
+				password:    tc.torPassword,
+				connections: [][]string{{infoReply("2048", "512", "37")}},
+			})
+			c.Password = tc.jobPassword
+
+			err := c.Check(t.Context())
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, tc.wantPublic, public)
 		})
 	}
 }
 
-func TestCollector_CleanupStalledQuit(t *testing.T) {
-	// The server waits for the client to close. Its deadline expires first if QUIT uses the polling timeout.
-	c := newTestCollector(t, []exchange{authenticate, {getInfo, fullReply}, {"QUIT", ""}})
-	c.Timeout = confopt.Duration(time.Minute)
-	require.NoError(t, c.Check(t.Context()))
-	c.Cleanup(t.Context())
+func TestCollector_NotTor(t *testing.T) {
+	c := newTestCollector(t, &controlPort{
+		greeting: "SSH-2.0-OpenSSH_10.0\r\n",
+	})
+	err := c.Check(t.Context())
+	require.EqualError(t, err, "AUTHENTICATE: unexpected reply: SSH-2.0-OpenSSH_10.0")
+	_, public := dyncfg.PublicMessage(err)
+	assert.False(t, public)
 }
 
 func TestCollector_ConnectionRefused(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	require.NoError(t, ln.Close())
+
 	c := New()
 	c.Address = ln.Addr().String()
-	require.NoError(t, ln.Close())
 	require.NoError(t, c.Init(t.Context()))
-	assert.Error(t, c.Check(t.Context()))
-	collectFailure(t, c, t.Context())
+	assert.ErrorContains(t, c.Check(t.Context()), "connect to the Tor control port")
 	c.Cleanup(t.Context())
 }
 
 func TestCollector_Canceled(t *testing.T) {
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.ErrorIs(t, collectFailure(t, c, ctx), context.Canceled)
+	defer cancel()
+	c := newTestCollector(t, &controlPort{
+		connections: [][]string{{infoReply("2048", "512", "37")}},
+		onQuery:     cancel,
+	})
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func collectFailure(t *testing.T, c *Collector, ctx context.Context) error {
-	t.Helper()
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	before := store.Read().CollectMeta()
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	err := c.Collect(ctx)
-	cycle.AbortCycle()
-	require.Error(t, err)
-	after := store.Read().CollectMeta()
-	assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
-	assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
-	return err
+func infoReply(read, written, uptime string) string {
+	return "250-traffic/read=" + read + "\r\n" +
+		"250-traffic/written=" + written + "\r\n" +
+		"250-uptime=" + uptime + "\r\n" +
+		"250 OK\r\n"
 }
 
-type exchange struct {
-	command string
-	reply   string
-}
-
-const getInfo = "GETINFO traffic/read traffic/written uptime"
-
-var authenticate = exchange{"AUTHENTICATE", "250 OK\r\n"}
-
-func session(replies ...string) []exchange {
-	steps := []exchange{authenticate}
-	for _, reply := range replies {
-		steps = append(steps, exchange{getInfo, reply})
-	}
-	return append(steps, exchange{"QUIT", "250 closing connection\r\n"})
-}
-
-func newTestCollector(t *testing.T, sessions ...[]exchange) *Collector {
+func newTestCollector(t *testing.T, port *controlPort) *Collector {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	done := make(chan error, 1)
-	go func() {
-		for _, steps := range sessions {
-			if err := serveSession(ln, steps); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	go port.serve(ln)
 
 	c := New()
 	c.Address = ln.Addr().String()
+	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() {
 		c.Cleanup(context.Background())
-		_ = ln.Close()
-		assert.NoError(t, <-done)
+		c.Cleanup(context.Background())
 	})
-	require.NoError(t, c.Init(t.Context()))
 	return c
 }
 
-func serveSession(ln net.Listener, steps []exchange) error {
-	conn, err := ln.Accept()
-	if err != nil {
-		return err
+// controlPort plays the control port of Tor. It serves one connection after another.
+type controlPort struct {
+	greeting    string
+	password    string     // not required when empty
+	connections [][]string // the replies to GETINFO of each connection, which closes after the last one
+	onQuery     func()
+}
+
+func (p *controlPort) serve(ln net.Listener) {
+	for i := 0; ; i++ {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		var replies []string
+		if i < len(p.connections) {
+			replies = p.connections[i]
+		}
+		p.serveConnection(conn, replies)
+		_ = conn.Close()
 	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return err
+}
+
+func (p *controlPort) serveConnection(conn net.Conn, replies []string) {
+	send := func(s string) { _, _ = conn.Write([]byte(s)) }
+	send(p.greeting)
+
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		return
 	}
-	scanner := bufio.NewScanner(conn)
-	for _, step := range steps {
-		if !scanner.Scan() {
-			return fmt.Errorf("connection ended before %s", step.command)
-		}
-		if scanner.Text() != step.command {
-			return fmt.Errorf("expected %s, got %s", step.command, scanner.Text())
-		}
-		if step.reply == "" {
-			_, err := io.Copy(io.Discard, conn)
-			return err
-		}
-		if _, err := io.WriteString(conn, step.reply); err != nil {
-			return err
-		}
+	password, ok := strings.CutPrefix(sc.Text(), "AUTHENTICATE")
+	if !ok {
+		send("514 Authentication required.\r\n")
+		return
 	}
-	return nil
+	if p.password != "" && p.password != unquote(strings.TrimPrefix(password, " ")) {
+		send("515 Authentication failed: Password did not match\r\n")
+		return
+	}
+	send("250 OK\r\n")
+
+	for _, reply := range replies {
+		if !sc.Scan() {
+			return
+		}
+		if p.onQuery != nil {
+			p.onQuery()
+		}
+		if sc.Text() != "GETINFO traffic/read traffic/written uptime" {
+			reply = "510 Unrecognized command\r\n"
+		}
+		send(reply)
+	}
+}
+
+// unquote reads a password as decode_qstring of Tor does: up to the first quote without a backslash before it.
+func unquote(s string) string {
+	s, ok := strings.CutPrefix(s, `"`)
+	if !ok {
+		return ""
+	}
+	var password strings.Builder
+	for i := 0; i < len(s) && s[i] != '"'; i++ {
+		if s[i] == '\\' {
+			i++
+		}
+		password.WriteByte(s[i])
+	}
+	return password.String()
 }

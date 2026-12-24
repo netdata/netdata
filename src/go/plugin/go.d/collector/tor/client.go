@@ -6,95 +6,110 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
-// https://spec.torproject.org/control-spec/index.html
-// https://github.com/torproject/stem/blob/master/stem/control.py
+// controlClient is one connection to the control port of Tor. It must not be used for another command after a failed
+// one: a part of the reply can still be unread.
+// https://spec.torproject.org/control-spec/
+type controlClient struct {
+	password string
+	sock     socket.Client
+}
 
-// The socket applies separate deadlines to writing QUIT and reading its reply.
-// Keep shutdown within one second even when polling has a long timeout.
-const quitTimeout = 500 * time.Millisecond
-
-func newControlConn(conf Config) *torControlClient {
-	return &torControlClient{
-		password: conf.Password,
-		conn: socket.New(socket.Config{
-			Address: conf.Address,
-			Timeout: conf.Timeout.Duration(),
+func newControlClient(cfg Config) *controlClient {
+	return &controlClient{
+		password: cfg.Password,
+		sock: socket.New(socket.Config{
+			Address: cfg.Address,
+			Timeout: cfg.Timeout.Duration(),
 		}),
 	}
 }
 
-type torControlClient struct {
-	password string
-	conn     *socket.Socket
-}
-
-func (c *torControlClient) connect() error {
-	if err := c.conn.Connect(); err != nil {
-		return err
+// connect opens the connection and authenticates on it.
+func (c *controlClient) connect() error {
+	if err := c.sock.Connect(); err != nil {
+		return fmt.Errorf("connect to the Tor control port: %w", err)
 	}
-
 	if err := c.authenticate(); err != nil {
-		_ = c.conn.Disconnect()
+		c.disconnect()
 		return err
 	}
 	return nil
 }
 
-func (c *torControlClient) authenticate() error {
-	// https://spec.torproject.org/control-spec/commands.html#authenticate
+func (c *controlClient) disconnect() {
+	_ = c.sock.Disconnect()
+}
 
+func (c *controlClient) getServerInfo() (*serverInfo, error) {
+	lines, err := c.query(cmdServerInfo)
+	if err != nil {
+		return nil, err
+	}
+	return parseServerInfo(lines)
+}
+
+// authenticate must be the first command of a connection, also when Tor requires no authentication.
+func (c *controlClient) authenticate() error {
 	cmd := "AUTHENTICATE"
 	if c.password != "" {
-		cmd = fmt.Sprintf("%s \"%s\"", cmd, c.password)
+		cmd += " " + quoteString(c.password)
 	}
 
-	var s string
-	err := c.conn.Command(cmd+"\n", func(bs []byte) (bool, error) {
-		s = string(bs)
-		return false, nil
-	})
-	if err != nil {
-		return fmt.Errorf("authentication failed: %v", err)
+	_, err := c.query(cmd)
+	if err == nil {
+		return nil
 	}
-	if !strings.HasPrefix(s, "250") {
-		return fmt.Errorf("authentication failed: %s", s)
+
+	reply, ok := errors.AsType[replyError](err)
+	if !ok || !strings.HasPrefix(string(reply), "515 ") {
+		return fmt.Errorf("AUTHENTICATE: %w", err)
 	}
-	return nil
+
+	// Only the public message stays in the log of a job that takes its password from a secret reference.
+	message := "Tor rejected the password"
+	if c.password == "" {
+		message = "Tor requires authentication, and the job has no password"
+	}
+	return fmt.Errorf("%w: %s", dyncfg.NewPublicError(message, err), string(reply))
 }
 
-func (c *torControlClient) disconnect() {
-	// https://spec.torproject.org/control-spec/commands.html#quit
+// replyError is the status line of a command that failed, such as `552 Unrecognized key "uptime"`.
+type replyError string
 
-	c.conn.Timeout = quitTimeout
-	_ = c.conn.Command("QUIT\n", func(bs []byte) (bool, error) { return false, nil })
-	_ = c.conn.Disconnect()
-}
+func (e replyError) Error() string { return "unexpected reply: " + string(e) }
 
-func (c *torControlClient) getInfo() (serverInfo, error) {
-	// https://spec.torproject.org/control-spec/commands.html#getinfo
-	var info serverInfo
-	var complete bool
-	err := c.conn.Command("GETINFO traffic/read traffic/written uptime\n", func(bs []byte) (bool, error) {
+// query sends a command and returns the data lines of its reply, without their "250-". The status line comes last.
+func (c *controlClient) query(cmd string) ([]string, error) {
+	var lines []string
+	var status string
+
+	err := c.sock.Command(cmd+"\r\n", func(bs []byte) (bool, error) {
 		line := string(bs)
 		if data, ok := strings.CutPrefix(line, "250-"); ok {
-			return true, info.parseLine(data)
+			lines = append(lines, data)
+			return true, nil
 		}
-		if !strings.HasPrefix(line, "250 ") {
-			return false, errors.New(line)
-		}
-		complete = line == "250 OK"
+		status = line
 		return false, nil
 	})
-	if err != nil {
-		return serverInfo{}, err
+
+	switch {
+	case err != nil:
+		return nil, err
+	case status == "":
+		return nil, errors.New("the connection closed before the end of the reply")
+	case status != "250 OK":
+		return nil, replyError(status)
 	}
-	if !complete {
-		return serverInfo{}, errors.New("incomplete reply")
-	}
-	return info, nil
+	return lines, nil
+}
+
+// quoteString returns a QuotedString of the protocol, in which a backslash escapes the next character.
+func quoteString(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }

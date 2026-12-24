@@ -5,7 +5,7 @@ package tor
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -39,35 +39,22 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
-	Password           string           `yaml:"password" json:"password"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
-	conn    *torControlClient
+	metrics *collectorMetrics
+
+	conn *controlClient // nil while disconnected
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: address not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-
 	return nil
 }
 
@@ -77,17 +64,13 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	info, err := c.queryServerInfo(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(info)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		c.conn.disconnect()
-		c.conn = nil
-	}
+	c.disconnect()
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
