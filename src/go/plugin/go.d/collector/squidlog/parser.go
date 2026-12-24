@@ -68,7 +68,7 @@ func (c *Collector) initParser() error {
 		c.Debugf("line %d of the last %d: %v", i+1, len(lines), lastErr)
 	}
 	if lastErr == nil {
-		return fmt.Errorf("cannot test the format on '%s': the log is empty", file)
+		return fmt.Errorf("cannot check the format of '%s': the log is empty", file)
 	}
 	return fmt.Errorf("cannot parse the last lines of '%s' (log_type '%s'): %w", file, c.LogType, lastErr)
 }
