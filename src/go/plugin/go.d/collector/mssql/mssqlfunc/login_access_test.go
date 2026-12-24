@@ -72,6 +72,25 @@ func TestQueryStoreAccess(t *testing.T) {
 			want: "No data from databases that are not online: Archive. " +
 				"The login monitoring has no access to the database Shop. " + noDatabaseAccess,
 		},
+		"an availability replica": {
+			databases:  []databaseRow{{name: "Billing", closed: true, onReplica: true}, {name: "Shop", closed: true, onReplica: true}},
+			wantStatus: 403,
+			want: "No data from databases on an availability replica: Billing and Shop. " +
+				"Either the replica does not allow reads, or the login monitoring has no access. " +
+				"To give it access, run as an administrator: GRANT CONNECT ANY DATABASE TO [monitoring];",
+		},
+		"an availability replica refuses a login that may connect to every database": {
+			databases:  []databaseRow{{name: "Shop", closed: true, onReplica: true, connectsToAny: true}},
+			wantStatus: 503,
+			want:       "No data from databases on an availability replica that does not allow reads: Shop.",
+		},
+		// A grant does not open it.
+		"restricted-user mode": {
+			databases:  []databaseRow{{name: "Shop", closed: true, reserved: true}},
+			wantStatus: 503,
+			want: "No data from databases in single-user or restricted-user mode that the monitoring login cannot open: " +
+				"Shop.",
+		},
 		"Query Store is off in the closed database": {
 			databases:  []databaseRow{{name: "Shop", closed: true, off: true}},
 			wantStatus: 503,
@@ -198,22 +217,31 @@ func TestStatePermission(t *testing.T) {
 
 // databaseRow is a database in the answer to queryStoreDatabaseStates. By default Netdata can read it.
 type databaseRow struct {
-	name                        string
-	offline, inUse, off, closed bool
-	lacks                       string // a permission
-	noServerPermission          bool
+	name                 string
+	offline, off, closed bool
+	reserved             bool   // in single-user or restricted-user mode
+	onReplica            bool   // in an availability group
+	lacks                string // a permission
+	noServerPermission   bool
+	connectsToAny        bool // the login may connect to every database
 }
 
 func databaseRows(databases ...databaseRow) *sqlmock.Rows {
 	rows := sqlmock.NewRows(
-		[]string{"name", "online", "in_use", "is_on", "is_closed", "lacks", "login", "has_server_permission"},
+		[]string{
+			"name", "online", "is_reserved", "on_replica", "is_on", "is_closed", "lacks", "login", "has_server_permission",
+			"connects_to_any",
+		},
 	)
 	for _, d := range databases {
 		var lacks any
 		if d.lacks != "" {
 			lacks = d.lacks
 		}
-		rows.AddRow(d.name, !d.offline, d.inUse, !d.off, d.closed, lacks, "monitoring", !d.noServerPermission)
+		rows.AddRow(
+			d.name, !d.offline, d.reserved, d.onReplica, !d.off, d.closed, lacks, "monitoring", !d.noServerPermission,
+			d.connectsToAny,
+		)
 	}
 	return rows
 }

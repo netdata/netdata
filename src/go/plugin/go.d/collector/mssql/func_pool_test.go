@@ -323,9 +323,12 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 			connect()
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("FROM sys.databases").WillReturnRows(
-				sqlmock.NewRows([]string{"name", "online", "in_use", "on", "closed", "lacks", "login", "server_permission"}).
-					AddRow("broken", true, false, true, false, nil, "monitoring", true).
-					AddRow("shop", true, false, true, false, nil, "monitoring", true),
+				sqlmock.NewRows([]string{
+					"name", "online", "is_reserved", "on_replica", "is_on", "is_closed", "lacks", "login", "has_server_permission",
+					"connects_to_any",
+				}).
+					AddRow("broken", true, false, false, true, false, nil, "monitoring", true, false).
+					AddRow("shop", true, false, false, true, false, nil, "monitoring", true, false),
 			)
 			connect()
 			mock.ExpectQuery("query_store_runtime_stats").WillReturnError(broken)

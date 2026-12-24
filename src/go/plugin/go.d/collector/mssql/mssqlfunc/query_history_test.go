@@ -182,11 +182,11 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	mock.ExpectQuery(`HAS_DBACCESS\(name\) = 0`).
 		WillReturnRows(databaseRows(
 			databaseRow{name: "archive", offline: true, closed: true},
-			databaseRow{name: "busy", inUse: true, closed: true},
+			databaseRow{name: "busy", reserved: true, closed: true},
 			databaseRow{name: "closed", closed: true},
 			databaseRow{name: "denied", lacks: "VIEW DATABASE STATE"},
 			databaseRow{name: "hidden"},
-			databaseRow{name: "it's ]"},
+			databaseRow{name: "it's ]", reserved: true, onReplica: true},
 			databaseRow{name: "replica"},
 			databaseRow{name: "secret"},
 			databaseRow{name: "shop"},
@@ -234,7 +234,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	normal := map[string]any{"severity": "normal"}
 	assert.Equal(t, [][]any{
 		notice("warning:0", missingNotOnline.of("archive")),
-		notice("warning:1", missingSingleUser.of("busy")),
+		notice("warning:1", missingReserved.of("busy")),
 		notice("warning:2", missingDatabaseAccess("monitoring", queryHistoryName).of("closed", "secret")),
 		notice("warning:3", deniedInDatabase("monitoring", "VIEW DATABASE STATE").of("denied")),
 		notice(

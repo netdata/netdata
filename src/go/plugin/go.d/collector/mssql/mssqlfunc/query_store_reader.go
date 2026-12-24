@@ -41,8 +41,9 @@ var (
 	missingNotOnline = missingReason{
 		text: "No data from databases that are not online: " + namesMark,
 	}
-	missingSingleUser = missingReason{
-		text: "No data from databases in single-user mode that the monitoring login cannot open: " + namesMark,
+	missingReserved = missingReason{
+		text: "No data from databases in single-user or restricted-user mode that the monitoring login cannot open: " +
+			namesMark,
 	}
 	missingReplica = missingReason{
 		text: "No data from databases on an availability replica that does not allow reads: " + namesMark,
@@ -68,19 +69,17 @@ func (r missingReason) of(names ...string) string {
 
 // queryStoreDatabaseStates lists the user databases, also those that cannot be read.
 //
-// It asks for the rights of the login first, because SQL Server records every read that it refuses as an error. On an
-// availability replica that is read-only, it does not tell whether the replica refuses reads or only the user is
-// missing, so the read has to find out.
+// It asks for the rights of the login first, because SQL Server records every read that it refuses as an error.
+// HAS_DBACCESS is also 0 for everybody on an availability replica that does not allow reads or that is changing its role.
 // SQL Server 2022 needs less than VIEW DATABASE STATE. Before that, the answer for the smaller permission is NULL.
 // READPAST leaves out a database that is being created. Without it the read waits until CREATE DATABASE ends.
 const queryStoreDatabaseStates = `
 SELECT name,
   CASE WHEN state_desc = 'ONLINE' THEN 1 ELSE 0 END AS online,
-  CASE WHEN user_access_desc = 'SINGLE_USER' AND HAS_DBACCESS(name) = 0 THEN 1 ELSE 0 END AS in_use,
+  CASE WHEN user_access_desc <> 'MULTI_USER' THEN 1 ELSE 0 END AS is_reserved,
+  CASE WHEN replica_id IS NOT NULL THEN 1 ELSE 0 END AS on_replica,
   COALESCE(is_query_store_on, 0) AS is_on,
-  CASE WHEN HAS_DBACCESS(name) = 0
-    AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
-    THEN 1 ELSE 0 END AS is_closed,
+  CASE WHEN HAS_DBACCESS(name) = 0 THEN 1 ELSE 0 END AS is_closed,
   CASE WHEN is_query_store_on = 1 AND state_desc = 'ONLINE' AND HAS_DBACCESS(name) = 1
     THEN CASE
       WHEN COALESCE(
@@ -92,7 +91,8 @@ SELECT name,
     END
   END AS lacks,
   ORIGINAL_LOGIN() AS login,
-  COALESCE(HAS_PERMS_BY_NAME(NULL, NULL, @serverPermission), 1) AS has_server_permission
+  COALESCE(HAS_PERMS_BY_NAME(NULL, NULL, @serverPermission), 1) AS has_server_permission,
+  COALESCE(HAS_PERMS_BY_NAME(NULL, NULL, N'CONNECT ANY DATABASE'), 0) AS connects_to_any
 FROM sys.databases WITH (READPAST)
 WHERE name NOT IN ('master', 'tempdb', 'model', 'msdb')
 ORDER BY name;
@@ -166,10 +166,10 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 	defer rows.Close()
 	for rows.Next() {
 		var name, login string
-		var online, inUse, on, closed, hasServerPermission bool
+		var online, reserved, onReplica, on, closed, hasServerPermission, connectsToAny bool
 		var lacks sql.NullString
 		if err := rows.Scan(
-			&name, &online, &inUse, &on, &closed, &lacks, &login, &hasServerPermission,
+			&name, &online, &reserved, &onReplica, &on, &closed, &lacks, &login, &hasServerPermission, &connectsToAny,
 		); err != nil {
 			return nil, err
 		}
@@ -179,8 +179,12 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 			r.off = append(r.off, name)
 		case !online:
 			r.missing.add(missingNotOnline, name)
-		case inUse:
-			r.missing.add(missingSingleUser, name)
+		case closed && reserved:
+			r.missing.add(missingReserved, name)
+		case closed && onReplica && connectsToAny:
+			r.missing.add(missingReplica, name)
+		case closed && onReplica:
+			r.missing.add(closedOnReplica(login), name)
 		case closed:
 			r.missing.add(r.noAccess, name)
 		case lacks.Valid && !hasServerPermission:
@@ -279,7 +283,7 @@ func (r *queryStoreReader) reasonOf(ctx context.Context, err error) (missingReas
 	case 922, 927, 942, 945, 952, 954, 955:
 		return missingNotOnline, true
 	case 924:
-		return missingSingleUser, true
+		return missingReserved, true
 	case 976, 978, 979, 982, 983:
 		return missingReplica, true
 	}

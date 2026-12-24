@@ -875,15 +875,25 @@ modules:
             fix: |
               Run the statement from the message in each database whose queries you want to see. History starts at that
               moment; earlier queries cannot be recovered.
-          - error: "`No data from databases on an availability replica that does not allow reads: YourDatabaseName`"
+          - error: "`No data from databases on an availability replica: YourDatabaseName. Either the replica does not allow reads, or the login netdata_user has no access.`"
+            when: |
+              Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
+              as the message about missing access.
+            cause: |
+              SQL Server gives the same answer in both cases. A replica does not allow reads when it is a secondary that
+              is not readable, or while it changes its role. A login that already has `CONNECT ANY DATABASE` gets a
+              shorter message, which names only the replica.
+            fix: |
+              If the replica allows reads, run the statement at the end of the message. Otherwise open the Function on the
+              primary, or allow reads on the secondary.
+          - error: "`No data from databases that are not online: YourDatabaseName`"
             when: |
               Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503. The
-              message can also say that the databases are not online, or are in single-user mode.
+              message can also say that the databases are in single-user or restricted-user mode.
             cause: |
               Query Store is on in the databases that the message names, but none of them can be read now.
             fix: |
-              For an availability group, open the Function on the primary, or allow reads on the secondary. Bring the other
-              databases online, or set them back to `MULTI_USER`.
+              Bring the databases online, or set them back to `MULTI_USER`.
           - error: "`Query Store does not have this query, or not anymore`"
             when: |
               Opening `query-plan` or `plan-history` for one query, from a row or a saved link; the response is HTTP 404.
@@ -1415,7 +1425,8 @@ modules:
               This estimated start must precede the end of the timeframe by more than 1% of its length, capped at
               1 minute. This can miss a short overlap or include a query that started later.
             - The first rows name any databases that could not be read and explain why. Check database access and
-              permissions, online status, single-user mode and whether the availability replica allows reads.
+              permissions, online status, single-user or restricted-user mode and whether the availability replica allows
+              reads.
 
             An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
             every matching interval but none of that kind for this query. Positive totals can be partial if some

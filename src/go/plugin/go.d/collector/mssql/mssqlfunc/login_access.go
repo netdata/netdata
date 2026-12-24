@@ -35,6 +35,20 @@ func missingDatabaseAccess(login, function string) missingReason {
 	}
 }
 
+// closedOnReplica is for a login that may not connect to every database. It covers two causes, because SQL Server does
+// not tell them apart before a read, and it would record that read as an error.
+func closedOnReplica(login string) missingReason {
+	return missingReason{
+		text: fmt.Sprintf(
+			"No data from databases on an availability replica: %s. "+
+				"Either the replica does not allow reads, or the login %s has no access. "+
+				"To give it access, run as an administrator: GRANT CONNECT ANY DATABASE TO %s;",
+			namesMark, login, quoteName(login),
+		),
+		refused: true,
+	}
+}
+
 func deniedInDatabase(login, permission string) missingReason {
 	return missingReason{
 		text: fmt.Sprintf(
@@ -49,7 +63,7 @@ const (
 	queryLoginPermission = "SELECT ORIGINAL_LOGIN(), HAS_PERMS_BY_NAME(NULL, NULL, @permission);"
 
 	// Azure SQL Database has these permissions per database, where a user can exist without a login.
-	queryUserPermission = "SELECT USER_NAME(), HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', @permission);"
+	queryUserPermission = "SELECT USER_NAME(), HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', @permission);"
 )
 
 // refusedResponse is the answer when SQL Server refused a query, for which the login needs the permission.
