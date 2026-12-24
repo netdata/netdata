@@ -27,7 +27,7 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor the health and the data and metadata space usage of LVM thin pools, and get alerts when a pool fails and before it runs out of space.
+          Monitor the health and the data and metadata space usage of LVM thin pools, and get alerts when a pool fails, has a problem with its metadata or disks, or is about to run out of space.
 
           Thin volumes take space from their pool only when data is written to them, so a pool can run out of space while its volumes and their file systems still look free. Each thin pool has these charts:
 
@@ -161,7 +161,7 @@ modules:
 
               Then restart Netdata.
           - error: The health chart of a pool shows a problem
-            when: The chart shows a state other than `healthy` or `inactive`. An alert raises when the state is `failed`.
+            when: The chart shows a state other than `healthy` or `inactive`. A critical alert raises for `failed`, and a warning for `metadata_read_only`, `partial` and `unreadable`. The space alerts cover `out_of_data`.
             cause: |
               - `failed`: the kernel switched the pool to fail mode, usually after I/O errors on its metadata, and permits no I/O.
               - `metadata_read_only`: the kernel could not write the metadata, because of a disk error or because the metadata space is full. Writes to new space fail, even if the pool has free data space.
