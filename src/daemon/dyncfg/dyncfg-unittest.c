@@ -1032,6 +1032,89 @@ static bool dyncfg_unittest_tree_entry(const char *id, DYNCFG_STATUS *status, bo
     return true;
 }
 
+struct inline_test_state {
+    size_t calls;
+    int result;
+    size_t replies;
+};
+
+static int inline_test_handler(const char *transaction __maybe_unused, const char *id __maybe_unused,
+                               DYNCFG_CMDS cmd, const char *name __maybe_unused, BUFFER *payload __maybe_unused,
+                               usec_t *stop __maybe_unused, bool *cancelled __maybe_unused, BUFFER *wb,
+                               HTTP_ACCESS access __maybe_unused, const char *source __maybe_unused, void *data) {
+    struct inline_test_state *state = data;
+    state->calls++;
+    return dyncfg_default_response(wb, cmd == DYNCFG_CMD_UPDATE ? DYNCFG_RESP_ACCEPTED : HTTP_RESP_OK, "");
+}
+
+static void inline_test_result(BUFFER *wb __maybe_unused, int code, void *data) {
+    struct inline_test_state *state = data;
+    state->replies++;
+    state->result = code;
+}
+
+static void inline_test_call(struct inline_test_state *state, const char *cmd, BUFFER *payload,
+                             int expected, size_t calls) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    *state = (struct inline_test_state){0};
+    int code = nrpc_call(&(struct nrpc_call_spec){
+        .owner = rrdhost_nrpc_owner(localhost), .cmd = cmd, .payload = payload,
+        .source = "fixture", .user_access = HTTP_ACCESS_ALL, .timeout_s = 10, .wait = true,
+        .result_wb = wb, .result.cb = inline_test_result, .result.data = state,
+    });
+    CLEAN_JSON_OBJECT *doc = json_tokener_parse(buffer_tostring(wb));
+    struct json_object *status = NULL;
+    dyncfg_status_unittest_check(doc && json_object_object_get_ex(doc, "status", &status) &&
+                                 json_object_get_int(status) == expected && code == expected &&
+                                 state->replies == 1 && state->result == expected && state->calls == calls,
+                                 cmd, "inline dispatch count, return code, callback and body");
+}
+
+static void dyncfg_inline_save_unittest(void) {
+    const char *id = "unittest:inline";
+    const char *file = "unittest%3Ainline.dyncfg";
+    const char damaged[] = "id=unittest:inline\ntype=single\nuser_disabled=false\nsource_type=dyncfg\n"
+                           "content_type=application/json\ncontent_length=2\n---\n{}\n";
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(file, damaged, sizeof(damaged) - 1), "inline fixture");
+    dyncfg_file_unittest_reload();
+
+    struct inline_test_state state = {0};
+    dyncfg_add(&(struct dyncfg_add_inline_spec){
+        .host = localhost, .id = id, .path = "/unittests", .status = DYNCFG_STATUS_RUNNING,
+        .type = DYNCFG_TYPE_SINGLE, .source_type = DYNCFG_SOURCE_TYPE_INTERNAL, .source = "fixture",
+        .cmds = DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
+        .view_access = HTTP_ACCESS_NONE, .edit_access = HTTP_ACCESS_NONE,
+        .cb = inline_test_handler, .data = &state,
+    });
+
+    // A flag-only save cannot repair a damaged payload. Reject before changing live state.
+    inline_test_call(&state, "config unittest:inline disable", NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    dyncfg_file_unittest_check(dyncfg_file_unittest_matches(file, damaged), "keep the damaged record for repair");
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    inline_test_call(&state, "config unittest:inline update", payload, DYNCFG_RESP_ACCEPTED, 1);
+    inline_test_call(&state, "config unittest:inline disable", NULL, HTTP_RESP_OK, 1);
+
+    // The scan succeeded, but an I/O failure after dispatch must still reach a synchronous caller.
+    const char *dir = dyncfg_globals.dir;
+    char path[PATH_MAX];
+    snprintfz(path, sizeof(path), "%s/%s", dir, file);
+    dyncfg_globals.dir = path;
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    // Once the scan itself fails, even a replacement cannot safely overwrite an unknown record.
+    dyncfg_file_unittest_reload();
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    dyncfg_globals.dir = dir;
+    dyncfg_file_unittest_reload();
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_OK, 1);
+
+    dyncfg_del(localhost, id);
+    dyncfg_file_unittest_remove(id);
+}
+
 // Hold real nRPC completions at the plugin boundary. These tests can reorder
 // registration, health and results without relying on scheduler timing.
 struct restore_test_reply {
@@ -1870,6 +1953,7 @@ int dyncfg_unittest(void) {
     dyncfg_file_unittest();
     dyncfg_saved_state_unittest();
     dyncfg_status_unittest();
+    dyncfg_inline_save_unittest();
     dyncfg_legacy_single_unittest();
     dyncfg_restore_scan_unittest();
     dyncfg_restore_single_unittest();

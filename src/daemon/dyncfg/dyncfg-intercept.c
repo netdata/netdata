@@ -13,6 +13,7 @@ struct dyncfg_call {
     DYNCFG_CMDS cmd;
     nrpc_result_cb_t result_cb;
     void *result_cb_data;
+    int *sync_result;
     bool from_dyncfg_echo;
     char *child;
     uint64_t binding;
@@ -327,6 +328,8 @@ void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_d
     struct dyncfg_delivery *delivery = NULL;
     if(!dc->from_dyncfg_echo && dyncfg_mutation(dc->cmd))
         code = dyncfg_complete_edit(dc, wb, code, &delivery);
+    if(dc->sync_result)
+        *dc->sync_result = code;
     dyncfg_deliver(delivery);
 
     if(dc->result_cb)
@@ -424,12 +427,32 @@ bool dyncfg_transaction_is_echo(const char *transaction) {
     return dyncfg_call_is_echo(&call_id);
 }
 
+// Inline handlers apply edits before the Agent saves them. Reject known
+// storage failures first, but allow Update to replace a damaged payload.
+static const char *dyncfg_check_inline_edit(DYNCFG *df, const char *id, const char *child, DYNCFG_CMDS cmd) {
+    if(cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE) {
+        if(df->dyncfg.user_disabled == (cmd == DYNCFG_CMD_DISABLE))
+            return NULL;
+        if(df->dyncfg.invalid_payload)
+            return "update the damaged configuration before changing its enabled state";
+    }
+    else if(cmd != DYNCFG_CMD_ADD && cmd != DYNCFG_CMD_UPDATE && cmd != DYNCFG_CMD_REMOVE)
+        return NULL;
+
+    if(dyncfg_file_unsafe(child ? child : id))
+        return "repair the saved configuration and restart the Agent before retrying";
+    return NULL;
+}
+
 // The public grammar and permissions have already been checked. Admission
 // and reservation run under the same owner as registration and completion.
 static const char *dyncfg_check_registration(DYNCFG *df, DYNCFG *route, const char *id, const char *child,
                                               DYNCFG_CMDS cmd, bool echo, bool *restoring_disable,
                                               struct dyncfg_delivery **retry) {
     struct dyncfg_registration *r = &df->registration;
+    if(!r->phase)
+        return !echo && route->sync ? dyncfg_check_inline_edit(df, id, child, cmd) : NULL;
+
     DYNCFG *parent = dyncfg_parent(df);
     if(echo || r->hidden || (!r->published && route == df) ||
        (r->parent && (!parent || parent->registration.binding != r->parent)))
@@ -675,7 +698,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
     struct dyncfg_registration *r = &df->registration;
     struct dyncfg_delivery *retry = NULL;
     bool restoring_disable = false;
-    if(make_the_call_to_plugin && r->phase) {
+    if(make_the_call_to_plugin) {
         const char *reason = dyncfg_check_registration(df, route, id, child, cmd, called_from_dyncfg_echo,
                                                        &restoring_disable, &retry);
         if(reason) {
@@ -797,7 +820,11 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             }
         }
 
+        // A synchronous handler completes on this stack. The callback frees
+        // dc and can change the handler's status if persistence fails.
+        int sync_result = 0;
         struct dyncfg_call *dc = callocz(1, sizeof(*dc));
+        dc->sync_result = route->sync ? &sync_result : NULL;
         dc->binding = r->binding;
         dc->revision = revision;
         dc->health = r->health;
@@ -826,6 +853,8 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
         if(replacement)
             req->payload = replacement;
         rc = handler(req, handler_data);
+        if(sync_result)
+            rc = sync_result;
         req->function = function;
         req->payload = payload;
 

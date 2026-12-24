@@ -462,6 +462,13 @@ static void load_saved(const char *name) {
     }
 }
 
+static void log_incomplete_scan(const char *operation, int error) {
+    nd_log(NDLS_DAEMON, NDLP_ERR,
+           "DYNCFG: cannot %s directory '%s' (%s). Collector jobs waiting for saved settings cannot start. "
+           "The Agent cannot save or delete dynamic configurations. Restore directory access and restart the Agent.",
+           operation, dyncfg_globals.dir, strerror(error));
+}
+
 void dyncfg_load_all(void) {
     inventory.paths = dictionary_create(DICT_OPTION_DONT_OVERWRITE_VALUE);
     dictionary_register_insert_callback(inventory.paths, file_owner_insert, NULL);
@@ -472,26 +479,29 @@ void dyncfg_load_all(void) {
     inventory.incomplete = true;
     DIR *dir = opendir(dyncfg_globals.dir);
     if(!dir) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot open directory '%s'", dyncfg_globals.dir);
+        log_incomplete_scan("open", errno);
         return;
     }
 
+    int read_error = 0;
     for(;;) {
         errno = 0;
         struct dirent *entry = readdir(dir);
         if(!entry) {
-            inventory.incomplete = errno != 0;
+            read_error = errno;
             break;
         }
         if(strendswith(entry->d_name, ".dyncfg"))
             load_saved(entry->d_name);
     }
 
-    if(closedir(dir) != 0)
-        inventory.incomplete = true;
-
-    if(inventory.incomplete)
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: incomplete scan of directory '%s'", dyncfg_globals.dir);
+    int close_result = closedir(dir);
+    if(read_error)
+        log_incomplete_scan("read", read_error);
+    else if(close_result != 0)
+        log_incomplete_scan("close", errno);
+    else
+        inventory.incomplete = false;
 }
 
 // ----------------------------------------------------------------------------
