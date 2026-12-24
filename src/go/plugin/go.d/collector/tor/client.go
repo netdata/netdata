@@ -3,7 +3,6 @@
 package tor
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,26 +13,14 @@ import (
 // https://spec.torproject.org/control-spec/index.html
 // https://github.com/torproject/stem/blob/master/stem/control.py
 
-const (
-	cmdAuthenticate = "AUTHENTICATE"
-	cmdQuit         = "QUIT"
-	cmdGetInfo      = "GETINFO"
-)
-
-type controlConn interface {
-	connect() error
-	disconnect()
-
-	getInfo(...string) ([]byte, error)
-}
-
-func newControlConn(conf Config) controlConn {
+func newControlConn(conf Config) *torControlClient {
 	return &torControlClient{
 		password: conf.Password,
 		conn: socket.New(socket.Config{
 			Address: conf.Address,
 			Timeout: conf.Timeout.Duration(),
-		})}
+		}),
+	}
 }
 
 type torControlClient struct {
@@ -46,15 +33,19 @@ func (c *torControlClient) connect() error {
 		return err
 	}
 
-	return c.authenticate()
+	if err := c.authenticate(); err != nil {
+		_ = c.conn.Disconnect()
+		return err
+	}
+	return nil
 }
 
 func (c *torControlClient) authenticate() error {
 	// https://spec.torproject.org/control-spec/commands.html#authenticate
 
-	cmd := cmdAuthenticate
+	cmd := "AUTHENTICATE"
 	if c.password != "" {
-		cmd = fmt.Sprintf("%s \"%s\"", cmdAuthenticate, c.password)
+		cmd = fmt.Sprintf("%s \"%s\"", cmd, c.password)
 	}
 
 	var s string
@@ -74,36 +65,30 @@ func (c *torControlClient) authenticate() error {
 func (c *torControlClient) disconnect() {
 	// https://spec.torproject.org/control-spec/commands.html#quit
 
-	_ = c.conn.Command(cmdQuit+"\n", func(bs []byte) (bool, error) { return false, nil })
+	_ = c.conn.Command("QUIT\n", func(bs []byte) (bool, error) { return false, nil })
 	_ = c.conn.Disconnect()
 }
 
-func (c *torControlClient) getInfo(keywords ...string) ([]byte, error) {
+func (c *torControlClient) getInfo() (serverInfo, error) {
 	// https://spec.torproject.org/control-spec/commands.html#getinfo
-
-	if len(keywords) == 0 {
-		return nil, errors.New("no keywords specified")
-	}
-	cmd := fmt.Sprintf("%s %s", cmdGetInfo, strings.Join(keywords, " "))
-
-	var buf bytes.Buffer
-
-	if err := c.conn.Command(cmd+"\n", func(bs []byte) (bool, error) {
-		s := string(bs)
-
-		switch {
-		case strings.HasPrefix(s, "250-"):
-			buf.WriteString(strings.TrimPrefix(s, "250-"))
-			buf.WriteByte('\n')
-			return true, nil
-		case strings.HasPrefix(s, "250 "):
-			return false, nil
-		default:
-			return false, errors.New(s)
+	var info serverInfo
+	var complete bool
+	err := c.conn.Command("GETINFO traffic/read traffic/written uptime\n", func(bs []byte) (bool, error) {
+		line := string(bs)
+		if data, ok := strings.CutPrefix(line, "250-"); ok {
+			return true, info.parseLine(data)
 		}
-	}); err != nil {
-		return nil, fmt.Errorf("command '%s' failed: %v", cmd, err)
+		if !strings.HasPrefix(line, "250 ") {
+			return false, errors.New(line)
+		}
+		complete = true
+		return false, nil
+	})
+	if err != nil {
+		return serverInfo{}, err
 	}
-
-	return buf.Bytes(), nil
+	if !complete {
+		return serverInfo{}, errors.New("incomplete reply")
+	}
+	return info, nil
 }

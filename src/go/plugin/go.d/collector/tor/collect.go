@@ -3,64 +3,62 @@
 package tor
 
 import (
-	"bufio"
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+// A missing key in a partial reply must stay distinct from a measured zero.
+type serverInfo struct {
+	readBytes    *int64
+	writtenBytes *int64
+	uptime       *int64
+}
+
+func (c *Collector) queryServerInfo(ctx context.Context) (serverInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return serverInfo{}, err
+	}
 	if c.conn == nil {
-		conn, err := c.establishConnection()
-		if err != nil {
-			return nil, err
+		conn := newControlConn(c.Config)
+		if err := conn.connect(); err != nil {
+			return serverInfo{}, fmt.Errorf("connect to Tor control port: %w", err)
 		}
 		c.conn = conn
 	}
 
-	mx := make(map[string]int64)
-	if err := c.collectServerInfo(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectServerInfo(mx map[string]int64) error {
-	resp, err := c.conn.getInfo("traffic/read", "traffic/written", "uptime")
+	info, err := c.conn.getInfo()
 	if err != nil {
-		return err
+		c.Cleanup(ctx)
+		return serverInfo{}, fmt.Errorf("GETINFO: %w", err)
 	}
-
-	sc := bufio.NewScanner(bytes.NewReader(resp))
-
-	for sc.Scan() {
-		line := sc.Text()
-
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return fmt.Errorf("failed to parse metric: %s", line)
-		}
-
-		v, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return fmt.Errorf("failed to parse metric %s value: %v", line, err)
-		}
-		mx[key] = v
+	if err := ctx.Err(); err != nil {
+		return serverInfo{}, err
 	}
-
-	return nil
+	if info == (serverInfo{}) {
+		return serverInfo{}, errors.New("GETINFO: no metrics collected")
+	}
+	return info, nil
 }
 
-func (c *Collector) establishConnection() (controlConn, error) {
-	conn := c.newConn(c.Config)
-
-	if err := conn.connect(); err != nil {
-		return nil, err
+func (info *serverInfo) parseLine(line string) error {
+	key, value, ok := strings.Cut(line, "=")
+	if !ok {
+		return errors.New("expected a key=value reply")
 	}
-
-	return conn, nil
+	v, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid integer for %s", key)
+	}
+	switch key {
+	case "traffic/read":
+		info.readBytes = &v
+	case "traffic/written":
+		info.writtenBytes = &v
+	case "uptime":
+		info.uptime = &v
+	}
+	return nil
 }
