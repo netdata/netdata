@@ -99,13 +99,13 @@ func TestIntegration_QueryHistory(t *testing.T) {
 			}
 			got := make(map[string]int64)
 			for _, row := range response.Data.([][]any) {
-				if row[index["database"]] != online {
+				if row[index["Database"]] != online {
 					continue
 				}
 				for _, marker := range []string{"first_query", "second_query"} {
-					if strings.Contains(row[index["query"]].(string), marker) {
-						got[marker] = row[index["calls"]].(int64)
-						first, last := row[index["firstExecution"]].(int64), row[index["lastExecution"]].(int64)
+					if strings.Contains(row[index["Query"]].(string), marker) {
+						got[marker] = row[index["Calls"]].(int64)
+						first, last := row[index["First Execution"]].(int64), row[index["Last Execution"]].(int64)
 						assert.GreaterOrEqual(t, first, tc.after*1000)
 						assert.LessOrEqual(t, last, tc.before*1000)
 						assert.Equal(t, marker == "second_query", last-first >= 1000, "time between the executions")
@@ -239,13 +239,13 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 	defer restricted.Close()
 	restricted.SetMaxOpenConns(1)
 
+	handler := newRouter(&testDeps{
+		db:   restricted,
+		info: server,
+	}, logger.New(), FunctionsConfig{})
 	type result map[string]map[string]any // values by column, by query
 	read := func(sort string, after, before time.Time) (map[string]result, []string) {
 		t.Helper()
-		handler := newRouter(&testDeps{
-			db:   restricted,
-			info: server,
-		}, logger.New(), FunctionsConfig{})
 		response := handler.HandleRaw(ctx, funcapi.RawMethodRequest{
 			Method: queryHistoryMethodID,
 			Args: []string{
@@ -255,19 +255,19 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 			},
 		})
 		require.Equal(t, 200, response.Status, response.Message)
-		assertQueryHistoryRowKeys(t, response)
+		assertQueryRowKeys(t, response)
 		index := make(map[string]int)
 		for name, column := range response.Columns {
 			index[name] = column.(map[string]any)["index"].(int)
 		}
-		_, hasTotalWait := index["totalWait"]
-		_, hasLockWait := index["totalLockWait"]
+		_, hasTotalWait := index["Total Wait"]
+		_, hasLockWait := index["Lock Wait"]
 		require.Equal(t, hasWaits, hasTotalWait)
 		require.Equal(t, hasWaits, hasLockWait)
 		results, notices := make(map[string]result), []string(nil)
 		for _, row := range response.Data.([][]any) {
-			text, _ := row[index["query"]].(string)
-			database, ok := row[index["database"]].(string)
+			text, _ := row[index["Query"]].(string)
+			database, ok := row[index["Database"]].(string)
 			if !ok {
 				notices = append(notices, text)
 				continue
@@ -293,7 +293,7 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 	all, _ := read("totalTime", start, end)
 	conversions := make(map[string]any)
 	for marker, values := range all[shop] {
-		conversions[marker] = values["implicitConversion"]
+		conversions[marker] = values["Implicit Conversion"]
 	}
 	assert.Equal(t, map[string]any{
 		"repeated_query": "None",
@@ -303,7 +303,7 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 		"blocked_query":  "None",
 		"later_query":    "None",
 	}, conversions)
-	assert.EqualValues(t, 3, all[shop]["repeated_query"]["calls"])
+	assert.EqualValues(t, 3, all[shop]["repeated_query"]["Calls"])
 
 	// The sums of the store, each view read on its own.
 	for marker, values := range all[shop] {
@@ -317,9 +317,9 @@ WHERE qt.query_sql_text LIKE '%%%[2]s%%'`, shop, marker)
 		require.NoError(t, db.QueryRowContext(ctx, `
 SELECT SUM(count_executions), SUM(count_executions * avg_logical_io_reads), SUM(count_executions * avg_cpu_time) / 1000
 FROM [`+shop+`].sys.query_store_runtime_stats s`+from).Scan(&calls, &reads, &cpu))
-		assert.Equal(t, calls, values["calls"], marker)
-		assert.Equal(t, reads, values["totalReads"], marker)
-		assert.InDelta(t, cpu, values["totalCpu"], 0.001, marker)
+		assert.Equal(t, calls, values["Calls"], marker)
+		assert.Equal(t, reads, values["Total Reads"], marker)
+		assert.InDelta(t, cpu, values["Total CPU"], 0.001, marker)
 		if !hasWaits {
 			continue
 		}
@@ -327,8 +327,8 @@ FROM [`+shop+`].sys.query_store_runtime_stats s`+from).Scan(&calls, &reads, &cpu
 		require.NoError(t, db.QueryRowContext(ctx, `
 SELECT ISNULL(SUM(total_query_wait_time_ms), 0), ISNULL(SUM(IIF(wait_category = 3, total_query_wait_time_ms, 0)), 0)
 FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
-		assert.InDelta(t, wait, values["totalWait"], 0.001, marker)
-		assert.InDelta(t, lockWait, values["totalLockWait"], 0.001, marker)
+		assert.InDelta(t, wait, values["Total Wait"], 0.001, marker)
+		assert.InDelta(t, lockWait, values["Lock Wait"], 0.001, marker)
 	}
 
 	sort := "totalTime"
@@ -340,29 +340,42 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	assert.NotContains(t, early[shop], "later_query")
 	if assert.Contains(t, early[shop], "blocked_query") {
 		blocked := early[shop]["blocked_query"]
-		assert.Greater(t, blocked["lastExecution"], middle.UnixMilli())
+		assert.Greater(t, blocked["Last Execution"], middle.UnixMilli())
 		if hasWaits {
-			assert.Greater(t, blocked["totalLockWait"], 4000.0)
-			assert.LessOrEqual(t, blocked["totalLockWait"], blocked["totalTime"])
+			assert.Greater(t, blocked["Lock Wait"], 4000.0)
+			assert.LessOrEqual(t, blocked["Lock Wait"], blocked["Total Time"])
 		}
-		assert.LessOrEqual(t, blocked["intervalStart"], blocked["lastExecution"])
-		assert.GreaterOrEqual(t, blocked["intervalEnd"], blocked["lastExecution"])
+		assert.LessOrEqual(t, blocked["Interval Start"], blocked["Last Execution"])
+		assert.GreaterOrEqual(t, blocked["Interval End"], blocked["Last Execution"])
 	}
 	require.Contains(t, early[noWaits], "blocked_query")
 	assert.NotContains(t, early, hidden)
 	assert.NotContains(t, early, denied)
 	assert.True(t, hasNotice(notices, missingDatabaseAccess(login, queryHistoryName), hidden), "%v", notices)
 	assert.True(t, hasNotice(notices, deniedInDatabase(login, "VIEW DATABASE STATE"), denied), "%v", notices)
+	// Top Queries reads the same databases.
+	databases := make(map[any]bool)
+	var topNotices []string
+	for _, row := range planHistoryRows(t, handler.Handle(ctx, topQueriesMethodID, funcapi.ResolvedParams{})) {
+		if row["Database"] == nil {
+			topNotices = append(topNotices, row["Query"].(string))
+		}
+		databases[row["Database"]] = true
+	}
+	assert.True(t, databases[shop])
+	assert.False(t, databases[hidden])
+	assert.True(t, hasNotice(topNotices, missingDatabaseAccess(login, topQueriesName), hidden), "%v", topNotices)
+	assert.True(t, hasNotice(topNotices, deniedInDatabase(login, "VIEW DATABASE STATE"), denied), "%v", topNotices)
 	if hasWaits {
-		assert.Nil(t, early[noWaits]["blocked_query"]["totalWait"])
-		assert.Nil(t, early[noWaits]["blocked_query"]["totalLockWait"])
+		assert.Nil(t, early[noWaits]["blocked_query"]["Total Wait"])
+		assert.Nil(t, early[noWaits]["blocked_query"]["Lock Wait"])
 		assert.True(t, hasNotice(notices, missingWaits, noWaits), "%v", notices)
 		exec("ALTER DATABASE [" + shop + "] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
 		historical, notices := read(sort, start, middle)
 		assert.Equal(
 			t,
-			early[shop]["blocked_query"]["totalLockWait"],
-			historical[shop]["blocked_query"]["totalLockWait"],
+			early[shop]["blocked_query"]["Lock Wait"],
+			historical[shop]["blocked_query"]["Lock Wait"],
 		)
 		assert.False(t, hasNotice(notices, missingWaits, shop), "%v", notices)
 	}
@@ -380,10 +393,10 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	flushed, _ := read("totalTime", after, before)
 	require.Contains(t, split[shop], "blocked_query")
 	require.Contains(t, flushed[shop], "blocked_query")
-	for _, col := range []string{"calls", "totalReads", "totalWait", "totalLockWait", "firstExecution", "lastExecution"} {
+	for _, col := range []string{"Calls", "Total Reads", "Total Wait", "Lock Wait", "First Execution", "Last Execution"} {
 		assert.Equal(t, flushed[shop]["blocked_query"][col], split[shop]["blocked_query"][col], col)
 	}
-	for _, col := range []string{"totalTime", "totalCpu"} {
+	for _, col := range []string{"Total Time", "Total CPU"} {
 		assert.InDelta(t, flushed[shop]["blocked_query"][col], split[shop]["blocked_query"][col], 0.001, col)
 	}
 }

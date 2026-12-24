@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
 )
@@ -32,14 +31,11 @@ type historyLab struct {
 
 func newHistoryLab(t *testing.T, lab *sessionLab) *historyLab {
 	t.Helper()
-	permission := newRouter(&testDeps{
-		info: lab.info,
-	}, logger.New(), FunctionsConfig{}).serverStatePermission()
 	h := &historyLab{
 		lab:   lab,
 		login: lab.newLogin(t),
 	}
-	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, h.login.name))
+	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", lab.info.serverStatePermission(), h.login.name))
 	h.login.db.SetMaxIdleConns(0) // a read that uses the pool twice would connect again
 	h.sampler = NewSessionSampler(h.login.db, h.serverInfo)
 	var err error

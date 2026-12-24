@@ -8,20 +8,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 )
 
 const (
-	queryHistoryConversionColumn = "implicitConversion"
-
-	// queryStoreWaitColumn is the column of sys.query_store_wait_stats that the wait columns need.
-	queryStoreWaitColumn = "total_query_wait_time_ms"
+	queryColumnConversion = "implicitConversion"
 
 	// queryHistoryLateMoment is the most that an execution must have run inside the timeframe to be listed when it
 	// finished after it. See queryHistorySQL.
@@ -35,7 +30,7 @@ var missingWaits = missingReason{
 	text: "No wait statistics from databases that have the wait capture of Query Store turned off: " + namesMark,
 }
 
-// queryHistoryReader answers one request.
+// queryHistoryReader answers one request of Query History or Top Queries.
 type queryHistoryReader struct {
 	*queryStoreReader
 }
@@ -48,20 +43,64 @@ type queryHistoryRow struct {
 	values   []any // in the order of the columns
 }
 
-// columns returns the lower-case names of the statistics that Query Store has on this server.
-func (r *queryHistoryReader) columns(ctx context.Context) (map[string]bool, error) {
-	hasWaits, err := r.store.hasWaits(ctx)
-	if err != nil {
-		return nil, err
+// queryHistoryTableRows prepares rows for the response.
+func queryHistoryTableRows(found []queryHistoryRow) []queryTableRow {
+	rows := make([]queryTableRow, len(found))
+	for i, row := range found {
+		statement := queryStoreStatement{
+			database: row.database.name,
+			queryID:  row.queryID,
+		}
+		rows[i] = queryTableRow{
+			values: row.values,
+			// A plan belongs to one query in one database. The last plan therefore distinguishes rows even when their
+			// displayed text is truncated.
+			id:        fmt.Sprintf("query:%s:%d", row.database.name, row.planID),
+			statement: statement.optionID(),
+			plan:      strconv.FormatInt(row.planID, 10),
+		}
 	}
+	return rows
+}
 
+// openQueryHistory returns a reader for a Function with this name in the dashboard, and the columns of table that the
+// server has.
+func openQueryHistory(
+	ctx context.Context,
+	store *queryStore,
+	function string,
+	table []queryColumn,
+) (*queryHistoryReader, []queryColumn, error) {
+	databases, err := newQueryStoreReader(ctx, store, function)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader := &queryHistoryReader{
+		queryStoreReader: databases,
+	}
+	hasWaits, err := store.hasWaits(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	names, err := reader.columnNames(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return reader, slices.DeleteFunc(slices.Clone(table), func(col queryColumn) bool {
+		if col.storeColumn == queryStoreWaitColumn {
+			return !hasWaits
+		}
+		return !col.identity && !names[col.storeColumn]
+	}), nil
+}
+
+// columnNames returns the lower-case names of the statistics that Query Store has on this server.
+func (r *queryHistoryReader) columnNames(ctx context.Context) (map[string]bool, error) {
 	for {
 		db := r.databases[0]
-		columns, err := r.store.databaseColumns(ctx, db.prefix)
+		names, err := r.store.databaseColumns(ctx, db.prefix)
 		if err == nil {
-			columns = maps.Clone(columns)
-			columns[queryStoreWaitColumn] = hasWaits
-			return columns, nil
+			return names, nil
 		}
 		if err := r.drop(ctx, db, err); err != nil {
 			return nil, err
@@ -76,8 +115,8 @@ func (r *queryHistoryReader) read(
 	cols []queryColumn,
 	limit int,
 ) ([]queryHistoryRow, error) {
-	sortIndex := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == query.sort })
-	sortsByWaits := cols[sortIndex].DBColumn == queryStoreWaitColumn
+	sortIndex := queryColumnIndex(cols, query.sort)
+	sortsByWaits := cols[sortIndex].storeColumn == queryStoreWaitColumn
 
 	var rows []queryHistoryRow
 	for _, db := range slices.Clone(r.databases) {
@@ -108,7 +147,7 @@ func (r *queryHistoryReader) readDatabase(
 	cols []queryColumn,
 	limit int,
 ) (_ []queryHistoryRow, capturesWaits bool, _ error) {
-	hasWaits := slices.ContainsFunc(cols, func(c queryColumn) bool { return c.DBColumn == queryStoreWaitColumn })
+	hasWaits := slices.ContainsFunc(cols, func(c queryColumn) bool { return c.storeColumn == queryStoreWaitColumn })
 	rows, err := r.store.deps.DB().QueryContext(
 		ctx,
 		queryHistorySQL(db, cols, hasWaits, query.sort, limit),
@@ -121,22 +160,10 @@ func (r *queryHistoryReader) readDatabase(
 	}
 	defer rows.Close()
 
-	specs := make([]sqlquery.ScanColumnSpec, len(cols), len(cols)+3)
-	for i, col := range cols {
-		specs[i] = queryColumnScanSpec(col)
-		specs[i].KeepNull = true
-	}
-	number := sqlquery.ScanColumnSpec{
-		Type: sqlquery.ScanValueInteger,
-	}
-	data, err := sqlquery.ScanTypedRows(rows, append(specs, number, number, number))
+	data, err := scanQueryColumns(rows, cols, 3)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-
 	found := make([]queryHistoryRow, len(data))
 	for i, values := range data {
 		found[i] = queryHistoryRow{
@@ -153,8 +180,7 @@ func (r *queryHistoryReader) readDatabase(
 // queryHistorySQL returns a complete local ranking, including query text. A database
 // can only displace rows from other databases once its whole result has been read.
 func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, sortColumn string, limit int) string {
-	name := "N'" + strings.ReplaceAll(db.name, "'", "''") + "'"
-	expressions := queryStoreSelectExpressions(cols, name, db.prefix)
+	expressions := queryHistoryExpressions(cols, db.name)
 	captureMode := "0"
 	var waitColumns, waitJoins string
 	if hasWaits {
@@ -227,12 +253,43 @@ GROUP BY rs.query_hash, rs.query_sql_text
 ORDER BY [%[7]s] DESC;`, limit, strings.Join(expressions, ",\n  "), captureMode, waitColumns, db.prefix, waitJoins, sortColumn)
 }
 
-// queryStoreWaitExpression adds up a wait column. Query Store records only waits that happened, so no row means zero
-// or that nothing was captured. It is zero when some query has a wait in every interval of the row, else NULL.
-func queryStoreWaitExpression(column string) string {
+// queryHistoryExpressions selects the columns. Query Store has the averages of each interval, so they are weighted by
+// the number of executions.
+func queryHistoryExpressions(cols []queryColumn, database string) []string {
+	const calls = "SUM(rs.count_executions)"
+	expressions := make([]string, len(cols))
+	for i, col := range cols {
+		weighted := fmt.Sprintf("SUM(rs.%s * rs.count_executions)", col.storeColumn)
+		var expression string
+		switch {
+		case col.expression != "":
+			expression = col.expression
+		case col.id == queryColumnDatabase:
+			expression = "N'" + strings.ReplaceAll(database, "'", "''") + "'"
+		case col.aggregate == aggregateTotal:
+			expression = col.inMilliseconds(weighted)
+		case col.aggregate == aggregateAverage:
+			average := col.inMilliseconds(weighted + " / " + calls)
+			expression = fmt.Sprintf("CASE WHEN %s > 0 THEN %s ELSE 0 END", calls, average)
+		case col.aggregate == aggregateDeviation:
+			expression = col.inMilliseconds(queryHistoryDeviation(col.storeColumn))
+		default:
+			expression = col.valueExpression("rs", col.storeColumn)
+		}
+		expressions[i] = fmt.Sprintf("%s AS [%s]", expression, col.id)
+	}
+	return expressions
+}
+
+// queryHistoryDeviation combines the deviations of the aggregated rows. Each one measures the distance to the average
+// of its own row, so the distance between those averages has to be added. Rounding can leave a tiny negative variance,
+// which SQRT rejects.
+func queryHistoryDeviation(column string) string {
+	const calls = "NULLIF(SUM(rs.count_executions), 0)"
+	stdev, avg := "rs."+column, "rs.avg_"+strings.TrimPrefix(column, "stdev_")
 	return fmt.Sprintf(
-		"CASE WHEN SUM(%[1]s) > 0 OR COUNT(rs.wait_interval_id) = COUNT(*) THEN COALESCE(SUM(%[1]s), 0) END",
-		column,
+		"SQRT(ABS(SUM((%[1]s * %[1]s + %[2]s * %[2]s) * rs.count_executions) / %[3]s - SQUARE(SUM(%[2]s * rs.count_executions) / %[3]s)))",
+		stdev, avg, calls,
 	)
 }
 
@@ -240,7 +297,7 @@ func queryStoreWaitExpression(column string) string {
 // are part of the query text, so the other plans of a query hardly differ. The server searches the text of the plans,
 // which costs a tenth of reading them as XML, and sends only the warnings. The cells stay empty when the time is over.
 func (r *queryHistoryReader) addConversions(ctx context.Context, rows []queryHistoryRow, cols []queryColumn) error {
-	index := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == queryHistoryConversionColumn })
+	index := queryColumnIndex(cols, queryColumnConversion)
 	ctx, cancel := halfOfTimeLeft(ctx, queryHistoryConversionTime)
 	defer cancel()
 

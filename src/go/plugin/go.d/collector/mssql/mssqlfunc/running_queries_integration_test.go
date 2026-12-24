@@ -398,9 +398,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 40")
 		lab.waitBlocked(t, waiter)
 
-		permission := newRouter(&testDeps{
-			info: lab.info,
-		}, logger.New(), FunctionsConfig{}).serverStatePermission()
+		permission := lab.info.serverStatePermission()
 		granted, refused := lab.newLogin(t), lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
 

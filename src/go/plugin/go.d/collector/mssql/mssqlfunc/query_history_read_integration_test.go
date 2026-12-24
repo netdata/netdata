@@ -36,7 +36,8 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		queryStoreReader: &queryStoreReader{
 			store: newQueryStore(&testDeps{
 				db: queryStoreFixture{
-					DB: db,
+					DB:   db,
+					rows: queryHistorySQLFixture,
 				},
 			}),
 			databases: []queryStoreDatabase{
@@ -51,7 +52,7 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		if slices.Contains([]string{
 			"query", "firstExecution", "lastExecution", "intervalStart", "intervalEnd", "calls",
 			"totalTime", "totalCpu", "totalReads", "totalWait", "totalLockWait",
-		}, col.Name) {
+		}, col.id) {
 			cols = append(cols, col)
 		}
 	}
@@ -183,7 +184,7 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	// become one row on flush. Their totals must agree on both sides of the flush.
 	for _, waits := range []bool{true, false} {
 		selected := slices.DeleteFunc(slices.Clone(cols), func(c queryColumn) bool {
-			return !waits && c.DBColumn == queryStoreWaitColumn
+			return !waits && c.storeColumn == queryStoreWaitColumn
 		})
 		rows, err := reader.read(ctx, queryHistoryQuery{
 			sort:   "calls",
@@ -208,8 +209,10 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	assert.Empty(t, reader.missing)
 }
 
+// queryStoreFixture replaces the views of Query Store in a query with tables that rows defines.
 type queryStoreFixture struct {
 	*sql.DB
+	rows string
 }
 
 func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -222,7 +225,7 @@ func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args 
 		"sys.query_store_query", "fixture_queries",
 		"sys.query_store_plan", "fixture_plans",
 	).Replace(query)
-	return f.DB.QueryContext(ctx, queryHistorySQLFixture+query, args...)
+	return f.DB.QueryContext(ctx, f.rows+query, args...)
 }
 
 // Every execution uses 2 ms of CPU and 10 reads. Durations are in microseconds.

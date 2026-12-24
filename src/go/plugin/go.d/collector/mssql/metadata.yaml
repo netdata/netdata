@@ -237,7 +237,7 @@ modules:
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | `CONNECT ANY DATABASE`, or a database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
+          | `CONNECT ANY DATABASE`, or a database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. `top-queries` does the same, and reads the plan cache when it can read none of them. |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -832,21 +832,6 @@ modules:
               ```
 
               After enabling Always On, restart the job.
-          - error: "`top-queries requires VIEW SERVER STATE for the plan cache, or VIEW DATABASE STATE in every queried user database for Query Store`"
-            when: |
-              Opening `top-queries` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
-              names `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE`.
-            cause: |
-              Usually the login has a user in some of the databases with Query Store on, but not in all of them. Query
-              Store is read from every one in a single query, and SQL Server rejects the whole query.
-            fix: |
-              Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
-              databases that need one:
-
-              ```sql
-              USE [YourDatabaseName];
-              CREATE USER [netdata_user] FOR LOGIN [netdata_user];
-              ```
           - error: "`The login netdata_user does not have the permission VIEW SERVER STATE. Run as an administrator: GRANT VIEW SERVER STATE TO [netdata_user];`"
             when: |
               Opening a Function in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message names
@@ -857,8 +842,9 @@ modules:
               Run the statement from the message. It has the name of your monitoring login.
           - error: "`The login netdata_user has no access to the database YourDatabaseName. Query History reads its data inside each database.`"
             when: |
-              Opening `query-history`, `query-plan` or `plan-history` in the dashboard. The response is HTTP 403 when none
-              of the databases can be read. Otherwise the text is in the first rows of the result, or above the plan.
+              Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard. The text is in the
+              first rows of the result, or above the plan. When none of the databases can be read, `top-queries` shows
+              the plan cache below it, and the others return HTTP 403.
             cause: |
               A login can only read Query Store in databases that it can connect to.
             fix: |
@@ -871,8 +857,8 @@ modules:
               Either way the login cannot read your tables, unless they are granted to `public`.
           - error: "`The login netdata_user is denied VIEW DATABASE STATE in YourDatabaseName. Run in that database as an administrator: GRANT VIEW DATABASE STATE TO [netdata_user];`"
             when: |
-              Opening `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places as the message
-              about missing access.
+              Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
+              as the message about missing access.
             cause: |
               Someone ran `DENY VIEW DATABASE STATE` in that database, for the login or for a role that it belongs to. A
               `DENY` in a database is stronger than a grant on the server.
@@ -1015,18 +1001,25 @@ modules:
         - id: top-queries
           name: Top Queries
           description: |
-            Shows the query patterns that cost the server most, with their calls, time, CPU, I/O, parallelism, memory and
-            rows. Use it to find the queries worth tuning first. Netdata reads Query Store when it can, otherwise the plan
-            cache. The `Source` column is shown only when the rows come from the plan cache:
+            Shows the queries that cost the server most, with their calls, time, CPU, lock waits, I/O, parallelism, memory
+            and rows. Use it to find the queries worth tuning first.
+
+            The numbers cover the last `functions.top_queries.time_window_days` days, 7 by default. The time picker of the
+            dashboard does not change this period, and the sort choices name it. Use [Query History](#query-history) for
+            another period.
+
+            Netdata reads Query Store when it can, otherwise the plan cache. The first row then says so and gives the
+            reason:
 
             | Source | One row is | What it covers |
             |:---|:---|:---|
-            | [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The last `functions.top_queries.time_window_days` days. Survives restarts. |
-            | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same window. Lost on restart, recompilation and memory pressure. |
+            | [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The whole Query Store intervals, 1 hour by default, that overlap the period. Survives restarts. |
+            | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same period. Lost on restart, recompilation and memory pressure. |
 
-            The plan cache has no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
-            version. System databases are left out, and query text is cut at 4096 UTF-8 bytes. Query Store skips databases
-            that are offline, held in single-user mode, or on an Always On secondary that the login cannot read.
+            The first rows also name any databases whose Query Store could not be read, and explain why. The plan cache has
+            no lock waits and no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
+            version. An empty cell means that the value is not available. System databases are left out, and query text is
+            cut at 4096 UTF-8 bytes.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
             the plan cache do not have it, because Query Plan reads Query Store.
@@ -1040,19 +1033,14 @@ modules:
               options: []
             - id: __sort
               name: Filter By
-              description: The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source and the SQL Server version.
+              description: The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices name the period, and follow the statistics source and the SQL Server version.
               type: select
               required: true
               default: totalTime
               options: []
           returns:
-            description: One row per query; what a row covers depends on the source, as described above.
+            description: One row per query, preceded by any warnings about the source or missing data. What a row covers depends on the source, as described above.
             columns:
-              - name: Source
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "Where the row comes from: query-store or plan-cache. Shown by default only for the plan cache."
               - name: Query Hash
                 type: string
                 unit: ""
@@ -1066,6 +1054,18 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 description: "Time spent in all executions together. The default ranking."
+              - name: Total CPU
+                type: duration
+                unit: "milliseconds"
+                description: "CPU time of all executions together. It can exceed the total time when a query runs in parallel."
+              - name: Lock Wait
+                type: duration
+                unit: "milliseconds"
+                description: "Recorded time spent waiting for locks across executions. SQL Server 2017 and later, Query Store only."
+              - name: Total Reads
+                type: integer
+                unit: ""
+                description: "Pages (8 KB) read from the buffer pool by all executions together."
               - name: Calls
                 type: integer
                 unit: ""
@@ -1122,50 +1122,50 @@ modules:
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Standard deviation of the CPU time. Query Store only."
-              - name: Avg Logical Reads
+              - name: Avg Reads
                 type: float
                 unit: ""
                 description: "Pages (8 KB) read from the buffer pool, average per execution."
-              - name: Last Logical Reads
+              - name: Last Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, in the most recent execution."
-              - name: Min Logical Reads
+              - name: Min Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, lowest of any execution."
-              - name: Max Logical Reads
+              - name: Max Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, highest of any execution."
-              - name: StdDev Logical Reads
+              - name: StdDev Reads
                 type: float
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only."
-              - name: Avg Logical Writes
+              - name: Avg Writes
                 type: float
                 unit: ""
                 description: "Pages (8 KB) written in the buffer pool, average per execution."
-              - name: Last Logical Writes
+              - name: Last Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, in the most recent execution."
-              - name: Min Logical Writes
+              - name: Min Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, lowest of any execution."
-              - name: Max Logical Writes
+              - name: Max Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, highest of any execution."
-              - name: StdDev Logical Writes
+              - name: StdDev Writes
                 type: float
                 unit: ""
                 visibility: hidden
@@ -1197,6 +1197,7 @@ modules:
               - name: Avg CLR Time
                 type: duration
                 unit: "milliseconds"
+                visibility: hidden
                 description: "Time spent in .NET (CLR) code, average per execution."
               - name: Last CLR Time
                 type: duration
@@ -1242,21 +1243,21 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the degree of parallelism. Query Store only."
-              - name: Avg Memory (8KB pages)
+              - name: Avg Memory
                 type: float
                 unit: ""
                 description: "Memory grant used, in 8 KB pages, average per execution. Query Store only."
-              - name: Last Memory (8KB pages)
+              - name: Last Memory
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Memory grant used, in 8 KB pages, in the most recent execution. Query Store only."
-              - name: Min Memory (8KB pages)
+              - name: Min Memory
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Memory grant used, in 8 KB pages, lowest of any execution. Query Store only."
-              - name: Max Memory (8KB pages)
+              - name: Max Memory
                 type: integer
                 unit: ""
                 visibility: hidden
@@ -1314,21 +1315,21 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
-              - name: Avg TempDB (8KB pages)
+              - name: Avg TempDB
                 type: float
                 unit: ""
                 description: "Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later, Query Store only."
-              - name: Last TempDB (8KB pages)
+              - name: Last TempDB
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later, Query Store only."
-              - name: Min TempDB (8KB pages)
+              - name: Min TempDB
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later, Query Store only."
-              - name: Max TempDB (8KB pages)
+              - name: Max TempDB
                 type: integer
                 unit: ""
                 visibility: hidden
@@ -1338,8 +1339,15 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
+              - name: Row ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Unique identifier within this result, including warning rows. Different queries can share a query hash."
           performance: |
-            One query per request over all user databases with Query Store on, or over the plan cache. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Limited by `functions.top_queries.timeout`.
+            Reads each database with Query Store enabled in turn, or the plan cache once. SQL Server adds up everything in the
+            period before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. The
+            whole request is limited by `functions.top_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
@@ -1372,17 +1380,19 @@ modules:
                      GRANT CONNECT ANY DATABASE TO [netdata_user];
                      ```
 
-                     Or create a user in **every** database that has Query Store on. With a user in only some of the
-                     databases, the Function can fail with HTTP 403.
+                     Or create a user in each database that has Query Store on. The first rows of the result name the
+                     databases without one.
 
                      ```sql
                      USE [YourDatabaseName];
                      CREATE USER [netdata_user] FOR LOGIN [netdata_user];
                      ```
 
-                  To verify, open Top Queries: the `Source` column is hidden when Query Store answers.
+                  To verify, open Top Queries: no row says that the numbers come from the plan cache.
           availability: |
-            Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`.
+            Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when the login can read neither
+            Query Store nor the plan cache, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds
+            `functions.top_queries.timeout`.
           require_cloud: true
         - id: query-history
           name: Query History
@@ -1458,19 +1468,19 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 description: "Time spent in all executions together. The default sort column."
-              - name: Total CPU Time
+              - name: Total CPU
                 type: duration
                 unit: "milliseconds"
                 description: "CPU time of all executions together. It can exceed the total time when a query runs in parallel."
-              - name: Total Lock Wait Time
+              - name: Lock Wait
                 type: duration
                 unit: "milliseconds"
                 description: "Recorded time spent waiting for locks across executions. Available from SQL Server 2017."
-              - name: Total Wait Time
+              - name: Total Wait
                 type: duration
                 unit: "milliseconds"
                 description: "Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017."
-              - name: Total Logical Reads
+              - name: Total Reads
                 type: integer
                 unit: ""
                 description: "Pages (8 KB) read from the buffer pool by all executions together."
@@ -1550,50 +1560,50 @@ modules:
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Standard deviation of the CPU time."
-              - name: Avg Logical Reads
+              - name: Avg Reads
                 type: float
                 unit: ""
                 description: "Pages (8 KB) read from the buffer pool, average per execution."
-              - name: Last Logical Reads
+              - name: Last Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, in the most recent execution."
-              - name: Min Logical Reads
+              - name: Min Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, lowest of any execution."
-              - name: Max Logical Reads
+              - name: Max Reads
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) read from the buffer pool, highest of any execution."
-              - name: StdDev Logical Reads
+              - name: StdDev Reads
                 type: float
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the pages (8 KB) read from the buffer pool."
-              - name: Avg Logical Writes
+              - name: Avg Writes
                 type: float
                 unit: ""
                 description: "Pages (8 KB) written in the buffer pool, average per execution."
-              - name: Last Logical Writes
+              - name: Last Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, in the most recent execution."
-              - name: Min Logical Writes
+              - name: Min Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, lowest of any execution."
-              - name: Max Logical Writes
+              - name: Max Writes
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Pages (8 KB) written in the buffer pool, highest of any execution."
-              - name: StdDev Logical Writes
+              - name: StdDev Writes
                 type: float
                 unit: ""
                 visibility: hidden
@@ -1625,6 +1635,7 @@ modules:
               - name: Avg CLR Time
                 type: duration
                 unit: "milliseconds"
+                visibility: hidden
                 description: "Time spent in .NET (CLR) code, average per execution."
               - name: Last CLR Time
                 type: duration
@@ -1670,21 +1681,21 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the degree of parallelism."
-              - name: Avg Memory (8KB pages)
+              - name: Avg Memory
                 type: float
                 unit: ""
                 description: "Memory grant used, in 8 KB pages, average per execution."
-              - name: Last Memory (8KB pages)
+              - name: Last Memory
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Memory grant used, in 8 KB pages, in the most recent execution."
-              - name: Min Memory (8KB pages)
+              - name: Min Memory
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Memory grant used, in 8 KB pages, lowest of any execution."
-              - name: Max Memory (8KB pages)
+              - name: Max Memory
                 type: integer
                 unit: ""
                 visibility: hidden
@@ -1742,21 +1753,21 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
-              - name: Avg TempDB (8KB pages)
+              - name: Avg TempDB
                 type: float
                 unit: ""
                 description: "Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later."
-              - name: Last TempDB (8KB pages)
+              - name: Last TempDB
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later."
-              - name: Min TempDB (8KB pages)
+              - name: Min TempDB
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later."
-              - name: Max TempDB (8KB pages)
+              - name: Max TempDB
                 type: integer
                 unit: ""
                 visibility: hidden

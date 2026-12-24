@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,9 +63,7 @@ func TestIntegration_SessionTotals(t *testing.T) {
 	})
 
 	t.Run("restricted logins", func(t *testing.T) {
-		permission := newRouter(&testDeps{
-			info: lab.info,
-		}, logger.New(), FunctionsConfig{}).serverStatePermission()
+		permission := lab.info.serverStatePermission()
 		granted, refused := lab.newLogin(t), lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
 		for name, query := range map[string]string{

@@ -158,7 +158,7 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 			first, start, end, 1.0, normal, "query:shop:8", statementID("shop", 80), "8",
 		},
 	}, response.Data)
-	assert.Equal(t, "totalTime", response.DefaultSortColumn)
+	assert.Equal(t, "Last Execution", response.DefaultSortColumn)
 	assert.Equal(t, queryHistoryHelp, response.Help)
 	assert.Len(t, response.Columns, 16)
 	assert.Equal(t, false, response.Columns["rowId"].(map[string]any)["visible"])
@@ -223,7 +223,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	})
 
 	require.Equal(t, 200, response.Status, response.Message)
-	assertQueryHistoryRowKeys(t, response)
+	assertQueryRowKeys(t, response)
 	notice := func(id, text string) []any {
 		return []any{nil, text, nil, nil, nil, map[string]any{"severity": "warning"}, id, noStatementID, nil}
 	}
@@ -246,7 +246,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		{"0x01", "second", int64(9), "it's ]", nil, normal, "query:it's ]:1", statementID("it's ]", 10), "1"},
 		{"0x01", "third", int64(5), "shop", nil, normal, "query:shop:2", statementID("shop", 20), "2"},
 	}, response.Data)
-	assert.NotContains(t, response.Columns, "totalWait")
+	assert.NotContains(t, response.Columns, "Total Wait")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -350,7 +350,7 @@ func TestQueryHistory_ReportsAllMissingDatabases(t *testing.T) {
 		Args: []string{"__sort:calls"},
 	})
 	require.Equal(t, 200, response.Status, response.Message)
-	assertQueryHistoryRowKeys(t, response)
+	assertQueryRowKeys(t, response)
 	options := response.Columns["rowOptions"].(map[string]any)["index"].(int)
 	var got []string
 	for _, row := range response.Data.([][]any) {
@@ -420,7 +420,7 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	rows := response.Data.([][]any)
 	require.Len(t, rows, limit)
-	index := response.Columns[queryHistoryConversionColumn].(map[string]any)["index"].(int)
+	index := response.Columns["Implicit Conversion"].(map[string]any)["index"].(int)
 	for _, row := range rows[:limit-1] {
 		assert.Equal(t, "None", row[index])
 	}
@@ -625,7 +625,7 @@ func TestQueryHistory_Errors(t *testing.T) {
 
 // Warnings have no hash, and distinct queries can have the same hash even
 // within one database. Exercise the key the response actually advertises.
-func assertQueryHistoryRowKeys(t *testing.T, response *funcapi.FunctionResponse) {
+func assertQueryRowKeys(t *testing.T, response *funcapi.FunctionResponse) {
 	t.Helper()
 	var keys []string
 	for name, column := range response.Columns {

@@ -137,7 +137,7 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 		store: store,
 	}
 	if store.deps.ServerInfo().AzureSQLDatabase {
-		name, err := store.sampleDatabase(ctx)
+		name, err := store.azureDatabase(ctx)
 		if err != nil {
 			return nil, err
 		}
