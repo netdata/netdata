@@ -26,6 +26,10 @@ import (
 
 const fixtureDir = "testdata/v2.5.1/"
 
+const statusV2Header = "TITLE,OpenVPN\n" +
+	"HEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address,Virtual IPv6 Address," +
+	"Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID,Data Channel Cipher\n"
+
 var allUsers = matcher.SimpleExpr{Includes: []string{"* *"}}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
@@ -139,9 +143,107 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+func TestCollector_ClientListLayouts(t *testing.T) {
+	// OpenVPN 2.4.9 ends at Peer ID. Later versions append Data Channel Cipher.
+	const header24 = "Common Name,Real Address,Virtual Address,Virtual IPv6 Address," +
+		"Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID"
+	const row24 = "vpn,192.0.2.1:1234,10.8.0.1,,11,22,2022-07-08 12:05:09,1657281909,other,1,2"
+	tests := map[string]struct {
+		header string
+		row    string
+	}{
+		"OpenVPN 2.3.18": {
+			header: "Common Name,Real Address,Virtual Address,Bytes Received,Bytes Sent," +
+				"Connected Since,Connected Since (time_t),Username",
+			row: "vpn,192.0.2.1:1234,10.8.0.1,11,22,2022-07-08 12:05:09,1657281909,other",
+		},
+		"OpenVPN 2.4.9": {
+			header: header24,
+			row:    row24,
+		},
+		"extra columns": {
+			header: "New Field," + header24 + ",Data Channel Cipher,Another Field",
+			row:    "ignore," + row24 + ",AES-256-GCM,ignore",
+		},
+		"reordered columns": {
+			header: "Username,Bytes Sent,Real Address,Virtual Address,Client ID,Connected Since (time_t)," +
+				"Virtual IPv6 Address,Common Name,Peer ID,Data Channel Cipher,Connected Since,Bytes Received",
+			row: "other,22,192.0.2.1:1234,10.8.0.1,1,1657281909,,vpn,2,AES-256-GCM,2022-07-08 12:05:09,11",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(time.Unix(1657281969, 0)))
+				path := filepath.Join(t.TempDir(), "status.log")
+				c := newTestCollector(t, path, allUsers)
+				input := "TITLE,OpenVPN\nHEADER,CLIENT_LIST," + test.header + "\nCLIENT_LIST," + test.row + "\n" +
+					"HEADER,ROUTING_TABLE,Virtual Address,Common Name\nEND\n"
+				for _, sep := range []string{",", "\t"} {
+					writeStatus(t, path, strings.ReplaceAll(input, ",", sep))
+					require.NoError(t, c.Check(t.Context()))
+					got, err := collecttest.CollectScalarSeries(c)
+					require.NoError(t, err)
+					assert.Equal(t, map[string]float64{
+						"active_clients":  1,
+						"bytes_in_total":  11,
+						"bytes_out_total": 22,
+						`user_received_bytes_total{username="vpn"}`:    11,
+						`user_sent_bytes_total{username="vpn"}`:        22,
+						`user_connection_time_seconds{username="vpn"}`: 60,
+					}, got, "separator %q", sep)
+				}
+			})
+		})
+	}
+}
+
+func TestCollector_ClientListHeaderChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.log")
+	c := newTestCollector(t, path, allUsers)
+	writeStatus(t, path, statusV2Header+"CLIENT_LIST,vpn,,,,11,12,,123,ignored,0,1,none\n")
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Contains(t, got, `user_connection_time_seconds{username="vpn"}`)
+
+	writeStatus(t, path, "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Bytes Sent,Common Name,Bytes Received\nCLIENT_LIST,22,vpn,21\n")
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"active_clients":  1,
+		"bytes_in_total":  21,
+		"bytes_out_total": 22,
+		`user_received_bytes_total{username="vpn"}`: 21,
+		`user_sent_bytes_total{username="vpn"}`:     22,
+	}, got)
+}
+
+func TestCollector_InvalidClientList(t *testing.T) {
+	const title = "TITLE,OpenVPN\n"
+	const header = "HEADER,CLIENT_LIST,Common Name,Bytes Received,Bytes Sent\n"
+	for name, body := range map[string]string{
+		"no client header":           "HEADER,ROUTING_TABLE,Common Name,Bytes Received,Bytes Sent\n",
+		"row before header":          "CLIENT_LIST,vpn,1,2\n" + header,
+		"missing column":             "HEADER,CLIENT_LIST,Common Name,Bytes Sent\n",
+		"duplicate column":           "HEADER,CLIENT_LIST,Common Name,Bytes Sent,Bytes Received,Bytes Sent\n",
+		"short row after valid row":  header + "CLIENT_LIST,vpn,1,2\nCLIENT_LIST,other,3\n",
+		"extra value without column": header + "CLIENT_LIST,vpn,1,2,3\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "status.log")
+			writeStatus(t, path, title+body)
+			c := newTestCollector(t, path, allUsers)
+			require.Error(t, c.Check(t.Context()))
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
+}
+
 func TestCollector_CommonNameSelection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "status.log")
-	writeStatus(t, path, "TITLE,OpenVPN\n"+
+	writeStatus(t, path, statusV2Header+
 		"CLIENT_LIST,vpn.one,,,,11,12,,123,ignored,0,1,none\n"+
 		"CLIENT_LIST,vpn.skip,,,,21,22,,123,vpn.one,0,2,none\n"+
 		"CLIENT_LIST,other,,,,31,32,,123,vpn.one,0,3,none\n"+
@@ -210,7 +312,6 @@ func TestCollector_UserChartLifecycle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "status.log")
 	c := newTestCollector(t, path, allUsers)
 	engine := collecttest.NewChartEngine(t, c)
-	const header = "TITLE,OpenVPN\n"
 	const row = "CLIENT_LIST,vpn,,,,11,12,,123,ignored,0,1,none\n"
 	created := func(plan chartengine.Plan) []string {
 		var ids []string
@@ -221,16 +322,16 @@ func TestCollector_UserChartLifecycle(t *testing.T) {
 		}
 		return ids
 	}
-	writeStatus(t, path, header+row)
+	writeStatus(t, path, statusV2Header+row)
 	require.NoError(t, c.Check(t.Context()))
-	writeStatus(t, path, header)
+	writeStatus(t, path, statusV2Header)
 	assert.Empty(t, created(collecttest.CollectPlan(t, c, engine)))
-	writeStatus(t, path, header+row)
+	writeStatus(t, path, statusV2Header+row)
 	initial := created(collecttest.CollectPlan(t, c, engine))
 	require.NotEmpty(t, initial)
 
 	// An oversized line after a valid record must abort the whole cycle.
-	writeStatus(t, path, header+row+strings.Repeat("x", bufio.MaxScanTokenSize+1))
+	writeStatus(t, path, statusV2Header+row+strings.Repeat("x", bufio.MaxScanTokenSize+1))
 	require.Error(t, c.Check(t.Context()))
 	_, err := collecttest.CollectScalarSeries(c)
 	require.Error(t, err)
@@ -238,7 +339,7 @@ func TestCollector_UserChartLifecycle(t *testing.T) {
 	assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
 	assert.EqualValues(t, 2, meta.LastSuccessSeq)
 
-	writeStatus(t, path, header)
+	writeStatus(t, path, statusV2Header)
 	for missing := 1; missing <= 12; missing++ {
 		plan := collecttest.CollectPlan(t, c, engine)
 		var removed []string
@@ -256,14 +357,14 @@ func TestCollector_UserChartLifecycle(t *testing.T) {
 			assert.Empty(t, removed)
 		}
 	}
-	writeStatus(t, path, header+row)
+	writeStatus(t, path, statusV2Header+row)
 	assert.ElementsMatch(t, initial, created(collecttest.CollectPlan(t, c, engine)))
 }
 
 func TestCollector_UsernameLabels(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "status.log")
 	var input strings.Builder
-	input.WriteString("TITLE,OpenVPN\n")
+	input.WriteString(statusV2Header)
 	names := []string{
 		"team.a",
 		"team_a",

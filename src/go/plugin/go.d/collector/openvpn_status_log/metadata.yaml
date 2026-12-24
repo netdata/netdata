@@ -38,7 +38,9 @@ modules:
         limits:
           description: |
             Status version 1 records timestamps without a time zone. The collector uses the local time zone of the Netdata Agent.
-            Invalid connection times leave a gap in the duration chart. Traffic is still collected.
+            For versions 2 and 3, the collector reads the column names from the `CLIENT_LIST` header. Extra columns and changes in column order are supported.
+            A missing common name or traffic column, or a row that differs in width from the header, causes the poll to fail.
+            Missing or invalid connection times leave a gap in the duration chart. Traffic is still collected.
 
             For repeated common names, the last matching row supplies the per-user metrics. All rows contribute to total traffic.
             Common names containing whitespace are excluded from per-user charts.
