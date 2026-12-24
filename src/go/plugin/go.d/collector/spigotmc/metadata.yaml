@@ -49,7 +49,7 @@ modules:
           description: |
             - The server must run Spigot 1.16.1 or later. Older versions do not report memory in the reply to `tps`.
             - Paper is not supported, and neither are the servers that use its `tps` command: the reply has no memory. CraftBukkit and the original server of Minecraft have no `tps` command.
-            - The EssentialsX plugin replaces the `list` command and translates its reply. In Korean, the reply starts with the maximum number of players, and the chart shows the maximum. Set another `locale` in the configuration of EssentialsX.
+            - The EssentialsX plugin replaces the `list` command and translates its reply. In Korean, the chart shows the maximum number of players, because the reply starts with it. In Estonian, Japanese and Traditional Chinese (`zh_HK`), the chart leaves out hidden players. For the right number, set another `locale` in the configuration of EssentialsX.
             - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
           description: |
@@ -100,8 +100,6 @@ modules:
               default_value: 127.0.0.1:25575
               required: true
               group: Target
-              detailed_description: |
-                The port is `rcon.port` in `server.properties`. It is not the port that players use, by default 25565.
             - name: timeout
               description: Connection and read/write timeout, in seconds.
               default_value: 1
@@ -112,8 +110,6 @@ modules:
               default_value: ""
               required: true
               group: Auth
-              detailed_description: |
-                The value of `rcon.password` in `server.properties`. Leave out the backslashes that the server writes before the characters `:`, `=`, `#` and `!` in that file.
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 1
@@ -188,11 +184,15 @@ modules:
             cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
             fix: Allow TCP port 25575 from the Netdata host in the firewall of the server, and check that the host is up.
           - error: "the server rejected the RCON password"
-            cause: The `password` of the job is not the `rcon.password` that the server uses.
+            cause: The `password` of the job is not the `rcon.password` that the server uses. If you copied it from `server.properties`, it can have extra backslashes, which the server writes there before `:`, `=`, `#` and `!`.
             fix: Set both to the same password, and restart the server if you change `server.properties`.
           - error: "log in to RCON: rcon: `reason`"
-            cause: The server at `address` accepted the connection, but did not answer as an RCON server. With `i/o timeout`, it did not answer at all.
-            fix: Set `address` to the RCON port, `rcon.port` in `server.properties`, and not to the port that players use.
+            cause: |
+              Something accepted the connection at `address`, but did not answer as an RCON server. By the reason:
+
+              - `connection reset by peer` or `EOF`: the server runs in a container that publishes the port, but RCON is not enabled or the server is still starting.
+              - `i/o timeout` or another reason: the port belongs to another service.
+            fix: Enable RCON as Prerequisites shows, and set `address` to the RCON port, not to the port that players use.
           - error: "the reply to 'tps' has no memory usage"
             cause: The server is Paper, or Spigot older than 1.16.1.
             fix: Upgrade Spigot. Netdata does not support Paper.
@@ -202,10 +202,10 @@ modules:
           - error: "the reply to 'list' has no number of players"
             cause: A plugin replaces or blocks the `list` command.
             fix: Send `list` from the server console. The reply must have the number of players and the maximum on one line.
-          - error: "command `name`: rcon: read packet size: read tcp `local address`->`host:port`: i/o timeout"
+          - error: "command '`name`': rcon: read packet size: read tcp `local address`->`host:port`: i/o timeout"
             cause: The server did not run the command within `timeout`. It runs RCON commands between ticks, so an overloaded or frozen server answers late.
             fix: Raise `timeout`. If the error repeats, look for `Can't keep up!` in the log of the server.
-          - error: "command `name`: rcon: read packet size: EOF"
+          - error: "command '`name`': rcon: read packet size: EOF"
             cause: The server closed the connection, usually because it stopped or restarted. The next collection opens a new one.
             fix: Nothing, if the error does not repeat. Otherwise, check in the log of the server why it stops.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
@@ -221,7 +221,7 @@ modules:
       description: |
         - A server at full speed completes 20 ticks per second. With fewer, the server is overloaded and the game runs slower. Spigot never reports more than 20, and its averages start from 20 after a restart.
         - Memory is the heap of the Java process: `used` is in use, and `alloc` is what Java has reserved so far. `used` rises until Java frees memory, so regular drops are normal. The limit set with `-Xmx` is not in the chart.
-        - Players include the hidden ones when EssentialsX reports them.
+        - Players include the hidden ones that EssentialsX reports, except in the languages listed in Limits.
       availability: []
       scopes:
         - name: global

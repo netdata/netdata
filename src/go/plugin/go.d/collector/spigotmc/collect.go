@@ -25,7 +25,7 @@ func (c *Collector) queryServerStats(ctx context.Context) (*serverStats, error) 
 
 	stats, err := parseServerStats(tpsReply, listReply)
 	if err != nil {
-		// The connection can be out of step: each command gets the reply to an earlier one.
+		// As a precaution: the replies are wrong if the connection still has the reply to an earlier command.
 		c.client.disconnect()
 		return nil, err
 	}

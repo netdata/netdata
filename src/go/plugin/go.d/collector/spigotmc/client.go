@@ -14,7 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-// maxReplyPacket is the number of characters that the server sends in one packet. A longer reply takes more packets.
+// maxReplyPacket is the most characters that the server sends in one packet. A longer reply takes more packets.
 const maxReplyPacket = 4096
 
 // rconClient runs commands of a Minecraft server over one RCON connection. It opens the connection for the first
@@ -51,6 +51,7 @@ func (c *rconClient) execute(ctx context.Context, command string) (string, error
 	}
 	if len(reply) >= maxReplyPacket {
 		// Only the first packet is read. The next command would get the rest instead of its own reply.
+		// The length is in bytes, which are never fewer than the characters.
 		c.disconnect()
 	}
 	return reply, nil

@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorcon/rcon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -190,6 +192,7 @@ func newTestCollector(t *testing.T) (*Collector, *rconServer) {
 	c := New()
 	c.Address = server.listener.Addr().String()
 	c.Password = server.password
+	c.Timeout = confopt.Duration(10 * time.Second)
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() {
 		c.Cleanup(context.Background())
