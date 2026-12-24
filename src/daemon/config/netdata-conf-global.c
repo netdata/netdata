@@ -3,8 +3,8 @@
 #include "netdata-conf-global.h"
 #include "daemon/common.h"
 
-// the most CPUs "cpu cores" accepts: what Linux supports on x86-64 (NR_CPUS with MAXSMP)
-#define NETDATA_CONF_CPUS_MAX 8192
+// the most CPUs the Agent sizes its threads and caches for
+#define NETDATA_CONF_CPUS_MAX 256
 
 size_t netdata_conf_cpus(void) {
     static size_t processors = 0;
@@ -29,6 +29,10 @@ size_t netdata_conf_cpus(void) {
 
     if(!p)
         p = os_get_system_cpus_uncached();
+
+    // a machine with more CPUs is not a configuration error
+    if(p > NETDATA_CONF_CPUS_MAX)
+        p = NETDATA_CONF_CPUS_MAX;
 
     // bounded while it is still signed: a negative value would wrap around in size_t,
     // and a huge one would size the per-CPU allocations and loops of the callers
