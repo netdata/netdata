@@ -35,74 +35,56 @@ func New() *Collector {
 	return &Collector{
 		Config: Config{
 			BinaryPath: "/usr/bin/zpool",
-			Timeout:    confopt.Duration(time.Second * 2),
+			Timeout:    confopt.Duration(2 * time.Second),
 		},
+		// Each successful poll reports every pool and vdev. One missing from it is gone: its series and descriptors
+		// are retired at once, together with its charts. A reading that zpool does not have is retired too, but its
+		// chart stays while the poll still reports the pool or vdev.
 		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
-	BinaryPath  string           `yaml:"binary_path,omitempty"  json:"binary_path"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec  zpoolCli
-	store metrix.CollectorStore
-	spec  *charttpl.Spec
+	zpool zpoolCLI
 
-	retention metrix.DescriptorRetention
-	current   inventory
-	previous  inventory
-	changedAt uint64
+	store     metrix.CollectorStore
+	charts    *charttpl.Spec          // charts.yaml: the charts of one pool and of one vdev
+	metrics   map[string]*poolMetrics // instruments of the charted pools and their vdevs, by pool name
+	templates *chartengine.TemplateSet
 }
+
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.current.templates }
-
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	zpoolExec, err := c.initZPoolCLIExec()
+	zpool, err := c.initZpool()
 	if err != nil {
 		return fmt.Errorf("zpool exec initialization: %w", err)
 	}
-	c.exec = zpoolExec
+	c.zpool = zpool
 
-	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
+	charts, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
 	if err != nil {
 		return fmt.Errorf("decode zfspool charts: %w", err)
 	}
-	c.spec = spec
+	c.charts = charts
 
-	// Each scan writes every active instrument, including explicit gaps. The
-	// store retires omitted descriptors after exactly one successful commit.
-	retention, ok := c.store.(metrix.DescriptorRetention)
-	if !ok || retention.DescriptorRetentionWindow() != 1 {
-		return fmt.Errorf("zfspool requires one-cycle descriptor retention")
-	}
-	c.retention = retention
-	return c.setCharts(nil, nil)
+	// No charts until the first poll reports a pool.
+	return c.setPools(nil)
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	pools, vdevs, err := c.query(ctx)
-	if err != nil {
-		return err
-	}
-	// Remember the detected devices in case the first scheduled scan is incomplete.
-	return c.setCharts(pools, vdevs)
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {

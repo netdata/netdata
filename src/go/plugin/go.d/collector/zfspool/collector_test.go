@@ -8,477 +8,322 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataZpoolList, _                  = os.ReadFile("testdata/zpool-list.txt")
-	dataZpoolListWithVdev, _          = os.ReadFile("testdata/zpool-list-vdev.txt")
-	dataZpoolListWithVdevLogsCache, _ = os.ReadFile("testdata/zpool-list-vdev-logs-cache.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataZpoolList":                  dataZpoolList,
-		"dataZpoolListWithVdev":          dataZpoolListWithVdev,
-		"dataZpoolListWithVdevLogsCache": dataZpoolListWithVdevLogsCache,
-	} {
-		require.NotEmpty(t, data, name)
-	}
-}
-
-func TestParseZpoolListVdevOutput(t *testing.T) {
-	got, err := parseZpoolListVdevOutput(dataZpoolListWithVdevLogsCache)
-	require.NoError(t, err)
-	want := []vdevEntry{
-		{
-			name:   "mirror-0",
-			health: "online",
-			vdev:   "rpool/mirror-0",
-			level:  2,
-		},
-		{
-			name:   "sdc2",
-			health: "online",
-			vdev:   "rpool/mirror-0/sdc2",
-			level:  4,
-		},
-		{
-			name:   "sdd2",
-			health: "online",
-			vdev:   "rpool/mirror-0/sdd2",
-			level:  4,
-		},
-		{
-			name:   "logs",
-			health: "-",
-			vdev:   "rpool/logs",
-			level:  0,
-		},
-		{
-			name:   "mirror-1",
-			health: "degraded",
-			vdev:   "rpool/logs/mirror-1",
-			level:  2,
-		},
-		{
-			name:   "sdb1",
-			health: "online",
-			vdev:   "rpool/logs/mirror-1/sdb1",
-			level:  4,
-		},
-		{
-			name:   "14807975228228307538",
-			health: "unavail",
-			vdev:   "rpool/logs/mirror-1/14807975228228307538",
-			level:  4,
-		},
-		{
-			name:   "cache",
-			health: "-",
-			vdev:   "rpool/cache",
-			level:  0,
-		},
-		{
-			name:   "sdb2",
-			health: "online",
-			vdev:   "rpool/cache/sdb2",
-			level:  2,
-		},
-		{
-			name:   "wwn-0x500151795954c095-part2",
-			health: "unavail",
-			vdev:   "rpool/cache/wwn-0x500151795954c095-part2",
-			level:  2,
-		},
-	}
-	assert.Equal(t, want, got)
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
+	json, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	yaml, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
 }
 
 func TestCollector_Init(t *testing.T) {
-	for name, path := range map[string]string{
-		"empty binary path": "",
-		"binary not found":  "zpool!!!",
-	} {
+	tests := map[string]struct {
+		binaryPath string
+		wantErr    bool
+	}{
+		"absolute path":    {binaryPath: "/bin/sh"},
+		"name in PATH":     {binaryPath: "sh"},
+		"no binary path":   {binaryPath: "", wantErr: true},
+		"name not in PATH": {binaryPath: "zpool!!!", wantErr: true},
+		"missing binary":   {binaryPath: "/bin/zpool!!!", wantErr: true},
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.BinaryPath = path
-			assert.Error(t, c.Init(t.Context()))
+			c.BinaryPath = test.binaryPath
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
 			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(t.Context())
-	c := newTestCollector(t, fixtureCLI(dataZpoolListWithVdev))
-	require.NoError(t, c.Check(t.Context()))
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-}
-
-func TestCollector_Collect(t *testing.T) {
-	for name, test := range map[string]struct {
-		data   []byte
-		states map[string]string
+func TestCollector_Check(t *testing.T) {
+	tests := map[string]struct {
+		zpool   *mockZpool
+		wantErr bool
 	}{
-		"mirror": {
-			data: dataZpoolListWithVdev,
-			states: map[string]string{
-				"mirror-0":           "online",
-				"mirror-0/nvme2n1p3": "online",
-				"mirror-0/nvme0n1p3": "online",
-			},
+		"pools": {
+			zpool: newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"}, testPool{"data", "FAULTED", "sdb  UNAVAIL"}),
 		},
-		"logs and cache": {
-			data: dataZpoolListWithVdevLogsCache,
-			states: map[string]string{
-				"mirror-0":                           "online",
-				"mirror-0/sdc2":                      "online",
-				"mirror-0/sdd2":                      "online",
-				"logs/mirror-1":                      "degraded",
-				"logs/mirror-1/sdb1":                 "online",
-				"logs/mirror-1/14807975228228307538": "unavail",
-				"cache/sdb2":                         "online",
-				"cache/wwn-0x500151795954c095-part2": "unavail",
-			},
+		"no pools": {
+			zpool:   newMockZpool(),
+			wantErr: true,
 		},
-	} {
+		"pool list fails": {
+			zpool: &mockZpool{
+				poolsErr: errors.New("mock error"),
+			},
+			wantErr: true,
+		},
+		"pool list is not a table": {
+			zpool: &mockZpool{
+				pools: "unexpected message",
+			},
+			wantErr: true,
+		},
+		"vdev list of a pool fails": {
+			zpool: &mockZpool{
+				pools: "NAME  HEALTH\ntank  ONLINE\n",
+			},
+			wantErr: true,
+		},
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, fixtureCLI(test.data))
-			require.NoError(t, c.Check(t.Context()))
+			c := newTestCollector(t, test.zpool)
+			err := c.Check(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-			poll := newPoller(t, c)
-			set := c.ChartTemplateSet()
-			poll()
-			assert.Same(t, set, c.ChartTemplateSet())
-			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-
-			want := map[string]string{"rpool": "online", "zion": "faulted"}
-			for path, state := range test.states {
-				want["rpool/"+path] = state
-				want["zion/"+path] = state
-			}
-			assert.Equal(t, want, activeStates(t, c))
-			for _, pool := range []string{"rpool", "zion"} {
-				point, ok := c.MetricStore().
-					Read().
-					MeasureSet(fmt.Sprintf("pool_%x.space", pool), metrix.Labels{
-						"pool": pool,
-					})
-				require.True(t, ok)
-				if pool == "zion" {
-					for _, v := range point.Values {
-						assert.True(t, math.IsNaN(v))
-					}
-				} else {
-					assert.Equal(t, []float64{12240656794, 9051643576, 42, 33}, point.Values)
-				}
-			}
 		})
 	}
 }
 
+func TestCollector_Collect(t *testing.T) {
+	pools, err := os.ReadFile("testdata/zpool-list.txt")
+	require.NoError(t, err)
+	tankVdevs, err := os.ReadFile("testdata/zpool-list-vdev.txt")
+	require.NoError(t, err)
+	zpool := newMockZpool(testPool{"my pool", "ONLINE", "sda  ONLINE"}, testPool{"zion", "FAULTED", "sdb  REMOVED"})
+	zpool.pools = string(pools)
+	zpool.vdevs["tank"] = string(tankVdevs)
+	c := newTestCollector(t, zpool)
+
+	poll := newPoller(t, c)
+	poll()
+
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	assert.Equal(t, map[string]string{
+		"my pool":                       "online",
+		"my pool/sda":                   "online",
+		"tank":                          "degraded",
+		"tank/mirror-0":                 "degraded",
+		"tank/mirror-0/loop101":         "online",
+		"tank/mirror-0/spare-1":         "degraded",
+		"tank/mirror-0/spare-1/loop102": "offline",
+		"tank/mirror-0/spare-1/loop109": "online",
+		"tank/dedup/loop105":            "online",
+		"tank/special/mirror-1":         "online",
+		"tank/special/mirror-1/loop103": "online",
+		"tank/special/mirror-1/loop104": "online",
+		"tank/logs/mirror-3":            "online",
+		"tank/logs/mirror-3/loop106":    "online",
+		"tank/logs/mirror-3/loop107":    "online",
+		"tank/cache/loop108":            "unavail",
+		"tank/spare/loop109":            "", // a spare in use: no known state is active
+		"zion":                          "faulted",
+		"zion/sdb":                      "removed",
+	}, healthByName(t, c))
+
+	readings := make(map[string]float64)
+	c.MetricStore().Read().ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		pool, _ := labels.Get("pool")
+		_, metric, _ := strings.Cut(name, ".")
+		readings[pool+" "+metric] = v
+	})
+	assert.Equal(t, map[string]float64{
+		"my pool pool_used_bytes":    152064,
+		"my pool pool_free_bytes":    117288448,
+		"my pool pool_utilization":   0,
+		"my pool pool_fragmentation": 4,
+		"tank pool_used_bytes":       202752,
+		"tank pool_free_bytes":       352118784,
+		"tank pool_utilization":      0,
+		"tank pool_fragmentation":    0,
+	}, readings)
+}
+
 func TestCollector_FailedPoolList(t *testing.T) {
-	for name, test := range map[string]mockZpoolCLIExec{
-		"command":        {listErr: errors.New("list failed")},
-		"empty":          {},
-		"missing header": {listData: []byte("not a table")},
-		"missing column": {listData: []byte("NAME HEALTH\ntank")},
-		"truncated":      {listData: []byte("NAME HEALTH\ntank ONLINE\n" + strings.Repeat("x", 70000))},
-	} {
+	tests := map[string]*mockZpool{
+		"command failure": {poolsErr: errors.New("mock error")},
+		"not a table":     {pools: "unexpected message"},
+	}
+	for name, failed := range tests {
 		t.Run(name, func(t *testing.T) {
-			cli := fixtureCLI(dataZpoolListWithVdev)
-			c := newTestCollector(t, cli)
+			healthy := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+			c := newTestCollector(t, healthy)
 			poll := newPoller(t, c)
-			poll()
+			initial := poll()
 			before := c.MetricStore().Read().CollectMeta()
-			*cli = test
-			require.Error(t, c.Check(t.Context()))
+
+			c.zpool = failed
 			_, err := collecttest.CollectScalarSeries(c)
 			require.Error(t, err)
 			after := c.MetricStore().Read().CollectMeta()
 			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
 			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+
+			c.zpool = healthy
+			assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
 		})
 	}
 }
 
-func TestCollector_VdevFailure(t *testing.T) {
-	for name, test := range map[string]mockZpoolCLIExec{
-		"command":   {vdevErr: errors.New("vdev list failed")},
-		"malformed": {vdevData: []byte("invalid")},
-		"pool only": {vdevData: []byte("NAME HEALTH\nrpool ONLINE")},
-	} {
+func TestCollector_FailedVdevList(t *testing.T) {
+	tests := map[string]string{
+		"command failure": "", // the mock has no list for the pool
+		"not a table":     "unexpected message",
+		"pool only":       "NAME  HEALTH\ntank  ONLINE\n",
+	}
+	for name, output := range tests {
 		t.Run(name, func(t *testing.T) {
-			cli := fixtureCLI(dataZpoolListWithVdev)
-			c := newTestCollector(t, cli)
-			require.NoError(t, c.Check(t.Context()))
+			zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"}, testPool{"data", "ONLINE", "sdb  ONLINE"})
+			c := newTestCollector(t, zpool)
 			poll := newPoller(t, c)
-			test.listData = dataZpoolList
-			*cli = test
-			require.Error(t, c.Check(t.Context()))
+			initial := poll()
+			healthyVdevs := zpool.vdevs["tank"]
 
-			// A failed first poll must retain the vdevs seen during detection,
-			// without repeating their readings or expiring their charts.
-			vdevIDs := make(map[string]bool)
-			for i := range 7 {
-				plan := poll()
-				for _, action := range plan.Actions {
-					switch a := action.(type) {
-					case chartengine.CreateChartAction:
-						if a.Labels["vdev"] != "" {
-							vdevIDs[a.ChartID] = true
-						}
-					case chartengine.RemoveChartAction:
-						t.Fatalf("retired %s on incomplete scan", a.ChartID)
-					}
-				}
-				require.NotEmpty(t, vdevIDs)
-				assertVdevUpdates(t, plan, vdevIDs, true)
-				assert.Equal(
-					t,
-					map[string]string{"rpool": "online", "zion": "faulted"},
-					activeStates(t, c),
-					"poll %d",
-					i,
-				)
+			// The vdevs of the pool get no values, which the Agent shows as gaps, and their charts stay for longer
+			// than the default chart expiry. The other pool is not affected.
+			if output == "" {
+				delete(zpool.vdevs, "tank")
+			} else {
+				zpool.vdevs["tank"] = output
 			}
-			*cli = *fixtureCLI(dataZpoolListWithVdev)
-			assertVdevUpdates(t, poll(), vdevIDs, false)
+			for range 10 {
+				assert.Len(t, poll().Actions, len(chartUpdates(initial))-1)
+				assert.Equal(t, map[string]string{
+					"tank":     "online",
+					"data":     "online",
+					"data/sdb": "online",
+				}, healthByName(t, c))
+			}
+
+			zpool.vdevs["tank"] = healthyVdevs
+			assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
 		})
 	}
 }
 
-func assertVdevUpdates(t *testing.T, plan chartengine.Plan, ids map[string]bool, gap bool) {
-	t.Helper()
-	got := make(map[string]bool)
-	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.UpdateChartAction); ok && ids[a.ChartID] {
-			got[a.ChartID] = true
-			require.NotEmpty(t, a.Values)
-			for _, v := range a.Values {
-				assert.Equal(t, gap, v.IsEmpty, "%s %s", a.ChartID, v.Name)
-			}
-		}
-	}
-	assert.Equal(t, ids, got)
-}
-
-func TestCollector_PartialScan(t *testing.T) {
-	cli := fixtureCLI([]byte("NAME HEALTH\nrpool ONLINE\n  disk DEGRADED"))
-	c := newTestCollector(t, cli)
-	require.NoError(t, c.Check(t.Context()))
+func TestCollector_UnavailablePool(t *testing.T) {
+	zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+	c := newTestCollector(t, zpool)
 	poll := newPoller(t, c)
-	poll()
-
-	// Pool iteration order is unspecified. Fail the second call, whichever pool it is for.
-	var first string
-	cli.vdevData = []byte("NAME HEALTH\nrpool ONLINE\n  disk ONLINE")
-	cli.onVdev = func(pool string) {
-		if first == "" {
-			first = pool
-		} else {
-			cli.vdevErr = errors.New("second list failed")
-		}
-	}
-	poll()
-	assert.Equal(t, map[string]string{
-		"rpool":         "online",
-		"zion":          "faulted",
-		first + "/disk": "online",
-	}, activeStates(t, c))
-}
-
-func TestCollector_UnknownHealthAndPartialSpace(t *testing.T) {
-	cli := &mockZpoolCLIExec{
-		listData: []byte("NAME ALLOC FREE FRAG CAP HEALTH\nrpool 0 - 4.9 0.7 UNKNOWN"),
-		vdevData: []byte("NAME HEALTH\nrpool UNKNOWN\n  disk UNKNOWN"),
-	}
-	c := newTestCollector(t, cli)
-	poll := newPoller(t, c)
-	poll()
-	got := make(map[string]float64)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-		if strings.Contains(name, ".space_") {
-			field, _ := labels.Get(metrix.MeasureSetFieldLabel)
-			got[field] = value
-		} else {
-			assert.Zero(t, value)
-		}
-	})
-	assert.True(t, math.IsNaN(got["free"]))
-	delete(got, "free")
-	assert.Equal(t, map[string]float64{"used": 0, "fragmentation": 4, "utilization": 0}, got)
-}
-
-func TestCollector_AbortedInventoryChange(t *testing.T) {
-	cli := fixtureCLI(dataZpoolListWithVdev)
-	c := newTestCollector(t, cli)
-	poll := newPoller(t, c)
+	const header = "NAME  ALLOC  FREE  CAP  FRAG  HEALTH\n"
+	zpool.pools = header + "tank  30  70  30  5  ONLINE\n"
 	initial := poll()
-	ids := make(map[string]bool)
-	for _, action := range initial.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["vdev"] != "" {
-			ids[a.ChartID] = true
-		}
-	}
-	require.NotEmpty(t, ids)
+	require.NotEmpty(t, chartUpdates(initial))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
-	// The runtime can abort after Collect returns, before the new membership is committed.
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cli.vdevData = []byte("NAME HEALTH\nrpool ONLINE\n  new-disk ONLINE")
-	cycle.BeginCycle()
-	require.NoError(t, c.Collect(t.Context()))
-	cycle.AbortCycle()
-
-	cli.vdevErr = errors.New("list failed")
-	plan := poll()
-	assertVdevUpdates(t, plan, ids, true)
-	for _, action := range plan.Actions {
-		assert.NotEqual(t, chartengine.ActionCreateChart, action.Kind())
-		assert.NotEqual(t, chartengine.ActionRemoveChart, action.Kind())
+	// ZFS has only the health of a pool that it cannot open. The other charts of the pool stay without values.
+	zpool.pools = header + "tank  -  -  -  -  FAULTED\n"
+	for range 10 {
+		plan := poll()
+		assert.Len(t, plan.Actions, 2)
+		assert.Len(t, chartUpdates(plan), 2)
+		assert.Equal(t, map[string]string{"tank": "faulted", "tank/sda": "online"}, healthByName(t, c))
 	}
+
+	zpool.pools = header + "tank  30  70  30  5  ONLINE\n"
+	assert.ElementsMatch(t, chartUpdates(initial), poll().Actions)
 }
 
-func TestCollector_IdentityAndRemoval(t *testing.T) {
-	cli := &mockZpoolCLIExec{
-		listData: []byte("NAME HEALTH\ntank ONLINE\ntank.one DEGRADED\ntank_one FAULTED"),
-		vdevData: []byte("NAME HEALTH\nrpool ONLINE\n  disk.1 ONLINE\n  disk_1 REMOVED"),
-	}
-	c := newTestCollector(t, cli)
+func TestCollector_PoolLifecycle(t *testing.T) {
+	tank := testPool{"tank", "ONLINE", "sda  ONLINE"}
+	backup := testPool{"tank_backup", "ONLINE", "sdb  ONLINE"}
+	c := newTestCollector(t, newMockZpool(tank, backup))
 	poll := newPoller(t, c)
-	initial := poll()
-	expected := map[string]string{"tank": "online", "tank.one": "degraded", "tank_one": "faulted"}
-	for _, pool := range []string{"tank", "tank.one", "tank_one"} {
-		expected[pool+"/disk.1"] = "online"
-		expected[pool+"/disk_1"] = "removed"
-	}
-	assert.Equal(t, expected, activeStates(t, c))
+	first := poll()
+	charts := createdCharts(first)
+	templates := c.ChartTemplateSet()
+	poll()
+	assert.Same(t, templates, c.ChartTemplateSet())
 
-	ids := make(map[string]bool)
-	instances := make(map[string]map[string]bool)
-	for _, action := range initial.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			pool := a.Labels["pool"]
-			path := a.Labels["vdev"]
-			if path == "" {
-				path = pool
-			} else {
-				assert.True(t, strings.HasPrefix(path, pool+"/"))
-			}
-			if instances[path] == nil {
-				instances[path] = make(map[string]bool)
-			}
-			instances[path][a.Meta.Context] = true
-			if pool == "tank" {
-				ids[a.ChartID] = true
-			}
-		}
+	c.zpool = newMockZpool(testPool{"tank", "ONLINE", "sdc  ONLINE"}, backup)
+	replaced := poll()
+	assert.ElementsMatch(t, charts["tank/sda"], removedCharts(replaced))
+	maps.Copy(charts, createdCharts(replaced))
+	require.NotEmpty(t, charts["tank/sdc"])
+
+	// Exporting "tank" must leave "tank_backup" alone despite the shared prefix.
+	c.zpool = newMockZpool(backup)
+	assert.ElementsMatch(t, slices.Concat(charts["tank"], charts["tank/sdc"]), removedCharts(poll()))
+
+	c.zpool = newMockZpool()
+	empty := poll()
+	assert.ElementsMatch(t, slices.Concat(charts["tank_backup"], charts["tank_backup/sdb"]), removedCharts(empty))
+	assert.Empty(t, chartUpdates(empty))
+	assert.Empty(t, poll().Actions)
+
+	c.zpool = newMockZpool(tank, backup)
+	assert.ElementsMatch(t, first.Actions, poll().Actions)
+}
+
+func TestCollector_ConflictingNames(t *testing.T) {
+	c := newTestCollector(t, newMockZpool(
+		testPool{"tank.one", "ONLINE", "disk.1  ONLINE\n  disk_1  OFFLINE"},
+		testPool{"tank_one", "DEGRADED", "disk.1  FAULTED\n  disk_1  REMOVED"},
+	))
+	charts := createdCharts(newPoller(t, c)())
+
+	want := map[string]string{
+		"tank.one":        "online",
+		"tank.one/disk.1": "online",
+		"tank.one/disk_1": "offline",
+		"tank_one":        "degraded",
+		"tank_one/disk.1": "faulted",
+		"tank_one/disk_1": "removed",
 	}
-	for path := range expected {
-		require.NotEmpty(t, instances[path], path)
-		if strings.Contains(path, "/") {
-			assert.Equal(t, instances["tank/disk.1"], instances[path])
-		} else {
-			assert.Equal(t, instances["tank"], instances[path])
-		}
-	}
-	// Removing tank must not remove tank_one.
-	original := cli.listData
-	cli.listData = []byte("NAME HEALTH\ntank.one ONLINE\ntank_one SUSPENDED")
-	removed := make(map[string]bool)
-	for _, action := range poll().Actions {
-		if a, ok := action.(chartengine.RemoveChartAction); ok {
-			removed[a.ChartID] = true
-		}
-	}
-	assert.Equal(t, ids, removed)
-	cli.listData = original
-	created := make(map[string]bool)
-	for _, action := range poll().Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			created[a.ChartID] = true
-		}
-	}
-	assert.Equal(t, ids, created)
+	assert.Equal(t, want, healthByName(t, c))
+	// Charts that share an ID would leave one of the names without charts.
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(charts)))
 }
 
 func TestCollector_Cancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cli := fixtureCLI(dataZpoolListWithVdev)
-	cli.onVdev = func(string) { cancel() }
-	c := newTestCollector(t, cli)
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	zpool := newMockZpool(testPool{"tank", "ONLINE", "sda  ONLINE"})
+	zpool.onListVdevs = cancel
+	c := newTestCollector(t, zpool)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
-	cycle := managed.CycleController()
+	cycle := store.CycleController()
 	cycle.BeginCycle()
-	defer cycle.AbortCycle()
-	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	cycle.AbortCycle()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
 }
 
-func activeStates(t *testing.T, c *Collector) map[string]string {
-	t.Helper()
-	got := make(map[string]string)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-		if value != 1 {
-			return
-		}
-		if path, ok := labels.Get("vdev"); ok {
-			state, _ := labels.Get(metrix.MeasureSetFieldLabel)
-			assert.NotContains(t, got, path)
-			got[path] = state
-		} else if state, ok := labels.Get(name); ok {
-			pool, _ := labels.Get("pool")
-			assert.NotContains(t, got, pool)
-			got[pool] = state
-		}
-	})
-	return got
-}
-
-func newTestCollector(t testing.TB, cli zpoolCli) *Collector {
+func newTestCollector(t *testing.T, zpool zpoolCLI) *Collector {
 	t.Helper()
 	c := New()
 	c.BinaryPath = "/bin/sh"
 	require.NoError(t, c.Init(t.Context()))
-	c.exec = cli
+	c.zpool = zpool
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
 }
 
-// Use one planner across changes to the native template set.
-func newPoller(t testing.TB, c *Collector) func() chartengine.Plan {
+// newPoller returns a function that runs one successful collection cycle and returns its committed chart plan. The
+// planner is the same for all polls, so the plans follow the charts across changes of the native template set.
+func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
 	t.Helper()
 	engine, err := chartengine.New()
 	require.NoError(t, err)
 	source, err := collectorapi.NewChartTemplateSource(c)
-	require.NoError(t, err)
-	_, err = source.Capture()
 	require.NoError(t, err)
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
@@ -501,28 +346,111 @@ func newPoller(t testing.TB, c *Collector) func() chartengine.Plan {
 	}
 }
 
-type mockZpoolCLIExec struct {
-	listData []byte
-	listErr  error
-	vdevData []byte
-	vdevErr  error
-	onVdev   func(string)
+// healthByName returns the active state of each pool and vdev, by pool name and vdev path. The state is empty when no
+// state is active.
+func healthByName(t *testing.T, c *Collector) map[string]string {
+	t.Helper()
+	got := make(map[string]string)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		state, ok := labels.Get(name) // a state label has the name of its state set
+		if !ok {
+			return
+		}
+		owner := labelsOwner(labels.CloneMap())
+		if v == 0 {
+			state = ""
+		}
+		if got[owner] != "" && state != "" {
+			t.Errorf("%s has two active states: %s and %s", owner, got[owner], state)
+		}
+		got[owner] += state
+	})
+	return got
 }
 
-func fixtureCLI(vdevData []byte) *mockZpoolCLIExec {
-	return &mockZpoolCLIExec{
-		listData: dataZpoolList,
-		vdevData: vdevData,
+func labelsOwner(labels map[string]string) string {
+	if path := labels["vdev"]; path != "" {
+		return path
 	}
+	return labels["pool"]
 }
 
-func (m *mockZpoolCLIExec) list(context.Context) ([]byte, error) {
-	return m.listData, m.listErr
-}
-
-func (m *mockZpoolCLIExec) listWithVdev(_ context.Context, pool string) ([]byte, error) {
-	if m.onVdev != nil {
-		m.onVdev(pool)
+// createdCharts returns the IDs of the charts that the plan creates, by pool name and vdev path.
+func createdCharts(plan chartengine.Plan) map[string][]string {
+	charts := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			owner := labelsOwner(a.Labels)
+			charts[owner] = append(charts[owner], a.ChartID)
+		}
 	}
-	return []byte(strings.Replace(string(m.vdevData), "rpool", pool, 1)), m.vdevErr
+	return charts
+}
+
+func removedCharts(plan chartengine.Plan) []string {
+	var ids []string
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.RemoveChartAction); ok {
+			ids = append(ids, a.ChartID)
+		}
+	}
+	return ids
+}
+
+// chartUpdates returns the actions of the plan that send values.
+func chartUpdates(plan chartengine.Plan) []chartengine.EngineAction {
+	var updates []chartengine.EngineAction
+	for _, action := range plan.Actions {
+		if _, ok := action.(chartengine.UpdateChartAction); ok {
+			updates = append(updates, action)
+		}
+	}
+	return updates
+}
+
+type testPool struct {
+	name, health string
+	vdevs        string // rows of the vdev table
+}
+
+// mockZpool prints the tables of zpool list.
+type mockZpool struct {
+	pools       string
+	poolsErr    error
+	vdevs       map[string]string // by pool
+	onListVdevs func()
+}
+
+func newMockZpool(pools ...testPool) *mockZpool {
+	m := &mockZpool{
+		pools: "no pools available\n",
+		vdevs: make(map[string]string),
+	}
+	if len(pools) > 0 {
+		m.pools = "NAME  HEALTH\n"
+	}
+	for _, pool := range pools {
+		row := pool.name + "  " + pool.health + "\n"
+		m.pools += row
+		m.vdevs[pool.name] = "NAME  HEALTH\n" + row + "  " + pool.vdevs + "\n"
+	}
+	return m
+}
+
+func (m *mockZpool) listPools(context.Context) ([]byte, error) {
+	return []byte(m.pools), m.poolsErr
+}
+
+func (m *mockZpool) listVdevs(ctx context.Context, pool string) ([]byte, error) {
+	if m.onListVdevs != nil {
+		m.onListVdevs()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	vdevs, ok := m.vdevs[pool]
+	if !ok {
+		return nil, fmt.Errorf("cannot open '%s': no such pool", pool)
+	}
+	return []byte(vdevs), nil
 }

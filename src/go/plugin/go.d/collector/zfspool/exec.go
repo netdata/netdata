@@ -12,40 +12,38 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type zpoolCli interface {
-	list(ctx context.Context) ([]byte, error)
-	listWithVdev(ctx context.Context, pool string) ([]byte, error)
+// zpoolCLI returns the output of the zpool commands the collector runs.
+type zpoolCLI interface {
+	// listPools runs `zpool list -p`.
+	listPools(ctx context.Context) ([]byte, error)
+	// listVdevs runs `zpool list -p -v -L <pool>`. It takes one pool because the table of several pools is
+	// ambiguous: a pool may have the name of a vdev class, such as cache, and both rows have no indentation.
+	listVdevs(ctx context.Context, pool string) ([]byte, error)
 }
 
-func newZpoolCLIExec(binPath string, timeout time.Duration) *zpoolCLIExec {
-	return &zpoolCLIExec{
-		binPath: binPath,
-		timeout: timeout,
-	}
-}
-
-type zpoolCLIExec struct {
+// unprivilegedZpool runs zpool as the netdata user, without extra privileges.
+type unprivilegedZpool struct {
 	*logger.Logger
 
 	binPath string
 	timeout time.Duration
 }
 
-func (e *zpoolCLIExec) list(ctx context.Context) ([]byte, error) {
-	return e.run(ctx, "list", "-p")
+func (z *unprivilegedZpool) listPools(ctx context.Context) ([]byte, error) {
+	return z.run(ctx, "list", "-p")
 }
 
-func (e *zpoolCLIExec) listWithVdev(ctx context.Context, pool string) ([]byte, error) {
-	return e.run(ctx, "list", "-p", "-v", "-L", pool)
+func (z *unprivilegedZpool) listVdevs(ctx context.Context, pool string) ([]byte, error) {
+	return z.run(ctx, "list", "-p", "-v", "-L", pool)
 }
 
-func (e *zpoolCLIExec) run(ctx context.Context, args ...string) ([]byte, error) {
+func (z *unprivilegedZpool) run(ctx context.Context, args ...string) ([]byte, error) {
 	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(
 		ctx,
-		e.Logger,
-		e.timeout,
+		z.Logger,
+		z.timeout,
 		ndexec.RunOptions{},
-		e.binPath,
+		z.binPath,
 		args...)
 	return out, err
 }
