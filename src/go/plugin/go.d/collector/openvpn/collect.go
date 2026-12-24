@@ -4,47 +4,65 @@ package openvpn
 
 import (
 	"context"
-	"fmt"
-	"time"
 )
 
+func (c *Collector) check(ctx context.Context) error {
+	client, err := c.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.disconnect()
+
+	version, err := client.queryVersion()
+	if err != nil {
+		return err
+	}
+
+	c.Infof("connected to %s", version)
+	return ctx.Err()
+}
+
 func (c *Collector) collect(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	client, err := c.connect(ctx)
+	if err != nil {
 		return err
 	}
-	if err := c.client.Connect(); err != nil {
-		return fmt.Errorf("connect to OpenVPN: %w", err)
-	}
-	defer func() { _ = c.client.Disconnect() }()
+	defer client.disconnect()
 
-	stats, err := c.client.LoadStats()
+	stats, err := client.queryLoadStats()
 	if err != nil {
-		return fmt.Errorf("load-stats: %w", err)
-	}
-	c.metrics.clients.Observe(float64(stats.NumOfClients))
-	c.metrics.bytesIn.ObserveTotal(float64(stats.BytesIn))
-	c.metrics.bytesOut.ObserveTotal(float64(stats.BytesOut))
-
-	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.perUserMatcher == nil {
-		return nil
-	}
+	c.metrics.writeLoadStats(stats)
 
-	users, err := c.client.Users()
-	if err != nil {
-		return fmt.Errorf("status 3: %w", err)
-	}
-	now := time.Now().Unix()
-	for _, user := range users {
-		name := user.Username
-		if name == "UNDEF" {
-			name = user.CommonName
+	if c.userMatcher != nil {
+		status, err := client.queryStatus()
+		if err != nil {
+			return err
 		}
-		if c.perUserMatcher.MatchString(name) {
-			c.metrics.observeUser(name, user, now)
-		}
+		c.writeUserMetrics(status)
 	}
 	return ctx.Err()
+}
+
+// connect opens a connection for one poll. OpenVPN serves one management client at a time, so a connection that stays
+// open would lock out the other tools.
+func (c *Collector) connect(ctx context.Context) (*managementClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client := newManagementClient(c.Config)
+	if err := client.connect(); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// writeUserMetrics writes the sessions of the selected users. If a user has several, the last one stays.
+func (c *Collector) writeUserMetrics(status *serverStatus) {
+	for _, session := range status.sessions {
+		if c.userMatcher.MatchString(session.user) {
+			c.metrics.writeUserSession(session, status.time)
+		}
+	}
 }

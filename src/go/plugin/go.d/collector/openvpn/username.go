@@ -8,38 +8,57 @@ import (
 	"strings"
 )
 
-// Chart IDs fold dots into underscores, and the Agent normalizes punctuation
-// and all-underscore labels. Escape unsafe bytes and the escape marker itself.
+// maxLabelValueLength is RRDLABELS_MAX_VALUE_LENGTH of the Agent without the terminating byte.
+const maxLabelValueLength = 799
+
+// usernameLabel returns a label value that no other username has, also after it becomes a part of a chart ID.
+//
+// Chart IDs have an underscore in place of a dot, and the Agent replaces most punctuation in label values. A character
+// that would not survive becomes a colon and its two hex digits, so `team.a` is `team:2Ea`.
 func usernameLabel(name string) string {
-	const hex = "0123456789ABCDEF"
-	const maxLabel = 799 // RRDLABELS_MAX_VALUE_LENGTH includes the terminating byte.
-	// A V1 chart ID ends in _user_traffic or _user_connection_time.
-	// Escape the final underscore if a V2 ID would reuse that namespace.
-	escapeAt := -1
-	for _, suffix := range []string{"user_traffic", "user_connection_time"} {
-		if name == suffix || strings.HasSuffix(name, "_"+suffix) {
-			escapeAt = strings.LastIndexByte(name, '_')
-			break
-		}
+	label := escapeUsername(name)
+	if len(label) > maxLabelValueLength {
+		// Two colons in a row cannot come from an escaped name.
+		return fmt.Sprintf("::%x", sha256.Sum256([]byte(name)))
 	}
+	return label
+}
+
+func escapeUsername(name string) string {
+	// The Agent drops a label value that has only underscores.
 	onlyUnderscores := strings.Trim(name, "_") == ""
+	legacySuffix := legacySuffixUnderscore(name)
+
 	var b strings.Builder
-	b.Grow(min(len(name), maxLabel))
-	for i := 0; i < len(name); i++ {
+	b.Grow(len(name))
+	for i := range len(name) {
 		c := name[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
-			c == '-', c == '@', c == '+', c == '_' && !onlyUnderscores && i != escapeAt:
+		if isLabelSafe(c) && (c != '_' || !onlyUnderscores && i != legacySuffix) {
 			b.WriteByte(c)
-		default:
-			b.WriteByte(':')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&15])
-		}
-		if b.Len() > maxLabel {
-			// A double colon cannot occur in an escaped name.
-			return fmt.Sprintf("::%x", sha256.Sum256([]byte(name)))
+		} else {
+			fmt.Fprintf(&b, ":%02X", c)
 		}
 	}
 	return b.String()
+}
+
+func isLabelSafe(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("-_@+", c) != -1
+}
+
+// legacySuffixUnderscore returns the position of the underscore to escape in a name such as `vpn_user_traffic`, or -1.
+//
+// Before framework V2, chart IDs were the username and then `_user_traffic` or `_user_connection_time`. A chart of today
+// whose ID ends like that would continue the stored data of another user.
+func legacySuffixUnderscore(name string) int {
+	for _, suffix := range []string{"user_traffic", "user_connection_time"} {
+		if name == suffix || strings.HasSuffix(name, "_"+suffix) {
+			return strings.LastIndexByte(name, '_')
+		}
+	}
+	return -1
 }

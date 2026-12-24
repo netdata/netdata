@@ -12,7 +12,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/openvpn/client"
 )
 
 //go:embed "config_schema.json"
@@ -36,19 +35,9 @@ func New() *Collector {
 			Address: "127.0.0.1:7505",
 			Timeout: confopt.Duration(time.Second),
 		},
-
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string             `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int                `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string             `yaml:"address" json:"address"`
-	Timeout            confopt.Duration   `yaml:"timeout,omitempty" json:"timeout"`
-	PerUserStats       matcher.SimpleExpr `yaml:"per_user_stats,omitempty" json:"per_user_stats"`
 }
 
 type Collector struct {
@@ -56,51 +45,38 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics metrics
+	metrics *collectorMetrics
 
-	client         *client.Client
-	perUserMatcher matcher.Matcher
+	userMatcher matcher.Matcher // nil when per_user_stats is not set
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	m, err := c.initPerUserMatcher()
-	if err != nil {
-		return fmt.Errorf("per_user_stats: %w", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	c.perUserMatcher = m
-	c.client = c.initClient()
-	c.Infof("using address: %s, timeout: %s", c.Address, c.Timeout)
+
+	if !c.PerUserStats.Empty() {
+		m, err := c.PerUserStats.Parse()
+		if err != nil {
+			return fmt.Errorf("per_user_stats: %w", err)
+		}
+		c.userMatcher = m
+	}
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := c.client.Connect(); err != nil {
-		return fmt.Errorf("connect to OpenVPN: %w", err)
-	}
-	defer func() { _ = c.client.Disconnect() }()
-
-	ver, err := c.client.Version()
-	if err != nil {
-		return fmt.Errorf("get OpenVPN version: %w", err)
-	}
-	c.Infof("connected to OpenVPN v%d.%d.%d, Management v%d", ver.Major, ver.Minor, ver.Patch, ver.Management)
-	return ctx.Err()
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
 	return c.collect(ctx)
 }
 
-func (c *Collector) Cleanup(context.Context) {
-	if c.client != nil {
-		_ = c.client.Disconnect()
-	}
-}
+// Cleanup has nothing to close: Check and Collect do not keep their connection.
+func (c *Collector) Cleanup(context.Context) {}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 

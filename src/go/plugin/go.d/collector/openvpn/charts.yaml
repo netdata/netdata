@@ -1,6 +1,7 @@
 version: v1
 context_namespace: openvpn
 
+# Keep the chart IDs, which stored data uses, and the order of the charts.
 groups:
   - family: clients
     metrics:
@@ -16,8 +17,8 @@ groups:
 
   - family: traffic
     metrics:
-      - bytes_in_total
-      - bytes_out_total
+      - bytes_in
+      - bytes_out
     charts:
       - id: total_traffic
         context: total_traffic
@@ -26,12 +27,12 @@ groups:
         type: area
         priority: 70001
         dimensions:
-          - selector: bytes_in_total
+          - selector: bytes_in
             name: in
             options:
               multiplier: 8
               divisor: 1000
-          - selector: bytes_out_total
+          - selector: bytes_out
             name: out
             options:
               multiplier: 8
@@ -42,9 +43,9 @@ groups:
       instances:
         by_labels: [username]
     metrics:
-      - user_received_bytes_total
-      - user_sent_bytes_total
-      - user_connection_time_seconds
+      - user_bytes_received
+      - user_bytes_sent
+      - user_connection_time
     charts:
       - id: user_traffic
         context: user_traffic
@@ -53,12 +54,12 @@ groups:
         type: area
         priority: 70002
         dimensions:
-          - selector: user_received_bytes_total
+          - selector: user_bytes_received
             name: received
             options:
               multiplier: 8
               divisor: 1000
-          - selector: user_sent_bytes_total
+          - selector: user_bytes_sent
             name: sent
             options:
               multiplier: 8
@@ -69,5 +70,5 @@ groups:
         units: seconds
         priority: 70003
         dimensions:
-          - selector: user_connection_time_seconds
+          - selector: user_connection_time
             name: time
