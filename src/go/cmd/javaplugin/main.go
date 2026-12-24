@@ -27,8 +27,28 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
+const usage = `java.plugin monitors local Java applications for Netdata.
+
+The Netdata Agent starts the plugin. Enable monitoring locally in java-activation.conf.
+
+java.plugin [OPTION]
+      --status    List recorded JVMs that may need a restart to unload monitoring
+  -v, --version   Show the Netdata version
+  -h, --help      Show this help`
+
 func main() {
 	executable.Name = "java"
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "-h", "--help":
+			fmt.Println(usage)
+			return
+		case "-v", "--version":
+			fmt.Printf("%s.plugin, version: %s\n", executable.Name, buildinfo.Version)
+			return
+		}
+	}
+
 	pluginconfig.MustInit(pluginconfig.InitInput{})
 	dir := filepath.Join(pluginconfig.StateDir(), "java")
 	if len(os.Args) == 2 && os.Args[1] == "--status" {
