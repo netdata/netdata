@@ -119,18 +119,20 @@ func (r *planHistoryReader) findChanges(
 	}
 	defer rows.Close()
 
-	localLimit := 2 * r.query.limit
+	limit := r.query.limit
 	var changes []planChange
 	var runs []planRuns
 	var queryID int64
 	finishQuery := func() {
 		pairs := findPlanChanges(runs, r.query.after, r.query.before)
-		for _, c := range r.query.best(pairs, r.query.limit) {
+		for _, c := range r.query.best(pairs, limit) {
 			c.database, c.queryID = db.name, queryID
 			changes = append(changes, c)
 		}
-		if len(changes) >= 2*localLimit {
-			changes = r.query.best(changes, localLimit)
+		// Trim when the reserve has doubled. Compare by division before
+		// multiplying a limit that may come from an unchecked config file.
+		if len(changes)/4 >= limit {
+			changes = r.query.best(changes, 2*limit)
 		}
 		runs = runs[:0]
 	}
@@ -155,7 +157,10 @@ func (r *planHistoryReader) findChanges(
 		return nil, err
 	}
 	finishQuery()
-	return r.query.best(changes, localLimit), nil
+	if len(changes)/2 >= limit {
+		changes = r.query.best(changes, 2*limit)
+	}
+	return changes, nil
 }
 
 // planRunsSQL reads the runs of all queries of a database that have plans with different operators, query by query.

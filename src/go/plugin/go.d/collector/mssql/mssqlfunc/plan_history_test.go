@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -429,6 +430,14 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 				expectChangedQueries(mock, "shop")
 			},
 			want: []string{"earlier database"},
+		},
+		"a limit from a file can exceed the schema range without overflowing the reserve": {
+			limit: math.MaxInt,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, replacement)
+				expectChangedQueries(mock, "shop", text).WithArgs(1, 2)
+			},
+			want: []string{"replacement", "earlier database"},
 		},
 		"recover a local candidate below the cutoff without another scan": {
 			limit: 1,
