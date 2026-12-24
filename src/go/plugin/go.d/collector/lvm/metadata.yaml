@@ -27,7 +27,7 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor the health and the data and metadata space usage of LVM thin pools, and get alerts when a pool fails, has a problem with its metadata or disks, or is about to run out of space.
+          Monitor the health and space usage of LVM thin pools, and get alerts when a pool fails, has disk problems, or is about to run out of space.
 
           Thin volumes take space from their pool only when data is written to them, so a pool can run out of space while its volumes and their file systems still look free. Each thin pool has these charts:
 
