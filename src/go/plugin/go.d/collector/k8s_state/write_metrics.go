@@ -7,275 +7,233 @@ import (
 	"slices"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) writeNode(now time.Time, n *nodeState) {
-	labels := c.resourceLabels(metrix.Label{
-		Key:   "k8s_node_name",
-		Value: n.name,
-	})
-	s := &n.stats
-	values := map[string]float64{
-		"cpu_requests_utilization":   percentage(s.reqCPU, n.allocatableCPU),
-		"cpu_requests_used":          float64(s.reqCPU),
-		"cpu_limits_utilization":     percentage(s.limitCPU, n.allocatableCPU),
-		"cpu_limits_used":            float64(s.limitCPU),
-		"mem_requests_utilization":   percentage(s.reqMem, n.allocatableMem),
-		"mem_requests_used":          float64(s.reqMem),
-		"mem_limits_utilization":     percentage(s.limitMem, n.allocatableMem),
-		"mem_limits_used":            float64(s.limitMem),
-		"pods_utilization":           percentage(s.pods, n.allocatablePods),
-		"pods_available":             float64(n.allocatablePods - s.pods),
-		"pods_allocated":             float64(s.pods),
-		"ready":                      0,
-		"disk_pressure":              0,
-		"memory_pressure":            0,
-		"network_unavailable":        0,
-		"pid_pressure":               0,
-		"pods_readiness":             percentage(s.podsReady, s.pods),
-		"pods_ready":                 float64(s.podsReady),
-		"pods_unready":               float64(s.pods - s.podsReady),
-		"pods_scheduled":             float64(s.podsCondPodScheduled),
-		"pods_initialized":           float64(s.podsCondPodInitialized),
-		"pods_containers_ready":      float64(s.podsCondContainersReady),
-		"pods_pending":               float64(s.podsPhasePending),
-		"pods_running":               float64(s.podsPhaseRunning),
-		"pods_succeeded":             float64(s.podsPhaseSucceeded),
-		"pods_failed":                float64(s.podsPhaseFailed),
-		"containers":                 float64(s.containers.total),
-		"containers_running":         float64(s.containers.running),
-		"containers_waiting":         float64(s.containers.waiting),
-		"containers_terminated":      float64(s.containers.terminated),
-		"init_containers":            float64(s.initContainers.total),
-		"init_containers_running":    float64(s.initContainers.running),
-		"init_containers_waiting":    float64(s.initContainers.waiting),
-		"init_containers_terminated": float64(s.initContainers.terminated),
-		"age":                        secondsSince(now, n.creationTime),
-	}
-	for _, cond := range n.conditions {
-		value := float64(boolInt(cond.Status == corev1.ConditionTrue))
-		switch cond.Type {
-		case corev1.NodeReady:
-			values["ready"] = value
-		case corev1.NodeDiskPressure:
-			values["disk_pressure"] = value
-		case corev1.NodeMemoryPressure:
-			values["memory_pressure"] = value
-		case corev1.NodeNetworkUnavailable:
-			values["network_unavailable"] = value
-		case corev1.NodePIDPressure:
-			values["pid_pressure"] = value
-		}
-	}
-	c.metrics.node.ObserveFields(values, labels)
-	c.metrics.schedulability.ObserveStateSet(metrix.StateSetPoint{
-		States: map[string]bool{
-			"schedulable":   !n.unSchedulable,
-			"unschedulable": n.unSchedulable,
-		},
-	}, labels)
+// precision keeps three decimal places of a percentage. The chart template divides by the same value.
+const precision = 1000
+
+func (m *collectorMetrics) writeNode(node *nodeState, pods *nodePods, now time.Time) {
+	used := pods.resources
+
+	m.node.ObserveFields(map[string]float64{
+		"age": secondsSince(now, node.createdAt),
+
+		"cpu_requests_utilization": percentage(used.cpuRequests, node.allocatableCPU),
+		"cpu_requests_used":        float64(used.cpuRequests),
+		"cpu_limits_utilization":   percentage(used.cpuLimits, node.allocatableCPU),
+		"cpu_limits_used":          float64(used.cpuLimits),
+		"mem_requests_utilization": percentage(used.memRequests, node.allocatableMem),
+		"mem_requests_used":        float64(used.memRequests),
+		"mem_limits_utilization":   percentage(used.memLimits, node.allocatableMem),
+		"mem_limits_used":          float64(used.memLimits),
+		"pods_utilization":         percentage(pods.total, node.allocatablePods),
+		"pods_available":           float64(node.allocatablePods - pods.total),
+		"pods_allocated":           float64(pods.total),
+
+		"ready":               boolFloat(node.ready),
+		"disk_pressure":       boolFloat(node.diskPressure),
+		"memory_pressure":     boolFloat(node.memoryPressure),
+		"network_unavailable": boolFloat(node.networkUnavailable),
+		"pid_pressure":        boolFloat(node.pidPressure),
+
+		"pods_readiness":        percentage(pods.ready, pods.total),
+		"pods_ready":            float64(pods.ready),
+		"pods_unready":          float64(pods.total - pods.ready),
+		"pods_scheduled":        float64(pods.scheduled),
+		"pods_initialized":      float64(pods.initialized),
+		"pods_containers_ready": float64(pods.containersReady),
+
+		"pods_running":   float64(pods.running),
+		"pods_failed":    float64(pods.failed),
+		"pods_succeeded": float64(pods.succeeded),
+		"pods_pending":   float64(pods.pending),
+
+		"containers":                 float64(pods.containers.total),
+		"containers_running":         float64(pods.containers.running),
+		"containers_waiting":         float64(pods.containers.waiting),
+		"containers_terminated":      float64(pods.containers.terminated),
+		"init_containers":            float64(pods.initContainers.total),
+		"init_containers_running":    float64(pods.initContainers.running),
+		"init_containers_waiting":    float64(pods.initContainers.waiting),
+		"init_containers_terminated": float64(pods.initContainers.terminated),
+	}, node.labels)
+
+	m.nodeSchedulability.ObserveStateSet(statePoint(map[string]bool{
+		"schedulable":   !node.unschedulable,
+		"unschedulable": node.unschedulable,
+	}), node.labels)
 }
 
-func (c *Collector) writePod(now time.Time, p *podState, containers, initContainers containerCounts) {
-	if p.chartLabels == (metrix.LabelSet{}) {
-		p.chartLabels = c.podLabels(p, "")
+func (m *collectorMetrics) writePod(pod *podState, now time.Time) {
+	m.pod.ObserveFields(map[string]float64{
+		"age": secondsSince(now, pod.createdAt),
+
+		"cpu_requests_used": float64(pod.resources.cpuRequests),
+		"cpu_limits_used":   float64(pod.resources.cpuLimits),
+		"mem_requests_used": float64(pod.resources.memRequests),
+		"mem_limits_used":   float64(pod.resources.memLimits),
+
+		"ready":            boolFloat(pod.ready),
+		"scheduled":        boolFloat(pod.scheduled),
+		"initialized":      boolFloat(pod.initialized),
+		"containers_ready": boolFloat(pod.containersReady),
+
+		"containers":                 float64(pod.containerCounts.total),
+		"containers_running":         float64(pod.containerCounts.running),
+		"containers_waiting":         float64(pod.containerCounts.waiting),
+		"containers_terminated":      float64(pod.containerCounts.terminated),
+		"init_containers":            float64(pod.initContainerCounts.total),
+		"init_containers_running":    float64(pod.initContainerCounts.running),
+		"init_containers_waiting":    float64(pod.initContainerCounts.waiting),
+		"init_containers_terminated": float64(pod.initContainerCounts.terminated),
+	}, pod.labels)
+
+	m.podPhase.ObserveStateSet(statePoint(map[string]bool{
+		"running":   pod.phase == corev1.PodRunning,
+		"failed":    pod.phase == corev1.PodFailed,
+		"succeeded": pod.phase == corev1.PodSucceeded,
+		"pending":   pod.phase == corev1.PodPending,
+	}), pod.labels)
+	m.podStatusReason.ObserveStateSet(reasonPoint(pod.statusReason, podStatusReasons), pod.labels)
+
+	for i := range pod.containers {
+		m.writeContainer(&pod.containers[i])
 	}
-	labels := p.chartLabels
-	c.metrics.pod.ObserveFields(map[string]float64{
-		"cpu_requests_used":          float64(p.reqCPU),
-		"cpu_limits_used":            float64(p.limitCPU),
-		"mem_requests_used":          float64(p.reqMem),
-		"mem_limits_used":            float64(p.limitMem),
-		"ready":                      float64(boolInt(p.condPodReady == corev1.ConditionTrue)),
-		"scheduled":                  float64(boolInt(p.condPodScheduled == corev1.ConditionTrue)),
-		"initialized":                float64(boolInt(p.condPodInitialized == corev1.ConditionTrue)),
-		"containers_ready":           float64(boolInt(p.condContainersReady == corev1.ConditionTrue)),
-		"age":                        secondsSince(now, p.creationTime),
-		"containers":                 float64(containers.total),
-		"containers_running":         float64(containers.running),
-		"containers_waiting":         float64(containers.waiting),
-		"containers_terminated":      float64(containers.terminated),
-		"init_containers":            float64(initContainers.total),
-		"init_containers_running":    float64(initContainers.running),
-		"init_containers_waiting":    float64(initContainers.waiting),
-		"init_containers_terminated": float64(initContainers.terminated),
-	}, labels)
-	c.metrics.podPhase.ObserveStateSet(metrix.StateSetPoint{
-		States: map[string]bool{
-			"running":   p.phase == corev1.PodRunning,
-			"failed":    p.phase == corev1.PodFailed,
-			"succeeded": p.phase == corev1.PodSucceeded,
-			"pending":   p.phase == corev1.PodPending,
-		},
-	}, labels)
-	c.metrics.podReason.ObserveStateSet(reasonPoint(p.statusReason, podReasons), labels)
 }
 
-func (c *Collector) writeContainer(p *podState, name string, cs *containerState) {
-	if cs.chartLabels == (metrix.LabelSet{}) {
-		cs.chartLabels = c.podLabels(p, name)
-	}
-	labels := cs.chartLabels
-	// Keep the absolute restart count, readiness and optional reason flags in one point.
-	// The fields follow containerFields in newCollectorMetrics.
-	values := make([]float64, 0, 2+len(waitingReasons)+len(terminatedReasons))
-	values = append(values, float64(boolInt(cs.ready)), float64(cs.restarts))
-	values = appendReason(values, cs.waitingReason, waitingReasons)
-	values = appendReason(values, cs.terminatedReason, terminatedReasons)
-	c.metrics.container.ObservePoint(metrix.MeasureSetPoint{
+func (m *collectorMetrics) writeContainer(cntr *containerState) {
+	// The order is the order of containerFields.
+	values := make([]float64, 0, 2+len(containerWaitingReasons)+len(containerTerminatedReasons))
+	values = append(values, boolFloat(cntr.ready), float64(cntr.restarts))
+	values = appendReason(values, cntr.waitingReason, containerWaitingReasons)
+	values = appendReason(values, cntr.terminatedReason, containerTerminatedReasons)
+	m.container.ObservePoint(metrix.MeasureSetPoint{
 		Values: values,
-	}, labels)
-	c.metrics.containerState.ObserveStateSet(metrix.StateSetPoint{
-		States: map[string]bool{
-			"running":    cs.stateRunning,
-			"waiting":    cs.stateWaiting,
-			"terminated": cs.stateTerminated,
-		},
-	}, labels)
+	}, cntr.labels)
+
+	m.containerState.ObserveStateSet(statePoint(map[string]bool{
+		"running":    cntr.running,
+		"waiting":    cntr.waiting,
+		"terminated": cntr.terminated,
+	}), cntr.labels)
 }
 
-func appendReason(values []float64, reason string, known []string) []float64 {
-	reason = knownReason(reason, known)
-	for _, v := range known {
-		values = append(values, float64(boolInt(reason == v)))
+func (m *collectorMetrics) writeDeployment(deploy *deploymentState, now time.Time) {
+	m.deployment.ObserveFields(map[string]float64{
+		"age": secondsSince(now, deploy.createdAt),
+
+		"available":       boolFloat(deploy.available),
+		"progressing":     boolFloat(deploy.progressing),
+		"replica_failure": boolFloat(deploy.replicaFailure),
+
+		"replicas_desired": float64(deploy.replicas),
+		"replicas_current": float64(deploy.availableReplicas),
+		"replicas_ready":   float64(deploy.readyReplicas),
+	}, deploy.labels)
+}
+
+func (m *collectorMetrics) writeCronJob(cj *cronJobState, runs *cronJobRuns, now time.Time) {
+	lastCompletionDuration := math.NaN()
+	if !runs.lastCompletedAt.IsZero() {
+		lastCompletionDuration = runs.lastCompletionDuration.Seconds()
 	}
-	return values
+
+	m.cronJob.ObserveFields(map[string]float64{
+		"age": secondsSince(now, cj.createdAt),
+
+		"jobs_completed": float64(runs.completed),
+		"jobs_failed":    float64(runs.failed),
+		"jobs_running":   float64(runs.running),
+		"jobs_suspended": float64(runs.suspended),
+
+		"jobs_failed_pod_failure_policy":     float64(runs.podFailurePolicy),
+		"jobs_failed_backoff_limit_exceeded": float64(runs.backoffLimitExceeded),
+		"jobs_failed_deadline_exceeded":      float64(runs.deadlineExceeded),
+
+		"last_completion_duration": lastCompletionDuration,
+		"last_completed_time_ago":  secondsSince(now, cj.lastSucceededAt),
+		"last_schedule_time_ago":   secondsSince(now, cj.lastScheduledAt),
+	}, cj.labels)
+
+	hasEnded := !runs.lastEndedAt.IsZero()
+	m.cronJobLastExecutionStatus.ObserveStateSet(statePoint(map[string]bool{
+		"completed": hasEnded && runs.lastSucceeded,
+		"failed":    hasEnded && !runs.lastSucceeded,
+	}), cj.labels)
+	m.cronJobSuspendStatus.ObserveStateSet(statePoint(map[string]bool{
+		"enabled":   !cj.suspended,
+		"suspended": cj.suspended,
+	}), cj.labels)
 }
 
+func (m *collectorMetrics) writePVC(pvc *pvcState) {
+	m.pvc.ObserveFields(map[string]float64{
+		"requested":          bytesOrGap(pvc.requested),
+		"capacity":           bytesOrGap(pvc.capacity),
+		"capacity_shortfall": bytesOrGap(pvc.capacityShortfall()),
+	}, pvc.labels)
+}
+
+func statePoint(states map[string]bool) metrix.StateSetPoint {
+	return metrix.StateSetPoint{
+		States: states,
+	}
+}
+
+// reasonPoint has no active state without a reason.
 func reasonPoint(reason string, known []string) metrix.StateSetPoint {
 	if reason == "" {
 		return metrix.StateSetPoint{}
 	}
-	return metrix.StateSetPoint{
-		States: map[string]bool{knownReason(reason, known): true},
+	return statePoint(map[string]bool{knownReason(reason, known): true})
+}
+
+// appendReason adds a value for every known reason: 1 for the given reason and 0 for the others.
+func appendReason(values []float64, reason string, known []string) []float64 {
+	reason = knownReason(reason, known)
+	for _, r := range known {
+		values = append(values, boolFloat(r == reason))
 	}
+	return values
 }
 
 func knownReason(reason string, known []string) string {
-	if reason != "" && !slices.Contains(known, reason) {
-		return "Other"
+	if reason == "" || slices.Contains(known, reason) {
+		return reason
 	}
-	return reason
+	return otherReason
 }
 
-func (c *Collector) writeDeployment(now time.Time, d *deploymentState) {
-	labels := c.resourceLabels(
-		metrix.Label{
-			Key:   "k8s_namespace",
-			Value: d.namespace,
-		},
-		metrix.Label{
-			Key:   "k8s_deployment_name",
-			Value: d.name,
-		},
-	)
-	values := map[string]float64{
-		"available":       0,
-		"progressing":     0,
-		"replica_failure": 0,
-		"desired":         float64(d.replicas),
-		"current":         float64(d.availableReplicas),
-		"ready":           float64(d.readyReplicas),
-		"age":             secondsSince(now, d.creationTime),
-	}
-	for _, cond := range d.conditions {
-		value := float64(boolInt(cond.Status == corev1.ConditionTrue))
-		switch cond.Type {
-		case appsv1.DeploymentAvailable:
-			values["available"] = value
-		case appsv1.DeploymentProgressing:
-			values["progressing"] = value
-		case appsv1.DeploymentReplicaFailure:
-			values["replica_failure"] = value
-		}
-	}
-	c.metrics.deployment.ObserveFields(values, labels)
-}
-
-func (c *Collector) writeCronJob(now time.Time, cj *cronJobState, s *jobStats) {
-	labels := c.resourceLabels(
-		metrix.Label{
-			Key:   "k8s_namespace",
-			Value: cj.namespace,
-		},
-		metrix.Label{
-			Key:   "k8s_cronjob_name",
-			Value: cj.name,
-		},
-	)
-	duration := math.NaN()
-	if !s.lastCompletion.IsZero() {
-		duration = math.Trunc(s.lastDuration.Seconds())
-	}
-	c.metrics.cronJob.ObserveFields(map[string]float64{
-		"completed":                float64(s.completed),
-		"failed":                   float64(s.failed),
-		"running":                  float64(s.running),
-		"suspended":                float64(s.suspended),
-		"pod_failure_policy":       float64(s.podFailurePolicy),
-		"backoff_limit_exceeded":   float64(s.backoffLimitExceeded),
-		"deadline_exceeded":        float64(s.deadlineExceeded),
-		"last_completion_duration": duration,
-		"last_completed_time_ago":  optionalSecondsSince(now, cj.lastSuccessfulTime),
-		"last_schedule_time_ago":   optionalSecondsSince(now, cj.lastScheduleTime),
-		"age":                      secondsSince(now, cj.creationTime),
-	}, labels)
-	c.metrics.lastExecution.ObserveStateSet(metrix.StateSetPoint{
-		States: map[string]bool{
-			"completed": s.lastSucceeded,
-			"failed":    !s.lastEnd.IsZero() && !s.lastSucceeded,
-		},
-	}, labels)
-	c.metrics.suspend.ObserveStateSet(metrix.StateSetPoint{
-		States: map[string]bool{
-			"enabled":   !cj.suspend,
-			"suspended": cj.suspend,
-		},
-	}, labels)
-}
-
-func (c *Collector) writePVC(p *pvcState) {
-	labels := c.resourceLabels(
-		metrix.Label{
-			Key:   "k8s_namespace",
-			Value: p.namespace,
-		},
-		metrix.Label{
-			Key:   "k8s_pvc_name",
-			Value: p.name,
-		},
-	)
-	// Compute the difference in bytes before converting either quantity to float64.
-	c.metrics.pvc.ObserveFields(map[string]float64{
-		"requested":          storageValue(p.requested, p.hasRequested),
-		"capacity":           storageValue(p.capacity, p.hasCapacity),
-		"capacity_shortfall": storageValue(p.capacityShortfall()),
-	}, labels)
-}
-
-func storageValue(bytes int64, available bool) float64 {
-	if !available {
+func bytesOrGap(n *int64) float64 {
+	if n == nil {
 		return math.NaN()
 	}
-	return float64(bytes)
+	return float64(*n)
 }
 
-func secondsSince(now, start time.Time) float64 { return math.Trunc(now.Sub(start).Seconds()) }
-
-func optionalSecondsSince(now time.Time, start *time.Time) float64 {
-	if start == nil {
+// secondsSince returns a gap for a time that is not set.
+func secondsSince(now, t time.Time) float64 {
+	if t.IsZero() {
 		return math.NaN()
 	}
-	return secondsSince(now, *start)
+	return now.Sub(t).Seconds()
 }
 
 func percentage(value, total int64) float64 {
 	if total == 0 {
 		return 0
 	}
-	return math.Trunc(float64(value) / float64(total) * 100 * 1000)
+	return float64(value) / float64(total) * 100 * precision
 }
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func boolFloat(b bool) float64 { return float64(boolInt(b)) }

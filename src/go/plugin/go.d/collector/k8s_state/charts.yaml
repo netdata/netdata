@@ -167,10 +167,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'node_schedulability_state{node_schedulability_state="schedulable"}'
-                name: schedulable
-              - selector: 'node_schedulability_state{node_schedulability_state="unschedulable"}'
-                name: unschedulable
+              - selector: node_schedulability_state
       - family: node pods readiness
         metrics:
           - node_pods_readiness
@@ -395,17 +392,10 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'pod_phase_state{pod_phase_state="running"}'
-                name: running
-              - selector: 'pod_phase_state{pod_phase_state="failed"}'
-                name: failed
-              - selector: 'pod_phase_state{pod_phase_state="succeeded"}'
-                name: succeeded
-              - selector: 'pod_phase_state{pod_phase_state="pending"}'
-                name: pending
+              - selector: pod_phase_state
       - family: pod status
         metrics:
-          - pod_reason_state
+          - pod_status_reason_state
         charts:
           - context: pod_status_reason
             title: Status reason
@@ -414,18 +404,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'pod_reason_state{pod_reason_state="Evicted"}'
-                name: Evicted
-              - selector: 'pod_reason_state{pod_reason_state="NodeAffinity"}'
-                name: NodeAffinity
-              - selector: 'pod_reason_state{pod_reason_state="NodeLost"}'
-                name: NodeLost
-              - selector: 'pod_reason_state{pod_reason_state="Shutdown"}'
-                name: Shutdown
-              - selector: 'pod_reason_state{pod_reason_state="UnexpectedAdmissionError"}'
-                name: UnexpectedAdmissionError
-              - selector: 'pod_reason_state{pod_reason_state="Other"}'
-                name: Other
+              - selector: pod_status_reason_state
       - family: pod age
         metrics:
           - pod_age
@@ -532,12 +511,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'container_state{container_state="running"}'
-                name: running
-              - selector: 'container_state{container_state="waiting"}'
-                name: waiting
-              - selector: 'container_state{container_state="terminated"}'
-                name: terminated
+              - selector: container_state
       - family: container waiting reason
         metrics:
           - container_waiting_ContainerCreating
@@ -632,9 +606,9 @@ groups:
                 name: progressing
       - family: deployment replicas
         metrics:
-          - deployment_desired
-          - deployment_current
-          - deployment_ready
+          - deployment_replicas_desired
+          - deployment_replicas_current
+          - deployment_replicas_ready
         charts:
           - context: deployment_replicas
             title: Deployment Replicas
@@ -643,11 +617,11 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: deployment_desired
+              - selector: deployment_replicas_desired
                 name: desired
-              - selector: deployment_current
+              - selector: deployment_replicas_current
                 name: current
-              - selector: deployment_ready
+              - selector: deployment_replicas_ready
                 name: ready
       - family: deployment age
         metrics:
@@ -669,13 +643,13 @@ groups:
     groups:
       - family: cronjob jobs
         metrics:
-          - cronjob_completed
-          - cronjob_failed
-          - cronjob_running
-          - cronjob_suspended
-          - cronjob_pod_failure_policy
-          - cronjob_backoff_limit_exceeded
-          - cronjob_deadline_exceeded
+          - cronjob_jobs_completed
+          - cronjob_jobs_failed
+          - cronjob_jobs_running
+          - cronjob_jobs_suspended
+          - cronjob_jobs_failed_pod_failure_policy
+          - cronjob_jobs_failed_backoff_limit_exceeded
+          - cronjob_jobs_failed_deadline_exceeded
         charts:
           - context: cronjob_jobs_count_by_status
             title: CronJob Jobs Count by Status
@@ -684,13 +658,13 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: cronjob_completed
+              - selector: cronjob_jobs_completed
                 name: completed
-              - selector: cronjob_failed
+              - selector: cronjob_jobs_failed
                 name: failed
-              - selector: cronjob_running
+              - selector: cronjob_jobs_running
                 name: running
-              - selector: cronjob_suspended
+              - selector: cronjob_jobs_suspended
                 name: suspended
           - context: cronjob_jobs_failed_by_reason
             title: CronJob Jobs Failed by Reason
@@ -699,11 +673,11 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: cronjob_pod_failure_policy
+              - selector: cronjob_jobs_failed_pod_failure_policy
                 name: pod_failure_policy
-              - selector: cronjob_backoff_limit_exceeded
+              - selector: cronjob_jobs_failed_backoff_limit_exceeded
                 name: backoff_limit_exceeded
-              - selector: cronjob_deadline_exceeded
+              - selector: cronjob_jobs_failed_deadline_exceeded
                 name: deadline_exceeded
       - family: cronjob execution
         metrics:
@@ -719,10 +693,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'cronjob_last_execution_status{cronjob_last_execution_status="completed"}'
-                name: completed
-              - selector: 'cronjob_last_execution_status{cronjob_last_execution_status="failed"}'
-                name: failed
+              - selector: cronjob_last_execution_status
           - context: cronjob_last_completion_duration
             title: CronJob Last Completion Duration
             units: seconds
@@ -761,10 +732,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: 'cronjob_suspend_status{cronjob_suspend_status="enabled"}'
-                name: enabled
-              - selector: 'cronjob_suspend_status{cronjob_suspend_status="suspended"}'
-                name: suspended
+              - selector: cronjob_suspend_status
       - family: cronjob age
         metrics:
           - cronjob_age

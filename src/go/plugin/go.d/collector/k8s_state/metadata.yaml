@@ -13,6 +13,13 @@ modules:
       keywords:
         - kubernetes
         - k8s
+        - kube-state-metrics
+        - pod
+        - node
+        - deployment
+        - cronjob
+        - persistentvolumeclaim
+        - pvc
       related_resources:
         integrations:
           list:
@@ -28,78 +35,219 @@ modules:
             - plugin_name: go.d.plugin
               module_name: coredns
       info_provided_to_referring_integrations:
-        description: ""
+        description: The state of the Nodes, Pods, containers, Deployments, CronJobs, and PersistentVolumeClaims of the cluster.
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Kubernetes Nodes, Pods, Containers, Deployments, CronJobs and PersistentVolumeClaims.
-        method_description: ""
+          This collector monitors the state of the Nodes, Pods, containers, Deployments, CronJobs, and PersistentVolumeClaims (PVCs) in a Kubernetes cluster.
+
+          Use it to find:
+
+          - Nodes that are not ready, or that have little CPU, memory, or Pod capacity left to allocate.
+          - Pods that are pending or failed, and containers that restart, with the reason (for example `CrashLoopBackOff`, `ImagePullBackOff`, or `OOMKilled`).
+          - Deployments with fewer available replicas than desired.
+          - CronJobs that fail, take longer than usual, or have not run for a long time.
+          - PVCs with less capacity than requested.
+
+          CPU and memory charts show the requests and limits of containers, not their usage. For the usage, see the Kubernetes Containers integration.
+        method_description: |
+          The collector connects to the API server of the cluster with the service account of the Netdata Pod. It reads the list of objects at startup, and then Kubernetes sends it every change, so a collection makes no requests of its own. The collector never changes the objects of the cluster.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: false
       additional_permissions:
         description: |
-          The collector reads cluster state from the Kubernetes API with the permissions below, granted cluster-wide (all namespaces). It only reads cluster objects; the access review is a query that stores nothing.
+          The service account of the Netdata Pod needs the permissions below for the whole cluster (all namespaces). The ClusterRole of the Netdata Helm chart grants them.
 
           | Resource | API group | Verbs | Used for |
           |:---------|:----------|:------|:---------|
           | `nodes` | core (`""`) | `list`, `watch` | Node metrics. |
-          | `pods` | core (`""`) | `list`, `watch` | Pod and container metrics, and the pod and container counts of each Node. |
+          | `pods` | core (`""`) | `list`, `watch` | Pod and container metrics, and the Pods and containers of each Node. |
           | `deployments` | `apps` | `list`, `watch` | Deployment metrics. |
-          | `cronjobs` | `batch` | `list`, `watch` | CronJob metrics. |
-          | `jobs` | `batch` | `list`, `watch` | The Job runs behind the CronJob metrics (status, failure reason, duration). |
-          | `persistentvolumeclaims` | core (`""`) | `list`, `watch` | PVC metrics. Optional, see below. |
-          | `namespaces` | core (`""`) | `get` | The UID of the `kube-system` Namespace, used as the `k8s_cluster_id` label. Without it the label is empty and a warning is logged. |
-          | `selfsubjectaccessreviews` | `authorization.k8s.io` | `create` | A check at startup that the `persistentvolumeclaims` permissions are granted. The default `system:basic-user` ClusterRole gives it to every authenticated account. |
-          | `/version` (non-resource URL) | n/a | `get` | The connection check when the job starts. The default `system:public-info-viewer` ClusterRole gives it to every account. |
+          | `cronjobs`, `jobs` | `batch` | `list`, `watch` | CronJob metrics. |
+          | `persistentvolumeclaims` | core (`""`) | `list`, `watch` | PVC metrics. Optional: without these permissions only the PVC charts are missing. |
+          | `namespaces` | core (`""`) | `get` | The `k8s_cluster_id` label. Optional: without this permission the label is empty. |
 
-          The official Netdata Helm chart grants every row down to `namespaces` (`persistentvolumeclaims` from the release that adds PVC metrics). With your own ClusterRole, add those rows; the last two are allowed by the default Kubernetes ClusterRoles.
+          All other permissions are required: if one is missing, the collector shows no charts at all.
 
-          Without the `persistentvolumeclaims` permissions the PVC metrics are skipped with one warning and all other metrics work. They are checked once, at startup, so permissions granted later take effect after the collector is restarted.
+          The collector also gets the version of the API server (`/version`) and checks its own PVC permissions (`selfsubjectaccessreviews`). The default roles of Kubernetes allow both to every service account.
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The [Netdata Helm chart](/packaging/installer/methods/kubernetes.md) runs this collector by default, in the Deployment `netdata-k8s-state`. You don't need to configure anything.
+
+            If you installed Netdata in the cluster in another way, the collector is turned off, and you need to [turn it on](#prerequisites).
         limits:
-          description: ""
+          description: |
+            - Pods of Jobs are not monitored, and the Pod and container counts of a Node do not include them. For CronJobs, see the CronJob charts.
+            - To skip any other Pod, add the annotation `netdata.cloud/ignore: "true"` to it. The counts of its Node then do not include it either.
+            - If the environment variable `MY_NODE_NAME` is set for Netdata, the collector monitors only this Node and its Pods. It still monitors the Deployments, CronJobs, and PVCs of the whole cluster.
         performance_impact:
-          description: ""
+          description: |
+            The collector keeps the monitored objects in memory, and creates 11 charts for every Pod and 5 for every container. In a cluster with thousands of Pods, this needs memory on the Agent and on its Parent. To reduce the load, increase `update_every`, or skip Pods that you don't need with the annotation from [Limits](#limits).
+
+            The load on the API server is low: one list request for each resource type at startup, and one open watch for each after that.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Turn on the collector
+            description: |
+              Only if you did not install Netdata with the Helm chart.
+
+              Turn on the `k8s_state` module in `go.d.conf` of one Netdata Agent that runs in the cluster. One is enough: it monitors the whole cluster, and a second one creates the same charts again.
+
+              ```yaml
+              modules:
+                k8s_state: yes
+              ```
+          - title: Give the service account access to the cluster
+            description: |
+              Only if you did not install Netdata with the Helm chart, or if you use your own ClusterRole.
+
+              Create this ClusterRole, and bind it to the service account of the Netdata Pod. In this example, both the service account and its namespace have the name `netdata`.
+
+              ```yaml
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRole
+              metadata:
+                name: netdata-k8s-state
+              rules:
+                - apiGroups: [""]
+                  resources: ["nodes", "pods", "persistentvolumeclaims"]
+                  verbs: ["list", "watch"]
+                - apiGroups: ["apps"]
+                  resources: ["deployments"]
+                  verbs: ["list", "watch"]
+                - apiGroups: ["batch"]
+                  resources: ["cronjobs", "jobs"]
+                  verbs: ["list", "watch"]
+                - apiGroups: [""]
+                  resources: ["namespaces"]
+                  verbs: ["get"]
+              ---
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRoleBinding
+              metadata:
+                name: netdata-k8s-state
+              roleRef:
+                apiGroup: rbac.authorization.k8s.io
+                kind: ClusterRole
+                name: netdata-k8s-state
+              subjects:
+                - kind: ServiceAccount
+                  name: netdata
+                  namespace: netdata
+              ```
+
+              To check the access, run this command. The answer is `yes`:
+
+              ```bash
+              kubectl auth can-i list deployments --all-namespaces --as=system:serviceaccount:netdata:netdata
+              ```
       configuration:
         file:
           name: go.d/k8s_state.conf
         options:
-          description: ""
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
-          list: []
+          list:
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
         examples:
           folding:
             title: Config
             enabled: true
-          list: []
+          list:
+            - name: Basic
+              description: The whole cluster. This is the same as the stock job.
+              config: |
+                jobs:
+                  - name: k8s_state
+            - name: Large cluster
+              description: Collect every 10 seconds, to reduce the load of a cluster with thousands of Pods.
+              config: |
+                jobs:
+                  - name: k8s_state
+                    update_every: 10
+            - name: Netdata Helm chart
+              description: Change the job in the values of the Helm chart. This job tries again every 60 seconds if it cannot connect to the API server at startup.
+              config: |
+                k8sState:
+                  configs:
+                    go.d-k8s_state:
+                      data: |
+                        jobs:
+                          - name: k8s_state
+                            update_every: 1
+                            autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: 'failed to list `type`: `resource` is forbidden: User "`service account`" cannot list resource "`resource`" in API group "`group`" at the cluster scope'
+            when: The job runs, but there are no charts.
+            cause: |
+              The service account of the Netdata Pod has no permission to list this resource. The collector shows no charts until it has all required permissions.
+            fix: |
+              Add the resource to the ClusterRole of the service account, see [Give the service account access to the cluster](#give-the-service-account-access-to-the-cluster). The charts appear within a minute, without a restart.
+          - error: "PersistentVolumeClaim metrics are disabled: the service account cannot list or watch persistentvolumeclaims. Grant the access in its ClusterRole and restart the job"
+            when: All charts exist, except the PVC charts.
+            cause: |
+              The service account of the Netdata Pod has no permission to list and watch PVCs. The collector checks this permission only at startup.
+            fix: |
+              Add `persistentvolumeclaims` with the verbs `list` and `watch` to the ClusterRole of the service account, and then restart the Netdata Pod. With the Helm chart, upgrade to a version that grants this permission.
+          - error: "the 'k8s_cluster_id' label is empty: cannot get the kube-system namespace: namespaces \"kube-system\" is forbidden"
+            cause: |
+              The service account of the Netdata Pod has no permission to get Namespaces. The collector uses the UID of the `kube-system` Namespace as the ID of the cluster.
+            fix: |
+              Add `namespaces` with the verb `get` to the ClusterRole of the service account, and then restart the Netdata Pod.
+          - error: "create Kubernetes client: not running inside a Kubernetes cluster"
+            cause: |
+              Netdata does not run in a Pod. The collector works only inside the cluster that it monitors.
+            fix: |
+              [Install Netdata in the cluster](/packaging/installer/methods/kubernetes.md), and turn off the `k8s_state` module in `go.d.conf` of this Agent.
+          - error: "create Kubernetes client: open /var/run/secrets/kubernetes.io/serviceaccount/token: no such file or directory"
+            cause: |
+              The Netdata Pod has no service account token, because `automountServiceAccountToken` is `false` for the Pod or its service account.
+            fix: |
+              Set `automountServiceAccountToken: true` in the Pod template of Netdata.
+          - error: 'connect to the Kubernetes API server: Get "https://`address`/version": dial tcp `address`: i/o timeout'
+            cause: |
+              The Netdata Pod cannot reach the API server. Often, a network policy blocks the connection, or the network of the Node was not ready when the Pod started.
+            fix: |
+              Allow connections from the Netdata Pod to the API server. If the network needs more time at startup, set `autodetection_retry`, for example to `60`.
+          - error: 'connect to the Kubernetes API server: Get "https://`address`/version": dial tcp `address`: connect: connection refused'
+            cause: |
+              The API server was not running when the collector started.
+            fix: |
+              Restart the Netdata Pod after the API server is up. To retry automatically, set `autodetection_retry`, for example to `60`.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A chart has a gap when Kubernetes does not report a value, for example the last success of a CronJob that never succeeded, or the capacity of a pending PVC.
       availability: []
       scopes:
         - name: node
-          description: These metrics refer to the Node.
+          description: |
+            One Node of the cluster. The Pod and container charts count the Pods on this Node, except Pods of Jobs and ignored Pods.
           labels:
             - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
             - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
             - name: k8s_node_name
-              description: Node name.
+              description: Name of the Node.
           metrics:
             - name: k8s_state.node_allocatable_cpu_requests_utilization
               description: CPU requests utilization
@@ -239,126 +387,26 @@ modules:
               chart_type: line
               dimensions:
                 - name: age
-        - name: deployment
-          description: These metrics refer to Deployments.
-          labels:
-            - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
-            - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
-            - name: k8s_deployment_name
-              description: Deployment name.
-            - name: k8s_namespace
-              description: Namespace.
-          metrics:
-            - name: k8s_state.deployment_conditions
-              description: Deployment Conditions
-              unit: 'status'
-              chart_type: line
-              dimensions:
-                - name: available
-                - name: replica_failure
-                - name: progressing
-            - name: k8s_state.deployment_replicas
-              description: Deployment Replicas
-              unit: 'replicas'
-              chart_type: line
-              dimensions:
-                - name: desired
-                - name: current
-                - name: ready
-            - name: k8s_state.deployment_age
-              description: Deployment Age
-              unit: 'seconds'
-              chart_type: line
-              dimensions:
-                - name: age
-        - name: cronjob
-          description: These metrics refer to CronJobs.
-          labels:
-            - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
-            - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
-            - name: k8s_cronjob_name
-              description: CronJob name.
-            - name: k8s_namespace
-              description: Namespace.
-          metrics:
-            - name: k8s_state.cronjob_jobs_count_by_status
-              description: CronJob Jobs Count by Status
-              unit: 'jobs'
-              chart_type: line
-              dimensions:
-                - name: completed
-                - name: failed
-                - name: running
-                - name: suspended
-            - name: k8s_state.cronjob_jobs_failed_by_reason
-              description: CronJob Jobs Failed by Reason
-              unit: 'jobs'
-              chart_type: line
-              dimensions:
-                - name: pod_failure_policy
-                - name: backoff_limit_exceeded
-                - name: deadline_exceeded
-            - name: k8s_state.cronjob_last_execution_status
-              description: CronJob Last Execution Status
-              unit: 'status'
-              chart_type: line
-              dimensions:
-                - name: completed
-                - name: failed
-            - name: k8s_state.cronjob_last_completion_duration
-              description: CronJob Last Completion Duration
-              unit: 'seconds'
-              chart_type: line
-              dimensions:
-                - name: last_completion
-            - name: k8s_state.cronjob_last_completed_time_ago
-              description: CronJob Last Completed Time Ago
-              unit: 'seconds'
-              chart_type: line
-              dimensions:
-                - name: last_completed_ago
-            - name: k8s_state.cronjob_last_schedule_time_ago
-              description: CronJob Last Schedule Time Ago
-              unit: 'seconds'
-              chart_type: line
-              dimensions:
-                - name: last_schedule_ago
-            - name: k8s_state.cronjob_suspend_status
-              description: CronJob Suspend Status
-              unit: 'status'
-              chart_type: line
-              dimensions:
-                - name: enabled
-                - name: suspended
-            - name: k8s_state.cronjob_age
-              description: CronJob Age
-              unit: 'seconds'
-              chart_type: line
-              dimensions:
-                - name: age
         - name: pod
-          description: These metrics refer to the Pod.
+          description: |
+            One Pod, except Pods of Jobs and ignored Pods.
           labels:
             - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
             - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
             - name: k8s_node_name
-              description: Node name.
+              description: Name of the Node. Empty until the Pod is scheduled.
             - name: k8s_namespace
               description: Namespace.
             - name: k8s_controller_kind
-              description: Controller kind (ReplicaSet, DaemonSet, StatefulSet, Job, etc.).
+              description: Kind of the controller that manages the Pod, for example `ReplicaSet`, `DaemonSet`, or `StatefulSet`. Empty for a Pod without a controller.
             - name: k8s_controller_name
-              description: Controller name.
+              description: Name of the controller that manages the Pod.
             - name: k8s_pod_name
-              description: Pod name.
+              description: Name of the Pod.
             - name: k8s_qos_class
-              description: Pod QOS class (burstable, guaranteed, besteffort).
+              description: 'Quality of Service class of the Pod: `guaranteed`, `burstable`, or `besteffort`.'
           metrics:
             - name: k8s_state.pod_cpu_requests_used
               description: CPU requests used
@@ -443,26 +491,27 @@ modules:
                 - name: waiting
                 - name: terminated
         - name: container
-          description: These metrics refer to the Pod container.
+          description: |
+            One container of a Pod. The reasons of the waiting and terminated states are the last known ones: they stay after the container runs again, so you can see why it restarted.
           labels:
             - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
             - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
             - name: k8s_node_name
-              description: Node name.
+              description: Name of the Node. Empty until the Pod is scheduled.
             - name: k8s_namespace
               description: Namespace.
             - name: k8s_controller_kind
-              description: Controller kind (ReplicaSet, DaemonSet, StatefulSet, Job, etc.).
+              description: Kind of the controller that manages the Pod, for example `ReplicaSet`, `DaemonSet`, or `StatefulSet`. Empty for a Pod without a controller.
             - name: k8s_controller_name
-              description: Controller name.
+              description: Name of the controller that manages the Pod.
             - name: k8s_pod_name
-              description: Pod name.
+              description: Name of the Pod.
             - name: k8s_qos_class
-              description: Pod QOS class (burstable, guaranteed, besteffort).
+              description: 'Quality of Service class of the Pod: `guaranteed`, `burstable`, or `besteffort`.'
             - name: k8s_container_name
-              description: Container name.
+              description: Name of the container.
           metrics:
             - name: k8s_state.pod_container_readiness_state
               description: Readiness state
@@ -510,23 +559,123 @@ modules:
                 - name: Evicted
                 - name: OOMKilled
                 - name: Other
-        - name: persistent volume claim
+        - name: deployment
           description: |
-            These metrics refer to the PersistentVolumeClaim.
-
-            - Requested Storage shows the storage requested by the PVC. Capacity shows the capacity reported in its status. These are Kubernetes allocation values, not filesystem usage or free space.
-            - Capacity Shortfall is `max(requested - capacity, 0)`. It is positive while reported capacity is below the request and zero when capacity meets or exceeds the request. A persistent shortfall can indicate an expansion that is pending or failed; it does not identify the cause.
-            - Each chart has one dimension. Summing across PVCs gives total requested storage, total reported capacity, or total outstanding requested capacity. Excess capacity on one PVC does not cancel another PVC's shortfall.
-            - Unknown values are gaps, not zero. For example, a Pending PVC without reported capacity has no Capacity or Capacity Shortfall values.
+            One Deployment.
           labels:
             - name: k8s_cluster_id
-              description: Cluster ID. This is equal to the kube-system namespace UID.
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
             - name: k8s_cluster_name
-              description: Cluster name. Cluster name discovery only works in GKE.
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
+            - name: k8s_deployment_name
+              description: Name of the Deployment.
+            - name: k8s_namespace
+              description: Namespace.
+          metrics:
+            - name: k8s_state.deployment_conditions
+              description: Deployment Conditions
+              unit: 'status'
+              chart_type: line
+              dimensions:
+                - name: available
+                - name: replica_failure
+                - name: progressing
+            - name: k8s_state.deployment_replicas
+              description: Deployment Replicas
+              unit: 'replicas'
+              chart_type: line
+              dimensions:
+                - name: desired
+                - name: current
+                - name: ready
+            - name: k8s_state.deployment_age
+              description: Deployment Age
+              unit: 'seconds'
+              chart_type: line
+              dimensions:
+                - name: age
+        - name: cronjob
+          description: |
+            One CronJob. The charts are based on the Jobs that Kubernetes still keeps. By default, these are the last three successful Jobs and the last failed Job (`successfulJobsHistoryLimit` and `failedJobsHistoryLimit`).
+          labels:
+            - name: k8s_cluster_id
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
+            - name: k8s_cluster_name
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
+            - name: k8s_cronjob_name
+              description: Name of the CronJob.
+            - name: k8s_namespace
+              description: Namespace.
+          metrics:
+            - name: k8s_state.cronjob_jobs_count_by_status
+              description: CronJob Jobs Count by Status
+              unit: 'jobs'
+              chart_type: line
+              dimensions:
+                - name: completed
+                - name: failed
+                - name: running
+                - name: suspended
+            - name: k8s_state.cronjob_jobs_failed_by_reason
+              description: CronJob Jobs Failed by Reason
+              unit: 'jobs'
+              chart_type: line
+              dimensions:
+                - name: pod_failure_policy
+                - name: backoff_limit_exceeded
+                - name: deadline_exceeded
+            - name: k8s_state.cronjob_last_execution_status
+              description: CronJob Last Execution Status
+              unit: 'status'
+              chart_type: line
+              dimensions:
+                - name: completed
+                - name: failed
+            - name: k8s_state.cronjob_last_completion_duration
+              description: CronJob Last Completion Duration
+              unit: 'seconds'
+              chart_type: line
+              dimensions:
+                - name: last_completion
+            - name: k8s_state.cronjob_last_completed_time_ago
+              description: CronJob Last Completed Time Ago
+              unit: 'seconds'
+              chart_type: line
+              dimensions:
+                - name: last_completed_ago
+            - name: k8s_state.cronjob_last_schedule_time_ago
+              description: CronJob Last Schedule Time Ago
+              unit: 'seconds'
+              chart_type: line
+              dimensions:
+                - name: last_schedule_ago
+            - name: k8s_state.cronjob_suspend_status
+              description: CronJob Suspend Status
+              unit: 'status'
+              chart_type: line
+              dimensions:
+                - name: enabled
+                - name: suspended
+            - name: k8s_state.cronjob_age
+              description: CronJob Age
+              unit: 'seconds'
+              chart_type: line
+              dimensions:
+                - name: age
+        - name: persistent volume claim
+          description: |
+            One PVC. The charts show allocated storage, not used or free space.
+
+            The capacity shortfall is the part of the request that the capacity does not cover. It is zero when the capacity is equal to the request or higher. A shortfall that does not go away can mean that an expansion of the volume is pending or failed.
+          labels:
+            - name: k8s_cluster_id
+              description: UID of the `kube-system` Namespace. It identifies the cluster.
+            - name: k8s_cluster_name
+              description: Name of the cluster in Google Kubernetes Engine, in the form `gke_project_location_name`. Empty in other clusters.
             - name: k8s_namespace
               description: Namespace.
             - name: k8s_pvc_name
-              description: PersistentVolumeClaim name.
+              description: Name of the PVC.
           metrics:
             - name: k8s_state.pvc_requested_storage
               description: PVC Requested Storage

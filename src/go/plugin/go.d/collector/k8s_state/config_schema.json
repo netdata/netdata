@@ -6,12 +6,26 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     }
   },
-  "uiSchema": {}
+  "uiSchema": {
+    "update_every": {
+      "ui:help": "Increase the interval in a cluster with thousands of Pods to reduce the load on Netdata."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set a retry if the Kubernetes API server can start later than Netdata."
+    }
+  }
 }

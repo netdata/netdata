@@ -3,7 +3,6 @@
 package k8s_state
 
 import (
-	"context"
 	"math"
 	"testing"
 	"testing/synctest"
@@ -11,326 +10,612 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func startCollector(t *testing.T, client kubernetes.Interface) (*Collector, *chartengine.Engine) {
-	t.Helper()
-	creator, ok := collectorapi.DefaultRegistry.Lookup("k8s_state")
-	require.True(t, ok)
-	require.NotNil(t, creator.CreateV2)
-	c := creator.CreateV2().(*Collector)
-	c.newKubeClient = func() (kubernetes.Interface, error) { return client, nil }
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, c.Check(t.Context()))
-	engine := collecttest.NewChartEngine(t, c)
-	require.Empty(t, collecttest.CollectPlan(t, c, engine).Actions)
-	time.Sleep(c.initDelay)
-	return c, engine
+func TestCollector_Collect(t *testing.T) {
+	tests := map[string]struct {
+		objects func() []runtime.Object
+		want    map[string]float64
+	}{
+		"node": {
+			objects: func() []runtime.Object {
+				node := newNode("worker")
+				node.CreationTimestamp = *ago(time.Hour)
+				node.Spec.Unschedulable = true
+				node.Status.Conditions = append(node.Status.Conditions,
+					corev1.NodeCondition{
+						Type:   corev1.NodePIDPressure,
+						Status: corev1.ConditionTrue,
+					},
+					corev1.NodeCondition{
+						Type:   corev1.NodeMemoryPressure,
+						Status: corev1.ConditionUnknown,
+					},
+				)
+				return []runtime.Object{node}
+			},
+			want: map[string]float64{
+				"node_age":            3600,
+				"node_pods_available": 10,
+				"node_ready":          1,
+				"node_pid_pressure":   1,
+				"node_schedulability_state:unschedulable": 1,
+			},
+		},
+		"pod": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodRunning, corev1.PodScheduled, corev1.PodInitialized)
+				pod.CreationTimestamp = *ago(time.Hour)
+				pod.Spec.Containers = []corev1.Container{
+					newContainer("100m", "1", "100", "1000"),
+					newContainer("200m", "2", "200", "2000"),
+				}
+				pod.Spec.InitContainers = []corev1.Container{newContainer("1", "250m", "1Ki", "50")}
+				pod.Status.Reason = "Evicted"
+				pod.Status.InitContainerStatuses = inStates(running(), waiting(""), waiting(""), terminated(""))
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{
+				"pod_age":                         3600,
+				"pod_cpu_requests_used":           1000, // the init container requests more than both containers
+				"pod_cpu_limits_used":             3000,
+				"pod_mem_requests_used":           1024,
+				"pod_mem_limits_used":             3000,
+				"pod_scheduled":                   1,
+				"pod_initialized":                 1,
+				"pod_containers":                  1,
+				"pod_containers_running":          1,
+				"pod_init_containers":             4,
+				"pod_init_containers_running":     1,
+				"pod_init_containers_waiting":     2,
+				"pod_init_containers_terminated":  1,
+				"pod_phase_state:running":         1,
+				"pod_status_reason_state:Evicted": 1,
+				"container_ready":                 1,
+				"container_state:running":         1,
+			},
+		},
+		"pod with an unknown phase and an unlisted reason": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodUnknown, corev1.ContainersReady, corev1.PodReady)
+				pod.Status.Reason = "SomethingNew"
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{
+				"pod_ready":                     1,
+				"pod_containers_ready":          1,
+				"pod_containers":                1,
+				"pod_containers_running":        1,
+				"container_ready":               1,
+				"container_state:running":       1,
+				"pod_status_reason_state:Other": 1,
+			},
+		},
+		"pod of a Job": {
+			objects: func() []runtime.Object {
+				pod := newPod("backup-1", "worker", corev1.PodRunning)
+				pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: "backup", Controller: new(true)}}
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{},
+		},
+		"ignored pod": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodRunning)
+				pod.Annotations = map[string]string{"netdata.cloud/ignore": "Yes"}
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{},
+		},
+		"deployment": {
+			objects: func() []runtime.Object {
+				deploy := newDeployment("web")
+				deploy.CreationTimestamp = *ago(time.Hour)
+				deploy.Status = appsv1.DeploymentStatus{
+					Replicas:          4,
+					AvailableReplicas: 2,
+					ReadyReplicas:     3,
+					Conditions: []appsv1.DeploymentCondition{
+						{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse},
+						{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue},
+					},
+				}
+				return []runtime.Object{deploy}
+			},
+			want: map[string]float64{
+				"deployment_age":              3600,
+				"deployment_progressing":      1,
+				"deployment_replicas_desired": 4,
+				"deployment_replicas_current": 2,
+				"deployment_replicas_ready":   3,
+			},
+		},
+		"available deployment with a replica failure": {
+			objects: func() []runtime.Object {
+				deploy := newDeployment("web")
+				deploy.Status.Conditions = []appsv1.DeploymentCondition{
+					{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
+					{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue},
+				}
+				return []runtime.Object{deploy}
+			},
+			want: map[string]float64{
+				"deployment_available":       1,
+				"deployment_replica_failure": 1,
+			},
+		},
+		"cronjob": {
+			objects: func() []runtime.Object {
+				cj := newCronJob("backup")
+				cj.CreationTimestamp = *ago(24 * time.Hour)
+				cj.Status.LastScheduleTime = ago(10 * time.Minute)
+				cj.Status.LastSuccessfulTime = ago(20 * time.Minute)
+				replaced := newCronJob("backup")
+				replaced.UID = "replaced"
+				return []runtime.Object{
+					cj,
+					newJob("completed", cj, completedJob(25*time.Minute, 20*time.Minute)),
+					newJob("completed-before", cj, completedJob(90*time.Minute, 80*time.Minute)),
+					newJob("completed-first", cj, completedJob(3*time.Hour, 2*time.Hour)),
+					newJob("failed", cj, failedJob(batchv1.JobReasonBackoffLimitExceeded, 30*time.Minute)),
+					newJob("failed-before", cj, failedJob(batchv1.JobReasonBackoffLimitExceeded, 40*time.Minute)),
+					newJob("failed-pod-policy", cj, failedJob(batchv1.JobReasonPodFailurePolicy, 50*time.Minute)),
+					newJob("failed-other", cj, failedJob("SomethingNew", 55*time.Minute)),
+					newJob("running", cj, runningJob(time.Minute)),
+					newJob("suspended", cj, suspendedJob(ago(time.Minute))),
+					newJob("suspended-2", cj, suspendedJob(ago(time.Minute))),
+					newJob("not-started", cj, suspendedJob(nil)),
+					newJob("of-replaced", replaced, runningJob(time.Minute)),
+				}
+			},
+			want: map[string]float64{
+				"cronjob_age":                                24 * 3600,
+				"cronjob_jobs_completed":                     3,
+				"cronjob_jobs_failed":                        4,
+				"cronjob_jobs_running":                       1,
+				"cronjob_jobs_suspended":                     2,
+				"cronjob_jobs_failed_backoff_limit_exceeded": 2,
+				"cronjob_jobs_failed_pod_failure_policy":     1,
+				"cronjob_last_execution_status:completed":    1,
+				"cronjob_last_completion_duration":           300,
+				"cronjob_last_completed_time_ago":            1200,
+				"cronjob_last_schedule_time_ago":             600,
+				"cronjob_suspend_status:enabled":             1,
+			},
+		},
+		"cronjob with a failed last run": {
+			objects: func() []runtime.Object {
+				cj := newCronJob("backup")
+				cj.Spec.Suspend = new(true)
+				return []runtime.Object{
+					cj,
+					newJob("completed", cj, completedJob(25*time.Minute, 20*time.Minute)),
+					newJob("failed", cj, failedJob(batchv1.JobReasonDeadlineExceeded, 10*time.Minute)),
+				}
+			},
+			want: map[string]float64{
+				"cronjob_jobs_completed":                1,
+				"cronjob_jobs_failed":                   1,
+				"cronjob_jobs_failed_deadline_exceeded": 1,
+				"cronjob_last_execution_status:failed":  1,
+				"cronjob_last_completion_duration":      300,
+				"cronjob_last_completed_time_ago":       gap,
+				"cronjob_last_schedule_time_ago":        gap,
+				"cronjob_suspend_status:suspended":      1,
+			},
+		},
+		"cronjob without runs": {
+			objects: func() []runtime.Object { return []runtime.Object{newCronJob("backup")} },
+			want: map[string]float64{
+				"cronjob_last_completion_duration": gap,
+				"cronjob_last_completed_time_ago":  gap,
+				"cronjob_last_schedule_time_ago":   gap,
+				"cronjob_suspend_status:enabled":   1,
+			},
+		},
+		"pvc smaller than requested": {
+			objects: func() []runtime.Object { return []runtime.Object{newPVC("default", "data", "10Gi", "8Gi")} },
+			want: map[string]float64{
+				"pvc_requested":          10 << 30,
+				"pvc_capacity":           8 << 30,
+				"pvc_capacity_shortfall": 2 << 30,
+			},
+		},
+		"pvc larger than requested": {
+			objects: func() []runtime.Object { return []runtime.Object{newPVC("default", "data", "1Gi", "2Gi")} },
+			want: map[string]float64{
+				"pvc_requested": 1 << 30,
+				"pvc_capacity":  2 << 30,
+			},
+		},
+		"pvc short by less than a float64 can tell apart": {
+			objects: func() []runtime.Object {
+				return []runtime.Object{newPVC("default", "data", "9007199254740993", "9007199254740992")}
+			},
+			want: map[string]float64{
+				"pvc_requested":          1 << 53,
+				"pvc_capacity":           1 << 53,
+				"pvc_capacity_shortfall": 1,
+			},
+		},
+		"pending pvc": {
+			objects: func() []runtime.Object { return []runtime.Object{newPVC("default", "data", "5Gi", "")} },
+			want: map[string]float64{
+				"pvc_requested":          5 << 30,
+				"pvc_capacity":           gap,
+				"pvc_capacity_shortfall": gap,
+			},
+		},
+		"pvc without a request": {
+			objects: func() []runtime.Object { return []runtime.Object{newPVC("default", "data", "", "5Gi")} },
+			want: map[string]float64{
+				"pvc_requested":          gap,
+				"pvc_capacity":           5 << 30,
+				"pvc_capacity_shortfall": gap,
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := fake.NewClientset(test.objects()...)
+				allowPVCs(client, "list", "watch")
+				c := runCollector(t, client)
+
+				assert.Equal(t, test.want, collectSeries(t, c))
+			})
+		})
+	}
 }
 
-// sample reads a single series, failing if the labels select more than one resource.
-func sample(t *testing.T, c *Collector, name string, match metrix.Labels) float64 {
+func TestCollector_Collect_NodePods(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		web := newPod("web", "worker", corev1.PodRunning,
+			corev1.PodScheduled, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady)
+		web.Spec.Containers = []corev1.Container{newContainer("200m", "500m", "600", "1500")}
+		web.Status.ContainerStatuses = inStates(
+			running(),
+			running(),
+			running(),
+			waiting(""),
+			waiting(""),
+			terminated(""),
+		)
+		web.Status.InitContainerStatuses = inStates(running(), terminated(""), terminated(""))
+		notReady := newPod("not-ready", "worker", corev1.PodRunning,
+			corev1.PodScheduled, corev1.PodInitialized, corev1.ContainersReady)
+		notReady.Spec.Containers = []corev1.Container{newContainer("100m", "400m", "400", "500")}
+		ofJob := newPod("backup-1", "worker", corev1.PodRunning, corev1.PodReady)
+		ofJob.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: "backup", Controller: new(true)}}
+
+		c := runCollector(t, fake.NewClientset(
+			newNode("worker"),
+			web,
+			notReady,
+			newPod("starting", "worker", corev1.PodRunning, corev1.PodScheduled, corev1.PodInitialized),
+			newPod("pulling", "worker", corev1.PodPending, corev1.PodScheduled),
+			newPod("evicted", "worker", corev1.PodFailed),
+			newPod("elsewhere", "other", corev1.PodSucceeded),
+			newPod("unscheduled", "", corev1.PodPending),
+			ofJob,
+		))
+
+		assert.Equal(t, map[string]float64{
+			"node_ready":                            1,
+			"node_schedulability_state:schedulable": 1,
+			"node_cpu_requests_utilization":         15 * precision,
+			"node_cpu_requests_used":                300,
+			"node_cpu_limits_utilization":           45 * precision,
+			"node_cpu_limits_used":                  900,
+			"node_mem_requests_utilization":         12.5 * precision,
+			"node_mem_requests_used":                1000,
+			"node_mem_limits_utilization":           25 * precision,
+			"node_mem_limits_used":                  2000,
+			"node_pods_utilization":                 50 * precision,
+			"node_pods_available":                   5,
+			"node_pods_allocated":                   5,
+			"node_pods_readiness":                   20 * precision,
+			"node_pods_ready":                       1,
+			"node_pods_unready":                     4,
+			"node_pods_scheduled":                   4,
+			"node_pods_initialized":                 3,
+			"node_pods_containers_ready":            2,
+			"node_pods_running":                     3,
+			"node_pods_failed":                      1,
+			"node_pods_pending":                     1,
+			"node_containers":                       10,
+			"node_containers_running":               7,
+			"node_containers_waiting":               2,
+			"node_containers_terminated":            1,
+			"node_init_containers":                  3,
+			"node_init_containers_running":          1,
+			"node_init_containers_terminated":       2,
+		}, collectSeries(t, c, "k8s_pod_name", ""))
+	})
+}
+
+func TestCollector_Collect_Containers(t *testing.T) {
+	tests := map[string]struct {
+		status corev1.ContainerStatus
+		want   map[string]float64
+	}{
+		"running": {
+			status: corev1.ContainerStatus{
+				State: running(),
+				Ready: true,
+			},
+			want: map[string]float64{
+				"container_ready":         1,
+				"container_state:running": 1,
+			},
+		},
+		"waiting": {
+			status: corev1.ContainerStatus{
+				State:        waiting("CrashLoopBackOff"),
+				RestartCount: 3,
+			},
+			want: map[string]float64{
+				"container_restarts":                 3,
+				"container_state:waiting":            1,
+				"container_waiting_CrashLoopBackOff": 1,
+			},
+		},
+		"waiting for an unlisted reason": {
+			status: corev1.ContainerStatus{
+				State: waiting("SomethingNew"),
+			},
+			want: map[string]float64{
+				"container_state:waiting": 1,
+				"container_waiting_Other": 1,
+			},
+		},
+		"terminated": {
+			status: corev1.ContainerStatus{
+				State: terminated("OOMKilled"),
+			},
+			want: map[string]float64{
+				"container_state:terminated":     1,
+				"container_terminated_OOMKilled": 1,
+			},
+		},
+		"terminated for an unlisted reason": {
+			status: corev1.ContainerStatus{
+				State: terminated("SomethingNew"),
+			},
+			want: map[string]float64{
+				"container_state:terminated": 1,
+				"container_terminated_Other": 1,
+			},
+		},
+		"without a state": {
+			want: map[string]float64{},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pod := newPod("web", "worker", corev1.PodRunning)
+				test.status.Name = "app"
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{test.status}
+				c := runCollector(t, fake.NewClientset(pod))
+
+				assert.Equal(t, test.want, collectSeries(t, c, "k8s_container_name", "app"))
+			})
+		})
+	}
+}
+
+func TestCollector_Collect_ObjectUpdates(t *testing.T) {
+	tests := map[string]struct {
+		cronJob bool // the versions are of a Job of the CronJob "backup"
+		// versions are the states of one object over time. Another UID is another object with the same name.
+		versions func() []runtime.Object
+		want     map[string]float64
+	}{
+		"node with more capacity": {
+			versions: func() []runtime.Object {
+				node := newNode("worker")
+				node.Status.Allocatable[corev1.ResourcePods] = resource.MustParse("20")
+				return []runtime.Object{newNode("worker"), node}
+			},
+			want: map[string]float64{
+				"node_ready":                            1,
+				"node_pods_available":                   20,
+				"node_schedulability_state:schedulable": 1,
+			},
+		},
+		"pod ignored later": {
+			versions: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodRunning)
+				pod.Annotations = map[string]string{"netdata.cloud/ignore": "true"}
+				return []runtime.Object{newPod("web", "worker", corev1.PodRunning), pod}
+			},
+			want: map[string]float64{},
+		},
+		"container keeps its last reasons": {
+			versions: func() []runtime.Object {
+				return []runtime.Object{
+					newPodInState("uid", terminated("OOMKilled")),
+					newPodInState("uid", waiting("CrashLoopBackOff")),
+					newPodInState("uid", running()),
+				}
+			},
+			want: map[string]float64{
+				"pod_containers":                     1,
+				"pod_containers_running":             1,
+				"pod_phase_state:running":            1,
+				"container_state:running":            1,
+				"container_waiting_CrashLoopBackOff": 1,
+				"container_terminated_OOMKilled":     1,
+			},
+		},
+		"container of a replaced pod has no reasons": {
+			versions: func() []runtime.Object {
+				return []runtime.Object{
+					newPodInState("old", waiting("CrashLoopBackOff")),
+					newPodInState("new", running()),
+				}
+			},
+			want: map[string]float64{
+				"pod_containers":          1,
+				"pod_containers_running":  1,
+				"pod_phase_state:running": 1,
+				"container_state:running": 1,
+			},
+		},
+		"suspended job keeps its start time": {
+			cronJob: true,
+			versions: func() []runtime.Object {
+				return []runtime.Object{
+					newJob("backup-1", newCronJob("backup"), runningJob(time.Minute)),
+					newJob("backup-1", newCronJob("backup"), suspendedJob(nil)),
+				}
+			},
+			want: map[string]float64{
+				"cronjob_jobs_suspended":           1,
+				"cronjob_last_completion_duration": gap,
+				"cronjob_last_completed_time_ago":  gap,
+				"cronjob_last_schedule_time_ago":   gap,
+				"cronjob_suspend_status:enabled":   1,
+			},
+		},
+		"replaced job has not started": {
+			cronJob: true,
+			versions: func() []runtime.Object {
+				replaced := newJob("backup-1", newCronJob("backup"), suspendedJob(nil))
+				replaced.UID = "new"
+				return []runtime.Object{newJob("backup-1", newCronJob("backup"), runningJob(time.Minute)), replaced}
+			},
+			want: map[string]float64{
+				"cronjob_last_completion_duration": gap,
+				"cronjob_last_completed_time_ago":  gap,
+				"cronjob_last_schedule_time_ago":   gap,
+				"cronjob_suspend_status:enabled":   1,
+			},
+		},
+		"bound pvc": {
+			versions: func() []runtime.Object {
+				return []runtime.Object{newPVC("default", "data", "1Gi", ""), newPVC("default", "data", "1Gi", "1Gi")}
+			},
+			want: map[string]float64{
+				"pvc_requested": 1 << 30,
+				"pvc_capacity":  1 << 30,
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				versions := test.versions()
+				client := fake.NewClientset(versions[0])
+				if test.cronJob {
+					require.NoError(t, client.Tracker().Add(newCronJob("backup")))
+				}
+				allowPVCs(client, "list", "watch")
+				c := runCollector(t, client)
+
+				for _, obj := range versions[1:] {
+					updateObject(t, client, obj)
+				}
+
+				assert.Equal(t, test.want, collectSeries(t, c))
+			})
+		})
+	}
+}
+
+func TestCollector_Collect_DeletedObjects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cronJob := newCronJob("backup")
+		objects := []runtime.Object{
+			newNode("worker"),
+			newPod("web", "worker", corev1.PodRunning),
+			newDeployment("web"),
+			cronJob,
+			newJob("backup-1", cronJob, runningJob(time.Minute)),
+			newPVC("default", "data", "1Gi", "1Gi"),
+		}
+		client := fake.NewClientset(objects...)
+		allowPVCs(client, "list", "watch")
+		c := runCollector(t, client)
+		require.NotEmpty(t, collectSeries(t, c))
+
+		for _, obj := range objects {
+			gvr, meta := resourceOf(t, obj)
+			require.NoError(t, client.Tracker().Delete(gvr, meta.GetNamespace(), meta.GetName()))
+		}
+		synctest.Wait()
+
+		assert.Empty(t, collectSeries(t, c))
+	})
+}
+
+// gap marks a value that is not available. No metric is negative.
+const gap = -1
+
+// collectSeries runs a collection and returns the values other than zero by metric name, with the state appended for
+// state sets. Pairs of label names and values select the series: an empty value selects series without the label.
+func collectSeries(t *testing.T, c *Collector, labelPairs ...string) map[string]float64 {
 	t.Helper()
-	var values []float64
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachByName(name, func(labels metrix.LabelView, v float64) {
-		for key, want := range match {
-			if got, ok := labels.Get(key); !ok || got != want {
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	reader := c.MetricStore().Read(metrix.ReadFlatten())
+	series := make(map[string]float64)
+	reader.ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		for i := 0; i < len(labelPairs); i += 2 {
+			if got, _ := labels.Get(labelPairs[i]); got != labelPairs[i+1] {
 				return
 			}
 		}
-		values = append(values, v)
+		if state, ok := labels.Get(name); ok {
+			name += ":" + state
+		}
+		if math.IsNaN(value) {
+			value = gap
+		}
+		if value != 0 {
+			assert.NotContains(t, series, name, "more than one series is selected")
+			series[name] = value
+		}
 	})
-	require.Len(t, values, 1, "%s %v", name, match)
-	return values[0]
+	return series
 }
 
-func TestCollector_Collect(t *testing.T) {
-	stubClusterMetadata(t)
-	synctest.Test(t, func(t *testing.T) {
-		node := newNode("worker")
-		node.Spec.Unschedulable = true
-		node.Status.Conditions = append(
-			node.Status.Conditions,
-			corev1.NodeCondition{
-				Type:   "Custom",
-				Status: corev1.ConditionTrue,
-			},
-		)
-		pod := newPod(node.Name, "web")
-		pod.Status.QOSClass = corev1.PodQOSBurstable
-		pod.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-1", Controller: new(true)}}
-		pod.Status.ContainerStatuses[0].State = corev1.ContainerState{
-			Waiting: &corev1.ContainerStateWaiting{
-				Reason: "ImagePullBackOff",
-			},
-		}
-		pod.Status.ContainerStatuses[0].RestartCount = 3
-		pod.Status.ContainerStatuses[1].State = corev1.ContainerState{
-			Terminated: &corev1.ContainerStateTerminated{
-				Reason: "OOMKilled",
-			},
-		}
-		pod.Status.Reason = "UnknownReason"
-		skipped := newPod(node.Name, "job-pod")
-		skipped.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Controller: new(true)}}
-		ignored := newPod(node.Name, "ignored")
-		ignored.Annotations = map[string]string{"netdata.cloud/ignore": "yes"}
-		client := fake.NewClientset(
-			node,
-			pod,
-			skipped,
-			ignored,
-			newDeployment("web"),
-			prepareCronJob("nightly"),
-			newPVC("vol", "1Gi", "1Gi"),
-			&corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "kube-system",
-					UID:  "cluster",
-				},
-			},
-		)
-		allowPVCAccess(client, "list", "watch")
-		c, engine := startCollector(t, client)
-		plan := collecttest.CollectPlan(t, c, engine)
-		require.NotEmpty(t, plan.Actions)
-		collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-		for _, act := range plan.Actions {
-			create, ok := act.(chartengine.CreateChartAction)
-			if !ok {
-				continue
-			}
-			labels := create.Labels
-			assert.Equal(t, "cluster", labels["k8s_cluster_id"])
-			if _, ok := labels["k8s_pod_name"]; ok {
-				want := map[string]string{
-					"k8s_cluster_id":      "cluster",
-					"k8s_cluster_name":    "",
-					"k8s_namespace":       pod.Namespace,
-					"k8s_pod_name":        pod.Name,
-					"k8s_node_name":       node.Name,
-					"k8s_qos_class":       "burstable",
-					"k8s_controller_kind": "ReplicaSet",
-					"k8s_controller_name": "web-1",
-				}
-				if name, ok := labels["k8s_container_name"]; ok {
-					assert.Contains(t, []string{"container1", "container2"}, name)
-					want["k8s_container_name"] = name
-				}
-				assert.Equal(t, want, labels)
-			}
-		}
-		for name, want := range map[string]float64{
-			"node_age":                        10,
-			"node_pods_allocated":             1,
-			"node_pods_available":             109,
-			"node_pods_readiness":             100000,
-			"node_cpu_requests_used":          200,
-			"node_cpu_limits_used":            400,
-			"node_mem_requests_used":          200 << 20,
-			"node_mem_limits_used":            400 << 20,
-			"node_cpu_requests_utilization":   5714,
-			"node_mem_limits_utilization":     11428,
-			"node_pods_utilization":           909,
-			"node_ready":                      1,
-			"node_network_unavailable":        0,
-			"node_pods_ready":                 1,
-			"node_pods_scheduled":             1,
-			"node_pods_running":               1,
-			"node_containers":                 2,
-			"node_containers_waiting":         1,
-			"node_containers_terminated":      1,
-			"node_init_containers_terminated": 1,
-			"pod_age":                         10,
-			"pod_cpu_requests_used":           200,
-			"pod_mem_limits_used":             400 << 20,
-			"pod_ready":                       1,
-			"pod_containers_ready":            1,
-			"pod_containers":                  2,
-			"pod_init_containers":             1,
-			"pod_containers_waiting":          1,
-			"pod_containers_terminated":       1,
-			"deployment_available":            1,
-			"deployment_progressing":          1,
-			"deployment_replica_failure":      1,
-			"deployment_current":              1,
-			"deployment_desired":              2,
-			"deployment_ready":                3,
-		} {
-			assert.Equal(t, want, sample(t, c, name, nil), name)
-		}
-		assert.Equal(
-			t,
-			1.0,
-			sample(t, c, "node_schedulability_state", metrix.Labels{
-				"node_schedulability_state": "unschedulable",
-			}),
-		)
-		assert.Equal(t, 1.0, sample(t, c, "pod_phase_state", metrix.Labels{
-			"pod_phase_state": "running",
-		}))
-		assert.Equal(t, 1.0, sample(t, c, "pod_reason_state", metrix.Labels{
-			"pod_reason_state": "Other",
-		}))
-		for name, want := range map[string]float64{
-			"container_restarts": 3,
-			"container_ready":    1, "container_waiting_ImagePullBackOff": 1, "container_waiting_Other": 0, "container_terminated_OOMKilled": 0} {
-			assert.Equal(t, want, sample(t, c, name, metrix.Labels{
-				"k8s_container_name": "container1",
-			}), name)
-		}
-		assert.Equal(
-			t,
-			1.0,
-			sample(t, c, "container_terminated_OOMKilled", metrix.Labels{
-				"k8s_container_name": "container2",
-			}),
-		)
-	})
+func newPodInState(uid types.UID, state corev1.ContainerState) *corev1.Pod {
+	pod := newPod("web", "worker", corev1.PodRunning)
+	pod.UID = uid
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", State: state}}
+	return pod
 }
 
-func TestCollector_Collect_InitialDelay(t *testing.T) {
-	stubClusterMetadata(t)
-	synctest.Test(t, func(t *testing.T) {
-		c := New()
-		c.newKubeClient = func() (kubernetes.Interface, error) { return fake.NewClientset(newNode("worker")), nil }
-		require.NoError(t, c.Init(t.Context()))
-		defer c.Cleanup(context.Background())
-		engine := collecttest.NewChartEngine(t, c)
-		require.Empty(t, collecttest.CollectPlan(t, c, engine).Actions)
-		time.Sleep(10*time.Second - time.Nanosecond)
-		require.True(t, c.discoverer.ready())
-		require.Empty(t, collecttest.CollectPlan(t, c, engine).Actions)
-		time.Sleep(time.Nanosecond)
-		require.NotEmpty(t, collecttest.CollectPlan(t, c, engine).Actions)
-	})
+func updateObject(t *testing.T, client *fake.Clientset, obj runtime.Object) {
+	t.Helper()
+	gvr, meta := resourceOf(t, obj)
+	require.NoError(t, client.Tracker().Update(gvr, obj, meta.GetNamespace()))
+	synctest.Wait()
 }
 
-func TestCollector_Collect_Failure(t *testing.T) {
-	c := New()
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	require.ErrorContains(t, c.Collect(t.Context()), "not initialized")
-	cycle.AbortCycle()
-	assert.Equal(t, metrix.CollectStatusFailed, c.MetricStore().Read().CollectMeta().LastAttemptStatus)
-}
-
-func TestCollector_Collect_CronJobs(t *testing.T) {
-	stubClusterMetadata(t)
-	synctest.Test(t, func(t *testing.T) {
-		cj := prepareCronJob("nightly")
-		unused := prepareCronJob("never")
-		unused.Spec.Suspend = new(true)
-		unused.Status = batchv1.CronJobStatus{}
-		failed := prepareCronJobFailedJob("failed", cj)
-		complete := prepareCronJobCompleteJob("complete", cj)
-		old := prepareCronJob("nightly")
-		old.UID = "old"
-		client := fake.NewClientset(
-			cj,
-			unused,
-			complete,
-			failed,
-			prepareCronJobRunningJob("active", cj),
-			prepareCronJobRunningJob(
-				"orphan",
-				old,
-			),
-			prepareCronJobNotStartedJob("new", cj),
-			prepareCronJobSuspendedJob("paused", cj),
-		)
-		c, engine := startCollector(t, client)
-		collecttest.CollectPlan(t, c, engine)
-		labels := metrix.Labels{
-			"k8s_cronjob_name": cj.Name,
-		}
-		for name, want := range map[string]float64{
-			"cronjob_age":                      10,
-			"cronjob_completed":                1,
-			"cronjob_failed":                   1,
-			"cronjob_running":                  1,
-			"cronjob_suspended":                1,
-			"cronjob_deadline_exceeded":        1,
-			"cronjob_last_completion_duration": 60,
-			"cronjob_last_completed_time_ago":  70,
-			"cronjob_last_schedule_time_ago":   130,
-		} {
-			assert.Equal(t, want, sample(t, c, name, labels), name)
-		}
-		failure := metrix.Labels{
-			"k8s_cronjob_name":              cj.Name,
-			"cronjob_last_execution_status": "failed",
-		}
-		assert.Zero(t, sample(t, c, "cronjob_last_execution_status", failure))
-		assert.Equal(t, 1.0, sample(t, c, "cronjob_suspend_status", metrix.Labels{
-			"k8s_cronjob_name":       unused.Name,
-			"cronjob_suspend_status": "suspended",
-		}))
-		for _, name := range []string{"cronjob_last_completion_duration", "cronjob_last_completed_time_ago", "cronjob_last_schedule_time_ago"} {
-			assert.True(t, math.IsNaN(sample(t, c, name, metrix.Labels{
-				"k8s_cronjob_name": unused.Name,
-			})), name)
-		}
-		failed.Status.Conditions[0].LastTransitionTime = metav1.Now()
-		_, err := client.BatchV1().Jobs(cj.Namespace).Update(t.Context(), failed, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		synctest.Wait()
-		collecttest.CollectPlan(t, c, engine)
-		assert.Equal(t, 1.0, sample(t, c, "cronjob_last_execution_status", failure))
-		assert.Equal(t, 60.0, sample(t, c, "cronjob_last_completion_duration", labels))
-		require.NoError(
-			t,
-			client.BatchV1().Jobs(cj.Namespace).Delete(t.Context(), complete.Name, metav1.DeleteOptions{}),
-		)
-		synctest.Wait()
-		collecttest.CollectPlan(t, c, engine)
-		assert.True(t, math.IsNaN(sample(t, c, "cronjob_last_completion_duration", labels)))
-	})
-}
-
-func TestCollector_Collect_JobSuspension(t *testing.T) {
-	stubClusterMetadata(t)
-	synctest.Test(t, func(t *testing.T) {
-		cj := prepareCronJob("nightly")
-		running := prepareCronJobRunningJob("active", cj)
-		unstarted := prepareCronJobSuspendedJob("new", cj)
-		unstarted.Status.StartTime = nil
-		client := fake.NewClientset(cj, running, unstarted)
-		c, engine := startCollector(t, client)
-		collecttest.CollectPlan(t, c, engine)
-		assert.Equal(t, 1.0, sample(t, c, "cronjob_running", nil))
-		assert.Zero(t, sample(t, c, "cronjob_suspended", nil))
-
-		jobs := client.BatchV1().Jobs(cj.Namespace)
-		paused := prepareCronJobSuspendedJob(running.Name, cj)
-		paused.Status.StartTime = nil
-		_, err := jobs.Update(t.Context(), paused, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		synctest.Wait()
-		collecttest.CollectPlan(t, c, engine)
-		assert.Zero(t, sample(t, c, "cronjob_running", nil))
-		assert.Equal(t, 1.0, sample(t, c, "cronjob_suspended", nil))
-
-		// The informer can coalesce a delete and recreation into one update for the same key.
-		replacement := paused.DeepCopy()
-		replacement.UID = "replacement"
-		_, err = jobs.Update(t.Context(), replacement, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		synctest.Wait()
-		collecttest.CollectPlan(t, c, engine)
-		assert.Zero(t, sample(t, c, "cronjob_suspended", nil))
-	})
+func resourceOf(t *testing.T, obj runtime.Object) (schema.GroupVersionResource, metav1.Object) {
+	t.Helper()
+	gvks, _, err := scheme.Scheme.ObjectKinds(obj)
+	require.NoError(t, err)
+	gvr, _ := meta.UnsafeGuessKindToResource(gvks[0])
+	accessor, err := meta.Accessor(obj)
+	require.NoError(t, err)
+	return gvr, accessor
 }

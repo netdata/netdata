@@ -4,9 +4,25 @@ package k8s_state
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
+// otherReason stands for the reasons that are not in the lists below.
+const otherReason = "Other"
+
 var (
-	podReasons     = []string{"Evicted", "NodeAffinity", "NodeLost", "Shutdown", "UnexpectedAdmissionError", "Other"}
-	waitingReasons = []string{
+	nodeSchedulabilityStates = []string{"schedulable", "unschedulable"}
+	podPhases                = []string{"running", "failed", "succeeded", "pending"}
+	containerStates          = []string{"running", "waiting", "terminated"}
+	cronJobExecutionStates   = []string{"completed", "failed"}
+	cronJobSuspendStates     = []string{"enabled", "suspended"}
+
+	podStatusReasons = []string{
+		"Evicted",
+		"NodeAffinity",
+		"NodeLost",
+		"Shutdown",
+		"UnexpectedAdmissionError",
+		otherReason,
+	}
+	containerWaitingReasons = []string{
 		"ContainerCreating",
 		"CrashLoopBackOff",
 		"CreateContainerConfigError",
@@ -15,123 +31,113 @@ var (
 		"ImagePullBackOff",
 		"InvalidImageName",
 		"PodInitializing",
-		"Other",
+		otherReason,
 	}
-	terminatedReasons = []string{
+	containerTerminatedReasons = []string{
 		"Completed",
 		"ContainerCannotRun",
 		"DeadlineExceeded",
 		"Error",
 		"Evicted",
 		"OOMKilled",
-		"Other",
+		otherReason,
 	}
 )
 
 type collectorMetrics struct {
-	meter                                          metrix.SnapshotMeter
-	node, pod, container, deployment, cronJob, pvc metrix.SnapshotMeasureSetGauge
-	schedulability, podPhase, podReason            metrix.StateSetInstrument
-	containerState                                 metrix.StateSetInstrument
-	lastExecution, suspend                         metrix.StateSetInstrument
+	meter metrix.SnapshotMeter
+
+	node               metrix.SnapshotMeasureSetGauge
+	nodeSchedulability metrix.StateSetInstrument
+
+	pod             metrix.SnapshotMeasureSetGauge
+	podPhase        metrix.StateSetInstrument
+	podStatusReason metrix.StateSetInstrument
+
+	container      metrix.SnapshotMeasureSetGauge
+	containerState metrix.StateSetInstrument
+
+	deployment metrix.SnapshotMeasureSetGauge
+
+	cronJob                    metrix.SnapshotMeasureSetGauge
+	cronJobLastExecutionStatus metrix.StateSetInstrument
+	cronJobSuspendStatus       metrix.StateSetInstrument
+
+	pvc metrix.SnapshotMeasureSetGauge
 }
 
+// newCollectorMetrics declares instruments without label values: a Vec would keep a handle for every pod ever seen.
 func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
 
-	// Each resource writes a complete snapshot. Direct label sets avoid retaining a Vec
-	// handle for every pod and container ever seen.
-	measurements := func(name string, fields ...string) metrix.SnapshotMeasureSetGauge {
-		specs := make([]metrix.MeasureFieldSpec, len(fields))
-		for i, field := range fields {
-			specs[i].Name = field
+	fields := func(names ...string) metrix.InstrumentOption {
+		specs := make([]metrix.MeasureFieldSpec, 0, len(names))
+		for _, name := range names {
+			specs = append(specs, metrix.MeasureFieldSpec{
+				Name: name,
+			})
 		}
-		return meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...))
+		return metrix.WithMeasureSetFields(specs...)
 	}
-	// A phase or reason can have no active state (for example a pod in phase Unknown).
-	states := func(name string, names ...string) metrix.StateSetInstrument {
-		return meter.StateSet(name, metrix.WithStateSetStates(names...))
-	}
-	containerFields := []string{"ready", "restarts"}
-	for _, reason := range waitingReasons {
-		containerFields = append(containerFields, "waiting_"+reason)
-	}
-	for _, reason := range terminatedReasons {
-		containerFields = append(containerFields, "terminated_"+reason)
-	}
+	states := metrix.WithStateSetStates
+
 	return collectorMetrics{
 		meter: meter,
-		node: measurements(
-			"node",
-			"cpu_requests_utilization",
-			"cpu_requests_used",
-			"cpu_limits_utilization",
-			"cpu_limits_used",
-			"mem_requests_utilization",
-			"mem_requests_used",
-			"mem_limits_utilization",
-			"mem_limits_used",
-			"pods_utilization",
-			"pods_available",
-			"pods_allocated",
-			"ready",
-			"disk_pressure",
-			"memory_pressure",
-			"network_unavailable",
-			"pid_pressure",
-			"pods_readiness",
-			"pods_ready",
-			"pods_unready",
-			"pods_scheduled",
-			"pods_initialized",
-			"pods_containers_ready",
-			"pods_running",
-			"pods_failed",
-			"pods_succeeded",
-			"pods_pending",
-			"containers",
-			"init_containers",
-			"containers_running",
-			"containers_waiting",
-			"containers_terminated",
-			"init_containers_running",
-			"init_containers_waiting",
-			"init_containers_terminated",
+		node: meter.MeasureSetGauge("node", fields(
 			"age",
-		),
-		schedulability: meter.StateSet(
-			"node_schedulability_state",
-			metrix.WithStateSetStates("schedulable", "unschedulable"),
-			metrix.WithStateSetMode(metrix.ModeEnum),
-		),
-		pod: measurements("pod", "cpu_requests_used", "cpu_limits_used", "mem_requests_used", "mem_limits_used",
-			"ready", "scheduled", "initialized", "containers_ready", "age", "containers", "init_containers",
-			"containers_running", "containers_waiting", "containers_terminated",
-			"init_containers_running", "init_containers_waiting", "init_containers_terminated"),
-		podPhase:       states("pod_phase_state", "running", "failed", "succeeded", "pending"),
-		podReason:      states("pod_reason_state", podReasons...),
-		container:      measurements("container", containerFields...),
-		containerState: states("container_state", "running", "waiting", "terminated"),
+			"cpu_requests_utilization", "cpu_requests_used", "cpu_limits_utilization", "cpu_limits_used",
+			"mem_requests_utilization", "mem_requests_used", "mem_limits_utilization", "mem_limits_used",
+			"pods_utilization", "pods_available", "pods_allocated",
+			"ready", "disk_pressure", "memory_pressure", "network_unavailable", "pid_pressure",
+			"pods_readiness", "pods_ready", "pods_unready",
+			"pods_scheduled", "pods_initialized", "pods_containers_ready",
+			"pods_running", "pods_failed", "pods_succeeded", "pods_pending",
+			"containers", "containers_running", "containers_waiting", "containers_terminated",
+			"init_containers", "init_containers_running", "init_containers_waiting", "init_containers_terminated",
+		)),
+		nodeSchedulability: meter.StateSet("node_schedulability_state", states(nodeSchedulabilityStates...)),
 
-		deployment: measurements(
-			"deployment",
-			"available",
-			"replica_failure",
-			"progressing",
-			"desired",
-			"current",
-			"ready",
+		pod: meter.MeasureSetGauge("pod", fields(
 			"age",
-		),
-		cronJob: measurements("cronjob", "completed", "failed", "running", "suspended",
-			"pod_failure_policy", "backoff_limit_exceeded", "deadline_exceeded",
-			"last_completion_duration", "last_completed_time_ago", "last_schedule_time_ago", "age"),
-		lastExecution: states("cronjob_last_execution_status", "completed", "failed"),
-		suspend: meter.StateSet(
-			"cronjob_suspend_status",
-			metrix.WithStateSetStates("enabled", "suspended"),
-			metrix.WithStateSetMode(metrix.ModeEnum),
-		),
-		pvc: measurements("pvc", "requested", "capacity", "capacity_shortfall"),
+			"cpu_requests_used", "cpu_limits_used", "mem_requests_used", "mem_limits_used",
+			"ready", "scheduled", "initialized", "containers_ready",
+			"containers", "containers_running", "containers_waiting", "containers_terminated",
+			"init_containers", "init_containers_running", "init_containers_waiting", "init_containers_terminated",
+		)),
+		podPhase:        meter.StateSet("pod_phase_state", states(podPhases...)),
+		podStatusReason: meter.StateSet("pod_status_reason_state", states(podStatusReasons...)),
+
+		container:      meter.MeasureSetGauge("container", fields(containerFields()...)),
+		containerState: meter.StateSet("container_state", states(containerStates...)),
+
+		deployment: meter.MeasureSetGauge("deployment", fields(
+			"age",
+			"available", "progressing", "replica_failure",
+			"replicas_desired", "replicas_current", "replicas_ready",
+		)),
+
+		cronJob: meter.MeasureSetGauge("cronjob", fields(
+			"age",
+			"jobs_completed", "jobs_failed", "jobs_running", "jobs_suspended",
+			"jobs_failed_pod_failure_policy", "jobs_failed_backoff_limit_exceeded", "jobs_failed_deadline_exceeded",
+			"last_completion_duration", "last_completed_time_ago", "last_schedule_time_ago",
+		)),
+		cronJobLastExecutionStatus: meter.StateSet("cronjob_last_execution_status", states(cronJobExecutionStates...)),
+		cronJobSuspendStatus:       meter.StateSet("cronjob_suspend_status", states(cronJobSuspendStates...)),
+
+		pvc: meter.MeasureSetGauge("pvc", fields("requested", "capacity", "capacity_shortfall")),
 	}
+}
+
+// containerFields has one field per reason: a state set for each kind of reason costs more on every collection, and
+// containers are the most numerous objects. writeContainer reports the values in this order.
+func containerFields() []string {
+	fields := []string{"ready", "restarts"}
+	for _, reason := range containerWaitingReasons {
+		fields = append(fields, "waiting_"+reason)
+	}
+	for _, reason := range containerTerminatedReasons {
+		fields = append(fields, "terminated_"+reason)
+	}
+	return fields
 }
