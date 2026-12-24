@@ -19,7 +19,7 @@ type Deadlock struct {
 	Sessions []Session // victims first
 }
 
-// Victims returns how many sessions SQL Server ended to resolve the deadlock.
+// Victims returns how many sessions SQL Server chose as deadlock victims.
 func (d *Deadlock) Victims() int {
 	n := 0
 	for i := range d.Sessions {

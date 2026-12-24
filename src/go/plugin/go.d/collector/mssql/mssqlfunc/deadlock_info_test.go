@@ -28,7 +28,7 @@ import (
 // deadlockServer is what SQL Server answers. Times are relative to the request.
 type deadlockServer struct {
 	health, extra eventSessionState
-	ring          any // the text of the ring buffer, nil when nobody asks for it
+	ring          any // XML, a query error, or nil when nobody asks for it
 }
 
 // eventSessionState is an event session. The zero value is a server without it.
@@ -85,11 +85,16 @@ func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 		return
 	}
 	if s.health.expectFiles(mock, healthSessionName, useRingBuffer) && s.ring != nil {
-		rows := sqlmock.NewRows([]string{"target_data"})
-		if s.ring != "" {
-			rows.AddRow(s.ring)
+		query := mock.ExpectQuery("t.target_name = N'ring_buffer'")
+		if err, ok := s.ring.(error); ok {
+			query.WillReturnError(err)
+		} else {
+			rows := sqlmock.NewRows([]string{"target_data"})
+			if s.ring != "" {
+				rows.AddRow(s.ring)
+			}
+			query.WillReturnRows(rows)
 		}
-		mock.ExpectQuery("t.target_name = N'ring_buffer'").WillReturnRows(rows)
 	}
 	s.extra.expectFiles(mock, "netdata_deadlocks", false)
 }
@@ -815,6 +820,35 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	assert.Equal(t, "Session 70", rows[3].name)
 }
 
+func TestDeadlockInfo_ListKeepsNewestGroupsInOrder(t *testing.T) {
+	h := newDeadlockHistory(deadlockViewList)
+	h.limit = 7
+	add := func(at time.Duration, graph string) {
+		text := strings.Replace(eventText(t, at, graph), "<deadlock>", fmt.Sprintf("<deadlock><!-- %d -->", at), 1)
+		h.add(deadlockTime(at).UTC().Format(eventTimeLayout), text, nil, time.Time{}, time.Time{})
+	}
+	// The first source fills four rows and the next group cannot fit. Force an intermediate trim.
+	for minute := 1; minute <= 4; minute++ {
+		add(-time.Duration(minute)*time.Minute, "three_sessions")
+	}
+	// The second source has an older, smaller group. It cannot leapfrog an omitted deadlock.
+	add(-5*time.Minute, "procedures")
+	h.trim()
+	rows := h.deadlockRows()
+	require.Len(t, rows, 1+4)
+	assert.Contains(t, rows[0].notice, "4 deadlocks at or before this time")
+	assert.True(t, rows[0].at.Equal(deadlockTime(-time.Minute)))
+	assert.Equal(t, 4, rows[1].repeats)
+
+	// A later arrival ahead of the cutoff can still fit. Count its omitted repeat too.
+	add(-90*time.Second, "procedures")
+	h.trim()
+	rows = h.deadlockRows()
+	require.Len(t, rows, 1+4+3)
+	assert.True(t, rows[0].at.Equal(deadlockTime(-90*time.Second)))
+	assert.Equal(t, 2, rows[5].repeats)
+}
+
 // The oldest pattern repeats twice. Its groups do not fit in the
 // chronological list, but it must rank first when counting the full range.
 func TestDeadlockInfo_ResponseLimits(t *testing.T) {
@@ -1165,6 +1199,81 @@ func TestDeadlockInfo_FallbackBeforeRetainedRecords(t *testing.T) {
 			assert.Contains(t, rows[0][0], "ring buffer")
 		}
 	}
+}
+
+func TestDeadlockInfo_LateHealthFailure(t *testing.T) {
+	const at = -time.Minute
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"query failed":      {mssqlDriver.Error{Number: 1205}, 200},
+		"permission denied": {mssqlDriver.Error{Number: 297}, 403},
+		"lost connection":   {io.ErrUnexpectedEOF, 500},
+		"deadline":          {context.DeadlineExceeded, 504},
+		"canceled":          {context.Canceled, 499},
+	} {
+		for _, retention := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/retention=%t", name, retention), func(t *testing.T) {
+				health := runningSession(time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")})
+				if retention {
+					health.oldestErr = tc.err
+				} else {
+					health.rowErr = tc.err
+				}
+				server := deadlockServer{health: health}
+				for view, column := range map[string]string{"deadlocks": "Deadlock", "patterns": "Deadlocks"} {
+					resp := server.request(t, deadlockRequest(view, -time.Hour), nil)
+					require.Equal(t, tc.status, resp.Status)
+					if tc.status != 200 {
+						continue
+					}
+					rows := tableRows(t, resp, column)
+					if view == "deadlocks" {
+						assert.Contains(t, rows, []any{"2 sessions, 1 victim"})
+						assert.Contains(t, rows, []any{"May be incomplete"})
+						assert.NotContains(t, rows, []any{"Not recorded"})
+					} else {
+						assert.Contains(t, rows, []any{1})
+						assert.Contains(t, tableRows(t, resp, "Queries")[0][0], "May be incomplete")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestDeadlockInfo_RingReadErrorAfterFileFailure(t *testing.T) {
+	server := deadlockServer{
+		health: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing health files"}},
+		ring:   mssqlDriver.Error{Number: 1205, Message: "ring read interrupted"},
+	}
+	resp := server.request(t, deadlockRequest("", -time.Hour), nil)
+	assert.Equal(t, 500, resp.Status)
+	assert.Contains(t, resp.Message, "missing health files")
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"permission":      {mssqlDriver.Error{Number: 297}, 403},
+		"deadline":        {context.DeadlineExceeded, 504},
+		"connection lost": {sql.ErrConnDone, 500},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failed := server
+			failed.ring = tc.err
+			resp := failed.request(t, deadlockRequest("", -time.Hour), nil)
+			assert.Equal(t, tc.status, resp.Status)
+			assert.NotContains(t, resp.Message, "missing health files")
+		})
+	}
+	server.extra = runningSession(time.Hour, deadlockEvent{at: -time.Minute, text: eventText(t, -time.Minute, "procedures")})
+	resp = server.request(t, deadlockRequest("", -time.Hour), nil)
+	require.Equal(t, 200, resp.Status)
+	rows := tableRows(t, resp, "Deadlock", "Query")
+	assert.Contains(t, rows, []any{"2 sessions, 1 victim", nil})
+	assert.Contains(t, rows[0][1], "25718")
+	assert.Contains(t, rows[0][1], "ring buffer")
 }
 
 func TestDeadlockInfo_LateOptionalFailure(t *testing.T) {

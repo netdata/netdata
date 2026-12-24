@@ -54,8 +54,17 @@ type deadlockReader struct {
 
 type recordedDeadlock struct {
 	deadlock.Deadlock
-	id, patternID string
-	at            time.Time
+	deadlockPosition
+	patternID string
+}
+
+type deadlockPosition struct {
+	at time.Time
+	id string
+}
+
+func (p deadlockPosition) compare(other deadlockPosition) int {
+	return cmp.Or(other.at.Compare(p.at), strings.Compare(p.id, other.id))
 }
 
 // deadlockHistory is what SQL Server recorded in the timeframe.
@@ -68,9 +77,10 @@ type deadlockHistory struct {
 	seen       map[[sha256.Size]byte]bool
 
 	// The list needs counts for the whole interval but details only for the newest deadlocks.
-	repeats     map[string]int
-	deadlocks   []recordedDeadlock
-	rows, limit int
+	repeats      map[string]int
+	deadlocks    []recordedDeadlock
+	rows, limit  int
+	firstOmitted deadlockPosition
 
 	// Only the patterns view needs representative statements and application names.
 	patterns map[string]*deadlockPattern
@@ -123,10 +133,17 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	var healthErr error
 	if healthSession != nil {
 		health, healthErr = r.readHealth(ctx, history, healthSession, extraSession != nil)
-		// If neither the files nor the ring are available, a dedicated
-		// session can still serve. Keep permission and query errors fatal.
-		if healthErr != nil && !canFallBackToDeadlockSource(ctx, healthErr) {
-			return nil, healthErr
+		if healthErr != nil {
+			switch {
+			case canFallBackToDeadlockSource(ctx, healthErr):
+				history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
+					healthSessionName, sqlErrorNumber(healthErr))
+			case health == nil || deadlockReadAborted(ctx, healthErr) || isPermissionError(healthErr):
+				return nil, healthErr
+			default:
+				// A late query failure leaves usable reports but cannot establish coverage.
+				r.noteReadError(history, healthSessionName, healthErr)
+			}
 		}
 	}
 	if extraSession != nil {
@@ -138,23 +155,23 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	if health == nil && extra == nil {
 		return nil, cmp.Or(healthErr, extraErr, error(unavailable))
 	}
-	if healthErr != nil {
-		history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
-			healthSessionName, sqlErrorNumber(healthErr))
-	}
 	if extraErr != nil {
-		r.log.Debugf("deadlock-info: cannot read the event session %q: %v", r.extraSession, extraErr)
-		reason := ""
-		if number := sqlErrorNumber(extraErr); number != 0 {
-			reason = fmt.Sprintf(" (SQL Server error %d)", number)
-		}
-		history.addProblem("Cannot read the event session %q%s.", r.extraSession, reason)
+		r.noteReadError(history, r.extraSession, extraErr)
 	}
 	if history.repeats != nil {
 		history.trim()
 	}
 	history.gaps = r.gaps(health, extra)
 	return history, ctx.Err()
+}
+
+func (r *deadlockReader) noteReadError(history *deadlockHistory, name string, err error) {
+	r.log.Debugf("deadlock-info: cannot read the event session %q: %v", name, err)
+	reason := ""
+	if number := sqlErrorNumber(err); number != 0 {
+		reason = fmt.Sprintf(" (SQL Server error %d)", number)
+	}
+	history.addProblem("Cannot read the event session %q%s.", name, reason)
 }
 
 // Cancellation or a lost connection affects the entire read. Neither
@@ -193,15 +210,17 @@ func (r *deadlockReader) readHealth(
 		files, unreadable = source, err
 	}
 	source, err := r.readRingBuffer(ctx, history, session)
-	switch {
-	case err != nil:
-		return nil, err
-	case source == nil && files != nil:
-		history.addProblem("%s", files.doubt)
-		return files, nil
-	case source == nil:
-		return nil, unreadable
-	case unreadable == nil:
+	if err != nil {
+		if unreadable == nil || deadlockReadAborted(ctx, err) || isPermissionError(err) {
+			return nil, err
+		}
+		// A failed fallback leaves the original file result and error in effect.
+		r.log.Debugf("deadlock-info: cannot read the fallback ring buffer: %v", err)
+	}
+	if source == nil {
+		return files, unreadable
+	}
+	if unreadable == nil {
 		source.noOlder = "The ring buffer of SQL Server has no older records."
 		return source, nil
 	}
@@ -481,12 +500,12 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 			continue
 		}
 		h.repeats[pattern.ID]++
-		h.deadlocks = append(h.deadlocks, recordedDeadlock{
-			Deadlock:  d,
-			id:        fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1),
-			at:        when,
-			patternID: pattern.ID,
-		})
+		position := deadlockPosition{at: when, id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1)}
+		// A smaller group from the next source cannot fill space left by a newer omitted group.
+		if h.firstOmitted.id != "" && position.compare(h.firstOmitted) >= 0 {
+			continue
+		}
+		h.deadlocks = append(h.deadlocks, recordedDeadlock{Deadlock: d, deadlockPosition: position, patternID: pattern.ID})
 		h.rows += 1 + len(d.Sessions)
 		if h.rows > 2*h.limit {
 			h.trim()
@@ -516,12 +535,13 @@ func (h *deadlockHistory) addPattern(p deadlock.Pattern, d deadlock.Deadlock, at
 // trim keeps the newest deadlocks, in order.
 func (h *deadlockHistory) trim() {
 	slices.SortFunc(h.deadlocks, func(a, b recordedDeadlock) int {
-		return cmp.Or(b.at.Compare(a.at), strings.Compare(a.id, b.id))
+		return a.compare(b.deadlockPosition)
 	})
 	h.rows = 0
 	for i := range h.deadlocks {
 		rows := 1 + len(h.deadlocks[i].Sessions)
 		if i > 0 && h.rows+rows > h.limit {
+			h.firstOmitted = h.deadlocks[i].deadlockPosition
 			clear(h.deadlocks[i:])
 			h.deadlocks = h.deadlocks[:i]
 			return

@@ -683,7 +683,8 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			return value(r.pattern)
 		}
 	}
-	queries := textColumnMeta("Queries", "The statements that waited for each other, without values, and what each waited for")
+	queries := textColumnMeta("Queries", "The waiting statements and what each waited for. A question mark replaces each literal. "+
+		"Double-quoted text stays because it can be a name.")
 	queries.Wrap, queries.FullWidth, queries.Sticky = true, true, true
 
 	columns := []column{
@@ -701,7 +702,7 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			value:      pattern(func(p *deadlockPattern) any { return p.deadlocks }),
 		},
 		{
-			ColumnMeta: countColumnMeta("Victims", "Sessions that SQL Server ended because of these deadlocks"),
+			ColumnMeta: countColumnMeta("Victims", "Sessions chosen as deadlock victims"),
 			value:      pattern(func(p *deadlockPattern) any { return p.victims }),
 		},
 		{
@@ -730,7 +731,7 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.applications.String()) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Victim Applications", "Applications of the sessions that SQL Server ended"),
+			ColumnMeta: textColumnMeta("Victim Applications", "Applications of the sessions chosen as deadlock victims"),
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.victimApplications.String()) }),
 		},
 		{

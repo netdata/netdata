@@ -2431,7 +2431,7 @@ modules:
           description: |
             Lists the deadlocks in the timeframe selected in the dashboard, newest first. Use it after a deadlock alert or an
             application error 1205 to see which queries collided. Each deadlock is a group with one row per session: its
-            application, host and login, what it ran, which locks it held and waited for, and whether SQL Server ended it.
+            application, host and login, what it ran, which locks it held and waited for, and whether SQL Server chose it as a victim.
 
             `Each deadlock` has room for 1,000 deadlock and session rows. Netdata keeps the newest deadlock together
             even if it alone exceeds that limit. Select `Repeated deadlocks` under `Show` to count the same queries
@@ -2449,9 +2449,9 @@ modules:
               records. Earlier runs can still supply deadlocks, but SQL Server cannot confirm their coverage. If a session
               has a filter or has dropped events, another session must cover that time to rule out a gap.
             - If SQL Server cannot open the `system_health` files, Netdata tries its ring buffer. If the buffer is
-              unavailable, a readable dedicated session can still supply results with a warning. A failure reading the
-              dedicated session preserves available results from `system_health`. A timeout, cancellation or lost connection
-              ends the request.
+              unavailable, a readable dedicated session can still supply results with a warning. Netdata keeps reports
+              from partial file reads and warns about unresolved gaps or dedicated session failures. A timeout,
+              cancellation, lost connection or missing permission to read `system_health` ends the request.
             - The list comes from the server that answers now. After a failover of an availability group, the earlier
               deadlocks are on the other replica.
             - For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
@@ -2612,7 +2612,7 @@ modules:
               - name: Victims
                 type: integer
                 unit: "sessions"
-                description: "Repeated deadlocks: sessions that SQL Server ended because of them."
+                description: "Repeated deadlocks: sessions chosen as deadlock victims."
               - name: First
                 type: timestamp
                 unit: ""
@@ -2636,7 +2636,7 @@ modules:
               - name: Victim Applications
                 type: string
                 unit: ""
-                description: "Repeated deadlocks: applications of the sessions that SQL Server ended."
+                description: "Repeated deadlocks: applications of the sessions chosen as deadlock victims."
           performance: |
             Netdata reads Extended Events on request and stores no deadlocks. SQL Server scans the retained files even for
             short timeframes. With two sources, SQL Server 2016 and later and Azure SQL Managed Instance can send
