@@ -95,20 +95,29 @@ func (f *funcTopQueries) Handle(
 	}
 	timeout := r.cfg.topQueriesTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		source, err := f.openSource(queryCtx)
-		if err != nil {
-			return f.errorResponse(queryCtx, timeout, err)
-		}
-		sort, ok := querySortColumn(params.GetOne(paramSort), source.cols)
-		if !ok {
-			sort, _ = querySortColumn("", source.cols)
-		}
-		response, err := f.read(queryCtx, source, sort)
+		response, err := f.answer(queryCtx, params.GetOne(paramSort))
 		if err != nil {
 			return f.errorResponse(queryCtx, timeout, err)
 		}
 		return response
 	})
+}
+
+// answer reads the plan cache when Query Store cannot be read. An earlier request may have found the columns. Then only
+// the read finds out that no database can be read.
+func (f *funcTopQueries) answer(ctx context.Context, sort string) (*funcapi.FunctionResponse, error) {
+	source, err := f.openSource(ctx)
+	if err != nil {
+		return nil, err
+	}
+	response, err := f.read(ctx, source, sort)
+	if _, ok := errors.AsType[*unreadableError](err); !ok {
+		return response, err
+	}
+	if source, err = f.openPlanCache(ctx, err); err != nil {
+		return nil, err
+	}
+	return f.read(ctx, source, sort)
 }
 
 // topQueriesSource is what answers a request.
@@ -124,14 +133,18 @@ type topQueriesSource struct {
 func (f *funcTopQueries) openSource(ctx context.Context) (*topQueriesSource, error) {
 	r := f.router
 	history, cols, err := openQueryHistory(ctx, r.queryStore, topQueriesName, queryColumns)
-	if err == nil {
-		return &topQueriesSource{
-			cols:    cols,
-			history: history,
-			period:  topQueriesPeriod(r.cfg.topQueriesTimeWindowDays()),
-		}, nil
+	if err != nil {
+		return f.openPlanCache(ctx, err)
 	}
+	return &topQueriesSource{
+		cols:    cols,
+		history: history,
+		period:  topQueriesPeriod(r.cfg.topQueriesTimeWindowDays()),
+	}, nil
+}
 
+// openPlanCache returns err when it does not mean that Query Store has no data for the monitoring login.
+func (f *funcTopQueries) openPlanCache(ctx context.Context, err error) (*topQueriesSource, error) {
 	var why string
 	var notices []string
 	var unreadable *unreadableError
@@ -146,7 +159,8 @@ func (f *funcTopQueries) openSource(ctx context.Context) (*topQueriesSource, err
 	default:
 		return nil, err
 	}
-	if cols, err = f.planCache.columns(ctx, queryColumns); err != nil {
+	cols, err := f.planCache.columns(ctx, queryColumns)
+	if err != nil {
 		return nil, err
 	}
 	return &topQueriesSource{
@@ -169,9 +183,13 @@ func (s *topQueriesSource) sortParam() funcapi.ParamConfig {
 func (f *funcTopQueries) read(
 	ctx context.Context,
 	source *topQueriesSource,
-	sort string,
+	requestedSort string,
 ) (*funcapi.FunctionResponse, error) {
 	r := f.router
+	sort, ok := querySortColumn(requestedSort, source.cols)
+	if !ok {
+		sort, _ = querySortColumn("", source.cols)
+	}
 	days, limit := r.cfg.topQueriesTimeWindowDays(), r.cfg.topQueriesLimit()
 	if source.history == nil {
 		rows, err := f.planCache.read(ctx, source.cols, sort, days, limit)

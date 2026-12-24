@@ -308,6 +308,48 @@ func TestTopQueries_SourceFollowsQueryStore(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// With the columns known from an earlier request, only the read of the statistics meets the refusal.
+func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	f := newFuncTopQueries(newTestRouter(db))
+	shop := databaseRow{
+		name: "shop",
+	}
+
+	expectTopQueriesHistory(mock, shop)
+	mock.ExpectQuery("SELECT TOP 500 .+query_store_runtime_stats").WillReturnRows(sqlmock.NewRows([]string{"calls"}))
+	mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(shop))
+	mock.ExpectQuery("SELECT TOP 500 .+query_store_runtime_stats").WillReturnError(errReplica)
+	mock.ExpectQuery("SELECT TOP 0").
+		WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count", "total_elapsed_time"}))
+	// The plan cache has no lock waits, so it sorts by its default.
+	mock.ExpectQuery(`dm_exec_sql_text.+ ORDER BY \[totalTime\] DESC`).
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime"}).
+			AddRow("0x01", "SELECT 1", 42, 7, nil, 6))
+
+	params := funcapi.ResolveParams(topQueriesFunctionConfig().RequiredParams, map[string][]string{
+		paramSort: {queryColumnLockWait},
+	})
+	response := f.Handle(t.Context(), topQueriesMethodID, params)
+	require.Equal(t, 200, response.Status, response.Message)
+	assert.Empty(t, response.Data)
+	response = f.Handle(t.Context(), topQueriesMethodID, params)
+
+	require.Equal(t, 200, response.Status, response.Message)
+	var texts []any
+	for _, row := range planHistoryRows(t, response) {
+		texts = append(texts, row["Query"])
+	}
+	assert.Equal(t, []any{
+		"Netdata cannot read Query Store. These numbers come from the plan cache and are lost when SQL Server restarts.",
+		missingReplica.of("shop"),
+		"SELECT 1",
+	}, texts)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestTopQueries_Errors(t *testing.T) {
 	queryStoreOff := func(m sqlmock.Sqlmock) {
 		expectQueryStoreDatabases(m, nil, []string{"shop"})
