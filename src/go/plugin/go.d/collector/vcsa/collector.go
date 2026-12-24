@@ -5,30 +5,35 @@ package vcsa
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/vcsa/client"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("vcsa", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 5, // VCSA health checks freq is 5 second.
+			UpdateEvery: 5,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			HTTPConfig: web.HTTPConfig{
@@ -37,7 +42,8 @@ func New() *Collector {
 				},
 			},
 		},
-		charts: vcsaHealthCharts.Copy(),
+		store:  store,
+		checks: newHealthChecks(store),
 	}
 }
 
@@ -48,30 +54,14 @@ type Config struct {
 	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
 
-		charts *collectorapi.Charts
-
-		client healthClient
-	}
-
-	healthClient interface {
-		Login(context.Context) error
-		Logout(context.Context) error
-		Ping(context.Context) error
-		ApplMgmt(context.Context) (string, error)
-		DatabaseStorage(context.Context) (string, error)
-		Load(context.Context) (string, error)
-		Mem(context.Context) (string, error)
-		SoftwarePackages(context.Context) (string, error)
-		Storage(context.Context) (string, error)
-		Swap(context.Context) (string, error)
-		System(context.Context) (string, error)
-	}
-)
+	store  metrix.CollectorStore
+	checks []healthCheck
+	client *client.Client
+}
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -79,12 +69,12 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("invalid config: %v", err)
+		return fmt.Errorf("invalid config: %w", err)
 	}
 
 	cli, err := c.initHealthClient(ctx)
 	if err != nil {
-		return fmt.Errorf("error on creating health client : %vc", err)
+		return fmt.Errorf("create health client: %w", err)
 	}
 	c.client = cli
 
@@ -95,45 +85,34 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	err := c.client.Login(ctx)
+	if err := c.client.Login(ctx); err != nil {
+		return fmt.Errorf("login: %w", err)
+	}
+	_, err := c.readHealth(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	results, err := c.readHealth(ctx)
 	if err != nil {
 		return err
 	}
-
-	mx, err := c.collect(ctx)
-	if err != nil {
-		return err
+	for i, result := range results {
+		c.checks[i].observe(result)
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
 	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.client == nil {
 		return
 	}
-	err := c.client.Logout(ctx)
-	if err != nil {
-		c.Errorf("error on logout : %v", err)
+	if err := c.client.Close(ctx); err != nil {
+		c.Errorf("logout: %v", err)
 	}
+	c.client = nil
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

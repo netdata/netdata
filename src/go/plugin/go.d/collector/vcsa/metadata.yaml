@@ -252,7 +252,7 @@ modules:
                 - name: gray
                 - name: unknown
             - name: vcsa.applmgmt_health_status
-              description: VCSA ApplMgmt health status
+              description: VCSA Appliance Management Service (applmgmt) health status
               unit: status
               chart_type: line
               dimensions:

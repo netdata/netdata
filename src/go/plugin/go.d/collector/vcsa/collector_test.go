@@ -4,302 +4,336 @@ package vcsa
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		New(),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	collr := prepareVCSA()
-
-	assert.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.client)
-}
-
-func TestCollector_InitErrorOnValidatingInitParameters(t *testing.T) {
-	collr := New()
-
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_InitErrorOnCreatingClient(t *testing.T) {
-	collr := prepareVCSA()
-	collr.ClientConfig.TLSConfig.TLSCA = "testdata/tls"
-
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_Check(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockVCenterHealthClient{}
-
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_CheckErrorOnLogin(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockVCenterHealthClient{
-		login: func() error { return errors.New("login mock error") },
+	tests := map[string]struct {
+		configure func(*Collector)
+	}{
+		"no URL":         {configure: func(c *Collector) { c.URL = "" }},
+		"no username":    {configure: func(c *Collector) { c.Username = "" }},
+		"no password":    {configure: func(c *Collector) { c.Password = "" }},
+		"invalid TLS CA": {configure: func(c *Collector) { c.TLSCA = "testdata/missing-ca" }},
 	}
-
-	assert.Error(t, collr.Check(context.Background()))
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.URL, c.Username, c.Password = "https://example.test", "user", "fixture"
+			test.configure(c)
+			require.Error(t, c.Init(t.Context()))
+			c.Cleanup(t.Context())
+		})
+	}
 }
 
-func TestCollector_CheckEnsureLoggedIn(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-
-	assert.NoError(t, collr.Check(context.Background()))
-	assert.True(t, mock.loginCalls == 1)
+func TestCollector_CheckAndCleanup(t *testing.T) {
+	tests := map[string]struct {
+		failLogin bool
+		failPing  bool
+		health    func(string) string
+		wantErr   string
+	}{
+		"healthy": {},
+		"one component available": {health: func(component string) string {
+			if component == "mem" {
+				return "gray"
+			}
+			return ""
+		}},
+		"login failed":      {failLogin: true, wantErr: "login"},
+		"ping failed":       {failPing: true, wantErr: "ping"},
+		"all checks failed": {health: func(string) string { return "" }, wantErr: "all health checks failed"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			api := &testAppliance{
+				failLogin: test.failLogin,
+				health:    test.health,
+			}
+			api.failPing.Store(test.failPing)
+			c := newTestCollector(t, api)
+			err := c.Check(t.Context())
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.EqualValues(t, 1, api.logins.Load())
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			c.Cleanup(t.Context())
+			c.Cleanup(t.Context())
+			assert.EqualValues(t, 1, api.logouts.Load())
+		})
+	}
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-	collr.Cleanup(context.Background())
+func TestCollector_CleanupClosesConnections(t *testing.T) {
+	var open atomic.Int32
+	srv := httptest.NewUnstartedServer(&testAppliance{})
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
 
-	assert.True(t, mock.logoutCalls == 1)
-}
+	c := New()
+	c.URL, c.Username, c.Password = srv.URL, "user", "fixture"
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	require.Positive(t, open.Load())
 
-func TestCollector_CleanupWithNilClient(t *testing.T) {
-	collr := prepareVCSA()
-
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	c.Cleanup(t.Context())
+	assert.Eventually(t, func() bool { return open.Load() == 0 }, time.Second, 10*time.Millisecond)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
+	responses := map[string]string{
+		"system":            "green",
+		"applmgmt":          "red",
+		"load":              "yellow",
+		"mem":               "orange",
+		"swap":              "gray",
+		"database-storage":  "unexpected",
+		"storage":           "red",
+		"software-packages": "yellow",
+	}
+	api := &testAppliance{
+		health: func(component string) string { return responses[component] },
+	}
+	c := newTestCollector(t, api)
+	require.NoError(t, c.Check(t.Context()))
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	assert.EqualValues(t, 2, api.pings.Load())
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
-	expected := map[string]int64{
-		"applmgmt_status_gray":             0,
-		"applmgmt_status_green":            1,
-		"applmgmt_status_orange":           0,
-		"applmgmt_status_red":              0,
-		"applmgmt_status_unknown":          0,
-		"applmgmt_status_yellow":           0,
-		"database_storage_status_gray":     0,
-		"database_storage_status_green":    1,
-		"database_storage_status_orange":   0,
-		"database_storage_status_red":      0,
-		"database_storage_status_unknown":  0,
-		"database_storage_status_yellow":   0,
-		"load_status_gray":                 0,
-		"load_status_green":                1,
-		"load_status_orange":               0,
-		"load_status_red":                  0,
-		"load_status_unknown":              0,
-		"load_status_yellow":               0,
-		"mem_status_gray":                  0,
-		"mem_status_green":                 1,
-		"mem_status_orange":                0,
-		"mem_status_red":                   0,
-		"mem_status_unknown":               0,
-		"mem_status_yellow":                0,
-		"software_packages_status_gray":    0,
-		"software_packages_status_green":   1,
-		"software_packages_status_orange":  0,
-		"software_packages_status_red":     0,
-		"software_packages_status_unknown": 0,
-		"storage_status_gray":              0,
-		"storage_status_green":             1,
-		"storage_status_orange":            0,
-		"storage_status_red":               0,
-		"storage_status_unknown":           0,
-		"storage_status_yellow":            0,
-		"swap_status_gray":                 0,
-		"swap_status_green":                1,
-		"swap_status_orange":               0,
-		"swap_status_red":                  0,
-		"swap_status_unknown":              0,
-		"swap_status_yellow":               0,
-		"system_status_gray":               0,
-		"system_status_green":              1,
-		"system_status_orange":             0,
-		"system_status_red":                0,
-		"system_status_unknown":            0,
-		"system_status_yellow":             0,
+	var active []string
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
+		if v == 1 {
+			active = append(active, name)
+		} else {
+			assert.Zero(t, v, name)
+		}
+	})
+	// Software updates do not have a yellow state, unlike the other checks.
+	assert.ElementsMatch(t, []string{
+		"system_status_green", "applmgmt_status_red", "load_status_yellow", "mem_status_orange",
+		"swap_status_gray", "database_storage_status_unknown", "storage_status_red", "software_packages_status_unknown",
+	}, active)
+}
+
+func TestCollector_PartialHealth(t *testing.T) {
+	var unavailable atomic.Bool
+	api := &testAppliance{
+		health: func(component string) string {
+			if component == "software-packages" {
+				if unavailable.Load() {
+					return ""
+				}
+				return "orange"
+			}
+			return "green"
+		},
+	}
+	c := newTestCollector(t, api)
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+
+	// Fail on the first poll, recover, then stay unavailable beyond normal chart and series expiry.
+	var affected string
+	poll := func(fail bool) {
+		t.Helper()
+		unavailable.Store(fail)
+		plan := collecttest.CollectPlan(t, c, engine)
+		var gaps, orange []string
+		for _, action := range plan.Actions {
+			switch a := action.(type) {
+			case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
+				t.Fatalf("unexpected retirement: %v", a)
+			case chartengine.UpdateChartAction:
+				require.NotEmpty(t, a.Values)
+				if a.Values[0].IsEmpty {
+					gaps = append(gaps, a.ChartID)
+				}
+				for _, v := range a.Values {
+					assert.Equal(t, a.Values[0].IsEmpty, v.IsEmpty, a.ChartID)
+					if v.Name == "orange" && v.Int64 == 1 {
+						orange = append(orange, a.ChartID)
+					}
+				}
+			}
+		}
+		if fail {
+			require.Len(t, gaps, 1)
+			if affected == "" {
+				affected = gaps[0]
+			}
+			assert.Equal(t, affected, gaps[0])
+			assert.Empty(t, orange)
+		} else {
+			assert.Empty(t, gaps)
+			assert.Equal(t, []string{affected}, orange)
+		}
+	}
+	poll(true)
+	poll(false)
+	for range 12 {
+		poll(true)
+	}
+	poll(false)
+}
+
+func TestCollector_CollectFailure(t *testing.T) {
+	tests := map[string]struct {
+		failPing bool
+		cancel   bool
+	}{
+		"ping failed":                   {failPing: true},
+		"all checks failed":             {},
+		"canceled during health checks": {cancel: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var failing atomic.Bool
+			api := &testAppliance{
+				health: func(component string) string {
+					if failing.Load() && !test.failPing {
+						if !test.cancel {
+							return ""
+						}
+						if component == "load" {
+							cancel()
+						}
+					}
+					return "green"
+				},
+			}
+			c := newTestCollector(t, api)
+			require.NoError(t, c.Check(ctx))
+			engine := collecttest.NewChartEngine(t, c)
+			collecttest.CollectPlan(t, c, engine)
+
+			failing.Store(true)
+			api.failPing.Store(test.failPing)
+			store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+			require.True(t, ok)
+			before := store.Read().CollectMeta()
+			cycle := store.CycleController()
+			cycle.BeginCycle()
+			err := c.Collect(ctx)
+			cycle.AbortCycle()
+			require.Error(t, err)
+			switch {
+			case test.cancel:
+				assert.ErrorIs(t, err, context.Canceled)
+			case test.failPing:
+				assert.ErrorContains(t, err, "ping")
+			default:
+				assert.ErrorContains(t, err, "all health checks failed")
+			}
+			after := store.Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+
+			failing.Store(false)
+			api.failPing.Store(false)
+			collecttest.CollectPlan(t, c, engine)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		})
+	}
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
+func newTestCollector(t *testing.T, api *testAppliance) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	c := New()
+	c.URL, c.Username, c.Password = srv.URL, "user", "fixture"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+type testAppliance struct {
+	logins, pings, logouts atomic.Int32
+	failLogin              bool
+	failPing               atomic.Bool
+	health                 func(string) string
+}
+
+func (api *testAppliance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/rest/com/vmware/cis/session" {
+		switch {
+		case r.Method == http.MethodDelete:
+			api.logouts.Add(1)
+		case r.Method != http.MethodPost:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case r.URL.RawQuery == "":
+			api.logins.Add(1)
+			if api.failLogin {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"value":"fixture"}`))
+		default:
+			api.pings.Add(1)
+			if api.failPing.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}
+		return
 	}
 
-	assert.Equal(t, expected, collr.Collect(context.Background()))
-}
-
-func TestCollector_CollectEnsurePingIsCalled(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-	collr.Collect(context.Background())
-
-	assert.True(t, mock.pingCalls == 1)
-}
-
-func TestCollector_CollectErrorOnPing(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{
-		ping: func() error { return errors.New("ping mock error") },
+	component, ok := strings.CutPrefix(r.URL.Path, "/rest/appliance/health/")
+	if !ok || r.Header.Get("vmware-api-session-id") != "fixture" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
 	}
-	collr.client = mock
-
-	assert.Zero(t, collr.Collect(context.Background()))
-}
-
-func TestCollector_CollectErrorOnHealthCalls(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{
-		applMgmt:         func() (string, error) { return "", errors.New("applMgmt mock error") },
-		databaseStorage:  func() (string, error) { return "", errors.New("databaseStorage mock error") },
-		load:             func() (string, error) { return "", errors.New("load mock error") },
-		mem:              func() (string, error) { return "", errors.New("mem mock error") },
-		softwarePackages: func() (string, error) { return "", errors.New("softwarePackages mock error") },
-		storage:          func() (string, error) { return "", errors.New("storage mock error") },
-		swap:             func() (string, error) { return "", errors.New("swap mock error") },
-		system:           func() (string, error) { return "", errors.New("system mock error") },
+	status := "green"
+	if api.health != nil {
+		status = api.health(component)
 	}
-	collr.client = mock
-
-	assert.Zero(t, collr.Collect(context.Background()))
-}
-
-func prepareVCSA() *Collector {
-	vc := New()
-	vc.URL = "https://127.0.0.1:38001"
-	vc.Username = "user"
-	vc.Password = "pass"
-
-	return vc
-}
-
-type mockVCenterHealthClient struct {
-	login            func() error
-	logout           func() error
-	ping             func() error
-	applMgmt         func() (string, error)
-	databaseStorage  func() (string, error)
-	load             func() (string, error)
-	mem              func() (string, error)
-	softwarePackages func() (string, error)
-	storage          func() (string, error)
-	swap             func() (string, error)
-	system           func() (string, error)
-	loginCalls       int
-	logoutCalls      int
-	pingCalls        int
-}
-
-func (m *mockVCenterHealthClient) Login(ctx context.Context) error {
-	m.loginCalls += 1
-	if m.login == nil {
-		return nil
+	if status == "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
 	}
-	return m.login()
-}
-
-func (m *mockVCenterHealthClient) Logout(ctx context.Context) error {
-	m.logoutCalls += 1
-	if m.logout == nil {
-		return nil
-	}
-	return m.logout()
-}
-
-func (m *mockVCenterHealthClient) Ping(ctx context.Context) error {
-	m.pingCalls += 1
-	if m.ping == nil {
-		return nil
-	}
-	return m.ping()
-}
-
-func (m *mockVCenterHealthClient) ApplMgmt(ctx context.Context) (string, error) {
-	if m.applMgmt == nil {
-		return "green", nil
-	}
-	return m.applMgmt()
-}
-
-func (m *mockVCenterHealthClient) DatabaseStorage(ctx context.Context) (string, error) {
-	if m.databaseStorage == nil {
-		return "green", nil
-	}
-	return m.databaseStorage()
-}
-
-func (m *mockVCenterHealthClient) Load(ctx context.Context) (string, error) {
-	if m.load == nil {
-		return "green", nil
-	}
-	return m.load()
-}
-
-func (m *mockVCenterHealthClient) Mem(ctx context.Context) (string, error) {
-	if m.mem == nil {
-		return "green", nil
-	}
-	return m.mem()
-}
-
-func (m *mockVCenterHealthClient) SoftwarePackages(ctx context.Context) (string, error) {
-	if m.softwarePackages == nil {
-		return "green", nil
-	}
-	return m.softwarePackages()
-}
-
-func (m *mockVCenterHealthClient) Storage(ctx context.Context) (string, error) {
-	if m.storage == nil {
-		return "green", nil
-	}
-	return m.storage()
-}
-
-func (m *mockVCenterHealthClient) Swap(ctx context.Context) (string, error) {
-	if m.swap == nil {
-		return "green", nil
-	}
-	return m.swap()
-}
-
-func (m *mockVCenterHealthClient) System(ctx context.Context) (string, error) {
-	if m.system == nil {
-		return "green", nil
-	}
-	return m.system()
+	_ = json.NewEncoder(w).Encode(map[string]string{"value": status})
 }

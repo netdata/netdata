@@ -3,88 +3,46 @@
 package vcsa
 
 import (
-	"sync"
-
 	"context"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
 )
 
-var componentHealthStatuses = []string{"green", "red", "yellow", "orange", "gray"}
-var softwareHealthStatuses = []string{"green", "red", "orange", "gray"}
-
-type vcsaHealthStatus struct {
-	System           *string
-	ApplMgmt         *string
-	Load             *string
-	Mem              *string
-	Swap             *string
-	DatabaseStorage  *string
-	Storage          *string
-	SoftwarePackages *string
+type healthResult struct {
+	status string
+	err    error
 }
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	err := c.client.Ping(ctx)
-	if err != nil {
+func (c *Collector) readHealth(ctx context.Context) ([]healthResult, error) {
+	if err := c.client.Ping(ctx); err != nil {
+		return nil, fmt.Errorf("ping session: %w", err)
+	}
+
+	results := make([]healthResult, len(c.checks))
+	var wg sync.WaitGroup
+	for i, check := range c.checks {
+		wg.Go(func() {
+			results[i].status, results[i].err = check.read(c.client, ctx)
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	var status vcsaHealthStatus
-	c.scrapeHealth(ctx, &status)
-
-	mx := make(map[string]int64)
-
-	writeStatus(mx, "system", componentHealthStatuses, status.System)
-	writeStatus(mx, "applmgmt", componentHealthStatuses, status.ApplMgmt)
-	writeStatus(mx, "load", componentHealthStatuses, status.Load)
-	writeStatus(mx, "mem", componentHealthStatuses, status.Mem)
-	writeStatus(mx, "swap", componentHealthStatuses, status.Swap)
-	writeStatus(mx, "database_storage", componentHealthStatuses, status.DatabaseStorage)
-	writeStatus(mx, "storage", componentHealthStatuses, status.Storage)
-	writeStatus(mx, "software_packages", softwareHealthStatuses, status.SoftwarePackages)
-
-	return mx, nil
-}
-
-func (c *Collector) scrapeHealth(ctx context.Context, status *vcsaHealthStatus) {
-	wg := &sync.WaitGroup{}
-
-	scrape := func(fn func(context.Context) (string, error), value **string) {
-		v, err := fn(ctx)
-		if err != nil {
-			c.Error(err)
-			return
+	var failures []error
+	for i, result := range results {
+		if result.err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", c.checks[i].name, result.err))
 		}
-		*value = &v
 	}
-
-	for _, fn := range []func(){
-		func() { scrape(c.client.System, &status.System) },
-		func() { scrape(c.client.ApplMgmt, &status.ApplMgmt) },
-		func() { scrape(c.client.Load, &status.Load) },
-		func() { scrape(c.client.DatabaseStorage, &status.DatabaseStorage) },
-		func() { scrape(c.client.Storage, &status.Storage) },
-		func() { scrape(c.client.Mem, &status.Mem) },
-		func() { scrape(c.client.Swap, &status.Swap) },
-		func() { scrape(c.client.SoftwarePackages, &status.SoftwarePackages) },
-	} {
-
-		wg.Go(func() { fn() })
+	if len(failures) == len(results) {
+		return nil, fmt.Errorf("all health checks failed: %w", errors.Join(failures...))
 	}
-
-	wg.Wait()
-}
-
-func writeStatus(mx map[string]int64, key string, statuses []string, status *string) {
-	if status == nil {
-		return
+	if len(failures) > 0 {
+		c.Limit("vcsa:health", 1, time.Hour).Warningf("partial health data: %v", errors.Join(failures...))
 	}
-
-	var found bool
-	for _, s := range statuses {
-		mx[key+"_status_"+s] = oldmetrix.Bool(s == *status)
-		found = found || s == *status
-	}
-	mx[key+"_status_unknown"] = oldmetrix.Bool(!found)
+	return results, nil
 }

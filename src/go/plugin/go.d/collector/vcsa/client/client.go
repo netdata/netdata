@@ -101,6 +101,13 @@ func (c *Client) Logout(ctx context.Context) error {
 	return err
 }
 
+// Close ends the session and releases idle connections even if logout fails.
+func (c *Client) Close(ctx context.Context) error {
+	err := c.Logout(ctx)
+	c.httpClient.CloseIdleConnections()
+	return err
+}
+
 // Ping sent a request to VCSA server to ensure the link is operating.
 // In case of 401 error Ping tries to re authenticate.
 func (c *Client) Ping(ctx context.Context) error {
