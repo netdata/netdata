@@ -290,9 +290,8 @@ The migration MUST prove that contexts and dimension names match the old contrac
 instances. Chart and dimension IDs follow "Chart And Dimension IDs"; changed IDs alone are not a migration blocker.
 
 Check whether V1 discovers instances before it finds any usable measurements. Test a valid report that identifies
-a new instance but supplies no values, then a successful report that omits that instance. If V1 retains its charts,
-keep the discovery across the failed poll. V2 can publish the definitions with gaps on recovery. Record the timing
-difference in the compatibility manifest. See `TestCollector_DiscoveryWithoutReadings` in the LVM collector.
+a new instance but supplies no values: if V1 creates its charts, V2 publishes them too, with gaps, instead of failing
+the poll. See `TestCollector_Collect` in the LVM collector.
 
 ## Config Rules
 

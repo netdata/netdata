@@ -5,16 +5,19 @@
 package lvm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -110,6 +113,10 @@ func TestCollector_Collect(t *testing.T) {
 				"vg/inactive": {},
 			},
 		},
+		"only an inactive pool": {
+			output: lvsOutput(poolRow("vg", "inactive", "", "")),
+			want:   map[string]poolReadings{"vg/inactive": {}},
+		},
 		// Chart IDs made from the labels would be the same for some of these pools.
 		"names that are easy to mix up": {
 			output: lvsOutput(
@@ -137,7 +144,6 @@ func TestCollector_Collect(t *testing.T) {
 			c := newTestCollector(t, &mockLVS{
 				output: test.output,
 			})
-			require.NoError(t, c.Check(t.Context()))
 			assert.Equal(t, test.want, newPoller(t, c)())
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
@@ -149,7 +155,7 @@ func TestCollector_ChartIDs(t *testing.T) {
 	c := newTestCollector(t, &mockLVS{
 		output: lvsOutput(poolRow("vg-0", "pool.1", "42.00", "10.00")),
 	})
-	require.NoError(t, c.Check(t.Context()))
+	newPoller(t, c)()
 
 	var ids []string
 	for _, entry := range c.ChartTemplateSet().Entries() {
@@ -165,13 +171,8 @@ func TestCollector_ChartIDs(t *testing.T) {
 	}, ids)
 }
 
-func TestCollector_MissingPool(t *testing.T) {
+func TestCollector_RemovedPool(t *testing.T) {
 	first, second := poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")
-	lvs := &mockLVS{
-		output: lvsOutput(first),
-	}
-	c := newTestCollector(t, lvs)
-	poll := newPoller(t, c)
 	firstReadings := poolReadings{
 		data:     new(int64(100)),
 		metadata: new(int64(1000)),
@@ -180,41 +181,89 @@ func TestCollector_MissingPool(t *testing.T) {
 		data:     new(int64(200)),
 		metadata: new(int64(2000)),
 	}
-	require.Equal(t, map[string]poolReadings{"vg/first": firstReadings}, poll())
+	lvs := &mockLVS{}
+	c := newTestCollector(t, lvs)
+	poll := newPoller(t, c)
 
-	// The charts of a missing pool get gaps, for longer than the default chart expiry.
-	lvs.output = lvsOutput(second)
-	for range 10 {
-		require.Equal(t, map[string]poolReadings{"vg/first": {}, "vg/second": secondReadings}, poll())
+	steps := []struct {
+		name string
+		rows []string
+		want map[string]poolReadings
+	}{
+		{
+			name: "two pools",
+			rows: []string{first, second},
+			want: map[string]poolReadings{"vg/first": firstReadings, "vg/second": secondReadings},
+		},
+		{
+			name: "one pool removed",
+			rows: []string{second},
+			want: map[string]poolReadings{"vg/second": secondReadings},
+		},
+		{
+			name: "last pool removed",
+			want: map[string]poolReadings{},
+		},
+		{
+			name: "pool created again",
+			rows: []string{first},
+			want: map[string]poolReadings{"vg/first": firstReadings},
+		},
 	}
+	for _, step := range steps {
+		lvs.output = lvsOutput(step.rows...)
+		assert.Equal(t, step.want, poll(), step.name)
+	}
+}
 
-	lvs.output = lvsOutput(first, second)
-	assert.Equal(t, map[string]poolReadings{"vg/first": firstReadings, "vg/second": secondReadings}, poll())
+// lvs leaves out a volume group whose disks it cannot read, without an error.
+func TestCollector_UnreadablePool(t *testing.T) {
+	var log bytes.Buffer
+	pool, other := poolRow("vg-0", "pool-1", "42.00", "10.00"), poolRow("vg", "other", "1.00", "2.00")
+	lvs := &mockLVS{
+		output: lvsOutput(pool, other),
+	}
+	c := newTestCollector(t, lvs)
+	c.Logger = logger.NewWithWriter(&log)
+	device := filepath.Join(c.sysBlockDir, "dm-3")
+	require.NoError(t, os.MkdirAll(filepath.Join(device, "dm"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(device, "dm", "name"), []byte("vg--0-pool--1_tdata\n"), 0o644))
+	poll := newPoller(t, c)
+	want := poll()
+
+	// The pool that is still active keeps its charts, with gaps, for longer than the default chart expiry.
+	lvs.output = lvsOutput()
+	for range 10 {
+		require.Equal(t, map[string]poolReadings{"vg-0/pool-1": {}}, poll())
+	}
+	assert.Equal(t, 1, strings.Count(log.String(), "thin pool vg-0/pool-1 is active, but lvs does not report it"))
+
+	lvs.output = lvsOutput(pool, other)
+	assert.Equal(t, want, poll())
+
+	lvs.output = lvsOutput()
+	require.NoError(t, os.RemoveAll(device))
+	assert.Empty(t, poll())
 }
 
 func TestCollector_StableTemplates(t *testing.T) {
-	first, second := poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")
 	lvs := &mockLVS{
-		output: lvsOutput(first, second),
+		output: lvsOutput(poolRow("vg", "first", "1.00", "10.00"), poolRow("vg", "second", "2.00", "20.00")),
 	}
 	c := newTestCollector(t, lvs)
 	poll := newPoller(t, c)
 	poll()
 	templates := c.ChartTemplateSet()
 
-	for _, output := range []string{lvsOutput(second, first), lvsOutput(first)} {
-		lvs.output = output
-		poll()
-		assert.Same(t, templates, c.ChartTemplateSet())
-	}
+	lvs.output = lvsOutput(poolRow("vg", "second", "", ""), poolRow("vg", "first", "3.00", "30.00"))
+	poll()
+	assert.Same(t, templates, c.ChartTemplateSet())
 }
 
 func TestCollector_FailedPoll(t *testing.T) {
 	tests := map[string]mockLVS{
 		"lvs fails":            {err: errors.New("exit status 5")},
 		"lvs prints no report": {output: ""},
-		"no thin pools":        {output: lvsOutput()},
-		"no usage readings":    {output: lvsOutput(poolRow("vg", "pool", "", ""))},
 	}
 	for name, failed := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -239,25 +288,6 @@ func TestCollector_FailedPoll(t *testing.T) {
 	}
 }
 
-func TestCollector_DiscoveryWithoutReadings(t *testing.T) {
-	active := lvsOutput(poolRow("vg", "active", "42.00", "10.00"))
-	lvs := &mockLVS{
-		output: active,
-	}
-	c := newTestCollector(t, lvs)
-	poll := newPoller(t, c)
-	want := poll()
-
-	// The poll fails without readings, but the new pool it reports gets its charts in the next successful poll.
-	lvs.output = lvsOutput(poolRow("vg", "inactive", "", ""))
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
-
-	lvs.output = active
-	want["vg/inactive"] = poolReadings{}
-	assert.Equal(t, want, poll())
-}
-
 func TestCollector_Cancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -278,6 +308,7 @@ func newTestCollector(t *testing.T, lvs *mockLVS) *Collector {
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
 	c.lvs = lvs
+	c.sysBlockDir = t.TempDir()
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
 }
@@ -320,7 +351,7 @@ type poolReadings struct {
 }
 
 // newPoller returns a function that runs one successful cycle and returns the readings of every pool that has charts,
-// by <vg_name>/<lv_name>. It keeps one planner across cycles and fails if a chart is created twice or removed.
+// by <vg_name>/<lv_name>. It keeps one planner across cycles and fails if a chart that exists is created again.
 func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 	t.Helper()
 	engine, err := chartengine.New()
@@ -356,7 +387,8 @@ func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 				require.NotContains(t, charts, a.ChartID)
 				charts[a.ChartID] = a
 			case chartengine.RemoveChartAction:
-				t.Fatalf("removed chart %s", a.ChartID)
+				require.Contains(t, charts, a.ChartID)
+				delete(charts, a.ChartID)
 			case chartengine.UpdateChartAction:
 				chart := charts[a.ChartID]
 				require.Equal(t, "thin_pool", chart.Labels["volume_type"])
@@ -365,7 +397,7 @@ func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 				if !a.Values[0].IsEmpty {
 					value = new(a.Values[0].Int64)
 				}
-				name := chart.Labels["vg_name"] + "/" + chart.Labels["lv_name"]
+				name := poolName(chart)
 				pool := pools[name]
 				switch chart.Meta.Context {
 				case "lvm.lv_data_space_utilization":
@@ -378,6 +410,13 @@ func newPoller(t *testing.T, c *Collector) func() map[string]poolReadings {
 				pools[name] = pool
 			}
 		}
+		for _, chart := range charts {
+			require.Contains(t, pools, poolName(chart), "chart without an update")
+		}
 		return pools
 	}
+}
+
+func poolName(chart chartengine.CreateChartAction) string {
+	return chart.Labels["vg_name"] + "/" + chart.Labels["lv_name"]
 }

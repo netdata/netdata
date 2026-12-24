@@ -7,6 +7,7 @@ package lvm
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -35,7 +36,8 @@ func New() *Collector {
 		Config: Config{
 			Timeout: confopt.Duration(2 * time.Second),
 		},
-		store: metrix.NewCollectorStore(),
+		sysBlockDir: "/sys/block",
+		store:       metrix.NewCollectorStore(),
 	}
 }
 
@@ -43,7 +45,8 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	lvs lvsCLI
+	lvs         lvsCLI
+	sysBlockDir string // lists the block devices of the host, also in a container
 
 	store      metrix.CollectorStore
 	poolCharts *charttpl.Spec                            // charts.yaml: the charts of one thin pool
@@ -63,20 +66,27 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.pollPools(ctx)
-	return err
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	pools, err := c.pollPools(ctx)
+	pools, err := c.queryPools(ctx)
 	if err != nil {
 		return err
 	}
-	// A pool missing from the report has no readings: its charts get gaps.
-	for id, gauge := range c.poolGauges {
-		writePoolUsage(gauge, pools[id])
+	if len(pools) == 0 {
+		return errors.New("no thin pools found")
 	}
-	return nil
+	for _, usage := range pools {
+		if usage.hasReadings() {
+			return nil
+		}
+	}
+	return errors.New("thin pools have no usage readings")
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	pools, err := c.queryPools(ctx)
+	if err != nil {
+		return err
+	}
+	return c.collectPools(pools)
 }
 
 func (c *Collector) Cleanup(context.Context) {}
