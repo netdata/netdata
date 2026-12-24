@@ -4,141 +4,80 @@ package maxscale
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net"
-	"strconv"
 	"strings"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const (
-	urlPathMaxscale        = "/maxscale"
-	urlPathMaxscaleThreads = "/maxscale/threads"
-	urlPathServers         = "/servers"
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectMaxScaleGlobal(ctx, mx); err != nil {
-		return nil, err
-	}
-	if err := c.collectMaxScaleThreads(ctx, mx); err != nil {
-		return nil, err
-	}
-	if err := c.collectServers(ctx, mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
+type snapshot struct {
+	global  maxscaleGlobalResponse
+	threads maxscaleThreadsResponse
 }
 
-func (c *Collector) collectMaxScaleGlobal(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathMaxscale)
+func (c *Collector) fetch(ctx context.Context) (*snapshot, error) {
+	var data snapshot
+	if err := c.request(ctx, "/maxscale", &data.global); err != nil {
+		return nil, err
+	}
+	if data.global.Data == nil {
+		return nil, errors.New("invalid /maxscale response: missing expected MaxScale data")
+	}
+	if err := c.request(ctx, "/maxscale/threads", &data.threads); err != nil {
+		return nil, err
+	}
+	var servers serversResponse
+	if err := c.request(ctx, "/servers", &servers); err != nil {
+		return nil, err
+	}
+	c.servers = c.selectServers(servers.Data)
+	return &data, nil
+}
+
+func (c *Collector) request(ctx context.Context, path string, dst any) error {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)
 	if err != nil {
-		return fmt.Errorf("failed to create HTTP request: %v", err)
+		return fmt.Errorf("create %s request: %w", path, err)
 	}
-
-	var resp maxscaleGlobalResponse
-
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
-		return err
+	if err := web.DoHTTP(c.httpClient).RequestJSON(req, dst); err != nil {
+		return fmt.Errorf("query %s: %w", path, err)
 	}
-
-	if resp.Data == nil {
-		return fmt.Errorf("invalid response from '%s': missing expected MaxScale data", req.URL.Redacted())
-	}
-
-	mx["uptime"] = resp.Data.Attrs.Uptime
-
 	return nil
 }
 
-func (c *Collector) collectMaxScaleThreads(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathMaxscaleThreads)
-	if err != nil {
-		return fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	var resp maxscaleThreadsResponse
-
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
-		return err
-	}
-
-	for _, r := range resp.Data {
-		st := r.Attrs.Stats
-		mx["threads_reads"] += st.Reads
-		mx["threads_writes"] += st.Writes
-		mx["threads_errors"] += st.Errors
-		mx["threads_hangups"] += st.Hangups
-		mx["threads_accepts"] += st.Accepts
-		mx["threads_sessions"] += st.Sessions
-		mx["threads_zombies"] += st.Zombies
-		mx["threads_current_fds"] += st.CurrentDescriptors
-		mx["threads_total_fds"] += st.TotalDescriptors
-		mx["threads_qc_cache_inserts"] += st.QCCache.Inserts
-		mx["threads_qc_cache_evictions"] += st.QCCache.Evictions
-		mx["threads_qc_cache_hits"] += st.QCCache.Hits
-		mx["threads_qc_cache_misses"] += st.QCCache.Misses
-		for _, v := range threadStates {
-			mx["threads_state_"+v] = 0
-		}
-		mx["threads_state_"+st.State]++
-	}
-
-	return nil
+type selectedServer struct {
+	server
+	labels metrix.LabelSet
 }
 
-func (c *Collector) collectServers(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathServers)
-	if err != nil {
-		return fmt.Errorf("failed to create HTTP request: %v", err)
-	}
+// Match chartengine's instance suffix so db.one and db_one never contribute to the same chart.
+var serverChartID = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
-	var resp serversResponse
-
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
-		return err
-	}
-
-	seen := make(map[string]bool)
-
-	for _, r := range resp.Data {
-		if r.ID == "" {
+func (c *Collector) selectServers(servers []server) map[string]selectedServer {
+	selected := make(map[string]selectedServer, len(servers))
+	for _, srv := range servers {
+		if srv.ID == "" {
 			continue
 		}
-
-		seen[r.ID] = true
-
-		if !c.seenServers[r.ID] {
-			c.seenServers[r.ID] = true
-			addr := net.JoinHostPort(r.Attrs.Params.Address, strconv.Itoa(int(r.Attrs.Params.Port)))
-			c.addServerCharts(r.ID, addr)
-		}
-
-		px := fmt.Sprintf("server_%s_", r.ID)
-
-		mx[px+"connections"] = r.Attrs.Statistics.Connections
-
-		for _, v := range serverStates {
-			mx[px+"state_"+v] = 0
-		}
-		// MaxScale joins states with ", " and some states have spaces (e.g. "Relay Master").
-		for v := range strings.SplitSeq(r.Attrs.State, ",") {
-			if v = strings.TrimSpace(v); v != "" {
-				mx[px+"state_"+v] = 1
+		key := serverChartID.Replace(srv.ID)
+		previous := c.servers[key]
+		if other, ok := selected[key]; ok && other.ID != srv.ID {
+			c.Limit("maxscale:server-chart-collision", 1, time.Hour).
+				Warningf("servers %q and %q share a chart ID, reporting only one", other.ID, srv.ID)
+			// Keep the first server until it disappears, even if the API changes the order.
+			if previous.ID != srv.ID {
+				continue
 			}
 		}
-	}
 
-	for id := range c.seenServers {
-		if !seen[id] {
-			delete(c.seenServers, id)
-			c.removeServerCharts(id)
+		labels := previous.labels
+		if previous.ID != srv.ID || previous.Attrs.Params != srv.Attrs.Params {
+			labels = c.metrics.serverLabels(srv)
 		}
+		selected[key] = selectedServer{server: srv, labels: labels}
 	}
-
-	return nil
+	return selected
 }

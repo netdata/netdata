@@ -1,0 +1,165 @@
+version: v1
+context_namespace: maxscale
+
+groups:
+  - family: poll events
+    metrics:
+      - threads_reads
+      - threads_writes
+      - threads_accepts
+      - threads_errors
+      - threads_hangups
+    charts:
+      - context: poll_events
+        title: Poll Events
+        units: events/s
+        algorithm: incremental
+        dimensions:
+          - selector: threads_reads
+            name: reads
+          - selector: threads_writes
+            name: writes
+          - selector: threads_accepts
+            name: accepts
+          - selector: threads_errors
+            name: errors
+          - selector: threads_hangups
+            name: hangups
+
+  - family: sessions
+    metrics:
+      - threads_sessions
+      - threads_zombies
+    charts:
+      - context: current_sessions
+        title: Current Sessions
+        units: sessions
+        priority: 70001
+        dimensions:
+          - selector: threads_sessions
+            name: sessions
+      - context: current_zombie_connections
+        title: Current Zombie Connections
+        units: connections
+        priority: 70002
+        dimensions:
+          - selector: threads_zombies
+            name: zombie
+
+  - family: servers
+    chart_defaults:
+      instances:
+        by_labels: [server]
+    metrics:
+      - server_state
+      - server_connections
+    charts:
+      - context: server_state
+        title: Server State
+        units: state
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: server_state{server_state="master"}
+            name: master
+          - selector: server_state{server_state="slave"}
+            name: slave
+          - selector: server_state{server_state="running"}
+            name: running
+          - selector: server_state{server_state="down"}
+            name: down
+          - selector: server_state{server_state="maintenance"}
+            name: maintenance
+          - selector: server_state{server_state="draining"}
+            name: draining
+          - selector: server_state{server_state="drained"}
+            name: drained
+          - selector: server_state{server_state="relay_master"}
+            name: relay_master
+          - selector: server_state{server_state="binlog_relay"}
+            name: binlog_relay
+          - selector: server_state{server_state="synced"}
+            name: synced
+      - context: server_current_connections
+        title: Server Current Connections
+        units: connections
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: server_connections
+            name: connections
+
+  - family: threads
+    metrics:
+      - threads_active
+      - threads_draining
+      - threads_dormant
+    charts:
+      - context: threads_by_state
+        title: Threads Count by State
+        units: threads
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: threads_active
+            name: active
+          - selector: threads_draining
+            name: draining
+          - selector: threads_dormant
+            name: dormant
+
+  - family: fds
+    metrics:
+      - threads_current_fds
+    charts:
+      - context: current_fds
+        title: Current Managed File Descriptors
+        units: fds
+        priority: 70006
+        dimensions:
+          - selector: threads_current_fds
+            name: managed
+
+  - family: qc cache
+    metrics:
+      - threads_qc_cache_hits
+      - threads_qc_cache_misses
+      - threads_qc_cache_inserts
+      - threads_qc_cache_evictions
+    charts:
+      - context: qc_cache_efficiency
+        title: QC Cache Efficiency
+        units: requests/s
+        type: stacked
+        algorithm: incremental
+        priority: 70007
+        dimensions:
+          - selector: threads_qc_cache_hits
+            name: hits
+          - selector: threads_qc_cache_misses
+            name: misses
+      - context: qc_cache_operations
+        title: QC Cache Operations
+        units: operations/s
+        type: stacked
+        algorithm: incremental
+        priority: 70008
+        dimensions:
+          - selector: threads_qc_cache_inserts
+            name: inserts
+          - selector: threads_qc_cache_evictions
+            name: evictions
+
+  - family: uptime
+    metrics:
+      - uptime
+    charts:
+      - context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70009
+        dimensions:
+          - selector: uptime
+            name: uptime

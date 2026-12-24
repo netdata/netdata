@@ -3,331 +3,272 @@
 package maxscale
 
 import (
-	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	web "github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataVer24MaxScale, _        = os.ReadFile("testdata/v24.02.3/maxscale.json")
-	dataVer24MaxScaleThreads, _ = os.ReadFile("testdata/v24.02.3/maxscale_threads.json")
-	dataVer24Servers, _         = os.ReadFile("testdata/v24.02.3/servers.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":           dataConfigJSON,
-		"dataConfigYAML":           dataConfigYAML,
-		"dataVer24MaxScale":        dataVer24MaxScale,
-		"dataVer24MaxScaleThreads": dataVer24MaxScaleThreads,
-		"dataVer24Servers":         dataVer24Servers,
-	} {
-		require.NotNil(t, data, name)
-	}
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestArtifacts(t *testing.T) {
+	c := New()
+	tpl := c.ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, tpl)
+	collecttest.NewChartEngine(t, c)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), tpl, nil)
+
+	// The configuration form suggests a retry interval for jobs created in the UI.
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["maxscale"], c.Config, "autodetection_retry")
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		config   Config
+	for name, test := range map[string]struct {
+		configure func(*Collector)
+		wantErr   bool
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default": {},
+		"missing URL": {
+			configure: func(c *Collector) { c.URL = "" },
+			wantErr:   true,
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"missing CA certificate": {
+			configure: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr:   true,
 		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			c.Cleanup(t.Context())
+			if test.configure != nil {
+				test.configure(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
+			c.Cleanup(t.Context())
 		})
 	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (nu *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseOk,
-		},
-		"fail on unexpected JSON response": {
-			wantFail: true,
-			prepare:  caseUnexpectedJsonResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare         func(t *testing.T) (nu *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+	c, _ := newTestCollector(t)
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+	readings := collectGlobals(t, c)
+	assert.Equal(t, map[string]float64{
+		"uptime":                     61298,
+		"threads_reads":              68359,
+		"threads_writes":             0,
+		"threads_errors":             0,
+		"threads_accepts":            0,
+		"threads_hangups":            0,
+		"threads_sessions":           0,
+		"threads_zombies":            0,
+		"threads_current_fds":        3,
+		"threads_qc_cache_hits":      0,
+		"threads_qc_cache_misses":    0,
+		"threads_qc_cache_evictions": 0,
+		"threads_qc_cache_inserts":   0,
+		"threads_active":             1,
+		"threads_draining":           0,
+		"threads_dormant":            0,
+	}, readings)
+	labels := metrix.Labels{"server": "kek", "address": "127.0.0.1:3306"}
+	r := c.MetricStore().Read()
+	connections, ok := r.Value("server_connections", labels)
+	require.True(t, ok)
+	assert.Zero(t, connections)
+	states, ok := r.StateSet("server_state", labels)
+	require.True(t, ok)
+	assert.True(t, states.States["down"])
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_ThreadTotals(t *testing.T) {
+	c, respond := newTestCollector(t)
+	respond("/maxscale/threads", `{"data":[
+        {"attributes":{"stats":{"state":"Active","reads":27,"writes":5,"errors":3,"hangups":1,"accepts":4,
+            "sessions":10,"zombies":1,"current_descriptors":4,
+            "query_classifier_cache":{"hits":19,"misses":9,"inserts":3,"evictions":7}}}},
+        {"attributes":{"stats":{"state":"Draining","reads":8,"writes":2,"errors":6,"hangups":1,"accepts":3,
+            "sessions":2,"zombies":3,"current_descriptors":7,
+            "query_classifier_cache":{"hits":1,"misses":2,"inserts":6,"evictions":1}}}},
+        {"attributes":{"stats":{"state":"Active"}}},
+        {"attributes":{"stats":{"state":"Dormant"}}},
+        {"attributes":{"stats":{"state":"Unknown","sessions":1}}}
+    ]}`)
+	assert.Equal(t, map[string]float64{
+		"uptime":                     61298,
+		"threads_reads":              35,
+		"threads_writes":             7,
+		"threads_accepts":            7,
+		"threads_errors":             9,
+		"threads_hangups":            2,
+		"threads_sessions":           13,
+		"threads_zombies":            4,
+		"threads_current_fds":        11,
+		"threads_qc_cache_hits":      20,
+		"threads_qc_cache_misses":    11,
+		"threads_qc_cache_evictions": 8,
+		"threads_qc_cache_inserts":   9,
+		"threads_active":             2,
+		"threads_draining":           1,
+		"threads_dormant":            1,
+	}, collectGlobals(t, c))
+}
+
+func TestCollector_ServerState(t *testing.T) {
+	for name, test := range map[string]struct {
+		state  string
+		active []string
 	}{
-		"success on valid response": {
-			prepare:         caseOk,
-			wantNumOfCharts: len(charts) + len(serverChartsTmpl)*1,
-			wantMetrics: map[string]int64{
-				"server_kek_connections":        0,
-				"server_kek_state_Binlog Relay": 0,
-				"server_kek_state_Down":         1,
-				"server_kek_state_Drained":      0,
-				"server_kek_state_Draining":     0,
-				"server_kek_state_Maintenance":  0,
-				"server_kek_state_Master":       0,
-				"server_kek_state_Relay Master": 0,
-				"server_kek_state_Running":      0,
-				"server_kek_state_Slave":        0,
-				"server_kek_state_Synced":       0,
-				"threads_accepts":               0,
-				"threads_current_fds":           3,
-				"threads_errors":                0,
-				"threads_hangups":               0,
-				"threads_qc_cache_evictions":    0,
-				"threads_qc_cache_hits":         0,
-				"threads_qc_cache_inserts":      0,
-				"threads_qc_cache_misses":       0,
-				"threads_reads":                 68359,
-				"threads_sessions":              0,
-				"threads_state_Active":          1,
-				"threads_state_Dormant":         0,
-				"threads_state_Draining":        0,
-				"threads_total_fds":             3,
-				"threads_writes":                0,
-				"threads_zombies":               0,
-				"uptime":                        61298,
-			},
+		"single": {state: "Down", active: []string{"down"}},
+		"master": {state: "Master, Running", active: []string{"master", "running"}},
+		"multi-word": {
+			state:  "Relay Master, Slave, Binlog Relay, Running",
+			active: []string{"relay_master", "slave", "binlog_relay", "running"},
 		},
-		"fail on unexpected JSON response": {
-			prepare:     caseUnexpectedJsonResponse,
-			wantMetrics: nil,
-		},
-		"fail on invalid data response": {
-			prepare:     caseInvalidDataResponse,
-			wantMetrics: nil,
-		},
-		"fail on connection refused": {
-			prepare:     caseConnectionRefused,
-			wantMetrics: nil,
-		},
-		"fail on 404 response": {
-			prepare:     case404,
-			wantMetrics: nil,
-		},
-	}
-
-	for name, test := range tests {
+		"maintenance":            {state: "Maintenance, Draining", active: []string{"maintenance", "draining"}},
+		"whitespace and unknown": {state: " Drained,Synced,Unknown,  Synced ", active: []string{"drained", "synced"}},
+		"unknown":                {state: "Unknown"},
+		"empty":                  {},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			_ = collr.Check(context.Background())
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()), "want charts")
-
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			c, respond := newTestCollector(t)
+			respond("/servers", fmt.Sprintf(`{"data":[{"id":"db","attributes":{"state":%q}}]}`, test.state))
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			p, ok := c.MetricStore().Read().StateSet("server_state", metrix.Labels{"server": "db", "address": ":0"})
+			require.True(t, ok)
+			var active []string
+			for state, enabled := range p.States {
+				if enabled {
+					active = append(active, state)
+				}
 			}
+			assert.ElementsMatch(t, test.active, active)
 		})
 	}
 }
 
-func TestCollector_Collect_ServerState(t *testing.T) {
-	tests := map[string]struct {
-		state      string
-		wantStates map[string]int64
+func TestCollector_CheckAndCollectErrors(t *testing.T) {
+	for name, test := range map[string]struct {
+		path, body string
 	}{
-		"single state": {
-			state:      "Down",
-			wantStates: map[string]int64{"Down": 1},
-		},
-		"master": {
-			state:      "Master, Running",
-			wantStates: map[string]int64{"Master": 1, "Running": 1},
-		},
-		"multi-word states": {
-			state:      "Relay Master, Slave, Binlog Relay, Running",
-			wantStates: map[string]int64{"Relay Master": 1, "Slave": 1, "Binlog Relay": 1, "Running": 1},
-		},
-	}
-
-	for name, test := range tests {
+		"missing global data": {path: "/maxscale", body: `{"other":{}}`},
+		"invalid JSON":        {path: "/maxscale", body: "invalid"},
+		"not found":           {path: "/maxscale"},
+		"invalid threads":     {path: "/maxscale/threads", body: `{"data":false}`},
+		"invalid servers":     {path: "/servers", body: "invalid"},
+		"connection refused":  {},
+	} {
 		t.Run(name, func(t *testing.T) {
-			servers := bytes.Replace(dataVer24Servers, []byte(`"state": "Down"`), []byte(`"state": "`+test.state+`"`), 1)
-			collr, cleanup := prepareCaseOkWithServers(t, servers)
-			defer cleanup()
-
-			require.NoError(t, collr.Check(context.Background()))
-			mx := collr.Collect(context.Background())
-
-			want := make(map[string]int64)
-			for _, v := range serverStates {
-				want["server_kek_state_"+v] = test.wantStates[v]
-			}
-			got := make(map[string]int64)
-			for _, v := range serverStates {
-				got["server_kek_state_"+v] = mx["server_kek_state_"+v]
-			}
-
-			assert.Equal(t, want, got)
+			c, respond := newTestCollector(t)
+			respond(test.path, test.body)
+			require.Error(t, c.Check(t.Context()))
+			collectFailure(t, c, t.Context())
 		})
 	}
 }
 
-func caseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	return prepareCaseOkWithServers(t, dataVer24Servers)
+func TestCollector_Cancelled(t *testing.T) {
+	c, _ := newTestCollector(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, collectFailure(t, c, ctx), context.Canceled)
 }
 
-func prepareCaseOkWithServers(t *testing.T, servers []byte) (*Collector, func()) {
+func collectFailure(t *testing.T, c *Collector, ctx context.Context) error {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathMaxscale:
-				_, _ = w.Write(dataVer24MaxScale)
-			case urlPathMaxscaleThreads:
-				_, _ = w.Write(dataVer24MaxScaleThreads)
-			case urlPathServers:
-				_, _ = w.Write(servers)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	before := store.Read().CollectMeta()
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	err := c.Collect(ctx)
+	cycle.AbortCycle()
+	require.Error(t, err)
+	after := store.Read().CollectMeta()
+	assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+	assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+	return err
 }
 
-func caseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
+func collectGlobals(t *testing.T, c *Collector) map[string]float64 {
 	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	readings := make(map[string]float64)
+	for key, value := range series {
+		name, _, _ := strings.Cut(key, "{")
+		if !strings.HasPrefix(name, "server_") {
+			readings[name] = value
+		}
+	}
+	return readings
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
+func newTestCollector(t *testing.T) (*Collector, func(path, body string)) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	fixtures := map[string][]byte{
+		"/maxscale":         readFile(t, "testdata/v24.02.3/maxscale.json"),
+		"/maxscale/threads": readFile(t, "testdata/v24.02.3/maxscale_threads.json"),
+		"/servers":          readFile(t, "testdata/v24.02.3/servers.json"),
+	}
+	type response struct{ path, body string }
+	var override atomic.Pointer[response]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := fixtures[r.URL.Path]
+		if v := override.Load(); v != nil && r.URL.Path == v.path {
+			data = []byte(v.body)
+		}
+		if len(data) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, func(path, body string) {
+		if path == "" {
+			srv.Close()
+			return
+		}
+		override.Store(&response{path: path, body: body})
+	}
 }
 
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
+func readFile(t *testing.T, path string) []byte {
 	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
-}
-
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
 }

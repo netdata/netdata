@@ -39,7 +39,9 @@ modules:
             > **Note that the MaxScale REST API requires a username and password**. 
             > While Netdata can automatically detect MaxScale instances and create data collection jobs, these jobs will fail unless you provide the necessary credentials.
         limits:
-          description: ""
+          description: |
+            Give each server a name that stays unique when Netdata replaces dots, spaces, and backslashes with underscores and removes single quotes.
+            For example, `db.one` and `db_one` produce the same chart ID. Netdata shows the first server until it disappears and logs a warning about the conflict.
         performance_impact:
           description: ""
       additional_permissions:
@@ -308,7 +310,7 @@ modules:
                 - name: binlog_relay
                 - name: synced
             - name: maxscale.server_current_connections
-              description: Server Current connections
+              description: Server Current Connections
               unit: connections
               chart_type: line
               dimensions:
