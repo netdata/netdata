@@ -226,6 +226,12 @@ clearer.
 - `Cleanup(ctx)` MUST preserve existing cleanup behavior and release any V2 Function or client resources added by the
   migration.
 
+Test a completely failed first poll separately from a partial one. After a successful `Check`, V1 can publish
+static chart definitions even when `Collect` returns no metrics. A V2 collection error aborts the cycle before
+chart planning, so definitions wait for a successful cycle. A partial poll can still publish every static chart
+with gaps for unavailable readings. For example, `vcsa` uses snapshot gauge measure sets with `NaN` for those
+readings. Record any difference in chart creation timing in the compatibility manifest.
+
 ## Metrics And Charts
 
 Use typed `metrix` instruments and `charts.yaml`.

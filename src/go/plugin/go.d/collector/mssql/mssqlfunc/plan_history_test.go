@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+)
+
+func callPlanHistory(ctx context.Context, db Queryer, cfg FunctionsConfig, args ...string) *funcapi.FunctionResponse {
+	return newRouter(&testDeps{
+		db: db,
+	}, logger.New(), cfg).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method: planHistoryMethodID,
+		Args:   args,
+	})
+}
+
+// planHistoryRows returns the rows by column name.
+func planHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
+	t.Helper()
+	require.Equal(t, 200, response.Status, response.Message)
+	require.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
+	rows := make([]map[string]any, 0)
+	for _, values := range response.Data.([][]any) {
+		require.Len(t, values, len(response.Columns))
+		row := make(map[string]any)
+		for name, column := range response.Columns {
+			row[name] = values[column.(map[string]any)["index"].(int)]
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+var planHistorySQLColumns = []string{
+	"query_id", "hash", "text", "procedure", "changes", "last_change", "extra", "mixed",
+	"old_shape", "old_plan_id", "old_runs", "old_duration", "old_cpu", "old_reads", "old_rows",
+	"shape", "plan_id", "runs", "duration", "cpu", "reads", "row_count",
+}
+
+func TestQueryPlanAndPlanHistory_MetadataDocumentsFunctions(t *testing.T) {
+	data, err := os.ReadFile("../metadata.yaml")
+	require.NoError(t, err)
+	module, err := collecttest.DecodeMetadataModule(data, "")
+	require.NoError(t, err)
+
+	implemented := map[string]*funcapi.FunctionResponse{
+		queryPlanMethodID: {
+			Columns: queryPlanColumnSet().BuildColumns(),
+		},
+		planHistoryMethodID: {
+			Columns: funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta }).
+				BuildColumns(),
+		},
+	}
+	var functions []collecttest.ImplementedFunction
+	for _, method := range Methods() {
+		response, ok := implemented[method.ID]
+		if !ok {
+			continue
+		}
+		columns, err := collecttest.FunctionResponseColumns(response)
+		require.NoError(t, err)
+		functions = append(functions, collecttest.ImplementedFunction{
+			ID:             method.ID,
+			PublicName:     funcapi.FunctionName("mssql", method),
+			Parameters:     method.RequiredParams,
+			AcceptedParams: method.AcceptedParams,
+			Columns:        columns,
+		})
+	}
+	documented := slices.DeleteFunc(module.Functions, func(f collecttest.MetadataFunction) bool {
+		return implemented[f.ID] == nil
+	})
+	assert.NoError(t, collecttest.CheckMetadataFunctionsMatch(documented, functions, true))
+}
+
+// Count attempts too. An unexpected optional read can fail without failing the Function.
+type planHistoryDB struct {
+	*sql.DB
+	reads int
+}
+
+func (db *planHistoryDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	db.reads++
+	return db.DB.QueryContext(ctx, query, args...)
+}
+
+func (db *planHistoryDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	db.reads++
+	return db.DB.QueryRowContext(ctx, query, args...)
+}
+
+func TestPlanHistory(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+
+	expectQueryHistoryDatabases(mock, "sales", "secret", "shop")
+	args := []any{sql.Named("after", time.Unix(1_749_990_000, 0)), sql.Named("before", time.Unix(1_749_993_600, 0))}
+	mock.ExpectQuery(`FROM \[sales\].+SELECT TOP 2 .+ORDER BY extra DESC`).
+		WithArgs(args[0], args[1]).
+		WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
+			AddRow(1, "0xAA", "SELECT 1", "", 1, 1000, 5.0, false, "0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0).
+			AddRow(2, "0xAB", "SELECT 2", "", 1, 1000, -5.0, false, "0x01", 4, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 5, 5, 0.0, 0.0, 0.0, 0.0),
+		)
+	mock.ExpectQuery(`FROM \[secret\]`).WillReturnError(errNoUser)
+	mock.ExpectQuery(`FROM \[shop\]`).
+		WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
+			AddRow(
+				70, "0xAC", testPlanQuery, "dbo.find_customer", 2, 2000, 90.0, false,
+				"0x03", 4, 100, 1.5, 1.0, 10.0, 3.0, "0x04", 5, 10, 10.5, 9.0, 800.0, 30.0,
+			))
+	counted := &planHistoryDB{
+		DB: db,
+	}
+	response := callPlanHistory(t.Context(), counted, FunctionsConfig{
+		PlanHistory: PlanHistoryConfig{
+			Limit: 2,
+		},
+	}, "after:1749990000", "before:1749993600")
+
+	rows := planHistoryRows(t, response)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, 5, counted.reads, "support, database list and one statistics read per database")
+	require.Len(t, rows, 3)
+	assert.Equal(t, missingPermission+": secret", rows[0]["Query"])
+	assert.Equal(t, map[string]any{"severity": "warning"}, rows[0][rowOptionsColumn])
+	assert.Equal(t, noStatementID, rows[0][statementIDColumn])
+	assert.Equal(t, map[string]any{
+		"Last Change":             int64(2000),
+		"Query":                   testPlanQuery,
+		"Database":                "shop",
+		"Procedure":               "dbo.find_customer",
+		"Extra Time":              90.0,
+		"Avg Duration Before":     1.5,
+		"Avg Duration After":      10.5,
+		"Avg CPU Before":          1.0,
+		"Avg CPU After":           9.0,
+		"Avg Reads Before":        10.0,
+		"Avg Reads After":         800.0,
+		"Avg Rows Before":         3.0,
+		"Avg Rows After":          30.0,
+		"Runs Before":             int64(100),
+		"Runs After":              int64(10),
+		"Changes":                 int64(2),
+		"Note":                    nil,
+		"Query Hash":              "0xAC",
+		"Query ID":                int64(70),
+		"Previous Plan Hash":      "0x03",
+		"Plan Hash":               "0x04",
+		"Previous Plan ID":        int64(4),
+		"Plan ID":                 int64(5),
+		rowOptionsColumn:          map[string]any{"severity": "normal"},
+		rowIDColumn:               "change:shop:70:0x03:0x04",
+		statementIDColumn:         statementID("shop", 70),
+		planIDColumn:              "5",
+		planHistoryPreviousPlanID: "4",
+	}, rows[1])
+	assert.Equal(t, "SELECT 1", rows[2]["Query"])
+	assert.NotContains(t, response.Columns, "Plan")
+	assert.NotContains(t, response.Columns, "Previous Plan")
+	require.Len(t, response.RowLinks, 2)
+	for i, column := range []string{planIDColumn, planHistoryPreviousPlanID} {
+		link := response.RowLinks[i]
+		assert.Equal(t, queryPlanFunction, link.Function)
+		assert.Equal(t, []funcapi.RowLinkSelection{
+			{Param: funcapi.JobParamID, Selection: funcapi.JobParamID},
+			{Param: paramStatement, Column: statementIDColumn},
+			{Param: paramPlan, Column: column},
+		}, link.Selections)
+	}
+}
+
+// The runs of a plan that came back within an interval are not counted. Without them there is nothing to rank by.
+func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	expectQueryHistoryDatabases(mock, "sales", "shop")
+	mock.ExpectQuery(`FROM \[sales\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
+		1, "0xAA", "came back", "", 1, 1000, nil, true,
+		"0x01", 2, 0, nil, nil, nil, nil, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
+	))
+	mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
+		1, "0xAA", "faster", "", 1, 1000, -5.0, false,
+		"0x01", 2, 1, 3.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
+	))
+
+	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, rows, 2)
+	assert.Equal(t, []any{"faster", "came back"}, []any{rows[0]["Query"], rows[1]["Query"]})
+	assert.Nil(t, rows[0]["Note"])
+	assert.Equal(t, planHistoryMixedNote, rows[1]["Note"])
+	assert.Equal(t, int64(0), rows[1]["Runs Before"])
+	for _, column := range []string{"Extra Time", "Avg Duration Before", "Avg CPU Before", "Avg Reads Before", "Avg Rows Before"} {
+		assert.Nil(t, rows[1][column], column)
+	}
+	assert.Equal(t, 2.0, rows[1]["Avg Duration After"])
+}
+
+func TestPlanFunctions_TruncatedQuery(t *testing.T) {
+	const prefix = "SELECT * FROM t WHERE other = @id AND id = "
+	for name, tc := range map[string]struct {
+		start, rest string
+		constant    string
+		want        string
+	}{
+		"number":            {"7", "12345", "(7)", "?"},
+		"exponent":          {"7e-", "12345", "(7)", "?"},
+		"group":             {"-(7  ", "  ) OPTION (RECOMPILE)", "(7)", "?"},
+		"escaped quote":     {"N'abc'", "'def'", "N'abc'", "?"},
+		"hex":               {"0xAB", "CDEF12", "0xAB", "?"},
+		"complete at limit": {"7", "   ", "(7)", "7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			visible := prefix + strings.Repeat(" ", maxQueryTextLength-3-len(prefix)-len(tc.start)) + tc.start
+			query := visible + tc.rest
+			if len(query) > maxQueryTextLength {
+				query = query[:maxQueryTextLength+1] // SQL reads one extra character.
+				visible += "..."
+			} else {
+				visible = query
+			}
+			xml := strings.ReplaceAll(testPlanXML(t), "=[@email]", "="+tc.constant)
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			expectQueryHistoryDatabases(mock, "shop")
+			expectStatementText(mock, 70, query)
+			expectPlanText(mock, 9, xml)
+			expectListedStatements(mock, "shop")
+			response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 70), "")
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.True(t, strings.HasPrefix(response.Help, "Query: "+visible+"\n"))
+			data, err := json.Marshal(response.Data)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "customers.email,0) = "+tc.want)
+
+			expectQueryHistoryDatabases(mock, "shop")
+			mock.ExpectQuery("ORDER BY extra DESC").WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
+				AddRow(70, "0xAA", query, "", 1, 1000, 5.0, false,
+					"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0))
+			rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
+			require.NoError(t, mock.ExpectationsWereMet())
+			require.Len(t, rows, 1)
+			assert.Equal(t, visible, rows[0]["Query"])
+		})
+	}
+}
+
+func TestPlanHistory_SortByLastChange(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	expectQueryHistoryDatabases(mock, "sales", "shop")
+	for i, name := range []string{"sales", "shop"} {
+		mock.ExpectQuery(`FROM \[` + name + `\].+ORDER BY last_change DESC`).
+			WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).AddRow(
+				1, "0xAA", name, "", 1, 1000+i, 5.0-float64(i), false,
+				"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0,
+			))
+	}
+
+	response := callPlanHistory(t.Context(), db, FunctionsConfig{
+		QueryPlan: QueryPlanConfig{
+			Disabled: true,
+		},
+	}, "__sort:Last Change")
+
+	rows := planHistoryRows(t, response)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, []any{"shop", "sales"}, []any{rows[0]["Query"], rows[1]["Query"]})
+	assert.Empty(t, response.RowLinks, "Query Plan is turned off")
+}
+
+func TestPlanHistory_Errors(t *testing.T) {
+	tests := map[string]struct {
+		cfg         PlanHistoryConfig
+		args        []string
+		prepare     func(sqlmock.Sqlmock)
+		wantStatus  int
+		wantMessage string
+	}{
+		"turned off": {
+			cfg: PlanHistoryConfig{
+				Disabled: true,
+			},
+			wantStatus:  503,
+			wantMessage: "disabled in configuration",
+		},
+		"invalid timeframe": {
+			args:        []string{"after:yesterday"},
+			wantStatus:  400,
+			wantMessage: "after must be integer Unix seconds",
+		},
+		"invalid sort": {
+			args:        []string{"__sort:Runs After"},
+			wantStatus:  400,
+			wantMessage: `cannot sort by "Runs After"`,
+		},
+		"Query Store is off": {
+			prepare:     func(m sqlmock.Sqlmock) { expectQueryHistoryDatabases(m) },
+			wantStatus:  503,
+			wantMessage: "SET QUERY_STORE = ON",
+		},
+		"no access": {
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryHistoryDatabases(m, "shop")
+				m.ExpectQuery(`FROM \[shop\]`).WillReturnError(errNoUser)
+			},
+			wantStatus:  403,
+			wantMessage: "plan-history requires VIEW SERVER STATE. " + missingPermission + ": shop",
+		},
+		"timeout": {
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryHistoryDatabases(m, "shop")
+				m.ExpectQuery(`FROM \[shop\]`).WillReturnError(context.DeadlineExceeded)
+			},
+			wantStatus:  504,
+			wantMessage: "functions.plan_history.timeout",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+			require.NoError(t, err)
+			defer db.Close()
+			if tc.prepare != nil {
+				tc.prepare(mock)
+			}
+
+			response := callPlanHistory(t.Context(), db, FunctionsConfig{
+				PlanHistory: tc.cfg,
+			}, tc.args...)
+
+			assert.Equal(t, tc.wantStatus, response.Status)
+			assert.Contains(t, response.Message, tc.wantMessage)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

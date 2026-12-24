@@ -75,6 +75,9 @@ func newEmptyLogLine() *logLine {
 	return &l
 }
 
+// keepCustomField makes the line keep the values of a field that is not a known one.
+func (l *logLine) keepCustomField(name string) { l.custom.fields[name] = struct{}{} }
+
 type (
 	logLine struct {
 		web
@@ -339,7 +342,7 @@ func (l *logLine) assignUpsRespTime(time string) error {
 	// the individual values should be summed up to obtain the correct amount of time
 	// the request spent in upstream
 	var sum float64
-	for _, val := range strings.FieldsFunc(time, isUpstreamTimeSeparator) {
+	for val := range strings.FieldsFuncSeq(time, isUpstreamTimeSeparator) {
 		val = strings.TrimSpace(val)
 		v, err := strconv.ParseFloat(val, 64)
 		if err != nil || !isTimeValid(v) {
@@ -380,7 +383,10 @@ func (l *logLine) assignCustom(field, value string) error {
 		return nil
 	}
 	if _, ok := l.custom.fields[field]; ok {
-		l.custom.values = append(l.custom.values, customValue{name: field, value: value})
+		l.custom.values = append(l.custom.values, customValue{
+			name:  field,
+			value: value,
+		})
 	}
 	return nil
 }
@@ -609,7 +615,7 @@ func timeMultiplier(time string) float64 {
 	// TODO: Change code to detect and modify properly IIS time (in milliseconds)
 	// Convert to microseconds:
 	//   - nginx time is in seconds with a milliseconds' resolution.
-	if strings.IndexByte(time, '.') > 0 {
+	if strings.IndexByte(time, '.') >= 0 {
 		return 1e6
 	}
 	//   - apache time is in microseconds.
