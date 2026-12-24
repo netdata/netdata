@@ -345,7 +345,7 @@ def path_without(directory, hidden):
 
 @unittest.skipUnless(GNU_LINUX and os.geteuid() == 0, 'switching to the service account requires Linux root')
 class SwitchUserTests(unittest.TestCase):
-    """dem_pair_as_user with runuser hidden, as on BusyBox hosts."""
+    """dem_pair_as_user with runuser hidden, as on BusyBox hosts, or without -u, as on EL6."""
 
     def setUp(self):
         import pwd
@@ -358,10 +358,14 @@ class SwitchUserTests(unittest.TestCase):
         # The service account resolves commands through the PATH directory below.
         Path(self.temp.name).chmod(0o755)
 
-    def run_as_user(self, hidden, arguments, stdin=''):
+    def run_as_user(self, hidden, arguments, stdin='', runuser=None):
         bin_dir = Path(self.temp.name) / ('bin-' + '-'.join(sorted(hidden)))
         bin_dir.mkdir()
-        body = ('PATH=' + shlex.quote(path_without(bin_dir, hidden)) + '\n. ' + shlex.quote(str(HELPER)) + '\n'
+        path = path_without(bin_dir, hidden)
+        if runuser is not None:
+            (bin_dir / 'runuser').write_text(runuser)
+            (bin_dir / 'runuser').chmod(0o755)
+        body = ('PATH=' + shlex.quote(path) + '\n. ' + shlex.quote(str(HELPER)) + '\n'
                 'NETDATA_RUN_DIR=/run-dir; export NETDATA_RUN_DIR\n'
                 'DP_USER=nobody DP_LIB=/lib-dir DP_CONFIG=/config-dir DP_STOCK=/stock-dir DP_PREFIX=\n'
                 'dem_pair_as_user ' + shlex.join(arguments))
@@ -380,6 +384,26 @@ class SwitchUserTests(unittest.TestCase):
                          ['nobody', str(Path(self.temp.name) / 'bin-runuser'), '/run-dir',
                           '/lib-dir|/config-dir|/stock-dir'] +
                          ['<' + a + '>' for a in arguments] + ['from-stdin'])
+
+    @unittest.skipUnless(shutil.which('su'), 'su unavailable')
+    def test_runuser_without_user_option_falls_back_to_su(self):
+        runuser = '#!/bin/sh\necho "runuser: invalid option -- \'u\'" >&2\nexit 125\n'
+        result = self.run_as_user({'runuser'}, ['sh', '-c', 'id -un; cat; exit 37'],
+                                  stdin='from-stdin\n', runuser=runuser)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertIn("'su' '-s' '/bin/sh'", result.stderr)
+        self.assertNotIn('invalid option', result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['nobody', 'from-stdin'])
+
+    def test_supported_runuser_is_preferred_and_leaves_stdin_to_the_command(self):
+        # Reads stdin like a real child might, so an unredirected probe would eat it.
+        runuser = '#!/bin/sh\n[ "$1 $2 $3" = "-u nobody --" ] || exit 125\nshift 3\n' \
+                  '[ "$1" != true ] || cat\nexec "$@"\n'
+        result = self.run_as_user({'runuser'}, ['sh', '-c', 'cat; exit 37'],
+                                  stdin='from-stdin\n', runuser=runuser)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertIn("run 'runuser' '-u' 'nobody' '--'", result.stderr)
+        self.assertEqual(result.stdout, 'from-stdin\n')
 
     def test_missing_switch_tools_report_the_requirement(self):
         result = self.run_as_user({'runuser', 'su'}, ['true'])

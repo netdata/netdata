@@ -3,8 +3,6 @@
 package nginxplus
 
 import (
-	"context"
-	"net/http"
 	"path/filepath"
 	"testing"
 
@@ -12,14 +10,10 @@ import (
 )
 
 func TestMissingBearerFileStopsRequest(t *testing.T) {
-	c := New()
+	c, api := newTestCollector(t)
 	c.BearerTokenFile = filepath.Join(t.TempDir(), "missing-token")
 
-	c.httpClient = &http.Client{}
-	_, err := c.queryAPIVersion(context.Background())
-	require.ErrorContains(t, err, "bearer token file")
-	require.ErrorContains(t, c.queryAvailableEndpoints(context.Background()), "bearer token file")
-	metrics := &nginxMetrics{}
-	require.NotPanics(t, func() { c.queryNginxInfo(context.Background(), metrics) })
-	require.Empty(t, metrics)
+	require.NoError(t, c.Init(t.Context()), "the file can appear later")
+	require.ErrorContains(t, c.Check(t.Context()), "bearer token file")
+	require.Zero(t, api.calls(urlPathAPI))
 }

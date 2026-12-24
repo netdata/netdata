@@ -224,7 +224,7 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 			}
 			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target)
 		}
-		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked").WillReturnRows(rows)
+		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked", "blocked_process_report").WillReturnRows(rows)
 	}
 	expectSource()
 	expectReports := func(gaps []ReportGap, reports []serverReport, delay time.Duration) {

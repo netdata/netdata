@@ -12,7 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// Router serves a job's PostgreSQL Functions and provides the planning operations used by Plan History.
+// Router serves a job's PostgreSQL Functions and provides the planning operations used by Plan Changes.
 type Router struct {
 	deps     Deps
 	cfg      Config

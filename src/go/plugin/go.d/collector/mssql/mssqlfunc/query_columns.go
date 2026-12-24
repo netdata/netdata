@@ -68,28 +68,6 @@ var queryColumns = []queryColumn{
 		Sticky:    true,
 		FullWidth: true,
 	}, DBColumn: "query_sql_text", IsIdentity: true},
-	{ColumnMeta: funcapi.ColumnMeta{
-		Name:      "database",
-		Tooltip:   "Database",
-		Type:      funcapi.FieldTypeString,
-		Visible:   true,
-		Transform: funcapi.FieldTransformNone,
-		Sort:      funcapi.FieldSortAscending,
-		Summary:   funcapi.FieldSummaryCount,
-		Filter:    funcapi.FieldFilterMultiselect,
-	}, DBColumn: "database_name", IsIdentity: true},
-
-	// Execution count - always available
-	{ColumnMeta: funcapi.ColumnMeta{
-		Name:      "calls",
-		Tooltip:   "Calls",
-		Type:      funcapi.FieldTypeInteger,
-		Visible:   true,
-		Transform: funcapi.FieldTransformNumber,
-		Sort:      funcapi.FieldSortDescending,
-		Summary:   funcapi.FieldSummarySum,
-		Filter:    funcapi.FieldFilterRange,
-	}, DBColumn: "count_executions", CacheColumn: "execution_count", sortOpt: true, sortLbl: "Top queries by Number of Calls"},
 
 	// Duration metrics (microseconds -> milliseconds) - SQL 2016+
 	{ColumnMeta: funcapi.ColumnMeta{
@@ -104,6 +82,28 @@ var queryColumns = []queryColumn{
 		Summary:       funcapi.FieldSummarySum,
 		Filter:        funcapi.FieldFilterRange,
 	}, DBColumn: "avg_duration", CacheColumn: "total_elapsed_time", IsMicroseconds: true, sortOpt: true, sortLbl: "Top queries by Total Execution Time", defaultSort: true},
+
+	// Execution count - always available
+	{ColumnMeta: funcapi.ColumnMeta{
+		Name:      "calls",
+		Tooltip:   "Calls",
+		Type:      funcapi.FieldTypeInteger,
+		Visible:   true,
+		Transform: funcapi.FieldTransformNumber,
+		Sort:      funcapi.FieldSortDescending,
+		Summary:   funcapi.FieldSummarySum,
+		Filter:    funcapi.FieldFilterRange,
+	}, DBColumn: "count_executions", CacheColumn: "execution_count", sortOpt: true, sortLbl: "Top queries by Number of Calls"},
+	{ColumnMeta: funcapi.ColumnMeta{
+		Name:      "database",
+		Tooltip:   "Database",
+		Type:      funcapi.FieldTypeString,
+		Visible:   true,
+		Transform: funcapi.FieldTransformNone,
+		Sort:      funcapi.FieldSortAscending,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterMultiselect,
+	}, DBColumn: "database_name", IsIdentity: true},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:          "avgTime",
 		Tooltip:       "Avg Time",

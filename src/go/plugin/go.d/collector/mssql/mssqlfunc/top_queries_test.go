@@ -21,10 +21,18 @@ func TestMSSQLMethods(t *testing.T) {
 	for _, method := range methods {
 		ids = append(ids, method.ID)
 	}
-	assert.Equal(t, []string{"top-queries", "query-history", "running-queries", "deadlock-info", "error-info"}, ids)
+	assert.Equal(t, []string{
+		"top-queries",
+		"query-history",
+		"query-plan",
+		"plan-history",
+		"running-queries",
+		"deadlock-info",
+		"error-info",
+	}, ids)
 
 	// The sort options must be known before any job runs.
-	for _, method := range methods[:2] {
+	for _, method := range []funcapi.FunctionConfig{methods[0], methods[1], methods[3]} {
 		require.Len(t, method.RequiredParams, 1, method.ID)
 		assert.Equal(t, paramSort, method.RequiredParams[0].ID, method.ID)
 		assert.NotEmpty(t, method.RequiredParams[0].Options, method.ID)
@@ -182,8 +190,8 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM sys\.dm_exec_query_stats`).
 		WillReturnRows(sqlmock.NewRows(planCacheProbeColumns))
 	mock.ExpectQuery(`CROSS APPLY sys\.dm_exec_sql_text`).
-		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "database", "calls", "totalTime", "avgTime"}).
-			AddRow("0x1122334455667788", "SELECT 1", "appdb", 7, 42.0, 6.0))
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "appdb", 6.0))
 	mock.ExpectQuery("server_event_session_fields").WithArgs("netdata_errors").
 		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("netdata_errors.xel"))
 	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("netdata_errors_0_*.xel", "netdata_errors_0_", "error_reported", 500).
@@ -212,6 +220,9 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	attrCol := response.Columns["errorAttribution"].(map[string]any)
 	assert.Equal(t, mssqlErrorAttrNoData, rows[0][attrCol["index"].(int)])
 
+	assert.Empty(t, response.RowLinks, "Query Plan reads Query Store only")
+	assert.NotContains(t, response.Columns, statementIDColumn)
+
 	// Plan attribution reads Query Store plan XML, so its columns stay empty here.
 	for _, id := range []string{"hashMatch", "mergeJoin", "nestedLoops", "sorts"} {
 		col, ok := response.Columns[id].(map[string]any)
@@ -221,6 +232,29 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 		assert.Nil(t, rows[0][idx], "%s must be empty on the plan cache source", id)
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTopQueries_QueryStoreRowsOpenTheirPlans(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectQuery("is_query_store_on").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("SELECT TOP 1 name").WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("shop"))
+	mock.ExpectQuery(`SELECT TOP 0 .*query_store_runtime_stats`).
+		WillReturnRows(sqlmock.NewRows([]string{"count_executions", "avg_duration"}))
+	mock.ExpectQuery(`MIN\(rs.query_id\) AS \[statementId\]`).
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime", "statementId"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "shop", 6.0, 70))
+	// The reads of errors and plan operators fail here, and the rows are still complete.
+
+	response := newFuncTopQueries(newTestRouter(db)).collectData(t.Context(), "")
+
+	require.Equal(t, 200, response.Status, response.Message)
+	index := response.Columns[statementIDColumn].(map[string]any)["index"].(int)
+	assert.Equal(t, statementID("shop", 70), response.Data.([][]any)[0][index])
+	assert.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
+	assert.Len(t, response.RowLinks, 1)
 }
 
 func TestBuildPlanCacheSQL(t *testing.T) {

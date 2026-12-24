@@ -3,40 +3,33 @@
 package maxscale
 
 import (
-	"bytes"
 	"context"
+	_ "embed"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	web "github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+	//go:embed testdata/config.json
+	dataConfigJSON []byte
+	//go:embed testdata/config.yaml
+	dataConfigYAML []byte
 
-	dataVer24MaxScale, _        = os.ReadFile("testdata/v24.02.3/maxscale.json")
-	dataVer24MaxScaleThreads, _ = os.ReadFile("testdata/v24.02.3/maxscale_threads.json")
-	dataVer24Servers, _         = os.ReadFile("testdata/v24.02.3/servers.json")
+	//go:embed testdata/v24.02.3/maxscale.json
+	dataMaxScale string
+	//go:embed testdata/v24.02.3/maxscale_threads.json
+	dataThreads string
+	//go:embed testdata/v24.02.3/servers.json
+	dataServers string
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":           dataConfigJSON,
-		"dataConfigYAML":           dataConfigYAML,
-		"dataVer24MaxScale":        dataVer24MaxScale,
-		"dataVer24MaxScaleThreads": dataVer24MaxScaleThreads,
-		"dataVer24Servers":         dataVer24Servers,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
@@ -44,290 +37,306 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8989" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (nu *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseOk,
-		},
-		"fail on unexpected JSON response": {
-			wantFail: true,
-			prepare:  caseUnexpectedJsonResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
 }
 
 func TestCollector_Collect(t *testing.T) {
+	c, _ := newTestCollector(t)
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	const server = `{address="127.0.0.1:3306",server="kek"}`
+	want := map[string]float64{
+		"uptime":                      61298,
+		"threads_reads":               68359,
+		"threads_writes":              0,
+		"threads_accepts":             0,
+		"threads_errors":              0,
+		"threads_hangups":             0,
+		"threads_sessions":            0,
+		"threads_zombies":             0,
+		"threads_current_fds":         3,
+		"threads_active":              1,
+		"threads_draining":            0,
+		"threads_dormant":             0,
+		"threads_qc_cache_hits":       0,
+		"threads_qc_cache_misses":     0,
+		"threads_qc_cache_inserts":    0,
+		"threads_qc_cache_evictions":  0,
+		"server_connections" + server: 0,
+	}
+	assert.Equal(t, want, got)
+	assert.Equal(t, []string{"down"}, serverActiveStates(t, c, "kek", "127.0.0.1:3306"))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_ThreadTotals(t *testing.T) {
+	c, srv := newTestCollector(t)
+	// Every total is different, so that no two metrics can be mixed up.
+	srv.threads = `{"data":[
+		{"attributes":{"stats":{"state":"Active","reads":100,"writes":200,"accepts":300,"errors":400,"hangups":500,
+			"sessions":600,"zombies":700,"current_descriptors":800,
+			"query_classifier_cache":{"hits":900,"misses":1000,"inserts":1100,"evictions":1200}}}},
+		{"attributes":{"stats":{"state":"Active","reads":1,"writes":2,"accepts":3,"errors":4,"hangups":5,
+			"sessions":6,"zombies":7,"current_descriptors":8,
+			"query_classifier_cache":{"hits":9,"misses":10,"inserts":11,"evictions":12}}}},
+		{"attributes":{"stats":{"state":"Active"}}},
+		{"attributes":{"stats":{"state":"Draining"}}},
+		{"attributes":{"stats":{"state":"Draining"}}},
+		{"attributes":{"stats":{"state":"Dormant"}}}
+	]}`
+	srv.servers = `{"data":[]}`
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"uptime":                     61298,
+		"threads_reads":              101,
+		"threads_writes":             202,
+		"threads_accepts":            303,
+		"threads_errors":             404,
+		"threads_hangups":            505,
+		"threads_sessions":           606,
+		"threads_zombies":            707,
+		"threads_current_fds":        808,
+		"threads_active":             3,
+		"threads_draining":           2,
+		"threads_dormant":            1,
+		"threads_qc_cache_hits":      909,
+		"threads_qc_cache_misses":    1010,
+		"threads_qc_cache_inserts":   1111,
+		"threads_qc_cache_evictions": 1212,
+	}, got)
+}
+
+// Every case has the fields that MaxScale of this version reports.
+func TestCollector_ThreadsOfOldVersions(t *testing.T) {
 	tests := map[string]struct {
-		prepare         func(t *testing.T) (nu *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+		stats string
+		want  map[string]float64
 	}{
-		"success on valid response": {
-			prepare:         caseOk,
-			wantNumOfCharts: len(charts) + len(serverChartsTmpl)*1,
-			wantMetrics: map[string]int64{
-				"server_kek_connections":        0,
-				"server_kek_state_Binlog Relay": 0,
-				"server_kek_state_Down":         1,
-				"server_kek_state_Drained":      0,
-				"server_kek_state_Draining":     0,
-				"server_kek_state_Maintenance":  0,
-				"server_kek_state_Master":       0,
-				"server_kek_state_Relay Master": 0,
-				"server_kek_state_Running":      0,
-				"server_kek_state_Slave":        0,
-				"server_kek_state_Synced":       0,
-				"threads_accepts":               0,
-				"threads_current_fds":           3,
-				"threads_errors":                0,
-				"threads_hangups":               0,
-				"threads_qc_cache_evictions":    0,
-				"threads_qc_cache_hits":         0,
-				"threads_qc_cache_inserts":      0,
-				"threads_qc_cache_misses":       0,
-				"threads_reads":                 68359,
-				"threads_sessions":              0,
-				"threads_state_Active":          1,
-				"threads_state_Dormant":         0,
-				"threads_state_Draining":        0,
-				"threads_total_fds":             3,
-				"threads_writes":                0,
-				"threads_zombies":               0,
-				"uptime":                        61298,
+		"before 22.08": {
+			stats: `{"reads":5}`,
+			want:  map[string]float64{},
+		},
+		"22.08": {
+			stats: `{"reads":5,"sessions":2,"zombies":0}`,
+			want:  map[string]float64{"threads_sessions": 4, "threads_zombies": 0},
+		},
+		"23.02": {
+			stats: `{"reads":5,"sessions":2,"zombies":0,"state":"Active"}`,
+			want: map[string]float64{
+				"threads_sessions": 4,
+				"threads_zombies":  0,
+				"threads_active":   2,
+				"threads_draining": 0,
+				"threads_dormant":  0,
 			},
 		},
-		"fail on unexpected JSON response": {
-			prepare:     caseUnexpectedJsonResponse,
-			wantMetrics: nil,
-		},
-		"fail on invalid data response": {
-			prepare:     caseInvalidDataResponse,
-			wantMetrics: nil,
-		},
-		"fail on connection refused": {
-			prepare:     caseConnectionRefused,
-			wantMetrics: nil,
-		},
-		"fail on 404 response": {
-			prepare:     case404,
-			wantMetrics: nil,
-		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c, srv := newTestCollector(t)
+			thread := `{"attributes":{"stats":` + test.stats + `}}`
+			srv.threads = `{"data":[` + thread + `,` + thread + `]}`
 
-			_ = collr.Check(context.Background())
+			series, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, 10.0, series["threads_reads"])
 
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()), "want charts")
-
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			got := make(map[string]float64)
+			for _, name := range []string{
+				"threads_sessions", "threads_zombies", "threads_active", "threads_draining", "threads_dormant",
+			} {
+				if value, ok := series[name]; ok {
+					got[name] = value
+				}
 			}
+			assert.Equal(t, test.want, got)
 		})
 	}
 }
 
-func TestCollector_Collect_ServerState(t *testing.T) {
+func TestCollector_Errors(t *testing.T) {
+	const (
+		denied   = "MaxScale denied access; check the username and password, and the addresses that its REST API allows"
+		notFound = "MaxScale REST API not found; check that the URL is correct"
+		notMaxSc = "the response is not from the MaxScale REST API"
+	)
+
 	tests := map[string]struct {
-		state      string
-		wantStates map[string]int64
+		prepare    func(*testMaxScale)
+		wantErr    string
+		wantPublic string
 	}{
-		"single state": {
-			state:      "Down",
-			wantStates: map[string]int64{"Down": 1},
+		"access denied": {
+			prepare:    func(s *testMaxScale) { s.status = http.StatusUnauthorized },
+			wantErr:    denied + ": GET '",
+			wantPublic: denied,
 		},
-		"master": {
-			state:      "Master, Running",
-			wantStates: map[string]int64{"Master": 1, "Running": 1},
+		"no REST API": {
+			prepare:    func(s *testMaxScale) { s.status = http.StatusNotFound },
+			wantErr:    notFound + ": GET '",
+			wantPublic: notFound,
 		},
-		"multi-word states": {
-			state:      "Relay Master, Slave, Binlog Relay, Running",
-			wantStates: map[string]int64{"Relay Master": 1, "Slave": 1, "Binlog Relay": 1, "Running": 1},
+		"shutting down": {
+			prepare: func(s *testMaxScale) { s.status = http.StatusServiceUnavailable },
+			wantErr: "returned HTTP status code: 503",
+		},
+		"other application": {
+			prepare:    func(s *testMaxScale) { s.maxscale = `{"status":"ok"}` },
+			wantErr:    notMaxSc,
+			wantPublic: notMaxSc,
+		},
+		"HTML page": {
+			prepare: func(s *testMaxScale) { s.maxscale = "<html><body>Welcome</body></html>" },
+			wantErr: "error on parsing response",
+		},
+		"invalid threads": {
+			prepare: func(s *testMaxScale) { s.threads = `{"data":false}` },
+			wantErr: "error on parsing response",
+		},
+		"invalid servers": {
+			prepare: func(s *testMaxScale) { s.servers = `{"data":false}` },
+			wantErr: "error on parsing response",
+		},
+		"connection refused": {
+			prepare: func(s *testMaxScale) { s.Close() },
+			wantErr: "error on HTTP request",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			servers := bytes.Replace(dataVer24Servers, []byte(`"state": "Down"`), []byte(`"state": "`+test.state+`"`), 1)
-			collr, cleanup := prepareCaseOkWithServers(t, servers)
-			defer cleanup()
+			c, srv := newTestCollector(t)
+			test.prepare(srv)
 
-			require.NoError(t, collr.Check(context.Background()))
-			mx := collr.Collect(context.Background())
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 
-			want := make(map[string]int64)
-			for _, v := range serverStates {
-				want["server_kek_state_"+v] = test.wantStates[v]
-			}
-			got := make(map[string]int64)
-			for _, v := range serverStates {
-				got["server_kek_state_"+v] = mx["server_kek_state_"+v]
-			}
-
-			assert.Equal(t, want, got)
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
-func caseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	return prepareCaseOkWithServers(t, dataVer24Servers)
+func TestCollector_Requests(t *testing.T) {
+	const username, password = "netdata", "test-password"
+
+	c, srv := newTestCollector(t)
+	srv.username, srv.password = username, password
+	assert.Error(t, c.Check(t.Context()))
+
+	c.URL += "/base"
+	c.Username, c.Password = username, password
+	srv.paths = nil
+	require.NoError(t, c.Check(t.Context()))
+	assert.Equal(t, []string{"/base/maxscale", "/base/maxscale/threads", "/base/servers"}, srv.paths)
 }
 
-func prepareCaseOkWithServers(t *testing.T, servers []byte) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathMaxscale:
-				_, _ = w.Write(dataVer24MaxScale)
-			case urlPathMaxscaleThreads:
-				_, _ = w.Write(dataVer24MaxScaleThreads)
-			case urlPathServers:
-				_, _ = w.Write(servers)
-			default:
-				w.WriteHeader(http.StatusNotFound)
+func TestCollector_CanceledRequest(t *testing.T) {
+	c, srv := newTestCollector(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	assert.Empty(t, srv.paths)
+}
+
+// testMaxScale is a MaxScale REST API. Tests change its fields between collections.
+type testMaxScale struct {
+	*httptest.Server
+
+	maxscale string
+	threads  string
+	servers  string
+	status   int // of every response, if set
+
+	username string
+	password string
+
+	paths []string // of the requests so far
+}
+
+func (s *testMaxScale) handler() http.Handler {
+	serve := func(body *string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			s.paths = append(s.paths, r.URL.Path)
+			if s.username != "" {
+				if user, pass, _ := r.BasicAuth(); user != s.username || pass != s.password {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
 			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+			if s.status != 0 {
+				w.WriteHeader(s.status)
+				return
+			}
+			_, _ = io.WriteString(w, *body)
+		}
+	}
 
-	return collr, srv.Close
+	mux := http.NewServeMux()
+	for _, prefix := range []string{"", "/base"} {
+		mux.HandleFunc("GET "+prefix+"/maxscale", serve(&s.maxscale))
+		mux.HandleFunc("GET "+prefix+"/maxscale/threads", serve(&s.threads))
+		mux.HandleFunc("GET "+prefix+"/servers", serve(&s.servers))
+	}
+	return mux
 }
 
-func caseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
+func newTestCollector(t *testing.T) (*Collector, *testMaxScale) {
 	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+	srv := &testMaxScale{
+		maxscale: dataMaxScale,
+		threads:  dataThreads,
+		servers:  dataServers,
+	}
+	srv.Server = httptest.NewServer(srv.handler())
+	t.Cleanup(srv.Close)
 
-	return collr, srv.Close
-}
-
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
-}
-
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, srv
 }

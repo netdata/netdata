@@ -230,6 +230,25 @@ func TestLookupEnterpriseNumberLoadsRegistryFromDisk(t *testing.T) {
 	assert.Equal(t, "Other Devices Inc.", lookupEnterpriseNumber("1.3.6.1.4.1.424246.1"))
 }
 
+func TestLookupEnterpriseNumberNumericFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iana-enterprise-numbers.txt")
+	require.NoError(t, os.WriteFile(path, []byte(`
+42
+  Sun Microsystems
+    123456
+      contact&example.org
+42031
+  42
+    Example Contact
+      other&example.org
+`), 0644))
+	withEnterpriseNumbersFile(t, path)
+
+	assert.Equal(t, "Sun Microsystems", lookupEnterpriseNumber("1.3.6.1.4.1.42.1"))
+	assert.Equal(t, "42", lookupEnterpriseNumber("1.3.6.1.4.1.42031.1"))
+	assert.Empty(t, lookupEnterpriseNumber("1.3.6.1.4.1.123456.1"))
+}
+
 func TestLookupEnterpriseNumberSkipsDuplicateRegistryEntries(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "iana-enterprise-numbers.txt")
 	require.NoError(t, os.WriteFile(path, []byte(`

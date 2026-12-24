@@ -33,14 +33,16 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		return value
 	}
 	reader := &queryHistoryReader{
-		store: newQueryStore(&testDeps{
-			db: queryStoreFixture{
-				DB: db,
-			},
-		}),
-		databases: []queryStoreDatabase{
-			{
-				name: "shop",
+		queryStoreReader: &queryStoreReader{
+			store: newQueryStore(&testDeps{
+				db: queryStoreFixture{
+					DB: db,
+				},
+			}),
+			databases: []queryStoreDatabase{
+				{
+					name: "shop",
+				},
 			},
 		},
 	}
@@ -73,8 +75,8 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	}
 	row := func(first, last, start, end string, v totals) []any {
 		return []any{
-			at(first).UnixMilli(), at(last).UnixMilli(), at(start).UnixMilli(), at(end).UnixMilli(),
-			v.calls, v.elapsed, v.cpu, v.reads, v.wait, v.lockWait,
+			v.elapsed, v.cpu, v.lockWait, v.wait, v.reads, v.calls,
+			at(last).UnixMilli(), at(first).UnixMilli(), at(start).UnixMilli(), at(end).UnixMilli(),
 		}
 	}
 	assert.Equal(t, map[string][]any{
@@ -198,7 +200,10 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 			wait:     30000.0,
 			lockWait: 30000.0,
 		})
-		assert.Equal(t, append([]any{"split at the start"}, want[:len(selected)-1]...), rows[0].values)
+		if !waits {
+			want = slices.Delete(want, 2, 4)
+		}
+		assert.Equal(t, append([]any{"split at the start"}, want...), rows[0].values)
 	}
 	assert.Empty(t, reader.missing)
 }

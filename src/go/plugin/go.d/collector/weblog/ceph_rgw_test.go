@@ -3,12 +3,11 @@
 package weblog
 
 import (
-	"bytes"
-	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
-	"github.com/stretchr/testify/require"
 )
 
 func TestCollector_CephRGWAccessLogParsesTotalTimeMilliseconds(t *testing.T) {
@@ -34,21 +33,12 @@ func TestCollector_CephRGWAccessLogParsesTotalTimeMilliseconds(t *testing.T) {
 	}
 	collr := New()
 	collr.Config = cfg
-	require.NoError(t, collr.Init(context.Background()))
-	defer collr.Cleanup(context.Background())
+	startLog(t, collr, string(readFile(t, cfg.Path)))
+	appendLog(t, collr, string(record))
 
-	parser, err := logs.NewJSONParser(collr.ParserConfig.JSON, bytes.NewReader(record))
-	require.NoError(t, err)
-
-	collr.line.reset()
-	require.NoError(t, parser.Parse(record, collr.line))
-
-	var total string
-	for _, custom := range collr.line.custom.values {
-		if custom.name == "total_time" {
-			total = custom.value
-		}
-	}
-	require.Equal(t, "17", total)
-	require.Contains(t, collr.customNumericFields, "total_time")
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"custom_numeric_field_0_value_min": 17,
+		"custom_numeric_field_0_value_max": 17,
+		"custom_numeric_field_0_value_avg": 17,
+	})
 }

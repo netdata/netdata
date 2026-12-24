@@ -4,44 +4,42 @@ package uwsgi
 
 import (
 	"bytes"
-	"time"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
-type uwsgiConn interface {
-	queryStats() ([]byte, error)
+// maxReplySize limits a reply, in bytes. uWSGI describes each thread or async core of each worker in about 250 bytes,
+// and adds the variables of the request that it handles.
+const maxReplySize = 32 << 20
+
+// statsClient reads from the uWSGI Stats Server, which sends a reply to each connection and closes it.
+type statsClient struct {
+	config socket.Config
 }
 
-func newUwsgiConn(conf Config) uwsgiConn {
-	return &uwsgiClient{
-		address: conf.Address,
-		timeout: conf.Timeout.Duration(),
+func newStatsClient(cfg Config) *statsClient {
+	return &statsClient{
+		config: socket.Config{
+			Address: cfg.Address,
+			Timeout: cfg.Timeout.Duration(),
+		},
 	}
 }
 
-type uwsgiClient struct {
-	address string
-	timeout time.Duration
-}
+func (c *statsClient) readReply() ([]byte, error) {
+	var reply bytes.Buffer
 
-func (c *uwsgiClient) queryStats() ([]byte, error) {
-	var b bytes.Buffer
-
-	cfg := socket.Config{
-		Address:      c.address,
-		Timeout:      c.timeout,
-		MaxReadLines: 1000 * 10,
-	}
-
-	if err := socket.ConnectAndRead(cfg, func(bs []byte) (bool, error) {
-		b.Write(bs)
-		b.WriteByte('\n')
-		// The server will close the connection when it has finished sending data.
+	err := socket.ConnectAndRead(c.config, func(line []byte) (bool, error) {
+		if reply.Len()+len(line) > maxReplySize {
+			return false, fmt.Errorf("the reply is larger than %d MiB", maxReplySize>>20)
+		}
+		reply.Write(line)
 		return true, nil
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	return b.Bytes(), nil
+	return reply.Bytes(), nil
 }

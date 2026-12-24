@@ -98,7 +98,7 @@ type sessionReader struct {
 // the raw datetimes for identity comparisons across reads. SQL Server 2022+
 // and Azure expose the server zone ID. Earlier releases supply the current offset.
 type sessionQueries struct {
-	requests, transactions, info, oldestTransaction, blockedProcessSession string
+	requests, transactions, info, oldestTransaction, eventSession string
 }
 
 var (
@@ -121,8 +121,8 @@ func buildSessionQueries(declareZone, format string) sessionQueries {
 		transactions:      declareZone + fmt.Sprintf(querySessionTransactions, timestamp(transactionStart)),
 		info:              declareZone + fmt.Sprintf(querySessionInfo, timestamp("s.login_time"), timestamp(lastActivity), sessionIDSlots),
 		oldestTransaction: declareZone + fmt.Sprintf(queryOldestTransaction, timestamp(transactionStart)),
-		blockedProcessSession: declareZone + fmt.Sprintf(
-			queryBlockedProcessSession,
+		eventSession: declareZone + fmt.Sprintf(
+			queryEventSession,
 			timestamp("i.sqlserver_start_time"),
 			timestamp("x.create_time"),
 		),
