@@ -36,7 +36,7 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
         ),
     ];
     let options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..Default::default()
     };
     let control = Control::default();
@@ -916,7 +916,7 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
         let query = CompiledQuery::compile(
             expression.as_bytes(),
             EngineOptions {
-                lookback_ms: 1000,
+                lookback: std::time::Duration::from_millis(1000),
                 ..EngineOptions::default()
             },
             &control,

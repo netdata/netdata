@@ -867,7 +867,7 @@ impl WindowSpec {
                     let matrix = stored_window::matrix_interval(
                         tick,
                         plan.schedule.range_ns,
-                        prepared.lookback_ns(query.options.lookback_ms),
+                        prepared.lookback_ns(query.options.lookback_ms()),
                         smoothed,
                     )
                     .expect("prepared extended matrix");
@@ -2400,7 +2400,7 @@ impl NodeClock {
             start_ms: self.start_ms,
             end_ms: self.end_ms,
             step_ms: run.plan.schedule.step_ms,
-            lookback_ms: run.compiled.options.lookback_ms,
+            lookback_ms: run.compiled.options.lookback_ms(),
             delayed_name_removal: run.compiled.options.delayed_name_removal,
         }
     }
@@ -2450,7 +2450,7 @@ impl<'q> Graph<'q> {
         for index in 0..self.nodes.len() {
             let (inputs, rest) = self.nodes.split_at_mut(index);
             let node = &mut rest[0];
-            // HTTP range output is label-sorted. Only intermediate matrices need insertion ranks.
+            // The answer of a range is label-sorted. Only intermediate matrices need insertion ranks.
             if index == self.root && !nested {
                 continue;
             }
@@ -2954,7 +2954,7 @@ impl<'q> Graph<'q> {
         {
             return Ok(None);
         }
-        let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+        let lookback_ms = prepared.lookback_ms(query.options.lookback_ms());
         if lookback_ms < 0 {
             return Ok(None);
         }
@@ -3029,7 +3029,7 @@ impl<'q> Graph<'q> {
                 let Some(end_ms) = last.checked_sub(offset_ms) else {
                     return Ok(None);
                 };
-                let lookback_ns = prepared.lookback_ns(query.options.lookback_ms);
+                let lookback_ns = prepared.lookback_ns(query.options.lookback_ms());
                 if start_ms.checked_sub(lookback_ms).is_none()
                     || selector.smoothed && end_ms.checked_add(lookback_ms).is_none()
                 {

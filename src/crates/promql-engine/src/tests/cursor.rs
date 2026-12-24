@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The samples of a series, as the engine reads them.
 use super::{query::*, request::request};
+use crate::agent::{Reading, store::Query};
 use crate::{
-    agent::store::Query,
-    http::{Reading, Store},
-    model::{
-        point::Row,
-        value::{STALE_NAN_BITS, SampleValueRef},
-    },
+    base::accounting::QueryAccounting,
+    model::value::STALE_NAN_BITS,
     storage::{
-        CursorNext, Interrupted, QueryProvider, SelectionRequest, Series, SeriesSelection,
+        CursorNext, Interrupted, QueryProvider, Row, SampleValueRef, Series, SeriesSelection,
         StorageError, TimeBounds, VectorCursor,
     },
+    testing::helper_api::{releasing, row},
 };
 use netdata_agent::{ReadCause, ReadError, fake::Fake};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const GAPS: [(i64, Option<f64>); 6] = [
     (1, Some(1.5)),
@@ -33,25 +31,24 @@ fn agent(samples: &[(i64, Option<f64>)]) -> Fake {
     fake
 }
 
-/// Reads the only series.
+/// Reads the only series. `work` also gets the query and the flag that stops it.
 fn read<R>(
     fake: &Fake,
     reading: Reading,
     bounds: TimeBounds,
-    work: impl FnOnce(&Query<'_>, &mut dyn VectorCursor, &mut Row) -> R,
+    work: impl FnOnce((&Query<'_>, &AtomicBool), &mut dyn VectorCursor, &mut Row) -> R,
 ) -> R {
     request(fake, "", |request| {
         let control = request.control();
         request.query(reading, ALL_TIME, |query| {
-            let select = SelectionRequest {
-                matchers: &matchers("m"),
-                bounds: ALL_TIME,
-            };
+            let selector = selector("m");
+            let select = selector.request(ALL_TIME);
             let mut selection = query.select(select, &control).unwrap();
             let series = selection.next(&control).unwrap().unwrap();
             let mut cursor = series.vector_cursor(bounds, &control).unwrap();
-            let mut row = Row::new(&control, query.account);
-            work(query, &mut cursor, &mut row)
+            let account = QueryAccounting::default();
+            let mut row = row(&control, &account);
+            work((query, request.stop), &mut cursor, &mut row)
         })
     })
 }
@@ -115,7 +112,7 @@ fn a_reader_that_reads_nothing_again_does_not_see_the_gaps_before_its_step() {
     read(&fake, COUNTING, ALL_TIME, |_, cursor, row| {
         let mut next = |until_ms| {
             let read = |row: &mut Row| show(cursor.next(until_ms, row).unwrap());
-            row.releasing(read).0
+            releasing(row, read).0
         };
         assert_eq!([next(5000), next(5000)], ["1=1.5", "4=4"]);
         // The gap is at the end of the step.
@@ -154,7 +151,8 @@ fn a_row_knows_what_its_cursor_released() {
             read(&fake, COUNTING, ALL_TIME, |_, cursor, row| {
                 let mut through = 0;
                 for _ in 0..=reads {
-                    let released = row.releasing(|row| cursor.next(9000, row).map(|_| ()).unwrap());
+                    let released =
+                        releasing(row, |row| cursor.next(9000, row).map(|_| ()).unwrap());
                     through = released.1.unwrap_or(through);
                 }
                 assert!(
@@ -213,7 +211,7 @@ fn a_failed_read_ends_each_way_to_read() {
     type Call = fn(&mut dyn VectorCursor, &mut Row) -> Result<(), StorageError>;
     let calls: [Call; 5] = [
         |cursor, row| cursor.next(9000, row).map(|_| ()),
-        |cursor, row| row.releasing(|row| cursor.next(9000, row).map(|_| ())).0,
+        |cursor, row| releasing(row, |row| cursor.next(9000, row).map(|_| ())).0,
         |cursor, row| cursor.release(3000, row),
         |cursor, row| cursor.window(3000, row),
         |cursor, row| cursor.window_next(9000, row).map(|_| ()),
@@ -243,13 +241,13 @@ fn a_read_that_was_stopped_is_an_interruption() {
     };
     let fake = agent(&GAPS);
     fake.fail_read(Some(error));
-    read(&fake, COUNTING, ALL_TIME, |query, cursor, row| {
+    read(&fake, COUNTING, ALL_TIME, |(query, stop), cursor, row| {
         // The storage gives up by itself, nobody stopped the query.
         let text = "dbengine cancelled error (file 0, block 0, slot 0, errno 0)";
         let failed = Err(StorageError::Provider(text.into()));
         assert_eq!(cursor.next(9000, row).map(|_| ()), failed);
 
-        query.store.stop.store(true, Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
         assert!(query.stop.check().is_err());
         let stopped = Err(StorageError::Interrupted(Interrupted::Cancelled));
         assert_eq!(cursor.next(9000, row).map(|_| ()), stopped);
@@ -264,13 +262,12 @@ fn the_store_has_the_work_of_a_cursor_after_the_cursor_is_closed() {
         let usage = request(&fake, "", |request| {
             request.query(reading, ALL_TIME, |query| {
                 let control = request.control();
-                let select = SelectionRequest {
-                    matchers: &matchers("m"),
-                    bounds: ALL_TIME,
-                };
+                let selector = selector("m");
+                let select = selector.request(ALL_TIME);
                 let mut selection = query.select(select, &control).unwrap();
                 let series = selection.next(&control).unwrap().unwrap();
-                let mut row = Row::new(&control, query.account);
+                let account = QueryAccounting::default();
+                let mut row = row(&control, &account);
                 for _ in 0..2 {
                     let mut cursor = series.vector_cursor(ALL_TIME, &control).unwrap();
                     while matches!(cursor.next(9000, &mut row).unwrap(), CursorNext::Point(_)) {}

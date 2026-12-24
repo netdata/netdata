@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The type, the title and the unit of the metrics.
+use super::store::Description;
 use super::{
+    errors,
     labels::{Names, can_be_alias},
     selection::{HostWalk, KnownHosts},
 };
-use crate::{http::Description, storage::StorageError};
+use crate::storage::StorageError;
 use netdata_agent::{Agent, Instance, Stop};
 use std::rc::Rc;
 
@@ -22,7 +24,7 @@ pub(super) fn describe(
     let mut hosts = HostWalk::new(agent, host, Rc::<KnownHosts>::default());
     while let Some(host) = hosts.next(stop)? {
         for context in host.contexts(only) {
-            stop.check()?;
+            errors::check(stop)?;
             if context.seen_without_data() {
                 continue;
             }
@@ -38,7 +40,7 @@ pub(super) fn describe(
             // Most charts of a context have the same description, and once is enough.
             let mut last = None;
             for instance in names.instances() {
-                stop.check()?;
+                errors::check(stop)?;
                 if instance.seen_without_data() {
                     continue;
                 }
@@ -56,7 +58,7 @@ pub(super) fn describe(
                 let kinds = kinds.into_iter().filter(|(has, _)| *has);
                 for name in exact.into_iter().chain(alias) {
                     for (_, kind) in kinds.clone() {
-                        stop.check()?;
+                        errors::check(stop)?;
                         visit(Description {
                             name,
                             kind: kind.as_bytes(),
@@ -75,7 +77,7 @@ pub(super) fn describe(
 fn kinds(instance: &Instance, stop: &Stop<'_>) -> Result<(bool, bool), StorageError> {
     let (mut counter, mut gauge) = (false, false);
     for metric in instance.metrics() {
-        stop.check()?;
+        errors::check(stop)?;
         if metric.seen_without_data() {
             continue;
         }

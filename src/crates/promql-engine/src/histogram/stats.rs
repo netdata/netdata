@@ -181,14 +181,6 @@ impl StatisticsDecoder {
         }
         Ok(Projection::histogram(histogram, hint))
     }
-
-    pub(crate) fn project(
-        &mut self,
-        value: SampleValueRef<'_>,
-        account: &QueryAccounting,
-    ) -> Result<Projection, StorageError> {
-        self.project_with(value, HistogramWork::new(account))
-    }
 }
 
 pub(crate) fn configure(expression: &mut ParsedExpression, account: &QueryAccounting) {

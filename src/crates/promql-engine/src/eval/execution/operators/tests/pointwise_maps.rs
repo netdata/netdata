@@ -27,7 +27,7 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
             &compiled.expression,
             &compiled.preprocessing,
             header,
-            compiled.options.no_step_subquery_interval_ms,
+            compiled.options.no_step_subquery_interval_ms(),
             &account,
         )
         .unwrap();
@@ -39,7 +39,7 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
             &compiled.expression,
             &prepared,
             options,
-            compiled.options.no_step_subquery_interval_ms,
+            compiled.options.no_step_subquery_interval_ms(),
             &control,
             &account,
         )
@@ -838,7 +838,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     let query = CompiledQuery::compile(
         br#"ceil({job="worker"})"#,
         EngineOptions {
-            lookback_ms: 1000,
+            lookback: std::time::Duration::from_millis(1000),
             ..EngineOptions::default()
         },
         &control,

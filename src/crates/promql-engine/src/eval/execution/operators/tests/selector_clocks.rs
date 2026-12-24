@@ -197,7 +197,7 @@ fn a_fixed_direct_clock_uses_the_raw_lookup_and_counts_one_read() {
                     experimental_functions: true,
                     ..ParserOptions::default()
                 },
-                lookback_ms: 2000,
+                lookback: std::time::Duration::from_millis(2000),
                 start_timestamps: true,
                 ..EngineOptions::default()
             },
@@ -323,7 +323,7 @@ fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
         let query = CompiledQuery::compile(
             format!("timestamp(counter_total @ {reference})").as_bytes(),
             EngineOptions {
-                lookback_ms: 3000,
+                lookback: std::time::Duration::from_millis(3000),
                 ..EngineOptions::default()
             },
             &control,
@@ -508,7 +508,7 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
     let moving = CompiledQuery::compile(
         b"counter_total",
         EngineOptions {
-            lookback_ms: 1500,
+            lookback: std::time::Duration::from_millis(1500),
             ..EngineOptions::default()
         },
         &control,
@@ -871,7 +871,7 @@ fn a_sparse_value_selector_delivers_each_forward_point_once_without_seeking() {
     let query = CompiledQuery::compile(
         b"abs(counter_total)",
         EngineOptions {
-            lookback_ms: 500,
+            lookback: std::time::Duration::from_millis(500),
             ..Default::default()
         },
         &control,

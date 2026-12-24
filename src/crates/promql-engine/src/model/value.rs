@@ -1,30 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::histogram::{FloatHistogramRef, IntegerHistogramRef};
 
+/// The NaN that says that a series has no value any more.
 pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
 
+/// The value of a sample. The engine also reads histograms, but how a data source gives them is not public yet.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum SampleValueRef<'a> {
     Float(f64),
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "made by the storage of tests and helpers; the Agent stores only floats"
-        )
-    )]
+    #[doc(hidden)]
     IntegerHistogram(IntegerHistogramRef<'a>),
+    #[doc(hidden)]
     FloatHistogram(FloatHistogramRef<'a>),
 }
 
+/// A sample of a series.
 #[derive(Clone, Copy, Debug)]
 pub struct SampleRef<'a> {
+    /// In milliseconds since 1970.
     pub time_ms: i64,
+    /// When the counter started, 0 when that is not known.
     pub start_time_ms: i64,
     pub value: SampleValueRef<'a>,
 }
 
+impl SampleRef<'static> {
+    #[inline]
+    pub fn float(time_ms: i64, value: f64) -> Self {
+        Self {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(value),
+        }
+    }
+
+    /// Ends the series at this time. Without it, the last sample stays the current value as long as the lookback says.
+    #[inline]
+    pub fn stale(time_ms: i64) -> Self {
+        Self::float(time_ms, f64::from_bits(STALE_NAN_BITS))
+    }
+}
+
 impl SampleValueRef<'_> {
+    #[inline]
     pub(crate) fn kind_bit(self) -> u8 {
         match self {
             Self::Float(_) => 1,
@@ -32,6 +51,7 @@ impl SampleValueRef<'_> {
         }
     }
 
+    #[inline]
     pub fn is_stale(self) -> bool {
         match self {
             Self::Float(value) => value.to_bits() == STALE_NAN_BITS,

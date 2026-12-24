@@ -1003,11 +1003,11 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
     impl Provider for ObservedBounds {
         type Query<'a> = <FixtureProvider as Provider>::Query<'a>;
 
-        fn open(
-            &self,
+        fn open<'a>(
+            &'a self,
             bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Query<'_>, StorageError> {
+            control: &'a Control,
+        ) -> Result<Self::Query<'a>, StorageError> {
             self.bounds.set(Some(bounds));
             self.data.open(bounds, control)
         }
@@ -1768,11 +1768,11 @@ fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid()
         where
             Self: 'a;
 
-        fn open(
-            &self,
+        fn open<'a>(
+            &'a self,
             bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Query<'_>, StorageError> {
+            control: &'a Control,
+        ) -> Result<Self::Query<'a>, StorageError> {
             self.entered.send(()).unwrap();
             self.resume.recv_timeout(Duration::from_secs(30)).unwrap();
             self.source.open(bounds, control)

@@ -49,7 +49,7 @@ fn mixed_aliases_keep_typed_matrix_lists_and_distinct_vector_consumption() {
         let control = Control::default();
         for delayed in [false, true] {
             let mut settings = options(delayed);
-            settings.lookback_ms = 500;
+            settings.lookback = std::time::Duration::from_millis(500);
             for expression in ["-({job=\"x\"})", "+(-({job=\"x\"}))", "-(-({job=\"x\"}))"] {
                 let query =
                     CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
@@ -235,7 +235,7 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
         provider.series[1].source.sample = histogram;
         let control = Control::default();
         let mut settings = options(false);
-        settings.lookback_ms = 500;
+        settings.lookback = std::time::Duration::from_millis(500);
         for (source, times, values) in [
             ("histogram_count(-({job=\"x\"}))", &[-1000][..], &[-8.0][..]),
             (
@@ -482,7 +482,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
             let query = CompiledQuery::compile(
                 b"label_replace({id=~\".+\"},\"id\",\"\",\"id\",\".*\")",
                 EngineOptions {
-                    lookback_ms: 1500,
+                    lookback: std::time::Duration::from_millis(1500),
                     ..EngineOptions::default()
                 },
                 &control,
@@ -591,7 +591,7 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
                     let compiled = CompiledQuery::compile(
                         expression,
                         EngineOptions {
-                            lookback_ms: 1500,
+                            lookback: std::time::Duration::from_millis(1500),
                             delayed_name_removal: delayed,
                             ..EngineOptions::default()
                         },

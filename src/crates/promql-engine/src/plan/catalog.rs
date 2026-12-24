@@ -9,8 +9,7 @@ use crate::{
     plan::rules::{EvaluationError, EvaluationOptions},
     storage::bounded::{self, BoundedSelection, BoundedSeries},
     storage::{
-        Control, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
-        matches_checked,
+        Control, QueryProvider, SelectionRequest, SeriesSelection, StorageError, matches_checked,
     },
 };
 use std::cell::{Cell, OnceCell, RefCell};

@@ -73,10 +73,7 @@ impl<E: From<StorageError>> Projector for ScheduledProjection<E> {
         value: SampleValueRef<'_>,
         account: &QueryAccounting,
     ) -> Result<OwnedProjection, E> {
-        self.0
-            .project(value, account)
-            .map(|value| OwnedProjection::new(value, account))
-            .map_err(Into::into)
+        self.project_with(value, crate::histogram::work::HistogramWork::new(account))
     }
 
     fn project_with(

@@ -243,7 +243,7 @@ fn count_values_plural_results_precede_lookup_work_bound() {
                     let query = CompiledQuery::compile(
                         expression.as_bytes(),
                         EngineOptions {
-                            lookback_ms: 1,
+                            lookback: std::time::Duration::from_millis(1),
                             delayed_name_removal: delayed,
                             ..EngineOptions::default()
                         },

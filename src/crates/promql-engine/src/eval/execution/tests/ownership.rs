@@ -5,13 +5,7 @@ use super::*;
 #[test]
 fn compilation_counts_into_the_account_it_is_given() {
     let account = QueryAccounting::default();
-    CompiledQuery::compile_accounted(
-        b"sum(counter_total)",
-        EngineOptions::default(),
-        &Control::default(),
-        &account,
-    )
-    .unwrap();
+    CompiledQuery::compile_in(b"sum(counter_total)", EngineOptions::default(), &account).unwrap();
     assert_ne!(account.snapshot().work, 0);
 }
 
@@ -250,10 +244,9 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
         }
         let control = Control::default();
         let account = QueryAccounting::default();
-        let query = CompiledQuery::compile_accounted(
+        let query = CompiledQuery::compile_in(
             b"counter_total{instance=~\"a[^0-9]+c\"}",
             EngineOptions::default(),
-            &control,
             &account,
         )
         .unwrap();
@@ -370,11 +363,11 @@ fn provider_failures_and_panics_close_every_opened_scope() {
     impl Provider for HeldProvider {
         type Query<'a> = HeldQuery<'a>;
 
-        fn open(
-            &self,
+        fn open<'a>(
+            &'a self,
             bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Query<'_>, StorageError> {
+            control: &'a Control,
+        ) -> Result<Self::Query<'a>, StorageError> {
             if self.failure == 1 {
                 return Err(StorageError::Invalid("synthetic scope open failure"));
             }
@@ -578,11 +571,11 @@ fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executio
     impl Provider for GatedProvider {
         type Query<'a> = crate::testing::test_storage::FixtureQuery<'a>;
 
-        fn open(
-            &self,
+        fn open<'a>(
+            &'a self,
             bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Query<'_>, StorageError> {
+            control: &'a Control,
+        ) -> Result<Self::Query<'a>, StorageError> {
             if self.opens.fetch_add(1, Ordering::Relaxed) == 0 {
                 self.entered.send(()).unwrap();
                 self.resume

@@ -16,7 +16,7 @@ fn prepare_and_drop(query: &[u8]) {
         &compiled.expression,
         &compiled.preprocessing,
         header,
-        compiled.options.no_step_subquery_interval_ms,
+        compiled.options.no_step_subquery_interval_ms(),
         &account,
     )
     .unwrap();

@@ -99,7 +99,7 @@ pub(crate) fn parse_in(
 }
 
 /// Discovery accepts selector syntax before the API's separate empty-matcher guard.
-pub(crate) fn parse_metric_selector_in(
+pub fn parse_metric_selector_in(
     input: &[u8],
     options: ParserOptions,
     account: Option<&QueryAccounting>,

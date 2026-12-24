@@ -267,7 +267,7 @@ impl Plan {
         }
         // All selections expand before the source's series-major raw evaluation starts.
         for series in sites.iter().flat_map(|site| site.rows()) {
-            let views = series.label_views_checked(account);
+            let views = crate::storage::label_views(series, account);
             let labels = OwnedLabels::copy_from_checked(&views, account);
             let mut time_ms = scope.start_ms;
             let mut productive = false;

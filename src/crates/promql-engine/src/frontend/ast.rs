@@ -6,16 +6,23 @@ use go_regex::Selector;
 use std::sync::Arc;
 use token_types::TokenKind;
 
+/// The type of the value of an expression.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueType {
+    /// A number without labels.
     Scalar,
+    /// An instant vector: series with one sample each.
     Vector,
+    /// A range vector: series with the samples of a time range.
     Matrix,
     String,
+    /// Part of an expression that does not compile.
+    #[doc(hidden)]
     Invalid,
 }
 
 impl ValueType {
+    /// As in `resultType` of the Prometheus HTTP API.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Scalar => "scalar",
@@ -26,6 +33,7 @@ impl ValueType {
         }
     }
 
+    /// As in the messages of Prometheus.
     pub const fn diagnostic_name(self) -> &'static str {
         match self {
             Self::Scalar => "scalar",
@@ -44,21 +52,33 @@ pub struct NodeId(pub usize);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum MatchType {
+    /// `=`
     Equal,
+    /// `!=`
     NotEqual,
+    /// `=~`
     Regex,
+    /// `!~`
     NotRegex,
 }
 
+/// What a selector wants of one label. The name of a metric is the label `__name__`.
 #[derive(Clone, Debug)]
 pub struct Matcher {
     pub kind: MatchType,
+    /// The name of the label.
     pub name: Vec<u8>,
+    /// The text or the regular expression.
     pub value: Vec<u8>,
-    pub compiled: Option<Arc<Selector>>,
+    pub(crate) compiled: Option<Arc<Selector>>,
 }
 
 impl Matcher {
+    /// Whether the label may have this value. A series without the label has the empty value.
+    pub fn matches(&self, value: &[u8]) -> bool {
+        self.matches_with(value, None)
+    }
+
     pub(crate) fn matches_with(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool {
         let work = super::work::Work::new(accounting);
         match self.kind {
@@ -291,11 +311,16 @@ impl std::ops::IndexMut<NodeId> for Arena {
     }
 }
 
+/// The parts of PromQL that Prometheus has behind a flag. The default is that of Prometheus.
 #[derive(Clone, Copy, Debug)]
 pub struct ParserOptions {
+    /// Functions and aggregations that Prometheus calls experimental.
     pub experimental_functions: bool,
+    /// `fill`, `fill_left` and `fill_right` of a binary operation.
     pub binop_fill_modifiers: bool,
+    /// `anchored` and `smoothed`.
     pub extended_range_selectors: bool,
+    /// Arithmetic in a duration, as in `x[2 * 5m]`.
     pub duration_expressions: bool,
 }
 

@@ -16,7 +16,7 @@ fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmet
     provider.series[0].source.sample = dense;
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
-    options.lookback_ms = 2;
+    options.lookback = std::time::Duration::from_millis(2);
 
     // At 1000 ms, 2.5 ms range + 0.5 ms offset puts the arithmetic start at 997.
     // The widened matrix admits 997 (value 90), so delta is 23 - 90 and three pairs change.
@@ -61,7 +61,7 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
     }
 
     let mut options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         start_timestamps: true,
         ..EngineOptions::default()
     };
@@ -100,7 +100,7 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
 fn sorting_a_smoothed_selector_keeps_its_child_notes_on_empty_rows() {
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 3_000,
+        lookback: std::time::Duration::from_millis(3_000),
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
@@ -159,7 +159,7 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
     }
 
     let mut options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
@@ -209,7 +209,7 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
     }
 
     let mut options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
@@ -261,7 +261,7 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
 fn smoothed_native_selector_reads_the_widened_population_once() {
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
@@ -302,7 +302,7 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
 fn disjoint_native_extensions_release_each_member_without_replay() {
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 2000,
+        lookback: std::time::Duration::from_millis(2000),
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
@@ -397,7 +397,7 @@ fn smoothed_native_validation_stops_at_the_selected_right_neighbor_on_error() {
     };
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 2000,
+        lookback: std::time::Duration::from_millis(2000),
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
@@ -439,7 +439,7 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
     }
 
     let mut options = EngineOptions {
-        lookback_ms: 5000,
+        lookback: std::time::Duration::from_millis(5000),
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
@@ -513,7 +513,7 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
 
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
@@ -584,7 +584,7 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
         ("2s", 3000, 6000, vec![(4000, 1.0_f64), (5000, 0.)], 4),
     ] {
         let mut options = EngineOptions {
-            lookback_ms: lookback,
+            lookback: std::time::Duration::from_millis(lookback),
             ..EngineOptions::default()
         };
         options.parser.extended_range_selectors = true;
@@ -643,7 +643,7 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
 
     let control = Control::default();
     let mut options = EngineOptions {
-        lookback_ms: 5000,
+        lookback: std::time::Duration::from_millis(5000),
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;

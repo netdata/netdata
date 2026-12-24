@@ -7,6 +7,7 @@ use netdata_promql_engine::frontend::{
     ast::{Arena, Expr, MatchType, NodeId, SelectorModifiers},
     parser::ParseOutput,
 };
+use netdata_promql_engine::testing::helper_api::is_compiled;
 use serde_json::{Value, json};
 
 pub fn bytes(input: &[u8]) -> String {
@@ -132,7 +133,7 @@ pub fn result(id: &str, parsed: ParseOutput) -> Value {
             Expr::Selector(selector) => {
                 let matchers: Vec<_> = selector.matchers.iter().map(|matcher| {
                     let Some(matcher) = matcher else { return Value::Null; };
-                    if matches!(matcher.kind, MatchType::Regex | MatchType::NotRegex) && matcher.compiled.is_none() { Value::Null }
+                    if matches!(matcher.kind, MatchType::Regex | MatchType::NotRegex) && !is_compiled(matcher) { Value::Null }
                     else { json!({"Type": matcher.kind as u8, "Name": bytes(&matcher.name), "Value": bytes(&matcher.value)}) }
                 }).collect();
                 (

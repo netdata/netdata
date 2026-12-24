@@ -88,7 +88,7 @@ pub(super) fn rewrite_prepared<'a>(
     account: &QueryAccounting,
     mut identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
 ) -> Result<(OwnedLabels, bool), EvaluationError> {
-    let labels = series.label_views_checked(account);
+    let labels = crate::storage::label_views(series, account);
     let mut row = OwnedLabels::copy_from_checked(&labels, account);
     drop(labels);
     let mut drop_name = child != LabelProjection::All;

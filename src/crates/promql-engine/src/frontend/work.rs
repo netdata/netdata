@@ -4,22 +4,22 @@ use std::fmt;
 
 /// Counts the work of the frontend, for the callers that observe it.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Work<'a> {
+pub struct Work<'a> {
     pub(super) account: Option<&'a QueryAccounting>,
 }
 
 impl<'a> Work<'a> {
-    pub(crate) fn new(account: Option<&'a QueryAccounting>) -> Self {
+    pub fn new(account: Option<&'a QueryAccounting>) -> Self {
         Work { account }
     }
 
-    pub(super) fn step(self, units: usize) {
+    pub fn step(self, units: usize) {
         if let Some(account) = self.account {
             account.work(units as u64);
         }
     }
 
-    pub(super) fn copy(self, bytes: &[u8]) -> Vec<u8> {
+    pub fn copy(self, bytes: &[u8]) -> Vec<u8> {
         self.step(bytes.len());
         bytes.to_vec()
     }
@@ -54,7 +54,7 @@ impl<'a> Work<'a> {
         }
     }
 
-    pub(super) fn format(self, arguments: fmt::Arguments<'_>) -> Vec<u8> {
+    pub fn format(self, arguments: fmt::Arguments<'_>) -> Vec<u8> {
         let text = fmt::format(arguments).into_bytes();
         self.step(text.len());
         text

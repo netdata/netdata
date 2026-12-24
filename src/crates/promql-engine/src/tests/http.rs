@@ -5,8 +5,8 @@ use super::{
     request::{TestRequest, request},
 };
 use crate::{
-    agent::interface::{Endpoint, Method, Settings},
     http,
+    interface::{Endpoint, Method, Settings},
 };
 use netdata_agent::{
     ReadCause, ReadError,

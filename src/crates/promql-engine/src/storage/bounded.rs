@@ -65,19 +65,14 @@ impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
     }
 }
 
-impl<S: Series> Series for BoundedSeries<S> {
-    type Vector<'a>
-        = BoundedCursor<S::Vector<'a>>
-    where
-        Self: 'a;
-
+impl<S: Series> BoundedSeries<S> {
     /// Every series of an evaluation or a discovery is accepted here, so this is the one place that drops labels
     /// with an empty value. Prometheus's storage does so when it appends (tsdb/head_append.go, getOrCreate).
-    fn accept_labels<'a>(
+    pub(crate) fn accept_labels<'a>(
         &'a self,
         account: &QueryAccounting,
     ) -> Result<Vec<LabelRef<'a>>, StorageError> {
-        let labels = self.label_views_checked(account);
+        let labels = label_views(self, account);
         validate_labels_checked(&labels, account)?;
         if labels.iter().all(|label| !label.value.is_empty()) {
             return Ok(labels);
@@ -96,6 +91,13 @@ impl<S: Series> Series for BoundedSeries<S> {
         );
         Ok(views)
     }
+}
+
+impl<S: Series> Series for BoundedSeries<S> {
+    type Vector<'a>
+        = BoundedCursor<S::Vector<'a>>
+    where
+        Self: 'a;
 
     fn label_count(&self) -> usize {
         if let Some(kept) = self.kept.get() {

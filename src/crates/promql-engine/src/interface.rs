@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The call with which the Agent's C code asks for the answer to a request. `build.rs` makes `netdata-promql.h` from
-//! `src/agent/interface.rs`, with all of its comments.
+//! `src/interface.rs`, with all of its comments.
 //!
 //! The rules for both sides:
 //! - One request is one call of `netdata_promql_respond`, on the caller's thread. Nothing outlives the call.
@@ -147,5 +147,5 @@ pub unsafe extern "C" fn netdata_promql_respond(
     response: *const Response,
 ) -> u32 {
     // SAFETY: the caller follows the rules above.
-    unsafe { super::respond(&*request, &*response) }
+    unsafe { crate::entry::respond(&*request, &*response) }
 }

@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{form::Form, *};
+use crate::tests::memory::{Memory, Sample, Value, counter};
 use crate::{
-    base::accounting::QueryAccounting,
     histogram::{FloatHistogram, Span},
     storage::TimeBounds,
-    testing::{
-        samples::{Sample, SampleValue},
-        test_storage::{FixtureProvider, counter},
-    },
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    sync::atomic::Ordering,
 };
 
 const SETTINGS: Settings = Settings {
@@ -27,21 +22,25 @@ const SETTINGS: Settings = Settings {
 };
 
 struct Stored {
-    provider: FixtureProvider,
+    provider: Memory,
     descriptions: Vec<[&'static str; 4]>,
     /// Cancelled when the statistics ask for the usage.
     stop: Option<Control>,
 }
 
-struct Shared<'a>(&'a FixtureProvider);
+struct Shared<'a>(&'a Memory);
 
 impl Provider for Shared<'_> {
     type Query<'a>
-        = <FixtureProvider as Provider>::Query<'a>
+        = <Memory as Provider>::Query<'a>
     where
         Self: 'a;
 
-    fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
+    fn open<'a>(
+        &'a self,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Self::Query<'a>, StorageError> {
         self.0.open(bounds, control)
     }
 }
@@ -49,7 +48,7 @@ impl Provider for Shared<'_> {
 impl Store for Stored {
     type Provider<'a> = Shared<'a>;
 
-    fn provider<'a>(&'a self, _: Reading, _: &'a QueryAccounting) -> Shared<'a> {
+    fn provider(&self, _: Reading) -> Shared<'_> {
         Shared(&self.provider)
     }
 
@@ -82,10 +81,8 @@ impl Store for Stored {
 
 /// `counter_total`, 10 samples from 1 to 10 at the seconds of the same number.
 fn stored(series: usize) -> Stored {
-    let mut provider = FixtureProvider::new(10, 3, series);
-    provider.filter_selectors = true;
     Stored {
-        provider,
+        provider: Memory::new(10, series),
         descriptions: Vec::new(),
         stop: None,
     }
@@ -195,7 +192,7 @@ fn a_matrix_is_sorted_and_its_limit_keeps_the_first_series() {
 fn a_histogram_shows_its_buckets_that_are_not_empty() {
     fn histogram(index: usize) -> Sample {
         Sample {
-            value: SampleValue::FloatHistogram(FloatHistogram {
+            value: Value::Histogram(FloatHistogram {
                 count: 6.0,
                 sum: 5.5,
                 zero_count: 1.0,
@@ -212,7 +209,7 @@ fn a_histogram_shows_its_buckets_that_are_not_empty() {
     }
 
     let mut store = stored(1);
-    store.provider.series[0].source.sample = histogram;
+    store.provider.series[0].sample = histogram;
     let (code, body) = get(&store, "/api/v1/query?query=counter_total&time=1");
     assert_eq!(code, 200);
     assert_eq!(
@@ -254,12 +251,12 @@ fn series_that_a_late_rename_joins_become_one() {
         ),
     ] {
         let mut store = stored(3);
-        store.provider.series[0].source.count = 0;
-        store.provider.series[1].source.count = 4;
-        store.provider.series[1].source.sample = around;
+        store.provider.series[0].count = 0;
+        store.provider.series[1].count = 4;
+        store.provider.series[1].sample = around;
         store.provider.series[2].labels[0].1 = b"other_total".to_vec();
-        store.provider.series[2].source.count = count;
-        store.provider.series[2].source.sample = second;
+        store.provider.series[2].count = count;
+        store.provider.series[2].sample = second;
         // The limit counts what is left after the join.
         assert_eq!(
             answer_with(&store, &request, &Control::default()),
@@ -443,7 +440,7 @@ fn a_stopped_request_and_a_failed_read_have_their_own_codes() {
         answer_with(&store, &url, &late),
         (503, error("timeout", "query deadline exceeded"))
     );
-    store.provider.series[0].source.fail_page = Some(0);
+    store.provider.series[0].fails = true;
     let (code, body) = answer_with(&store, &url, &Control::default());
     assert_eq!(code, 500);
     assert!(
@@ -627,14 +624,13 @@ fn discovery_answers_are_sorted_and_limited() {
             "{url}"
         );
     }
-    let cursors = &store.provider.series[0].source.counters;
-    assert_eq!(cursors.opened.load(Ordering::Relaxed), 0);
+    assert_eq!(store.provider.cursors_opened.get(), 0);
 }
 
 #[test]
 fn one_selector_reads_one_series_more_than_its_limit() {
     let store = stored(100);
-    let opened = || store.provider.counts.series_opened.load(Ordering::Relaxed);
+    let opened = || store.provider.series_opened.get();
     for (url, expected) in [
         ("series?match[]=counter_total&limit=2", 3),
         ("series?match[]=counter_total&limit=100", 100),
@@ -650,9 +646,9 @@ fn one_selector_reads_one_series_more_than_its_limit() {
 #[test]
 fn a_label_without_a_value_is_not_there() {
     // Either the storage or the engine compares the series with the selector.
-    for filter_selectors in [false, true] {
+    for filters in [false, true] {
         let mut store = stored(1);
-        store.provider.filter_selectors = filter_selectors;
+        store.provider.filters = filters;
         let labels = &mut store.provider.series[0].labels;
         labels.push((b"zone".to_vec(), Vec::new()));
         let row = r#"{"__name__":"counter_total","instance":"0","job":"worker"}"#;
@@ -685,7 +681,7 @@ fn a_label_without_a_value_is_not_there() {
 #[test]
 fn a_malformed_series_is_an_error_even_if_no_selector_wants_it() {
     let mut store = stored(2);
-    store.provider.filter_selectors = false;
+    store.provider.filters = false;
     let labels = &mut store.provider.series[1].labels;
     labels.push((b"job".to_vec(), b"again".to_vec()));
     for url in [
@@ -789,7 +785,7 @@ fn statistics_come_on_request() {
 #[test]
 fn a_failed_query_reports_what_it_used() {
     let mut store = stored(1);
-    store.provider.series[0].source.fail_page = Some(0);
+    store.provider.series[0].fails = true;
     let (code, body) = get(&store, "/api/v1/query?query=counter_total&time=2&stats=all");
     assert_eq!(code, 500);
     assert!(
@@ -804,9 +800,9 @@ fn a_failed_query_reports_what_it_used() {
 fn ten_notes_of_a_kind_are_shown() {
     let mut notes = json::Notes::default();
     for index in 0..12 {
-        notes.warning(format!("w{index}").as_bytes());
+        notes.warnings.push(format!("w{index}").into_bytes());
     }
-    notes.info(b"i");
+    notes.infos.push(b"i".into());
     let mut text = Vec::new();
     notes.write(&mut text);
     assert_eq!(
@@ -844,13 +840,13 @@ fn the_writer_looks_at_the_flag_after_each_window() {
 }
 
 /// The memory of the tests. A thread can refuse its own large allocations.
-struct Memory;
+struct Allocator;
 
 thread_local! {
     static LARGEST: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
-unsafe impl GlobalAlloc for Memory {
+unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.size() > LARGEST.get() {
             return std::ptr::null_mut();
@@ -871,7 +867,7 @@ unsafe impl GlobalAlloc for Memory {
 }
 
 #[global_allocator]
-static MEMORY: Memory = Memory;
+static ALLOCATOR: Allocator = Allocator;
 
 #[test]
 fn an_answer_without_memory_is_an_error_of_its_request() {
@@ -1012,10 +1008,9 @@ fn sample_values_have_the_text_of_prometheus() {
 
 #[test]
 fn the_earlier_of_two_deadlines_counts() {
-    let account = QueryAccounting::default();
     let deadline = |url: &str, caller| {
         let form = Form::new(&request(url));
-        super::deadline(&form, caller, &account).unwrap().unwrap()
+        super::deadline(&form, caller).unwrap().unwrap()
     };
     let now = Instant::now();
     let soon = now + Duration::from_secs(5);

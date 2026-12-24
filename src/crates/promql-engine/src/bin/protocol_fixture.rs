@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic fixture for the parameters, selectors and number texts of the HTTP API.
+use netdata_promql_engine::fixtures::{
+    parse_duration, parse_limit, parse_time, sample_time_text, scalar_time_text, scalar_value_text,
+    value_text,
+};
 use netdata_promql_engine::{
-    base::accounting::QueryAccounting,
-    frontend::{ast::Expr, http},
-    storage::{LabelRef, matches_checked, validate_labels},
+    frontend::ast::Expr,
+    storage::{LabelRef, validate_labels},
     testing::{
         fixture_codec::{Error, decoded_bytes, encoded_bytes},
-        helper_api::{
-            parse_selector, sample_time_text, scalar_time_text, scalar_value_text, value_text,
-        },
+        helper_api::{evaluator_milliseconds, matches, parse_selector},
     },
 };
 use serde_json::{Value, json};
@@ -21,12 +22,11 @@ fn error(message: &[u8], position: Option<(usize, usize)>) -> Value {
 
 /// A time, a duration or a limit: its key in the answer and its value.
 fn parameter(op: &str, input: &[u8]) -> Result<(&'static str, Value), Vec<u8>> {
-    let account = QueryAccounting::default();
     match op {
-        "duration" => http::parse_duration(input, &account).map(|ns| ("duration_ns", json!(ns))),
-        "limit" => http::parse_limit(input, &account).map(|n| ("limit", json!(n.to_string()))),
-        _ => http::parse_time(input, &account).map(|time| {
-            ("timestamp", json!({"unix_seconds": time.unix_seconds, "nanoseconds": time.nanoseconds, "unix_ms": time.unix_milliseconds(), "evaluator_ms": time.evaluator_milliseconds()}))
+        "duration" => parse_duration(input).map(|ns| ("duration_ns", json!(ns))),
+        "limit" => parse_limit(input).map(|n| ("limit", json!(n.to_string()))),
+        _ => parse_time(input).map(|time| {
+            ("timestamp", json!({"unix_seconds": time.unix_seconds, "nanoseconds": time.nanoseconds, "unix_ms": time.unix_milliseconds(), "evaluator_ms": evaluator_milliseconds(time)}))
         }),
     }
 }
@@ -51,9 +51,9 @@ fn selector(request: &Value, result: &mut Value) -> Result<Vec<Value>, Error> {
         .map(|matcher| json!({"kind": matcher.kind as u32, "name": encoded_bytes(&matcher.name), "value": encoded_bytes(&matcher.value)}))
         .collect();
     result["matchers"] = json!(values);
-    result["nonempty"] = json!(!matches_checked(&[], &matchers, None));
+    result["nonempty"] = json!(!matches(&[], &matchers));
     if let Some(sets) = request["labelsets"].as_array() {
-        let mut matches = Vec::new();
+        let mut matched = Vec::new();
         for set in sets {
             let inputs = set["labels"].as_array().ok_or("missing probe labels")?;
             let buffers = inputs
@@ -70,10 +70,9 @@ fn selector(request: &Value, result: &mut Value) -> Result<Vec<Value>, Error> {
                 .map(|(name, value)| LabelRef { name, value })
                 .collect();
             validate_labels(&labels).map_err(|error| format!("invalid labels: {error:?}"))?;
-            let matched = matches_checked(&labels, &matchers, None);
-            matches.push(json!({"id": set["id"], "matches": matched}));
+            matched.push(json!({"id": set["id"], "matches": matches(&labels, &matchers)}));
         }
-        result["labelset_matches"] = json!(matches);
+        result["labelset_matches"] = json!(matched);
     }
     Ok(Vec::new())
 }

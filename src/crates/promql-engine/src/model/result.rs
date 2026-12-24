@@ -514,7 +514,7 @@ impl OwnedValue {
         Self::copy_from_with(value, crate::histogram::work::HistogramWork::new(account))
     }
 
-    pub(crate) fn copy_from_with(
+    pub fn copy_from_with(
         value: SampleValueRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Self {
@@ -596,7 +596,7 @@ pub trait OutputSink {
 }
 
 /// Two series that become one have a value at the same time.
-pub(crate) fn duplicate_series() -> ExecutionError {
+pub fn duplicate_series() -> ExecutionError {
     EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into()
 }
 

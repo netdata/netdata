@@ -3,26 +3,26 @@
 use crate::storage::{self, StorageError};
 use netdata_agent::{CursorError, Interrupted, LabelsError, ReadCause, ReadError, Stop};
 
-impl From<Interrupted> for StorageError {
-    fn from(why: Interrupted) -> Self {
-        Self::Interrupted(match why {
-            Interrupted::Cancelled => storage::Interrupted::Cancelled,
-            Interrupted::Deadline => storage::Interrupted::Deadline,
-        })
-    }
+pub(super) fn stopped(why: Interrupted) -> StorageError {
+    StorageError::Interrupted(match why {
+        Interrupted::Cancelled => storage::Interrupted::Cancelled,
+        Interrupted::Deadline => storage::Interrupted::Deadline,
+    })
+}
+
+pub(super) fn check(stop: &Stop<'_>) -> Result<(), StorageError> {
+    stop.check().map_err(stopped)
 }
 
 pub(super) fn host_not_loaded() -> StorageError {
     StorageError::Provider(b"initial host metadata load is unavailable".into())
 }
 
-impl From<LabelsError> for StorageError {
-    fn from(error: LabelsError) -> Self {
-        match error {
-            LabelsError::Interrupted(why) => why.into(),
-            LabelsError::Failed => {
-                Self::Provider(b"cannot load archived chart labels into contexts".into())
-            }
+pub(super) fn labels(error: LabelsError) -> StorageError {
+    match error {
+        LabelsError::Interrupted(why) => stopped(why),
+        LabelsError::Failed => {
+            StorageError::Provider(b"cannot load archived chart labels into contexts".into())
         }
     }
 }
@@ -31,7 +31,7 @@ impl From<LabelsError> for StorageError {
 #[cold]
 pub(super) fn read(error: ReadError, stop: &Stop<'_>) -> StorageError {
     if let (ReadCause::Cancelled, Some(why)) = (error.cause, stop.interrupted()) {
-        return why.into();
+        return stopped(why);
     }
     let cause = match error.cause {
         ReadCause::Unknown => "unknown",

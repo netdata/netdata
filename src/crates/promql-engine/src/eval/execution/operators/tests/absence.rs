@@ -244,7 +244,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
     let query = CompiledQuery::compile(
         b"absent(sum by(instance)(counter_total))",
         EngineOptions {
-            lookback_ms: 1000,
+            lookback: std::time::Duration::from_millis(1000),
             ..EngineOptions::default()
         },
         &control,
@@ -323,7 +323,7 @@ fn computed_window_absence_uses_the_union_of_inner_points() {
     let query = CompiledQuery::compile(
         b"absent_over_time(counter_total[2s:1s])",
         EngineOptions {
-            lookback_ms: 500,
+            lookback: std::time::Duration::from_millis(500),
             ..Default::default()
         },
         &control,

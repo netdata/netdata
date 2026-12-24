@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The call that the Agent makes, with a fake Agent.
 use super::query::StoredMetric;
-use crate::agent::{
-    contain,
+use crate::{
+    entry::contain,
     interface::{Bytes, Endpoint, Method, Request, Response, Settings, netdata_promql_respond},
 };
 use netdata_agent::{Poll, fake::Fake};

@@ -519,7 +519,7 @@ mod tests {
                     let query = CompiledQuery::compile(
                         expression.as_bytes(),
                         crate::eval::execution::EngineOptions {
-                            lookback_ms: 1,
+                            lookback: std::time::Duration::from_millis(1),
                             ..crate::eval::execution::EngineOptions::default()
                         },
                         &Control::default(),

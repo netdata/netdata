@@ -62,7 +62,7 @@ fn evaluate(source: &str, request: QueryRequest, check: impl Fn(&CollectedResult
     for page in [1, 17, 1024] {
         let provider = provider(page);
         let options = EngineOptions {
-            lookback_ms: 1000,
+            lookback: std::time::Duration::from_millis(1000),
             ..EngineOptions::default()
         };
         let control = Control::default();

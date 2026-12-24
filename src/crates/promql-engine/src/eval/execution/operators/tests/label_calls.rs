@@ -130,7 +130,7 @@ fn the_labels_of_a_series_are_made_for_its_first_point_only() {
         for delayed in [false, true] {
             let options = EngineOptions {
                 delayed_name_removal: delayed,
-                lookback_ms: 1000,
+                lookback: std::time::Duration::from_millis(1000),
                 ..EngineOptions::default()
             };
             let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
@@ -166,7 +166,7 @@ fn rows_that_become_one_series_send_its_labels_once() {
     ] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
-            lookback_ms: 1000,
+            lookback: std::time::Duration::from_millis(1000),
             ..EngineOptions::default()
         };
         let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
@@ -276,7 +276,7 @@ fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
                     format!("{operator} by(__name__,job)({{__name__=~\"a|b\"}}{operand})");
                 let options = EngineOptions {
                     delayed_name_removal: delayed,
-                    lookback_ms: 1000,
+                    lookback: std::time::Duration::from_millis(1000),
                     ..EngineOptions::default()
                 };
                 let query =
@@ -374,7 +374,7 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
                 expr.as_bytes(),
                 EngineOptions {
                     delayed_name_removal: delayed,
-                    lookback_ms: 500,
+                    lookback: std::time::Duration::from_millis(500),
                     ..Default::default()
                 },
                 &control,
@@ -512,7 +512,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
         for delayed in [false, true] {
             let options = EngineOptions {
                 delayed_name_removal: delayed,
-                lookback_ms: 300_000,
+                lookback: std::time::Duration::from_millis(300_000),
                 ..Default::default()
             };
             for (expression, request, first, values) in [
@@ -620,7 +620,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             format!("{selector}*1").as_bytes(),
             EngineOptions {
                 delayed_name_removal: true,
-                lookback_ms: 300_000,
+                lookback: std::time::Duration::from_millis(300_000),
                 ..Default::default()
             },
             &control,
@@ -725,7 +725,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
     };
     let options = |delayed| EngineOptions {
         delayed_name_removal: delayed,
-        lookback_ms: 300_000,
+        lookback: std::time::Duration::from_millis(300_000),
         ..Default::default()
     };
     let merged = [1.0_f64, 3.0, 3.0, 5.0, 5.0, 7.0, 7.0];
@@ -1207,7 +1207,7 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
     let control = Control::default();
     let matched = r#"(last_over_time((label_join(label_replace(label_replace(sum_over_time(m[1s]), "__name__", "", "env", "A"), "__type__", "gauge", "", ".*"), "env", "", "missing"))[1s:1s])) and on(__type__) label_replace(vector(1), "__type__", "gauge", "", ".*")"#;
     let options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..EngineOptions::default()
     };
     let q = CompiledQuery::compile(
@@ -2275,7 +2275,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
 
     let control = Control::default();
     let options = EngineOptions {
-        lookback_ms: 1,
+        lookback: std::time::Duration::from_millis(1),
         ..EngineOptions::default()
     };
     let provider = |page| {

@@ -355,7 +355,7 @@ fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
     .to_vec();
     let options = EngineOptions {
         delayed_name_removal: true,
-        lookback_ms: 500,
+        lookback: std::time::Duration::from_millis(500),
         ..Default::default()
     };
     for (expression, named, matrix) in [
@@ -562,7 +562,7 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
         let query = CompiledQuery::compile(
             br#"avg_over_time((sum by (__type__,job)(last_over_time(m_total[2s])))[2s:1s])"#,
             EngineOptions {
-                lookback_ms: 500,
+                lookback: std::time::Duration::from_millis(500),
                 delayed_name_removal: delayed,
                 ..Default::default()
             },

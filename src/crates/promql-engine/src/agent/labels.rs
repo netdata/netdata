@@ -6,7 +6,7 @@ use netdata_agent::{
 };
 use std::{cell::OnceCell, rc::Rc};
 
-pub(super) const NAME: &[u8] = b"__name__";
+pub(crate) const NAME: &[u8] = b"__name__";
 pub(super) const CONTEXT: &[u8] = b"netdata_context";
 pub(super) const HOST_ID: &[u8] = b"netdata_host_id";
 pub(super) const HOST_NAME: &[u8] = b"netdata_host_name";
@@ -251,7 +251,7 @@ impl ChartLabels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tests::random::Random;
+    use crate::tests::random::Random;
     use netdata_agent::fake::Fake;
 
     #[test]

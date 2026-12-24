@@ -121,7 +121,7 @@ impl<'a> HostWalk<'a> {
 /// Opens a host as soon as it is ready. None when it was removed.
 fn open(entry: &HostEntry, stop: &Stop<'_>) -> Result<Option<Host>, StorageError> {
     loop {
-        stop.check()?;
+        errors::check(stop)?;
         match entry.open() {
             Ok(host) => return Ok(Some(host)),
             Err(Unavailable::Busy) => thread::sleep(Duration::from_millis(1)),
@@ -198,7 +198,7 @@ impl Drop for Chart {
 }
 
 /// The series of one selector. Each `next` goes on from the place where the last one ended.
-pub(super) struct Selection<'a> {
+pub(crate) struct Selection<'a> {
     query: &'a Query<'a>,
     matching: Matching<'a>,
     /// One series of each context is enough, and it needs no other labels than the names.
@@ -258,8 +258,10 @@ impl<'a> Selection<'a> {
 
     /// One step of the walk: every object that it looks at.
     fn step(&self) -> Result<(), StorageError> {
-        self.query.account.work(1);
-        Ok(self.query.stop.check()?)
+        if let Some(usage) = self.query.usage() {
+            usage.add(1, |usage| &mut usage.work);
+        }
+        errors::check(&self.query.stop)
     }
 
     fn next_host(&mut self) -> Result<bool, StorageError> {
@@ -418,11 +420,14 @@ impl<'a> Selection<'a> {
         }
         // To look at one label costs much less than to copy all, but is lost when the chart matches.
         let label = |name: &[u8]| chart.instance.label(name, &self.query.stop);
-        if self.look_first && !self.matching.chart_labels(label)? {
+        if self.look_first && !self.matching.chart_labels(label).map_err(errors::labels)? {
             return Ok(false);
         }
         // All matchers again, because the labels can have changed.
-        let (info, labels) = chart.instance.read(&self.query.stop)?;
+        let (info, labels) = chart
+            .instance
+            .read(&self.query.stop)
+            .map_err(errors::labels)?;
         let texts = ChartTexts { info, labels };
         self.look_first = !self.matches_chart(&texts);
         if self.look_first {
@@ -477,7 +482,7 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
     type Series = Series<'a>;
 
     fn next(&mut self, _: &Control) -> Result<Option<Series<'a>>, StorageError> {
-        self.query.stop.check()?;
+        errors::check(&self.query.stop)?;
         if let Some(series) = self.alias.take() {
             self.query.count(|usage| &mut usage.aliases_emitted);
             return Ok(Some(series));

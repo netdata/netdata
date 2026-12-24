@@ -3,18 +3,22 @@
 #[cfg(any(test, feature = "fixtures"))]
 use crate::model::result::OutputHeader;
 use crate::plan::rules::EvaluationError;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECOND: i64 = 1_000_000_000;
 const UNIX_TO_INTERNAL: i64 = 62_135_596_800;
 
-/// Normalized UTC timestamp; unlike Unix nanoseconds, this also represents large RFC3339 years.
+/// A time with nanoseconds. Unlike a number of nanoseconds, it also has far years.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timestamp {
+    /// Since 1970.
     pub unix_seconds: i64,
+    /// Less than 1,000,000,000, also for a time before 1970.
     pub nanoseconds: u32,
 }
 
 impl Timestamp {
+    /// Any number of nanoseconds, also a negative one.
     pub fn from_unix_parts(seconds: i64, nanoseconds: i64) -> Self {
         Self {
             unix_seconds: seconds.wrapping_add(nanoseconds.div_euclid(SECOND)),
@@ -22,13 +26,15 @@ impl Timestamp {
         }
     }
 
+    /// In milliseconds since 1970, rounded down.
     pub fn unix_milliseconds(self) -> i64 {
         self.unix_seconds
             .wrapping_mul(1000)
             .wrapping_add(i64::from(self.nanoseconds) / 1_000_000)
     }
 
-    pub fn evaluator_milliseconds(self) -> i64 {
+    /// The clock of Prometheus's evaluator, which rounds toward 0 and wraps in far years.
+    pub(crate) fn evaluator_milliseconds(self) -> i64 {
         self.unix_seconds
             .wrapping_mul(SECOND)
             .wrapping_add(i64::from(self.nanoseconds))
@@ -39,6 +45,7 @@ impl Timestamp {
         self.unix_seconds.wrapping_add(UNIX_TO_INTERNAL)
     }
 
+    /// Whether this time comes first.
     pub fn before(self, other: Self) -> bool {
         (self.internal_seconds(), self.nanoseconds) < (other.internal_seconds(), other.nanoseconds)
     }
@@ -61,7 +68,7 @@ impl Timestamp {
         }
     }
 
-    pub fn duration_since(self, other: Self) -> i64 {
+    pub(crate) fn duration_since(self, other: Self) -> i64 {
         let duration = self
             .internal_seconds()
             .wrapping_sub(other.internal_seconds())
@@ -87,26 +94,38 @@ impl Timestamp {
     }
 }
 
-/// The caller resolves lookback against configuration before constructing this request.
+impl From<SystemTime> for Timestamp {
+    fn from(time: SystemTime) -> Self {
+        let (since, sign) = match time.duration_since(UNIX_EPOCH) {
+            Ok(since) => (since, 1),
+            Err(before) => (before.duration(), -1),
+        };
+        Self::from_unix_parts(
+            sign * since.as_secs() as i64,
+            sign * i64::from(since.subsec_nanos()),
+        )
+    }
+}
+
+/// When a query is evaluated.
 #[derive(Clone, Copy, Debug)]
-pub enum PreciseQueryRequest {
-    Instant {
-        time: Timestamp,
-        lookback_ns: i64,
-    },
+pub enum QueryTime {
+    /// Once.
+    Instant(Timestamp),
+    /// At `start`, and then after each `step` until `end`. The answer is a matrix.
     Range {
         start: Timestamp,
         end: Timestamp,
-        interval_ns: i64,
-        lookback_ns: i64,
+        /// At least a millisecond.
+        step: Duration,
     },
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Request {
+pub enum Request {
     #[cfg(any(test, feature = "fixtures"))]
     Milliseconds(crate::eval::execution::QueryRequest),
-    Precise(PreciseQueryRequest),
+    Precise(QueryTime),
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -116,8 +135,8 @@ impl From<crate::eval::execution::QueryRequest> for Request {
     }
 }
 
-impl From<PreciseQueryRequest> for Request {
-    fn from(request: PreciseQueryRequest) -> Self {
+impl From<QueryTime> for Request {
+    fn from(request: QueryTime) -> Self {
         Self::Precise(request)
     }
 }
@@ -131,6 +150,7 @@ pub(crate) struct Timing {
     pub(crate) interval_ns: i64,
     pub(crate) range_ns: i64,
     pub(crate) same_time: bool,
+    /// None for the requests in milliseconds, which only tests make.
     pub(crate) lookback_ns: Option<i64>,
 }
 
@@ -150,19 +170,15 @@ impl Timing {
         }
     }
 
-    pub(crate) fn precise(request: PreciseQueryRequest) -> Result<Self, EvaluationError> {
-        let (start, end, interval_ns, lookback_ns) = match request {
-            PreciseQueryRequest::Instant { time, lookback_ns } => (time, time, 0, lookback_ns),
-            PreciseQueryRequest::Range {
-                start,
-                end,
-                interval_ns,
-                lookback_ns,
-            } => {
-                if interval_ns <= 0 || end.before(start) {
+    pub(crate) fn precise(request: QueryTime, lookback_ns: i64) -> Result<Self, EvaluationError> {
+        let (start, end, interval_ns) = match request {
+            QueryTime::Instant(time) => (time, time, 0),
+            QueryTime::Range { start, end, step } => {
+                let interval_ns = i64::try_from(step.as_nanos()).unwrap_or(0);
+                if interval_ns == 0 || end.before(start) {
                     return Err(EvaluationError::Invalid("invalid range query times"));
                 }
-                (start, end, interval_ns, lookback_ns)
+                (start, end, interval_ns)
             }
         };
         start.validate()?;

@@ -419,7 +419,7 @@ where
             // the first series whose window met a histogram and counts the extended matrix,
             // boundary points included (engine.go 2906-2942).
             let modifier = (selector.anchored || selector.smoothed).then(|| {
-                let lookback = scope.prepared.lookback_ms(compiled.options.lookback_ms);
+                let lookback = scope.prepared.lookback_ms(compiled.options.lookback_ms());
                 let wide = crate::eval::series::MatrixInterval::new(
                     interval.lower_ms.wrapping_sub(lookback),
                     if selector.smoothed {

@@ -724,12 +724,12 @@ fn failed_execution_keeps_counters_and_returns_no_output() {
 
 /// Runs `(query, start, end, step, total queryable samples, samples read)` over twelve samples a
 /// series, one a second. The figures are those of the pinned Prometheus oracle on the same series.
-fn assert_sample_figures(lookback_ms: i64, cases: &[(&str, i64, i64, i64, u64, u64)]) {
+fn assert_sample_figures(lookback_ms: u64, cases: &[(&str, i64, i64, i64, u64, u64)]) {
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     options.parser.experimental_functions = true;
-    options.lookback_ms = lookback_ms;
+    options.lookback = std::time::Duration::from_millis(lookback_ms);
     for &(source, start_ms, end_ms, step_ms, total, read) in cases {
         let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         let request = if step_ms == 0 {

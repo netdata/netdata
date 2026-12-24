@@ -221,7 +221,7 @@ fn numeric_map_parameters_keep_history_independent_working_memory() {
             let query = CompiledQuery::compile(
                 b"round(abs(counter_total),scalar(vector(0.5)))",
                 EngineOptions {
-                    lookback_ms: 200_000_000,
+                    lookback: std::time::Duration::from_millis(200_000_000),
                     ..EngineOptions::default()
                 },
                 &control,

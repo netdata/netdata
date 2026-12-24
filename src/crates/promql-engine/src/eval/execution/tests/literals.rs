@@ -865,7 +865,7 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
                 let query = CompiledQuery::compile(
                     source.as_bytes(),
                     EngineOptions {
-                        lookback_ms: 1,
+                        lookback: std::time::Duration::from_millis(1),
                         ..options(delayed)
                     },
                     &control,
@@ -929,7 +929,7 @@ fn plain_selector_later_clocks_keep_results_before_work_growth() {
             let query = CompiledQuery::compile(
                 source.as_bytes(),
                 EngineOptions {
-                    lookback_ms: 1,
+                    lookback: std::time::Duration::from_millis(1),
                     ..options(delayed)
                 },
                 &control,

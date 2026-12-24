@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
-use crate::{
-    base::accounting::QueryAccounting,
-    frontend::{number, work::Work},
-    plan::time::Timestamp,
-};
+use crate::Timestamp;
 use go_regex::quote;
 
 pub const MIN_TIME: Timestamp = Timestamp {
@@ -17,7 +13,7 @@ pub const MAX_TIME: Timestamp = Timestamp {
     nanoseconds: 999_999_999,
 };
 
-pub fn parse_time(input: &[u8], account: &QueryAccounting) -> Result<Timestamp, Vec<u8>> {
+pub fn parse_time(input: &[u8]) -> Result<Timestamp, Vec<u8>> {
     let parsed = go_std::strconv::parse_float(input);
     if parsed.error.is_none() {
         let seconds = parsed.value.trunc();
@@ -28,7 +24,6 @@ pub fn parse_time(input: &[u8], account: &QueryAccounting) -> Result<Timestamp, 
             go_std::math::go_i64(nanos),
         ));
     }
-    let work = Work::new(Some(account));
     if let Some(value) = match input {
         b"-292273086-05-16T16:47:06Z" => Some(MIN_TIME),
         b"292277025-08-18T07:12:54.999999999Z" => Some(MAX_TIME),
@@ -36,37 +31,29 @@ pub fn parse_time(input: &[u8], account: &QueryAccounting) -> Result<Timestamp, 
     } {
         return Ok(value);
     }
-    Err(work.format(format_args!(
-        "cannot parse {} to a valid timestamp",
-        quote::quoted(input)
-    )))
+    Err(format!("cannot parse {} to a valid timestamp", quote::quoted(input)).into_bytes())
 }
 
-pub fn parse_duration(input: &[u8], account: &QueryAccounting) -> Result<i64, Vec<u8>> {
-    let work = Work::new(Some(account));
+pub fn parse_duration(input: &[u8]) -> Result<i64, Vec<u8>> {
     let parsed = go_std::strconv::parse_float(input);
     if parsed.error.is_none() {
         let duration = parsed.value * 1_000_000_000.0;
         if duration > i64::MAX as f64 || duration < i64::MIN as f64 {
-            return Err(work.format(format_args!(
+            return Err(format!(
                 "cannot parse {} to a valid duration. It overflows int64",
                 quote::quoted(input)
-            )));
+            )
+            .into_bytes());
         }
         return Ok(go_std::math::go_i64(duration));
     }
-    if let Ok(value) = number::duration_in(input, work) {
-        return Ok(value);
+    if let Some(value) = crate::parse_duration(input) {
+        return Ok(value.as_nanos() as i64);
     }
-    Err(work.format(format_args!(
-        "cannot parse {} to a valid duration",
-        quote::quoted(input)
-    )))
+    Err(format!("cannot parse {} to a valid duration", quote::quoted(input)).into_bytes())
 }
 
-pub fn parse_limit(input: &[u8], account: &QueryAccounting) -> Result<i64, Vec<u8>> {
-    let work = Work::new(Some(account));
-    work.step(0);
+pub fn parse_limit(input: &[u8]) -> Result<i64, Vec<u8>> {
     if input.is_empty() {
         return Ok(0);
     }
@@ -79,7 +66,6 @@ pub fn parse_limit(input: &[u8], account: &QueryAccounting) -> Result<i64, Vec<u
     let mut value = 0_u64;
     let mut failure = digits.is_empty().then_some("invalid syntax");
     for &byte in digits {
-        work.step(1);
         if !byte.is_ascii_digit() {
             failure = Some("invalid syntax");
             break;
@@ -97,13 +83,12 @@ pub fn parse_limit(input: &[u8], account: &QueryAccounting) -> Result<i64, Vec<u
         failure = Some("value out of range");
     }
     if let Some(reason) = failure {
-        return Err(work.format(format_args!(
-            "strconv.Atoi: parsing {}: {reason}",
-            quote::quoted(input)
-        )));
+        return Err(
+            format!("strconv.Atoi: parsing {}: {reason}", quote::quoted(input)).into_bytes(),
+        );
     }
     if negative && value != 0 {
-        return Err(work.copy(b"limit must be non-negative"));
+        return Err(b"limit must be non-negative".to_vec());
     }
     Ok(value as i64)
 }

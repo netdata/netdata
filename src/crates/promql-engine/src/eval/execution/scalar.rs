@@ -696,15 +696,13 @@ fn arithmetic(operator: TokenKind) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        eval::execution::{
-            CompiledQuery, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp,
-        },
+        eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
         frontend::ast::ParserOptions,
         model::result::{CollectedResult, ResultSeries},
-        plan::time::Request,
+        plan::time::{QueryTime, Request, Timestamp},
         testing::test_storage::FixtureProvider,
     };
-    use std::sync::atomic::Ordering;
+    use std::{sync::atomic::Ordering, time::Duration};
 
     fn compile(expression: &str, control: &Control) -> CompiledQuery {
         CompiledQuery::compile(
@@ -820,11 +818,10 @@ mod tests {
 
     #[test]
     fn precise_and_wrapped_requests_keep_context_distinct_from_the_evaluator_clock() {
-        let precise = PreciseQueryRequest::Range {
+        let precise = QueryTime::Range {
             start: Timestamp::from_unix_parts(0, -1),
             end: Timestamp::from_unix_parts(0, 1_000_001),
-            interval_ns: 1_000_001,
-            lookback_ns: 0,
+            step: Duration::from_nanos(1_000_001),
         };
         for (expression, expected) in [
             ("start()", -0.001_f64),
@@ -897,11 +894,10 @@ mod tests {
                 b"operator \">/\" not allowed for Scalar operations".as_slice(),
             ),
             (
-                Request::from(PreciseQueryRequest::Range {
+                Request::from(QueryTime::Range {
                     start: Timestamp::from_unix_parts(0, 0),
                     end: Timestamp::from_unix_parts(0, 999_999),
-                    interval_ns: 999_999,
-                    lookback_ns: 0,
+                    step: Duration::from_nanos(999_999),
                 }),
                 b"unexpected error: runtime error: integer divide by zero".as_slice(),
             ),

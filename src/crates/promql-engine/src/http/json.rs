@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON text as Prometheus writes it.
-use crate::{eval::execution::ExecutionError, storage::Control};
+use super::Failure;
+use crate::storage::Control;
 use go_std::strconv::{FloatTextStyle, append_fixed, float_text};
 use std::{collections::TryReserveError, io::Write, time::Instant};
 
@@ -29,7 +30,7 @@ impl Writer {
     /// Belongs after each item of anything that can be long. It leaves room for the next item, unless that is longer
     /// than the window: see `room`.
     #[inline]
-    pub(super) fn step(&mut self, control: &Control) -> Result<(), ExecutionError> {
+    pub(super) fn step(&mut self, control: &Control) -> Result<(), Failure> {
         if self.text.len() - self.checked < WINDOW {
             return Ok(());
         }
@@ -39,15 +40,15 @@ impl Writer {
     }
 
     /// Belongs before an item of any length. JSON writes a byte as six at most.
-    pub(super) fn room(&mut self, bytes: usize) -> Result<(), ExecutionError> {
+    pub(super) fn room(&mut self, bytes: usize) -> Result<(), Failure> {
         let most = bytes.saturating_mul(6).saturating_add(WINDOW);
         self.text.try_reserve(most).map_err(no_memory)
     }
 }
 
-/// Only the request fails. A growth of the text or of the points without `try_reserve` would end the whole Agent.
-pub(super) fn no_memory(_: TryReserveError) -> ExecutionError {
-    ExecutionError::Sink(b"not enough memory for the answer".to_vec())
+/// Only the request fails. A growth of the text without `try_reserve` would end the whole Agent.
+pub(super) fn no_memory(_: TryReserveError) -> Failure {
+    Failure::new(500, "internal", "not enough memory for the answer")
 }
 
 /// The three encoders of Prometheus's API differ in the characters that they escape.
@@ -226,24 +227,16 @@ impl LabelKey {
 /// The infos and warnings of an answer.
 #[derive(Default)]
 pub(super) struct Notes {
-    infos: Vec<Vec<u8>>,
-    warnings: Vec<Vec<u8>>,
+    pub(super) infos: Vec<Vec<u8>>,
+    pub(super) warnings: Vec<Vec<u8>>,
 }
 
 impl Notes {
     /// The answer shows this many of each.
     const SHOWN: usize = 10;
 
-    pub(super) fn info(&mut self, message: &[u8]) {
-        self.infos.push(message.to_vec());
-    }
-
-    pub(super) fn warning(&mut self, message: &[u8]) {
-        self.warnings.push(message.to_vec());
-    }
-
     pub(super) fn truncated(&mut self) {
-        self.warning(b"results truncated due to limit");
+        self.warnings.push(b"results truncated due to limit".into());
     }
 
     pub(super) fn write(&self, out: &mut Vec<u8>) {

@@ -4,7 +4,6 @@
 use crate::model::result::{CollectedResult, Collector};
 #[cfg(test)]
 use crate::plan::rules::metadata;
-pub use crate::plan::time::{PreciseQueryRequest, Timestamp};
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     frontend::{
@@ -20,10 +19,13 @@ use crate::{
     plan::descriptors::MergeGuard,
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
-    plan::time::{Request as TimedRequest, Timing},
+    plan::time::{QueryTime, Request as TimedRequest, Timing},
     storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 use tokens::TokenKind;
 
 fn emit_series_point<S: OutputSink>(
@@ -57,22 +59,47 @@ mod step_tests;
 #[cfg(test)]
 mod computed_group_tests;
 
+/// How to compile and evaluate an expression. The default is that of Prometheus.
 #[derive(Clone, Copy, Debug)]
 pub struct EngineOptions {
     pub parser: ParserOptions,
-    pub lookback_ms: i64,
-    /// Default step for a subquery without an explicit resolution, in positive milliseconds.
-    pub no_step_subquery_interval_ms: i64,
+    /// How long a sample stays the current value of its series. Not 0. The engine counts whole milliseconds, so with less
+    /// than one nothing is found.
+    pub lookback: Duration,
+    /// The step of a subquery that gives none, such as `x[1h:]`. At least a millisecond.
+    pub no_step_subquery_interval: Duration,
+    /// Use the time at which a counter started, from the data source.
     pub start_timestamps: bool,
+    /// Remove metric names at the end of the query, not in each function and operator.
     pub delayed_name_removal: bool,
+}
+
+/// The engine calculates in `i64`.
+fn whole(units: u128) -> i64 {
+    i64::try_from(units).unwrap_or(i64::MAX)
 }
 
 impl EngineOptions {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        if self.no_step_subquery_interval_ms < 1 {
+        if self.lookback.is_zero() {
+            return Err("lookback must not be 0");
+        }
+        if self.no_step_subquery_interval_ms() < 1 {
             return Err("default subquery interval must be at least 1 ms");
         }
         Ok(())
+    }
+
+    pub(crate) fn lookback_ns(&self) -> i64 {
+        whole(self.lookback.as_nanos())
+    }
+
+    pub(crate) fn lookback_ms(&self) -> i64 {
+        whole(self.lookback.as_millis())
+    }
+
+    pub(crate) fn no_step_subquery_interval_ms(&self) -> i64 {
+        whole(self.no_step_subquery_interval.as_millis())
     }
 }
 
@@ -80,8 +107,8 @@ impl Default for EngineOptions {
     fn default() -> Self {
         Self {
             parser: ParserOptions::default(),
-            lookback_ms: 300_000,
-            no_step_subquery_interval_ms: 60_000,
+            lookback: Duration::from_secs(300),
+            no_step_subquery_interval: Duration::from_secs(60),
             start_timestamps: false,
             delayed_name_removal: false,
         }
@@ -91,6 +118,7 @@ impl Default for EngineOptions {
 #[derive(Debug)]
 pub enum CompileError {
     InvalidOption(&'static str),
+    #[cfg(any(test, feature = "fixtures"))]
     Interrupted(crate::storage::Interrupted),
     Parse(Vec<ParseError>),
     Internal,
@@ -161,6 +189,7 @@ pub enum QueryRequest {
     },
 }
 
+/// An expression that is ready for evaluation. Several threads can evaluate it at a time.
 pub struct CompiledQuery {
     expression: ParsedExpression,
     preprocessing: crate::plan::preprocess::Preprocessing,
@@ -175,18 +204,13 @@ struct EvaluationScope<'a> {
 }
 
 impl CompiledQuery {
-    pub(crate) fn compile_accounted(
+    pub(crate) fn compile_in(
         source: &[u8],
-        mut options: EngineOptions,
-        control: &Control,
+        options: EngineOptions,
         account: &QueryAccounting,
     ) -> Result<CompiledQuery, CompileError> {
         let _compilation = account.compilation();
         catch_unwind(AssertUnwindSafe(|| {
-            control.check().map_err(CompileError::Interrupted)?;
-            if options.lookback_ms == 0 {
-                options.lookback_ms = EngineOptions::default().lookback_ms;
-            }
             options.validate().map_err(CompileError::InvalidOption)?;
             let output = parser::parse_in(source, options.parser, Some(account));
             if !output.errors.is_empty() {
@@ -218,6 +242,7 @@ impl CompiledQuery {
         &self.expression.source
     }
 
+    /// What an evaluation at one time gives. Over a range, a scalar or a vector becomes a matrix, and the others are errors.
     pub fn value_type(&self) -> ValueType {
         self.expression.arena[self.expression.root].value_type
     }
@@ -251,7 +276,7 @@ impl CompiledQuery {
             &self.expression,
             &self.preprocessing,
             header,
-            self.options.no_step_subquery_interval_ms,
+            self.options.no_step_subquery_interval_ms(),
             &account,
         )?;
         let bounds = crate::plan::bounds::find(
@@ -278,7 +303,7 @@ impl CompiledQuery {
             &self.expression,
             &self.preprocessing,
             header,
-            self.options.no_step_subquery_interval_ms,
+            self.options.no_step_subquery_interval_ms(),
             &account,
         )?;
         let options = self.evaluation_options(header, header.start_ms, &prepared);
@@ -287,7 +312,7 @@ impl CompiledQuery {
             &self.expression,
             options,
             &prepared,
-            self.options.no_step_subquery_interval_ms,
+            self.options.no_step_subquery_interval_ms(),
             &account,
         );
         let bytes = |value: &[u8]| {
@@ -398,7 +423,7 @@ impl CompiledQuery {
     pub(crate) fn collect_precise_reported_in<P: Provider>(
         &self,
         provider: &P,
-        request: PreciseQueryRequest,
+        request: QueryTime,
         control: &Control,
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
@@ -461,7 +486,7 @@ impl CompiledQuery {
                 &self.preprocessing,
                 header,
                 timing,
-                self.options.no_step_subquery_interval_ms,
+                self.options.no_step_subquery_interval_ms(),
                 account,
             )?;
             let data_bounds = crate::plan::bounds::find(
@@ -483,7 +508,7 @@ impl CompiledQuery {
                     &self.expression,
                     &prepared,
                     self.evaluation_options(prepared.header, prepared.header.start_ms, &prepared),
-                    self.options.no_step_subquery_interval_ms,
+                    self.options.no_step_subquery_interval_ms(),
                     control,
                     account,
                 )?;
@@ -527,7 +552,7 @@ impl CompiledQuery {
         outcome.map(|()| account.snapshot())
     }
 
-    fn request_timing(
+    pub(crate) fn request_timing(
         &self,
         request: TimedRequest,
     ) -> Result<(OutputHeader, Timing), EvaluationError> {
@@ -538,9 +563,9 @@ impl CompiledQuery {
                 Ok((header, Timing::milliseconds(header)))
             }
             TimedRequest::Precise(request) => {
-                let timing = Timing::precise(request)?;
+                let timing = Timing::precise(request, self.options.lookback_ns())?;
                 let value_type = self.value_type();
-                let range = matches!(request, PreciseQueryRequest::Range { .. });
+                let range = matches!(request, QueryTime::Range { .. });
                 if range && !matches!(value_type, ValueType::Vector | ValueType::Scalar) {
                     return Err(EvaluationError::Invalid(
                         "range expression must be a scalar or instant vector",
@@ -616,7 +641,7 @@ impl CompiledQuery {
             start_ms: header.start_ms,
             end_ms: header.end_ms,
             step_ms: header.step_ms,
-            lookback_ms: prepared.lookback_ms(self.options.lookback_ms),
+            lookback_ms: prepared.lookback_ms(self.options.lookback_ms()),
             delayed_name_removal: self.options.delayed_name_removal,
         }
     }

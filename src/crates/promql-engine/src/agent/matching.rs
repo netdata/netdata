@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The matchers of a selector, sorted by the level of the walk that knows the value of their label. The name of a label
 //! belongs to one level, so a series that passed all levels matches the selector.
-use super::labels::{self, ChartField, HostField, can_be_alias};
-use crate::{
-    base::accounting::QueryAccounting,
-    frontend::ast::{MatchType, Matcher},
+use super::{
+    labels::{self, ChartField, HostField, can_be_alias},
+    usage::Counters,
 };
+use crate::storage::{MatchType, Matcher, SelectionRequest};
 use netdata_agent::Text;
 
 pub(super) struct Matching<'a> {
-    account: &'a QueryAccounting,
+    /// Where the compared bytes count, when the request wants to know them.
+    usage: Option<&'a Counters>,
     /// A matcher needs a value for a label that no series has.
     impossible: bool,
     host_id: Vec<Matcher>,
@@ -23,9 +24,9 @@ pub(super) struct Matching<'a> {
 }
 
 impl<'a> Matching<'a> {
-    pub(super) fn new(matchers: &[Option<Matcher>], account: &'a QueryAccounting) -> Self {
+    pub(super) fn new(request: SelectionRequest<'_>, usage: Option<&'a Counters>) -> Self {
         let mut matching = Self {
-            account,
+            usage,
             impossible: false,
             host_id: Vec::new(),
             host: Vec::new(),
@@ -36,10 +37,26 @@ impl<'a> Matching<'a> {
             dimension_id: Vec::new(),
             dimension_name: Vec::new(),
         };
-        for matcher in matchers.iter().flatten() {
-            matching.add(matcher.copy_for(Some(account)));
+        for matcher in request.matchers() {
+            matching.count(matcher.name.len() + matcher.value.len());
+            matching.add(matcher.clone());
         }
         matching
+    }
+
+    fn count(&self, bytes: usize) {
+        if let Some(usage) = self.usage {
+            usage.add(bytes as u64, |usage| &mut usage.work);
+        }
+    }
+
+    /// Whether the value matches. Counts the bytes that this looks at.
+    fn matches(&self, matcher: &Matcher, value: &[u8]) -> bool {
+        self.count(match matcher.kind {
+            MatchType::Equal | MatchType::NotEqual if matcher.value.len() != value.len() => 0,
+            _ => value.len(),
+        });
+        matcher.matches(value)
     }
 
     fn add(&mut self, matcher: Matcher) {
@@ -59,21 +76,18 @@ impl<'a> Matching<'a> {
                 } else if let Some(label) = labels::chart_label(name) {
                     self.chart.push((ChartField::Label(label.into()), matcher));
                 } else {
-                    self.impossible |= !matcher.matches_with(b"", Some(self.account));
+                    self.impossible |= !self.matches(&matcher, b"");
                 }
             }
         }
     }
 
     fn all(&self, matchers: &[Matcher], value: &[u8]) -> bool {
-        let matches = |matcher: &Matcher| matcher.matches_with(value, Some(self.account));
-        matchers.iter().all(matches)
+        matchers.iter().all(|matcher| self.matches(matcher, value))
     }
 
     fn all_fields<'v, F>(&self, matchers: &[(F, Matcher)], value: impl Fn(&F) -> &'v [u8]) -> bool {
-        let matches = |(field, matcher): &(F, Matcher)| {
-            matcher.matches_with(value(field), Some(self.account))
-        };
+        let matches = |(field, matcher): &(F, Matcher)| self.matches(matcher, value(field));
         matchers.iter().all(matches)
     }
 
@@ -123,7 +137,7 @@ impl<'a> Matching<'a> {
     ) -> Result<bool, E> {
         for (field, matcher) in &self.chart {
             if let ChartField::Label(name) = field
-                && !matcher.matches_with(value(name)?.as_bytes(), Some(self.account))
+                && !self.matches(matcher, value(name)?.as_bytes())
             {
                 return Ok(false);
             }
@@ -143,19 +157,19 @@ impl<'a> Matching<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::random::Random;
     use crate::{
-        agent::tests::random::Random,
-        storage::{LabelRef, matches_checked},
+        ParserOptions, Selector,
+        storage::{LabelRef, TimeBounds},
     };
-    use go_regex::Selector;
-    use std::sync::Arc;
+    use go_regex::quote::quoted;
+    use std::io::Write;
 
-    const KINDS: [MatchType; 4] = [
-        MatchType::Equal,
-        MatchType::NotEqual,
-        MatchType::Regex,
-        MatchType::NotRegex,
-    ];
+    const KINDS: [&str; 4] = ["=", "!=", "=~", "!~"];
+    const ALL_TIME: TimeBounds = TimeBounds {
+        start_ms: 0,
+        end_ms: i64::MAX,
+    };
 
     /// Names that a label of the Agent can have, with the ones that this module gives a meaning.
     const KEYS: [&[u8]; 14] = [
@@ -192,16 +206,15 @@ mod tests {
         label.map_or(b"", |(_, value)| value)
     }
 
-    fn matcher(random: &mut Random, names: &[Vec<u8>]) -> Option<Matcher> {
-        let kind = random.pick(&KINDS);
-        let is_regex = matches!(kind, MatchType::Regex | MatchType::NotRegex);
-        let value = random.pick(if is_regex { &PATTERNS } else { &VALUES });
-        Some(Matcher {
-            kind,
-            name: names[random.below(names.len())].clone(),
-            value: value.into(),
-            compiled: is_regex.then(|| Arc::new(Selector::compile(value).unwrap())),
-        })
+    /// A selector of matchers, each a name, an operator and a value.
+    fn selector(matchers: &[(&[u8], &str, &[u8])]) -> Selector {
+        let mut text = Vec::new();
+        for (name, operator, value) in matchers {
+            let comma = if text.is_empty() { "" } else { "," };
+            write!(text, "{comma}{}{operator}{}", quoted(name), quoted(value)).unwrap();
+        }
+        let text = [b"{", &text[..], b"}"].concat();
+        Selector::new(text, ParserOptions::default()).unwrap()
     }
 
     /// The levels of the walk, one after the other, give the answer that the engine gets from all labels of the series.
@@ -227,14 +240,25 @@ mod tests {
             names.push([labels::HOST_LABEL, key].concat());
             names.push([b"netdata_chart_label_", key].concat());
         }
-        let account = QueryAccounting::default();
+        // The parser refuses the others.
+        names.retain(|name| std::str::from_utf8(name).is_ok());
         let mut random = Random::new(1);
         let mut found = [0, 0];
         for round in 0..200_000 {
             let fixed = FIXED.map(|_| random.pick(&VALUES));
             let (host, chart) = (labels(&mut random), labels(&mut random));
             let count = random.below(4);
-            let matchers: Vec<_> = (0..count).map(|_| matcher(&mut random, &names)).collect();
+            let mut matcher = || {
+                let kind = random.pick(&KINDS);
+                let value = random.pick(if kind.contains('~') {
+                    &PATTERNS
+                } else {
+                    &VALUES
+                });
+                (&*names[random.below(names.len())], kind, value)
+            };
+            let matchers: Vec<_> = (0..count).map(|_| matcher()).collect();
+            let selector = selector(&matchers);
 
             let host_name = |key: &[u8]| [labels::HOST_LABEL, key].concat();
             let chart_name = |key: &[u8]| match key {
@@ -256,9 +280,9 @@ mod tests {
                 .iter()
                 .map(|(name, value)| LabelRef { name, value })
                 .collect();
-            let expected = matches_checked(&views, &matchers, None);
+            let expected = selector.matches(&views);
 
-            let matching = Matching::new(&matchers, &account);
+            let matching = Matching::new(selector.request(ALL_TIME), None);
             let [
                 name,
                 context,
@@ -297,34 +321,17 @@ mod tests {
 
     #[test]
     fn only_an_exact_name_leads_to_one_context() {
-        let only = |matchers: &[(MatchType, &[u8], &[u8])]| {
-            let matchers: Vec<_> = matchers
-                .iter()
-                .map(|&(kind, name, value)| {
-                    Some(Matcher {
-                        kind,
-                        name: name.into(),
-                        value: value.into(),
-                        compiled: None,
-                    })
-                })
-                .collect();
-            let account = QueryAccounting::default();
-            let matching = Matching::new(&matchers, &account);
+        let only = |name, operator, value| {
+            let selector = selector(&[(name, operator, value)]);
+            let matching = Matching::new(selector.request(ALL_TIME), None);
             matching.only_context().map(<[u8]>::to_vec)
         };
         let (name, context) = (labels::NAME, labels::CONTEXT);
-        assert_eq!(
-            only(&[(MatchType::Equal, context, b"a")]),
-            Some(b"a".into())
-        );
-        assert_eq!(
-            only(&[(MatchType::Equal, name, b"a.b")]),
-            Some(b"a.b".into())
-        );
-        assert_eq!(only(&[(MatchType::Equal, name, b"a_b")]), None);
-        assert_eq!(only(&[(MatchType::NotEqual, name, b"a.b")]), None);
-        assert_eq!(only(&[(MatchType::NotEqual, context, b"a")]), None);
-        assert_eq!(only(&[(MatchType::Equal, b"x", b"a.b")]), None);
+        assert_eq!(only(context, "=", b"a"), Some(b"a".into()));
+        assert_eq!(only(name, "=", b"a.b"), Some(b"a.b".into()));
+        assert_eq!(only(name, "=", b"a_b"), None);
+        assert_eq!(only(name, "!=", b"a.b"), None);
+        assert_eq!(only(context, "!=", b"a"), None);
+        assert_eq!(only(b"x", "=", b"a.b"), None);
     }
 }

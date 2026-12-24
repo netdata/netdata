@@ -1812,7 +1812,7 @@ fn binary_history_replay_keeps_one_cursor_and_constant_raw_workspace() {
                 let query = CompiledQuery::compile(
                     expression,
                     EngineOptions {
-                        lookback_ms: 1_000_000_000,
+                        lookback: std::time::Duration::from_millis(1_000_000_000),
                         ..EngineOptions::default()
                     },
                     &control,

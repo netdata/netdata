@@ -10,6 +10,7 @@ use go_std::strconv::{FloatTextStyle, float_text};
 use std::fmt::{self, Write};
 use std::sync::Arc;
 
+/// How serious a remark about an answer is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
     Info,

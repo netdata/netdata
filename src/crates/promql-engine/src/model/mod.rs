@@ -5,7 +5,6 @@ pub mod annotations;
 pub(crate) mod label_encoding;
 pub(crate) mod label_hash;
 pub(crate) mod label_sets;
-#[doc(hidden)]
 pub mod point;
 pub mod result;
 pub(crate) mod sample_labels;

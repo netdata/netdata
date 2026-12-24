@@ -4,20 +4,13 @@ use super::{
     Endpoint, Failure, Reading, Request, Store, absolute,
     form::{Form, label_name},
     json::{self, LabelKey, Notes, Writer},
-    limit, optional_time, parse_failure,
+    limit, optional_time,
+    parameters::{MAX_TIME, MIN_TIME},
 };
 use crate::{
-    base::accounting::QueryAccounting,
-    eval::execution::ExecutionError,
-    frontend::{
-        ast::{Expr, Matcher, ParserOptions},
-        http::{MAX_TIME, MIN_TIME},
-        parser,
-    },
-    storage::{
-        Control, LabelsRef, Provider, SelectionRequest, Series, SeriesSelection, StorageError,
-        TimeBounds, bounded, matches_checked,
-    },
+    EngineOptions, Error, ParserOptions, Selector,
+    storage::{Control, LabelsRef, TimeBounds},
+    visit_series,
 };
 use std::{
     collections::{BTreeSet, HashSet},
@@ -25,16 +18,13 @@ use std::{
     rc::Rc,
 };
 
-type Matchers = Vec<Option<Matcher>>;
-
 /// The parameters `match[]`.
 fn selectors(
     form: &Form,
     parameter: Option<&str>,
     options: ParserOptions,
     control: &Control,
-    account: &QueryAccounting,
-) -> Result<Vec<Matchers>, Failure> {
+) -> Result<Vec<Selector>, Failure> {
     let bad_data = |failure: Failure| match parameter {
         Some(name) => failure.before(&format!("invalid parameter \"{name}\": ")),
         None => failure,
@@ -42,55 +32,13 @@ fn selectors(
     let mut selectors = Vec::new();
     for source in form.all("match[]") {
         control.check()?;
-        let mut parsed = parser::parse_metric_selector_in(source, options, Some(account));
-        if !parsed.errors.is_empty() {
-            return Err(bad_data(parse_failure(&parsed.errors, source)));
-        }
-        let root = parsed.root.expect("a selector without errors has a root");
-        let Expr::Selector(selector) = &mut parsed.arena[root].expression else {
-            unreachable!("the grammar of a metric selector");
-        };
-        selectors.push(std::mem::take(&mut selector.matchers));
+        selectors.push(Selector::new(source, options).map_err(|error| bad_data(error.into()))?);
     }
-    for matchers in &selectors {
-        if matchers
-            .iter()
-            .flatten()
-            .all(|matcher| matcher.matches_with(b"", Some(account)))
-        {
-            let message = "match[] must contain at least one non-empty matcher";
-            return Err(bad_data(Failure::bad_data(message)));
-        }
+    if selectors.iter().any(|selector| selector.matches(&[])) {
+        let message = "match[] must contain at least one non-empty matcher";
+        return Err(bad_data(Failure::bad_data(message)));
     }
     Ok(selectors)
-}
-
-/// Visits the series that any of the selectors matches, or all series without a selector. A series can come twice.
-fn visit_series(
-    provider: &impl Provider,
-    bounds: TimeBounds,
-    selectors: &[Matchers],
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl FnMut(LabelsRef<'_>) -> ControlFlow<()>,
-) -> Result<(), StorageError> {
-    let query = provider.open(bounds, control)?;
-    let all = [Matchers::new()];
-    for matchers in if selectors.is_empty() {
-        &all
-    } else {
-        selectors
-    } {
-        let request = SelectionRequest { matchers, bounds };
-        let mut selection = bounded::select(&query, request, control)?;
-        while let Some(series) = selection.next(control)? {
-            let labels = series.accept_labels(account)?;
-            if matches_checked(&labels, matchers, Some(account)) && visit(&labels).is_break() {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The rows of `series`. One selector keeps the order of the storage, as in Prometheus; several are sorted.
@@ -149,24 +97,22 @@ pub(super) fn labels(
             return Err(Failure::bad_data("no match[] parameter provided"));
         }
     }
-    let account = QueryAccounting::default();
-    let limit = limit(form, &account)?;
+    let limit = limit(form)?;
     let bounds = TimeBounds {
-        start_ms: optional_time(form, "start", MIN_TIME, &account)?.unix_milliseconds(),
-        end_ms: optional_time(form, "end", MAX_TIME, &account)?.unix_milliseconds(),
+        start_ms: optional_time(form, "start", MIN_TIME)?.unix_milliseconds(),
+        end_ms: optional_time(form, "end", MAX_TIME)?.unix_milliseconds(),
     };
-    let options = crate::eval::execution::EngineOptions::from(request.settings).parser;
-    let selectors = selectors(form, parameter, options, control, &account)?;
+    let options = EngineOptions::from(request.settings).parser;
+    let selectors = selectors(form, parameter, options, control)?;
     let reading = Reading {
         absolute: absolute(form)?,
         names_only: wanted == b"__name__",
         may_repeat: endpoint != Endpoint::Series,
         ..Reading::default()
     };
-    let provider = store.provider(reading, &account);
+    let provider = store.provider(reading);
     let visit_series = |visit: &mut dyn FnMut(LabelsRef<'_>) -> ControlFlow<()>| {
-        visit_series(&provider, bounds, &selectors, control, &account, visit)
-            .map_err(ExecutionError::from)
+        visit_series(&provider, &selectors, bounds, control, visit)
     };
 
     if endpoint == Endpoint::Series {
@@ -281,7 +227,7 @@ pub(super) fn metadata(
                 rows.insert([row.name, row.kind, row.help, row.unit].map(Box::from));
             }
         })
-        .map_err(ExecutionError::from)?;
+        .map_err(Error::from)?;
 
     writer
         .text

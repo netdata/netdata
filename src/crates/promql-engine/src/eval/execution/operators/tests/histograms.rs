@@ -285,7 +285,7 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
             br#"histogram_fraction(-Inf,+Inf,{job="worker"})"#,
             EngineOptions {
                 delayed_name_removal: delayed,
-                lookback_ms: 500,
+                lookback: std::time::Duration::from_millis(500),
                 ..Default::default()
             },
             &control,

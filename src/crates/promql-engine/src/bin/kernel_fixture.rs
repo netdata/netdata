@@ -13,7 +13,7 @@ use netdata_promql_engine::histogram::{
 };
 use netdata_promql_engine::support::numerical::{almost_equal, compensated_add, compensated_sub};
 use netdata_promql_engine::testing::helper_api::{
-    custom_bounds_match, histogram_fraction, histogram_quantile, histogram_stddev,
+    custom_bounds_match, fraction_below, histogram_fraction, histogram_quantile, histogram_stddev,
     histogram_stdvar, modulo, native_histogram_annotation, pow, reduce_float_in_place,
 };
 use netdata_promql_engine::{float_function_fixture, float_function_time_fixture};
@@ -236,7 +236,8 @@ fn result(input: &Value) -> Result<Value, Error> {
         .ok_or("missing borrowed-mode flag")?;
     let actual = match mode {
         "bucket-fraction" => {
-            let fraction = bucket(&request["bucket"])?.fraction_below(
+            let fraction = fraction_below(
+                bucket(&request["bucket"])?,
                 number(&request["value"])?,
                 request["linear"]
                     .as_bool()

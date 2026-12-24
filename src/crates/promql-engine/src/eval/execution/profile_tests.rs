@@ -148,8 +148,8 @@ fn check(cases: &[Case]) {
         for &(source, request, delayed_name_removal, expected, samples) in cases {
             let provider = provider(page);
             let mut options = EngineOptions {
-                lookback_ms: 1000,
-                no_step_subquery_interval_ms: 1000,
+                lookback: std::time::Duration::from_millis(1000),
+                no_step_subquery_interval: std::time::Duration::from_millis(1000),
                 start_timestamps: true,
                 delayed_name_removal,
                 ..EngineOptions::default()

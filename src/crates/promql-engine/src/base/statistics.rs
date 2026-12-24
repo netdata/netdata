@@ -6,22 +6,32 @@ use crate::{
 };
 use std::time::Duration;
 
+/// Where the time of a query went. The names are those of `stats` in the Prometheus HTTP API.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Timings {
+    /// With the sort of the result.
     pub eval_total_time: Duration,
+    pub result_sort_time: Duration,
     pub query_preparation_time: Duration,
     pub inner_eval_time: Duration,
+    /// Always 0: the engine has no queue.
     pub exec_queue_time: Duration,
+    /// With the sort of the result.
     pub exec_total_time: Duration,
 }
 
+/// The samples of a query. A histogram counts as several.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Samples {
+    /// Each sample counts for each step that uses it.
     pub total_queryable_samples: u64,
+    /// Each sample counts once.
     pub samples_read: u64,
+    /// The most samples that the query held at a time, by the rules of Prometheus.
     pub peak_samples: u64,
 }
 
+/// The statistics of a query, as Prometheus defines them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Statistics {
     pub timings: Timings,

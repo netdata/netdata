@@ -329,14 +329,14 @@ fn range_parameter_exhaustion_uses_completed_scalar_length() {
 }
 
 #[test]
-fn default_subquery_interval_requires_positive_milliseconds() {
-    for interval in [0, -1, -(1_i64 << 62), i64::MIN, 1, 60_000] {
+fn default_subquery_interval_requires_a_millisecond() {
+    for nanoseconds in [0, 999_999, 1_000_000, 60_000_000_000] {
         let options = EngineOptions {
-            no_step_subquery_interval_ms: interval,
+            no_step_subquery_interval: std::time::Duration::from_nanos(nanoseconds),
             ..EngineOptions::default()
         };
         let result = CompiledQuery::compile(b"vector(time())[2ms:]", options, &Control::default());
-        if interval > 0 {
+        if nanoseconds >= 1_000_000 {
             result.unwrap();
         } else {
             assert!(matches!(
@@ -370,7 +370,7 @@ fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
             let query = CompiledQuery::compile(
                 expression,
                 EngineOptions {
-                    no_step_subquery_interval_ms: 1,
+                    no_step_subquery_interval: std::time::Duration::from_millis(1),
                     ..EngineOptions::default()
                 },
                 &control,
@@ -570,7 +570,7 @@ fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
         let control = Control::default();
         for delayed in [false, true] {
             let options = EngineOptions {
-                lookback_ms: 2000,
+                lookback: std::time::Duration::from_millis(2000),
                 ..options(delayed)
             };
             for (source, expected) in [
@@ -708,7 +708,7 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
 }
 
 #[test]
-fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bits() {
+fn zero_lookback_is_refused_and_fractional_rate_keeps_threshold_bits() {
     fn fractional(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: 1000 + index as i64 * 100,
@@ -719,24 +719,14 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
 
     let mut provider = FixtureProvider::new(1, 1, 1);
     let control = Control::default();
-    let query = CompiledQuery::compile(
-        b"counter_total",
-        EngineOptions {
-            lookback_ms: 0,
-            ..EngineOptions::default()
-        },
-        &control,
-    )
-    .unwrap();
-    assert_eq!(
-        query
-            .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
-            .unwrap()
-            .0
-            .series
-            .len(),
-        1
-    );
+    let zero = EngineOptions {
+        lookback: std::time::Duration::ZERO,
+        ..EngineOptions::default()
+    };
+    assert!(matches!(
+        CompiledQuery::compile(b"counter_total", zero, &control),
+        Err(CompileError::InvalidOption("lookback must not be 0"))
+    ));
     provider.series[0].labels = vec![(b"__name__".to_vec(), b"m_total".to_vec())];
     provider.series[0].source.count = 2;
     provider.series[0].source.sample = fractional;

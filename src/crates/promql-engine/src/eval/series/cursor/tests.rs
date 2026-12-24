@@ -4,17 +4,15 @@ use crate::testing::samples::{Sample, SampleValue};
 use crate::{base::accounting::QueryAccounting, plan::rules::EvaluationError};
 use std::cell::Cell;
 
-#[cfg(target_pointer_width = "64")]
-type AgentReader<'a> = SeriesReader<
-    CursorSource<crate::storage::bounded::BoundedCursor<crate::agent::series::Cursor<'a>>>,
->;
-
+/// What the engine keeps beside the cursor of a storage while it reads a series.
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn a_reader_of_the_agent_has_464_bytes() {
+fn a_reader_adds_72_bytes_to_its_cursor() {
+    type Source = CursorSource<crate::storage::bounded::BoundedCursor<StrictCursor>>;
     // The cursor of the crate remembers the last `until_ms` of a replay to check the next one.
     let checks = if cfg!(debug_assertions) { 8 } else { 0 };
-    assert_eq!(std::mem::size_of::<AgentReader<'static>>(), 464 + checks);
+    let added = std::mem::size_of::<SeriesReader<Source>>() - std::mem::size_of::<StrictCursor>();
+    assert_eq!(added, 72 + checks);
 }
 
 struct StrictCursor {

@@ -35,10 +35,10 @@ fn answer(
     provider: &FixtureProvider,
     source: &str,
     request: QueryRequest,
-    lookback_ms: i64,
+    lookback_ms: u64,
 ) -> (Vec<(i64, f64)>, u64, usize) {
     let mut options = EngineOptions {
-        lookback_ms,
+        lookback: std::time::Duration::from_millis(lookback_ms),
         ..EngineOptions::default()
     };
     options.parser.experimental_functions = true;

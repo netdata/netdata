@@ -125,7 +125,11 @@ struct Handle<'a> {
 impl Provider for Source {
     type Query<'a> = Query<'a>;
 
-    fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
+    fn open<'a>(
+        &'a self,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Self::Query<'a>, StorageError> {
         self.events.borrow_mut().push(Event::Open {
             start_ms: bounds.start_ms,
             end_ms: bounds.end_ms,

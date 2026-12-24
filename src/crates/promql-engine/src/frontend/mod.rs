@@ -4,16 +4,15 @@
 pub mod ast;
 pub mod bytes;
 pub mod functions;
-pub mod http;
 pub mod lexer;
 pub mod literal;
 pub mod number;
 pub mod parser;
 pub mod token;
 pub mod validate;
-pub(crate) mod work;
+pub mod work;
 
-/// Half-open byte positions in the original expression.
+/// A part of an expression, in bytes. `end` is after it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Span {
     pub start: usize,

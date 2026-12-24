@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The descriptions of the metrics.
 use super::request::{request, text};
-use crate::{
-    http::Store,
-    storage::{Interrupted, StorageError},
-};
+use crate::agent::Description;
+use crate::storage::{Interrupted, StorageError};
 use netdata_agent::fake::{Fake, HostState};
 use std::{
     sync::atomic::Ordering,
@@ -181,7 +179,7 @@ fn a_stop_ends_the_descriptions_at_every_level() {
             fake.before(function, 1, move || {
                 unsafe { &*stop }.store(true, Ordering::Relaxed)
             });
-            let visit = &mut |_: crate::http::Description<'_>| panic!("{function}");
+            let visit = &mut |_: Description<'_>| panic!("{function}");
             request.store.describe(b"", &request.control(), visit)
         });
         let stopped = Err(StorageError::Interrupted(Interrupted::Cancelled));

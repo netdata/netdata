@@ -909,7 +909,7 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
         let query = CompiledQuery::compile(
             expression.as_bytes(),
             EngineOptions {
-                lookback_ms: 750,
+                lookback: std::time::Duration::from_millis(750),
                 ..Default::default()
             },
             &Control::default(),
@@ -997,7 +997,7 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
     let query = CompiledQuery::compile(
         b"sum by (job)(changes(counter_total[3s]))",
         EngineOptions {
-            lookback_ms: 750,
+            lookback: std::time::Duration::from_millis(750),
             ..Default::default()
         },
         &Control::default(),

@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Queries over the samples of a fake Agent.
 use super::request::{TestRequest, request, text};
+use crate::agent::{Reading, labels::NAME, series, store::Query};
 use crate::{
-    agent::{labels::NAME, series, store::Query},
-    base::accounting::QueryAccounting,
-    frontend::{
-        ast::{Expr, Matcher, ParserOptions},
-        parser,
-    },
-    http::{self, Reading},
+    ParserOptions, Selector,
     storage::{
-        LabelRef, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
-        TimeBounds,
+        LabelRef, Provider, QueryProvider, Series, SeriesSelection, StorageError, TimeBounds,
     },
 };
 use netdata_agent::fake::{Fake, FakeInstance, FakeMetric};
@@ -46,15 +40,8 @@ pub(super) const COUNTING: Reading = Reading {
     count_selection: true,
 };
 
-pub(super) fn matchers(selector: &str) -> Vec<Option<Matcher>> {
-    let options = ParserOptions::default();
-    let mut parsed = parser::parse_metric_selector_in(selector.as_bytes(), options, None);
-    assert!(parsed.errors.is_empty(), "{selector}: {:?}", parsed.errors);
-    let root = parsed.root.unwrap();
-    let Expr::Selector(selector) = &mut parsed.arena[root].expression else {
-        unreachable!("a selector");
-    };
-    std::mem::take(&mut selector.matchers)
+pub(super) fn selector(text: &str) -> Selector {
+    Selector::new(text, ParserOptions::default()).unwrap()
 }
 
 /// All labels of a series, as in PromQL. It checks that they are sorted.
@@ -89,25 +76,20 @@ impl TestRequest<'_> {
         bounds: TimeBounds,
         work: impl FnOnce(&Query<'_>) -> R,
     ) -> R {
-        let account = QueryAccounting::default();
-        let provider = http::Store::provider(&self.store, reading, &account);
-        work(&provider.open(bounds, &self.control()).unwrap())
+        let (provider, control) = (self.store.provider(reading), self.control());
+        work(&provider.open(bounds, &control).unwrap())
     }
 
     /// Looks for series one after the other: each is closed before the next one is searched.
     pub(super) fn find(
         &self,
         reading: Reading,
-        selector: &str,
+        text: &str,
         show: impl Fn(&Found<'_>) -> String,
     ) -> Result<Vec<String>, StorageError> {
         self.query(reading, ALL_TIME, |query| {
-            let matchers = matchers(selector);
-            let request = SelectionRequest {
-                matchers: &matchers,
-                bounds: ALL_TIME,
-            };
-            let mut selection = query.select(request, &self.control())?;
+            let selector = selector(text);
+            let mut selection = query.select(selector.request(ALL_TIME), &self.control())?;
             let mut found = Vec::new();
             while let Some(series) = selection.next(&self.control())? {
                 found.push(show(&series));

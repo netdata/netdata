@@ -5,13 +5,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
     base::accounting::QueryAccounting,
-    eval::execution::{
-        CompileError, CompiledQuery, EngineOptions, ExecutionReport, PreciseQueryRequest,
-        QueryRequest,
-    },
+    eval::execution::{CompileError, CompiledQuery, EngineOptions, ExecutionReport, QueryRequest},
     frontend::{
         Span,
-        ast::ParserOptions,
+        ast::{Matcher, ParserOptions},
         parser::{ParseOutput, parse_in, parse_metric_selector_in},
         token::TokenKind,
     },
@@ -24,9 +21,9 @@ use crate::{
         layout::{compact_float_pair_with, reduce_float_in_place_with},
         work::{HistogramEvaluationError, HistogramWork},
     },
-    http::json,
-    model::{annotations::AnnotationBuilder, result::CollectedResult},
-    storage::{Control, Provider},
+    model::{annotations::AnnotationBuilder, point::Row, result::CollectedResult},
+    plan::time::{QueryTime, Timestamp},
+    storage::{Control, LabelsRef, Provider, matches_checked},
 };
 use go_std::math::sqrt;
 
@@ -438,7 +435,8 @@ impl CompiledQuery {
     ) -> Result<CompiledQuery, CompileError> {
         catch_unwind(AssertUnwindSafe(|| {
             let account = QueryAccounting::default();
-            Self::compile_accounted(source, options, control, &account)
+            control.check().map_err(CompileError::Interrupted)?;
+            Self::compile_in(source, options, &account)
         }))
         .unwrap_or(Err(CompileError::Internal))
     }
@@ -456,7 +454,7 @@ impl CompiledQuery {
     pub fn collect_precise_reported<P: Provider>(
         &self,
         provider: &P,
-        request: PreciseQueryRequest,
+        request: QueryTime,
         control: &Control,
     ) -> ExecutionReport<CollectedResult> {
         let account = QueryAccounting::default();
@@ -464,7 +462,35 @@ impl CompiledQuery {
     }
 }
 
+// What only the engine makes, for the tests of a data source.
+
+pub fn row<'a>(control: &'a Control, account: &'a QueryAccounting) -> Row<'a> {
+    Row::new(control, account)
+}
+
+pub fn releasing<T>(row: &mut Row, read: impl FnOnce(&mut Row) -> T) -> (T, Option<i64>) {
+    row.releasing(read)
+}
+
+pub fn evaluator_milliseconds(time: Timestamp) -> i64 {
+    time.evaluator_milliseconds()
+}
+
+pub fn fraction_below(bucket: Bucket, value: f64, linear: bool) -> f64 {
+    bucket.fraction_below(value, linear)
+}
+
 // Frontend entry points of the frontend helper.
+
+/// Whether labels in the order of their names match all of the matchers.
+pub fn matches(labels: LabelsRef<'_>, matchers: &[Option<Matcher>]) -> bool {
+    matches_checked(labels, matchers, None)
+}
+
+/// Whether the regular expression of the matcher is valid. A matcher without one has none to compile.
+pub fn is_compiled(matcher: &Matcher) -> bool {
+    matcher.compiled.is_some()
+}
 
 pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
     parse_in(input, options, None)
@@ -473,30 +499,6 @@ pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
 /// As the parameter `match[]`.
 pub fn parse_selector(input: &[u8]) -> ParseOutput {
     parse_metric_selector_in(input, ParserOptions::default(), None)
-}
-
-// JSON of the HTTP API.
-
-fn json_text(write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut text = Vec::new();
-    write(&mut text);
-    text
-}
-
-pub fn value_text(value: f64) -> Vec<u8> {
-    json_text(|text| json::quoted_float(text, value))
-}
-
-pub fn scalar_value_text(value: f64) -> Vec<u8> {
-    json_text(|text| json::scalar(text, value))
-}
-
-pub fn sample_time_text(time_ms: i64) -> Vec<u8> {
-    json_text(|text| json::time(text, time_ms))
-}
-
-pub fn scalar_time_text(time_ms: i64) -> Vec<u8> {
-    json_text(|text| json::scalar_time(text, time_ms))
 }
 
 // Numeric entry points of the kernel helper.

@@ -87,7 +87,7 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
                 provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
                 let mut settings = options(delayed);
                 settings.parser.extended_range_selectors = true;
-                settings.lookback_ms = 1500;
+                settings.lookback = std::time::Duration::from_millis(1500);
                 for (source, values) in [
                     (b"changes(m[1s] anchored)".as_slice(), [1.0, 1.0, 1.0]),
                     (b"resets(m[1s] anchored)".as_slice(), [1.0, 1.0, 0.0]),
@@ -170,7 +170,7 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
                 for smoothed in [false, true] {
                     let mut settings = EngineOptions::default();
                     settings.parser.extended_range_selectors = true;
-                    settings.lookback_ms = 1500;
+                    settings.lookback = std::time::Duration::from_millis(1500);
                     settings.start_timestamps = true;
                     settings.delayed_name_removal = delayed;
                     for function in ["rate", "increase", "delta"] {
@@ -284,7 +284,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
             };
             let mut settings = EngineOptions::default();
             settings.parser.extended_range_selectors = true;
-            settings.lookback_ms = 1500;
+            settings.lookback = std::time::Duration::from_millis(1500);
             settings.start_timestamps = true;
             settings.parser.experimental_functions = true;
             let cases: [(&[u8], [f64; 3]); 4] = [
@@ -398,7 +398,7 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                 }
                 let mut settings = EngineOptions::default();
                 settings.parser.extended_range_selectors = true;
-                settings.lookback_ms = 200_000_000;
+                settings.lookback = std::time::Duration::from_millis(200_000_000);
                 let query =
                     CompiledQuery::compile(b"counter_total smoothed", settings, &control).unwrap();
                 let request = QueryRequest::Instant {
@@ -489,7 +489,7 @@ fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
             provider.series[0].source.sample = sample;
             let mut settings = options(delayed);
             settings.parser.extended_range_selectors = true;
-            settings.lookback_ms = 1500;
+            settings.lookback = std::time::Duration::from_millis(1500);
             for source in [
                 b"counter_total smoothed".as_slice(),
                 b"abs(counter_total smoothed)",
@@ -537,7 +537,7 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
                 let provider = FixtureProvider::new(count, page, 1);
                 let mut settings = EngineOptions::default();
                 settings.parser.extended_range_selectors = true;
-                settings.lookback_ms = 1000;
+                settings.lookback = std::time::Duration::from_millis(1000);
                 let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let request = QueryRequest::Instant {
                     time_ms: (count as i64 + 1) * 1000,
@@ -651,7 +651,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         provider.series[0].source.sample = sample;
         let mut settings = EngineOptions::default();
         settings.parser.extended_range_selectors = true;
-        settings.lookback_ms = 1500;
+        settings.lookback = std::time::Duration::from_millis(1500);
         for (source, expected) in cases {
             let query = CompiledQuery::compile(source, settings, &control).unwrap();
             let (output, _) = query

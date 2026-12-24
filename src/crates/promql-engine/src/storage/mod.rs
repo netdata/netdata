@@ -1,23 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Query-scoped, repeatable typed storage. Providers own their handles and pages.
+//! What a data source implements, and what the engine gives it.
+//!
+//! A query opens the [`Provider`] once. Each selector of the expression then asks the [`QueryProvider`] for a
+//! [`SeriesSelection`], and the samples of a [`Series`] come from a [`VectorCursor`]. Each of these values can hold what it
+//! needs, and releases it when it is dropped. All calls of a query come from the thread that evaluates it.
 pub(crate) mod bounded;
 
-use crate::{base::accounting::QueryAccounting, frontend::ast::Matcher, model::point::Row};
+pub use crate::{
+    frontend::{
+        Span,
+        ast::{MatchType, Matcher},
+    },
+    model::{
+        annotations::Severity,
+        point::Row,
+        value::{SampleRef, SampleValueRef},
+    },
+};
+
+use crate::base::accounting::QueryAccounting;
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
+/// One label of a series. Names and values are bytes: the engine does not need UTF-8.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LabelRef<'a> {
     pub name: &'a [u8],
     pub value: &'a [u8],
 }
 
+/// The labels of a series, in the order of their names.
 pub type LabelsRef<'a> = &'a [LabelRef<'a>];
 
-pub fn matches_checked(
+pub(crate) fn matches_checked(
     labels: LabelsRef<'_>,
     matchers: &[Option<Matcher>],
     accounting: Option<&QueryAccounting>,
@@ -47,60 +68,55 @@ pub fn matches_checked(
     true
 }
 
-/// Tells a query to stop.
+/// Tells queries to stop. All clones have the same flag, which any thread can set.
 #[derive(Clone, Debug)]
 pub struct Cancellation(Flag);
 
 #[derive(Clone, Debug)]
 enum Flag {
-    /// The flag of a request, which the Agent owns.
-    Agent(&'static AtomicBool),
-    #[cfg(any(test, feature = "fixtures"))]
-    Own(std::sync::Arc<AtomicBool>),
+    Own(Arc<AtomicBool>),
+    Shared(&'static AtomicBool),
 }
 
-impl Cancellation {
-    /// # Safety
-    /// The flag must outlive this value and its clones. Until then it may only change atomically.
-    pub(crate) unsafe fn from_ptr(flag: *const bool) -> Self {
-        Self(Flag::Agent(unsafe {
-            AtomicBool::from_ptr(flag.cast_mut())
-        }))
-    }
-
-    pub fn cancelled(&self) -> bool {
-        match &self.0 {
-            Flag::Agent(flag) => flag.load(Ordering::Acquire),
-            #[cfg(any(test, feature = "fixtures"))]
-            Flag::Own(flag) => flag.load(Ordering::Acquire),
-        }
-    }
-}
-
-#[cfg(any(test, feature = "fixtures"))]
 impl Default for Cancellation {
     fn default() -> Self {
         Self(Flag::Own(Default::default()))
     }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+/// For a flag that the caller has already.
+impl From<&'static AtomicBool> for Cancellation {
+    fn from(flag: &'static AtomicBool) -> Self {
+        Self(Flag::Shared(flag))
+    }
+}
+
 impl Cancellation {
     pub fn cancel(&self) {
+        self.flag().store(true, Ordering::Release);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.flag().load(Ordering::Acquire)
+    }
+
+    /// The flag, for a data source that has its own way to look at it.
+    pub fn flag(&self) -> &AtomicBool {
         match &self.0 {
-            Flag::Agent(_) => unreachable!("only the Agent stops its request"),
-            Flag::Own(flag) => flag.store(true, Ordering::Release),
+            Flag::Own(flag) => flag,
+            Flag::Shared(flag) => flag,
         }
     }
 }
 
-#[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "fixtures"), derive(Default))]
+/// When a query ends early. The default lets it run to its end.
+#[derive(Clone, Debug, Default)]
 pub struct Control {
     pub cancellation: Cancellation,
     pub deadline: Option<Instant>,
 }
 
+/// Why a query ended early.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Interrupted {
     Cancelled,
@@ -111,8 +127,9 @@ pub enum Interrupted {
 pub(crate) const CONTROL_STRIDE: u32 = 1024;
 
 impl Control {
-    /// Whether the query goes on. The rare places that call this are in CONTROL_POLLING.md; code below
-    /// them computes and knows no control.
+    /// Whether the query goes on.
+    // The rare places in the engine that call this are in CONTROL_POLLING.md; code below them computes and knows no
+    // control.
     pub fn check(&self) -> Result<(), Interrupted> {
         #[cfg(test)]
         crate::testing::test_storage::control_checked();
@@ -138,14 +155,15 @@ pub(crate) struct ControlStride<'a> {
 }
 
 impl<'a> ControlStride<'a> {
-    pub(crate) fn new(control: &'a Control) -> Self {
+    pub fn new(control: &'a Control) -> Self {
         Self {
             control,
             left: Cell::new(CONTROL_STRIDE),
         }
     }
 
-    pub(crate) fn step(&self) -> Result<(), Interrupted> {
+    #[inline]
+    pub fn step(&self) -> Result<(), Interrupted> {
         self.steps(1)
     }
 
@@ -162,16 +180,18 @@ impl<'a> ControlStride<'a> {
     }
 }
 
+/// Why a data source gives no data.
 #[derive(Debug, Eq, PartialEq)]
 pub enum StorageError {
+    /// The query ends early. A data source that waits or works long looks at the control and returns this.
     Interrupted(Interrupted),
+    /// The data source broke a rule. The engine finds this itself.
     Invalid(&'static str),
+    /// The data source failed. The message is for the reader of the query.
     Provider(Vec<u8>),
     /// A reached native operation's pinned evaluation error, separate from provider failures.
-    Runtime {
-        wrapped: bool,
-        message: Vec<u8>,
-    },
+    #[doc(hidden)]
+    Runtime { wrapped: bool, message: Vec<u8> },
 }
 
 impl From<Interrupted> for StorageError {
@@ -180,6 +200,7 @@ impl From<Interrupted> for StorageError {
     }
 }
 
+/// A range of time in milliseconds since 1970, with both ends.
 #[derive(Clone, Copy, Debug)]
 pub struct TimeBounds {
     pub start_ms: i64,
@@ -187,46 +208,61 @@ pub struct TimeBounds {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SelectionHints<'a> {
+pub(crate) struct SelectionHints<'a> {
     #[cfg_attr(
         not(any(test, feature = "fixtures")),
-        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+        expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub step_ms: i64,
     pub range_ms: i64,
     pub function: &'a str,
     #[cfg_attr(
         not(any(test, feature = "fixtures")),
-        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+        expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub by: bool,
     #[cfg_attr(
         not(any(test, feature = "fixtures")),
-        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+        expect(dead_code, reason = "read by helpers; no data source has a use for it")
     )]
     pub grouping: Option<&'a [Vec<u8>]>,
 }
 
+/// What a selector asks for.
 #[derive(Clone, Copy, Debug)]
 pub struct SelectionRequest<'a> {
-    pub matchers: &'a [Option<Matcher>],
+    pub(crate) matchers: &'a [Option<Matcher>],
+    /// The time of the samples that the selector can use. Series without a sample in it are not needed.
     pub bounds: TimeBounds,
 }
 
-/// Each successful scope, selection, series or cursor releases its resource on Drop.
+impl<'a> SelectionRequest<'a> {
+    /// What the labels of a series must match, all of it. A label that a series does not have counts as empty.
+    pub fn matchers(&self) -> impl Iterator<Item = &'a Matcher> + use<'a> {
+        self.matchers.iter().flatten()
+    }
+}
+
+/// A source of series and samples.
 pub trait Provider {
     type Query<'a>: QueryProvider
     where
         Self: 'a;
 
-    /// Inclusive original query bounds, before adjusted evaluation offsets.
-    fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
+    /// Starts one query. All samples that it reads are in `bounds`.
+    fn open<'a>(
+        &'a self,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Self::Query<'a>, StorageError>;
 }
 
-/// How coarse the samples of a range query may be. The provider picks its storage tier from it.
+/// How coarse the samples of a range query may be, for a data source that also stores aggregated samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TierPlan {
+    /// The longest time between two samples with which each step still sees a new one.
     pub coarsest_ms: i64,
+    /// The time of the last step.
     pub last_evaluation_ms: i64,
     /// The expression needs the last value of each interval, not its average.
     pub counter: bool,
@@ -234,19 +270,22 @@ pub struct TierPlan {
     pub average: bool,
 }
 
+/// The data source during one query.
 pub trait QueryProvider {
-    #[doc(hidden)]
+    /// Whether the data source has a use for a [`TierPlan`].
     fn requests_tier_plan(&self) -> bool {
         false
     }
 
-    #[doc(hidden)]
+    /// Comes before the first `select`, when [`requests_tier_plan`](Self::requests_tier_plan) is true and the expression
+    /// allows aggregated samples.
     fn set_tier_plan(&self, _plan: TierPlan) {}
 
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
 
+    /// Starts the search for the series of one selector.
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -254,17 +293,20 @@ pub trait QueryProvider {
     ) -> Result<Self::Selection<'_>, StorageError>;
 }
 
+/// The series of one selector.
 pub trait SeriesSelection {
     type Series: Series;
 
+    /// The next series, none after the last one. The engine checks the matchers again, so a selection may have more series
+    /// than the request asks for. Series of one query with the same data must keep their order.
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError>;
 
-    /// Terminal diagnostics are observed after metadata exhaustion, including a returned error.
+    /// The number of warnings about the selection. The engine asks after the last series or after an error.
     fn diagnostic_count(&self) -> usize {
         0
     }
 
-    /// The view cannot escape its callback; severity is independent of message text.
+    /// Calls `visit` with one of the warnings.
     fn diagnostic<R>(
         &self,
         _index: usize,
@@ -274,45 +316,28 @@ pub trait SeriesSelection {
     }
 }
 
+/// A warning or an info that a data source adds to the answer.
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderDiagnosticRef<'a> {
     pub message: &'a [u8],
-    pub severity: crate::model::annotations::Severity,
-    pub position: Option<crate::frontend::Span>,
+    pub severity: Severity,
+    /// The part of the expression that it is about.
+    pub position: Option<Span>,
 }
 
+/// One series: its labels, and its samples through cursors.
 pub trait Series {
     type Vector<'a>: VectorCursor
     where
         Self: 'a;
 
-    /// Label names are unique and sorted by raw bytes until this handle is released. A provider may deliver a label
-    /// with an empty value; `accept_labels` drops it.
+    /// The names of the labels are unique and in the order of their bytes, and they do not change while the series is
+    /// open. A label with an empty value is allowed and counts as absent.
     fn label_count(&self) -> usize;
 
     fn label(&self, index: usize) -> LabelRef<'_>;
 
-    fn label_views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
-        let mut views = Vec::new();
-        for index in 0..self.label_count() {
-            account.work(1);
-            views.push(self.label(index));
-        }
-        views
-    }
-
-    /// The first walk of a series' labels: validates them as the provider delivered them and returns the ones the
-    /// engine uses. Evaluation and discovery accept a series before they read its labels in any other way.
-    fn accept_labels<'a>(
-        &'a self,
-        account: &QueryAccounting,
-    ) -> Result<Vec<LabelRef<'a>>, StorageError> {
-        let labels = self.label_views_checked(account);
-        validate_labels_checked(&labels, account)?;
-        Ok(labels)
-    }
-
-    /// Open the bounded-point cursor that the series readers use.
+    /// Starts to read the samples in `bounds`. A series can have several cursors at a time.
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -320,24 +345,48 @@ pub trait Series {
     ) -> Result<Self::Vector<'_>, StorageError>;
 }
 
-/// One bounded result from the C-owned disk-vector position.
-#[doc(hidden)]
+/// The labels of a series, for a reader that counts its work.
+pub(crate) fn label_views<'a>(
+    series: &'a impl Series,
+    account: &QueryAccounting,
+) -> Vec<LabelRef<'a>> {
+    let mut views = Vec::new();
+    for index in 0..series.label_count() {
+        account.work(1);
+        views.push(series.label(index));
+    }
+    views
+}
+
+/// What a cursor has at its position.
 pub enum CursorNext<'a> {
-    Point(crate::model::value::SampleRef<'a>),
+    Point(SampleRef<'a>),
+    /// The next sample is later than the time that was asked for.
     BeforeNext,
+    /// There is no other sample in the bounds of the cursor, whatever time is asked for.
     End,
 }
 
-/// Bounded-point cursor contract of the series readers (`eval::series`).
-#[doc(hidden)]
+/// Reads the samples of a series, in the order of their times, which all differ.
+///
+/// A cursor has two positions. `next` goes forward and never back. `window` and `window_next` read again what `next` has
+/// returned, for the windows of functions such as `max_over_time`. The time of `release` only grows, and no later call
+/// asks for a sample before it, so a cursor can free those. All times are in the bounds with which the cursor was opened,
+/// except that a release of everything is at one millisecond after them.
+///
+/// `row` belongs to the engine. A cursor needs nothing of it, but it can ask [`Row::is_releasing`].
 pub trait VectorCursor {
+    /// The next sample, if it is at `until_ms` or before.
     fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError>;
 
-    /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
+    /// Samples before `from_ms` are not needed any more. `next` passes those that it did not return yet.
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError>;
 
+    /// Goes to the first sample at `first_ms` or later, to read again from there.
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError>;
 
+    /// The next sample to read again, if it is at `until_ms` or before. `End` after the last one that `next` returned, and
+    /// also when the next one is later than `until_ms`.
     fn window_next(&mut self, until_ms: i64, row: &mut Row)
     -> Result<CursorNext<'_>, StorageError>;
 }

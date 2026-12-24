@@ -3,19 +3,20 @@ use crate::{base::accounting::QueryAccounting, histogram::HistogramError, storag
 
 /// Counts the work of the histogram code: in the open row, in the query, or nowhere (tests and helper programs).
 #[derive(Clone, Copy, Default)]
-pub(crate) struct HistogramWork<'a> {
+pub struct HistogramWork<'a> {
     account: Option<&'a QueryAccounting>,
     row: Option<&'a crate::eval::series::Row<'a>>,
 }
 
 impl<'a> HistogramWork<'a> {
-    pub(crate) fn new(account: &'a QueryAccounting) -> Self {
+    pub fn new(account: &'a QueryAccounting) -> Self {
         Self {
             account: Some(account),
             row: None,
         }
     }
 
+    #[inline]
     pub(crate) fn streaming(row: &'a crate::eval::series::Row<'a>) -> Self {
         Self {
             account: Some(row.account),
@@ -80,7 +81,7 @@ impl<'a> HistogramWork<'a> {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum HistogramEvaluationError {
+pub enum HistogramEvaluationError {
     Arithmetic(HistogramError),
     Source(StorageError),
 }

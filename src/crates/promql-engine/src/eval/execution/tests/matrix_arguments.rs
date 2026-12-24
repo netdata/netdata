@@ -192,7 +192,7 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
 
     let mut settings = EngineOptions::default();
     settings.parser.extended_range_selectors = true;
-    settings.lookback_ms = 1000;
+    settings.lookback = std::time::Duration::from_millis(1000);
     let rate_error = "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector";
     // (query, time, runtime error; None: a NaN row)
     let cases: [(&str, i64, Option<(bool, &str)>); 4] = [
@@ -263,7 +263,7 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
     // 2621-2644). Totals: Prometheus v0.315.0 through the oracle.
     let mut settings = EngineOptions::default();
     settings.parser.extended_range_selectors = true;
-    settings.lookback_ms = 1000;
+    settings.lookback = std::time::Duration::from_millis(1000);
     let instant = |time_ms| QueryRequest::Instant { time_ms };
     let range = QueryRequest::Range {
         start_ms: 3000,

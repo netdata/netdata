@@ -676,7 +676,7 @@ impl Plan {
                 return Ok(Fragment::Ready(graph));
             }
             let root = aggregate.unwrap_or(node);
-            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms());
             let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
             let reference = prepared.timestamp(node, &selector.modifiers);
             let source_clock = query.timestamp_selectors[node.0];
@@ -744,7 +744,7 @@ impl Plan {
                             lookback_ms,
                         },
                         offset_ns / 1_000_000,
-                        prepared.lookback_ns(query.options.lookback_ms),
+                        prepared.lookback_ns(query.options.lookback_ms()),
                         fixed.is_none() && !instant,
                         selector.skip_histogram_buckets,
                     )
@@ -1008,9 +1008,9 @@ impl Plan {
             return Err(unsupported().into());
         }
         let lookback_ns = if extended {
-            let lookback = prepared.lookback_ns(query.options.lookback_ms);
+            let lookback = prepared.lookback_ns(query.options.lookback_ms());
             if lookback < 0
-                || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms)
+                || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms())
             {
                 return Err(unsupported().into());
             }

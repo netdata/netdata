@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One series of a selection, and its samples as the engine reads them.
 use super::{errors, labels, selection::Dimension, store::Query};
-use crate::{
-    model::{
-        point::Row,
-        value::{STALE_NAN_BITS, SampleRef, SampleValueRef},
-    },
-    storage::{
-        self, Control, CursorNext, LabelRef, StorageError, TierPlan, TimeBounds, VectorCursor,
-    },
+use crate::storage::{
+    self, Control, CursorNext, LabelRef, Row, SampleRef, StorageError, TierPlan, TimeBounds,
+    VectorCursor,
 };
 use netdata_agent::{
     CursorError, CursorOptions, Host, Next, Resolution, Sample, SeriesRequest, Uuid,
@@ -33,7 +28,7 @@ pub(super) fn resolution(plan: &TierPlan, counter: bool) -> Option<Resolution> {
 }
 
 /// A dimension of a chart under one of its two names.
-pub(super) struct Series<'a> {
+pub(crate) struct Series<'a> {
     pub(super) query: &'a Query<'a>,
     pub(super) names: Rc<labels::Names>,
     pub(super) is_alias: bool,
@@ -88,7 +83,7 @@ impl storage::Series for Series<'_> {
 
     fn vector_cursor(&self, bounds: TimeBounds, _: &Control) -> Result<Cursor<'_>, StorageError> {
         let query = self.query;
-        query.stop.check()?;
+        errors::check(&query.stop)?;
         let options = CursorOptions {
             start_ms: bounds.start_ms,
             end_ms: bounds.end_ms,
@@ -130,25 +125,18 @@ pub(crate) struct Cursor<'a> {
 
 /// The sample as the engine wants it. A gap is a stale marker.
 #[inline(always)]
-fn point(sample: Sample, row: &Row) -> CursorNext<'static> {
-    row.work(1);
-    let value = sample.value.unwrap_or(f64::from_bits(STALE_NAN_BITS));
-    CursorNext::Point(SampleRef {
-        time_ms: sample.time_ms,
-        start_time_ms: 0,
-        value: SampleValueRef::Float(value),
+fn point(sample: Sample) -> CursorNext<'static> {
+    CursorNext::Point(match sample.value {
+        Some(value) => SampleRef::float(sample.time_ms, value),
+        None => SampleRef::stale(sample.time_ms),
     })
 }
 
 impl Cursor<'_> {
     #[inline(always)]
-    fn answer(
-        &self,
-        next: Result<Next, CursorError>,
-        row: &Row,
-    ) -> Result<CursorNext<'static>, StorageError> {
+    fn answer(&self, next: Result<Next, CursorError>) -> Result<CursorNext<'static>, StorageError> {
         match next {
-            Ok(Next::Sample(sample)) => Ok(point(sample, row)),
+            Ok(Next::Sample(sample)) => Ok(point(sample)),
             Ok(Next::Later) => Ok(CursorNext::BeforeNext),
             Ok(Next::End) => Ok(CursorNext::End),
             Err(error) => Err(self.failure(error)),
@@ -171,14 +159,14 @@ impl Cursor<'_> {
         loop {
             let next = self.samples.next_releasing(until_ms, stop);
             let Ok(Next::Sample(sample)) = next else {
-                return self.answer(next, row);
+                return self.answer(next);
             };
             let released = self.samples.is_window_empty();
             if released {
                 row.set_released(sample.time_ms);
             }
             if sample.value.is_some() || sample.time_ms >= until_ms {
-                return Ok(point(sample, row));
+                return Ok(point(sample));
             }
             if !released {
                 self.samples
@@ -197,7 +185,7 @@ impl VectorCursor for Cursor<'_> {
             return self.next_releasing(until_ms, row);
         }
         let next = self.samples.next(until_ms, &self.query.stop);
-        self.answer(next, row)
+        self.answer(next)
     }
 
     fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), StorageError> {
@@ -211,13 +199,9 @@ impl VectorCursor for Cursor<'_> {
     }
 
     #[inline]
-    fn window_next(
-        &mut self,
-        until_ms: i64,
-        row: &mut Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn window_next(&mut self, until_ms: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         let next = self.samples.replay_next(until_ms, &self.query.stop);
-        self.answer(next, row)
+        self.answer(next)
     }
 }
 
@@ -232,6 +216,13 @@ impl Drop for Cursor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The engine opens one for each series that it reads.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_cursor_has_392_bytes() {
+        assert_eq!(std::mem::size_of::<Cursor<'static>>(), 392);
+    }
 
     #[test]
     fn a_time_range_needs_a_full_second_after_1970() {

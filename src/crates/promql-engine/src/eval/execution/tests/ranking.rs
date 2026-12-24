@@ -632,7 +632,7 @@ fn aggregate_quantile_over_sums_keeps_workspace_bounded_across_growing_history()
             let provider = FixtureProvider::new(count, page_size, 3);
             let control = Control::default();
             let settings = EngineOptions {
-                lookback_ms: 1_000_000_000,
+                lookback: std::time::Duration::from_millis(1_000_000_000),
                 ..EngineOptions::default()
             };
             let query = CompiledQuery::compile(

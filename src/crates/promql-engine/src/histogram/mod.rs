@@ -10,12 +10,12 @@ pub(crate) mod classic;
 pub(crate) mod counter;
 mod equality;
 pub(crate) mod functions;
-pub(crate) mod iterator;
+pub mod iterator;
 pub(crate) mod layout;
 pub(crate) mod stats;
 pub(crate) mod text;
 mod trim;
-pub(crate) mod work;
+pub mod work;
 
 pub use crate::histogram::arithmetic::HistogramArithmetic;
 pub use crate::histogram::bounds::bucket_bound;

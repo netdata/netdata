@@ -344,7 +344,7 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
         let control = Control::default();
         for delayed in [false, true] {
             let mut settings = options(delayed);
-            settings.lookback_ms = 500;
+            settings.lookback = std::time::Duration::from_millis(500);
             for (function, count) in [("sum_over_time", 20.0), ("avg_over_time", 10.0)] {
                 for sibling in [false, true] {
                     let mut expression = format!("histogram_count({function}(m[1s]))");

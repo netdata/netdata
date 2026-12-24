@@ -6,17 +6,19 @@ use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef, Span};
 use go_std::math::{log2, source_add, source_div, source_sub};
 
-#[derive(Clone, Copy, Debug, Default)]
+/// The observations of a histogram between two values.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bucket {
     pub lower: f64,
     pub upper: f64,
+    /// Whether an observation that is equal to `lower` is in the bucket.
     pub lower_inclusive: bool,
     pub upper_inclusive: bool,
     pub count: f64,
 }
 
 impl Bucket {
-    pub fn fraction_below(self, value: f64, linear: bool) -> f64 {
+    pub(crate) fn fraction_below(self, value: f64, linear: bool) -> f64 {
         if linear {
             return source_div(
                 source_sub(value, self.lower),
@@ -505,7 +507,7 @@ impl<'a> AllFloatBucketIterator<'a> {
         Self::new_with(histogram, reverse, HistogramWork::default()).expect("inert histogram work")
     }
 
-    pub(crate) fn new_with(
+    pub fn new_with(
         histogram: FloatHistogramRef<'a>,
         reverse: bool,
         work: HistogramWork<'_>,
@@ -526,7 +528,7 @@ impl<'a> AllFloatBucketIterator<'a> {
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
     }
 
-    pub(crate) fn advance_with(
+    pub fn advance_with(
         &mut self,
         work: HistogramWork<'_>,
     ) -> Result<bool, HistogramEvaluationError> {

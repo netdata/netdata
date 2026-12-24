@@ -531,7 +531,7 @@ fn nested_set_case(
     let query = CompiledQuery::compile(
                     b"sum(label_replace(counter_total,\"branch\",\"a\",\"instance\",\".*\") or label_replace(counter_total,\"branch\",\"b\",\"instance\",\".*\"))",
                     EngineOptions {
-                        lookback_ms: if sparse { 100 } else { 300000 },
+                        lookback: std::time::Duration::from_millis(if sparse { 100 } else { 300000 }),
                         ..EngineOptions::default()
                     },
                     &control,
@@ -2506,7 +2506,7 @@ fn unique_root_binary_replay_keeps_raw_workspace_independent_of_history() {
             let query = CompiledQuery::compile(
                 b"counter_total / on(instance) counter_total",
                 EngineOptions {
-                    lookback_ms: 1_000_000_000,
+                    lookback: std::time::Duration::from_millis(1_000_000_000),
                     ..EngineOptions::default()
                 },
                 &control,
@@ -2870,7 +2870,7 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
                 b"-label_replace({job=\"worker\"},\"job\",\"\",\"job\",\".*\")",
                 EngineOptions {
                     delayed_name_removal: delayed,
-                    lookback_ms: 500,
+                    lookback: std::time::Duration::from_millis(500),
                     ..EngineOptions::default()
                 },
                 &control,

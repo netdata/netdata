@@ -18,7 +18,7 @@ fn info_replay_keeps_history_independent_raw_workspace_and_one_cursor() {
                 let control = Control::default();
                 let mut settings = options(delayed);
                 settings.parser.experimental_functions = true;
-                settings.lookback_ms = 1_000_000_000;
+                settings.lookback = std::time::Duration::from_millis(1_000_000_000);
                 let query = CompiledQuery::compile(
                     b"info(sum_over_time(counter_total[1000000s]))",
                     settings,

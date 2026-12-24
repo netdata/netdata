@@ -56,9 +56,14 @@ def test_panic_abort_does_not_compile(toolbox):
 
 ENTRY = "netdata_promql_respond"  # the one function that the Agent calls
 
+EXAMPLE = "in_memory"  # the other user of the engine: a Rust program with a storage of its own
+
+# Neither user has a storage with warnings of its own, but another one can have some.
+FOR_OTHER_STORAGE = "::AnnotationBuilder>::add_provider"
+
 
 def archive_crates():
-    """The crates of this repository whose code gets into the engine's archive, as Rust names them in symbols."""
+    """The crates of this repository whose code gets into the Agent's archive, as Rust names them in symbols."""
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"],
                                                   cwd=layout.CRATE, stderr=subprocess.DEVNULL, timeout=600))
     packages = {package["id"]: package for package in metadata["packages"]}
@@ -100,7 +105,7 @@ def demangled(names):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the flags are those of the linkers on Linux")
 def test_every_public_function_has_a_user(toolbox, tmp_path):
-    """The compiler reports unused code only inside a crate. Here the linker drops what ENTRY does not reach.
+    """The compiler reports unused code only inside a crate. Here the linker drops what ENTRY and EXAMPLE do not reach.
 
     The build has no features, as in a packaged Agent, so it also fails on code that only tests or helper programs use.
     What it cannot see: generic and inlined functions, methods of traits, types and constants.
@@ -111,15 +116,21 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     env = dict(os.environ, CARGO_PROFILE_DEV_OPT_LEVEL="0", RUSTFLAGS="-Csymbol-mangling-version=v0")
     build.run(["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib", "--target-dir", target],
               layout.CRATE, env)
-    archive = target / "debug/libnetdata_promql_engine.a"
+    archive = target / "debug/libnetdata_promql.a"
     exported, linked = tmp_path / "exported", tmp_path / "linked.so"
     exported.write_text(f"{{ global: {ENTRY}; local: *; }};\n")
     build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={exported},--unresolved-symbols=ignore-all",
                f"-Wl,-u,{ENTRY}", archive, "-o", linked], layout.CRATE, env)
 
+    # Its own build uses the same compiled engine, so the names are the same.
+    build.run(["cargo", "build", "--locked", "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)
+
     crates = archive_crates()
     every, used = functions(archive, crates), functions(linked, crates)
-    unused = sorted(name for crate in crates for name in every[crate] - used[crate])
+    for crate, names in functions(target / "debug/examples" / EXAMPLE, crates).items():
+        used[crate] |= names
+    unused = sorted(name for crate in crates for name in every[crate] - used[crate]
+                    if not name.endswith(FOR_OTHER_STORAGE))
     assert not unused, "public functions without a user:\n" + "\n".join(unused)
     idle = sorted(crate for crate in crates if not every[crate])
-    assert not idle, "crates that the engine depends on, but does not use"
+    assert not idle, "crates that the archive depends on, but does not use"

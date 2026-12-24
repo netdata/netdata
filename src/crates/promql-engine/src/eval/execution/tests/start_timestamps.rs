@@ -158,7 +158,7 @@ fn start_timestamp_distinguishes_raw_fixed_and_derived_clocks() {
             provider.series[0].source.sample = sample;
             let control = Control::default();
             let mut settings = start_options(delayed, true);
-            settings.lookback_ms = 1500;
+            settings.lookback = std::time::Duration::from_millis(1500);
             for derived in [false, true] {
                 for (expression, expected) in cases {
                     let input = if derived {
@@ -266,7 +266,7 @@ fn start_timestamp_keeps_bounded_raw_history_workspace() {
                 let provider = FixtureProvider::new(count, page, 2);
                 let control = Control::default();
                 let mut settings = start_options(delayed, true);
-                settings.lookback_ms = 1_000_000_000;
+                settings.lookback = std::time::Duration::from_millis(1_000_000_000);
                 let query =
                     CompiledQuery::compile(b"start_timestamp(counter_total)", settings, &control)
                         .unwrap();

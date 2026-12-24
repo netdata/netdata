@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The search for series.
 use super::{query::*, random::Random, request::*};
-use crate::{
-    agent::{labels::NAME, usage::SelectionUsage},
-    base::accounting::QueryAccounting,
-    http::Reading,
-    storage::{
-        Interrupted, LabelRef, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection,
-        StorageError, TimeBounds, matches_checked,
-    },
+use crate::agent::{Reading, labels::NAME, usage::SelectionUsage};
+use crate::storage::{
+    Interrupted, LabelRef, Provider, QueryProvider, Series, SeriesSelection, StorageError,
+    TimeBounds,
 };
 use netdata_agent::fake::{Fake, HostState, LabelState};
 use std::{
@@ -219,7 +215,7 @@ fn names_need_no_labels_and_one_series_of_each_context() {
         assert_eq!(fake.calls("nd_agent_instance_read"), 0);
         assert_eq!(fake.calls("nd_agent_host_labels"), 0);
         // The rest of the first context is skipped.
-        assert_eq!(request.store.usage.get().selection.metrics_visited, 3);
+        assert_eq!(request.store.usage().selection.metrics_visited, 3);
 
         // Any other matcher needs the labels.
         let found = request.find(names, "{__name__=\"disk_io\",x=\"\"}", short);
@@ -250,10 +246,8 @@ fn a_series_needs_data_in_the_time_of_the_query() {
         request(&fake, "", |request| {
             request.query(COUNTING, TimeBounds { start_ms, end_ms }, |query| {
                 let control = request.control();
-                let select = SelectionRequest {
-                    matchers: &matchers("a"),
-                    bounds: ALL_TIME,
-                };
+                let selector = selector("a");
+                let select = selector.request(ALL_TIME);
                 let mut selection = query.select(select, &control).unwrap();
                 selection.next(&control).unwrap().is_some()
             })
@@ -483,14 +477,11 @@ fn the_time_of_the_request_ends_the_search() {
     request(&fake, "", |request| {
         let mut control = request.control();
         control.deadline = Some(Instant::now() + Duration::from_millis(20));
-        let account = QueryAccounting::default();
-        let provider = crate::http::Store::provider(&request.store, COUNTING, &account);
+        let provider = request.store.provider(COUNTING);
         let query = provider.open(ALL_TIME, &control).unwrap();
         fake.host("guid-2").set_state(HostState::Busy);
-        let selection = SelectionRequest {
-            matchers: &matchers("none_such"),
-            bounds: ALL_TIME,
-        };
+        let selector = selector("none_such");
+        let selection = selector.request(ALL_TIME);
         let mut selection = query.select(selection, &control).unwrap();
         // The search waits for the second host.
         let result = selection.next(&control).map(|series| series.is_some());
@@ -614,10 +605,8 @@ fn a_time_range_without_a_second_has_no_series_and_no_walk() {
     };
     request(&fake, "", |request| {
         request.query(COUNTING, bounds, |query| {
-            let request = SelectionRequest {
-                matchers: &[],
-                bounds,
-            };
+            let selector = selector("m");
+            let request = selector.request(bounds);
             let control = crate::storage::Control::default();
             let mut selection = query.select(request, &control).unwrap();
             assert!(selection.next(&control).unwrap().is_none());
@@ -633,10 +622,8 @@ fn a_stop_ends_what_is_left_after_a_series_was_found() {
     request(&fake, "", |request| {
         request.query(COUNTING, ALL_TIME, |query| {
             let control = request.control();
-            let select = SelectionRequest {
-                matchers: &matchers("{netdata_context=\"system.cpu\"}"),
-                bounds: ALL_TIME,
-            };
+            let selector = selector("{netdata_context=\"system.cpu\"}");
+            let select = selector.request(ALL_TIME);
             let mut selection = query.select(select, &control).unwrap();
             let series = selection.next(&control).unwrap().unwrap();
             assert!(series.vector_cursor(ALL_TIME, &control).is_ok());
@@ -661,11 +648,9 @@ fn one_after_the_other<const N: usize>(
     request(fake, "", |request| {
         request.query(COUNTING, ALL_TIME, |query| {
             let control = request.control();
-            let select = |selector| {
-                let request = SelectionRequest {
-                    matchers: &matchers(selector),
-                    bounds: ALL_TIME,
-                };
+            let select = |text| {
+                let selector = selector(text);
+                let request = selector.request(ALL_TIME);
                 let mut selection = query.select(request, &control).unwrap();
                 let mut found = Vec::new();
                 while let Some(series) = selection.next(&control).unwrap() {
@@ -748,11 +733,9 @@ fn what_no_series_uses_any_more_is_not_remembered() {
     request(&fake, "", |request| {
         request.query(COUNTING, ALL_TIME, |query| {
             let control = request.control();
-            let count = |selector| {
-                let request = SelectionRequest {
-                    matchers: &matchers(selector),
-                    bounds: ALL_TIME,
-                };
+            let count = |text| {
+                let selector = selector(text);
+                let request = selector.request(ALL_TIME);
                 let mut selection = query.select(request, &control).unwrap();
                 let mut count = 0;
                 while selection.next(&control).unwrap().is_some() {
@@ -925,7 +908,7 @@ fn the_figures_count_what_the_search_looked_at() {
     ] {
         let usage = request(&fake, "", |request| {
             request.find(COUNTING, selector, short).unwrap();
-            request.store.usage.get().selection
+            request.store.usage().selection
         });
         let [
             visited,
@@ -954,7 +937,7 @@ fn the_figures_count_what_the_search_looked_at() {
         request
             .find(Reading::default(), "system_cpu", short)
             .unwrap();
-        request.store.usage.get().selection
+        request.store.usage().selection
     });
     assert_eq!(
         format!("{usage:?}"),
@@ -1041,14 +1024,14 @@ fn a_search_finds_what_a_check_of_all_series_finds() {
             let actual = request(&fake, "", |request| {
                 request.find(COUNTING, &selector, all_labels)
             });
-            let matchers = matchers(&selector);
+            let parsed = super::query::selector(&selector);
             let all = "{netdata_context!=\"\"}";
             let expected = request(&fake, "", |request| {
                 request.find(COUNTING, all, |series| {
                     let labels: Vec<LabelRef<'_>> = (0..series.label_count())
                         .map(|at| series.label(at))
                         .collect();
-                    let matches = matches_checked(&labels, &matchers, None);
+                    let matches = parsed.matches(&labels);
                     if matches {
                         all_labels(series)
                     } else {

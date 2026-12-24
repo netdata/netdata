@@ -117,7 +117,7 @@ pub fn float_fixture(input: &[u8]) -> (f64, &'static str) {
     (parsed.value, error)
 }
 
-pub(super) fn duration_in(input: &[u8], work: Work<'_>) -> Result<i64, Vec<u8>> {
+pub fn duration_in(input: &[u8], work: Work<'_>) -> Result<i64, Vec<u8>> {
     work.step(0);
     if input == b"0" {
         return Ok(0);

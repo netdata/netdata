@@ -7,8 +7,7 @@ use crate::{
 };
 use std::cell::Cell;
 
-/// Output-row context. Step 2 owns its aggregation/publication cadence.
-#[doc(hidden)]
+/// What the engine keeps while it reads the samples of one output row. A cursor gets it with each call.
 pub struct Row<'a> {
     pub(crate) control: &'a Control,
     pub(crate) account: &'a QueryAccounting,
@@ -22,7 +21,7 @@ pub struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    pub fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
+    pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
         Self {
             control,
             account,
@@ -48,15 +47,17 @@ impl<'a> Row<'a> {
         (result, (through > 0).then_some(through))
     }
 
-    /// Whether a cursor may release each point as it returns it.
+    /// Whether nothing that a cursor returns now is read again, so that it may free each sample as it returns it. It may
+    /// ignore this.
     #[inline]
-    pub(crate) fn is_releasing(&self) -> bool {
+    pub fn is_releasing(&self) -> bool {
         self.released.get() != Self::KEEP
     }
 
-    /// A cursor released everything through this time, which is positive.
+    /// A cursor that freed samples by itself tells the time of the last one, which is positive. Then the engine does not
+    /// release them again.
     #[inline]
-    pub(crate) fn set_released(&self, time_ms: i64) {
+    pub fn set_released(&self, time_ms: i64) {
         self.released.set(time_ms);
     }
 
@@ -74,15 +75,18 @@ impl<'a> Row<'a> {
     }
 
     /// One delivered or replayed point, or one lookup without a point.
+    #[inline]
     pub(crate) fn tick(&self) -> Result<(), Interrupted> {
         self.stride.step()
     }
 
     /// The open windows that one point is about to be folded into: one for each step that sees it.
+    #[inline]
     pub(crate) fn tick_windows(&self, live: usize) -> Result<(), Interrupted> {
         self.stride.steps(live)
     }
 
+    #[inline]
     pub(crate) fn work(&self, amount: u64) {
         #[cfg(test)]
         crate::testing::test_storage::units_observed(amount);
@@ -93,6 +97,7 @@ impl<'a> Row<'a> {
             }));
     }
 
+    #[inline]
     pub(crate) fn samples_read(&self, amount: u64) {
         self.samples_read.set(
             self.samples_read
@@ -105,6 +110,7 @@ impl<'a> Row<'a> {
         );
     }
 
+    #[inline]
     fn add_provider_count(&self, counter: &Cell<u64>, amount: u64) {
         counter.set(counter.get().checked_add(amount).unwrap_or_else(|| {
             self.overflow.set(true);
@@ -112,10 +118,12 @@ impl<'a> Row<'a> {
         }));
     }
 
+    #[inline]
     pub(crate) fn provider_call(&self) {
         self.add_provider_count(&self.provider_calls, 1);
     }
 
+    #[inline]
     pub(crate) fn sample_fetched(&self) {
         self.add_provider_count(&self.samples_fetched, 1);
     }

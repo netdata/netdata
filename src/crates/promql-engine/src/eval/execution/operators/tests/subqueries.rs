@@ -314,7 +314,7 @@ fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
     }
 
     let options = EngineOptions {
-        lookback_ms: 1000,
+        lookback: std::time::Duration::from_millis(1000),
         ..Default::default()
     };
     let control = Control::default();

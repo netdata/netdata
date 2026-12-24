@@ -74,7 +74,7 @@ fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
             let query = CompiledQuery::compile(
                 format!("count_over_time({body}[{count}s:1s])").as_bytes(),
                 EngineOptions {
-                    lookback_ms: 1,
+                    lookback: std::time::Duration::from_millis(1),
                     ..EngineOptions::default()
                 },
                 &control,

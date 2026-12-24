@@ -441,7 +441,7 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
                 let mut options = EngineOptions {
                     delayed_name_removal: delayed,
                     start_timestamps: true,
-                    lookback_ms: 1200,
+                    lookback: std::time::Duration::from_millis(1200),
                     ..EngineOptions::default()
                 };
                 options.parser.experimental_functions = true;

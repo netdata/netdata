@@ -42,15 +42,21 @@ fn raise_peak(peak: &AtomicU64, current: u64) {
     }
 }
 
+/// What a query used. No figure limits a query.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct QueryObservations {
+    /// The figures that Prometheus has too.
     pub statistics: Statistics,
+    /// Calls of the data source.
     pub provider_calls: u64,
-    /// Samples delivered by accepted provider operations, including replayed points.
+    /// The samples that the cursors returned, with those that were read again.
     pub samples_fetched: u64,
+    /// Steps of the engine: labels compared, bytes copied, samples added. Only good for a comparison of two queries.
     pub work: u64,
     pub output_samples: u64,
+    /// The time of the evaluation.
     pub elapsed: Duration,
+    /// A figure reached its maximum and stopped there.
     pub counter_overflowed: bool,
 }
 

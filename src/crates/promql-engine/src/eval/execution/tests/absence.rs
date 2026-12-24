@@ -291,7 +291,7 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
             provider.series[1].source.sample = late;
             let control = Control::default();
             let mut settings = options(delayed);
-            settings.lookback_ms = 1000;
+            settings.lookback = std::time::Duration::from_millis(1000);
             let query = CompiledQuery::compile(
                 b"absent(counter_total{job=\"worker\"})",
                 settings,

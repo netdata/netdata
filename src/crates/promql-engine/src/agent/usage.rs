@@ -47,6 +47,8 @@ pub(crate) struct Usage {
     pub(crate) points: [u64; TIERS],
     /// The points that were added up to rebuild the values of counters.
     pub(crate) reconstruction_points: u64,
+    /// The steps of the search, and the bytes that it compared.
+    pub(crate) work: u64,
     /// A count reached its maximum and stopped there.
     pub(crate) overflowed: bool,
     pub(crate) selection: SelectionUsage,

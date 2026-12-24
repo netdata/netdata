@@ -3,22 +3,20 @@
 use std::{
     collections::BTreeSet,
     io::{self, BufRead, Write},
+    time::Duration,
 };
 
 use netdata_promql_engine::testing::samples::{Sample, SampleValue};
 use netdata_promql_engine::{
     base::accounting::QueryObservations,
-    eval::execution::{
-        CompileError, CompiledQuery, EngineOptions, ExecutionError, PreciseQueryRequest,
-        QueryRequest, Timestamp,
-    },
+    eval::execution::{CompileError, CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
     model::annotations::{Annotations, Severity},
-    model::point::Row,
     model::result::{CollectedResult, OwnedValue},
     plan::rules::EvaluationError,
+    plan::time::{QueryTime, Timestamp},
     storage::{
-        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider,
+        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider, Row,
         SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds, VectorCursor,
     },
 };
@@ -316,9 +314,7 @@ impl QueryProvider for FixtureQuery<'_> {
         control.check()?;
         // Overscan metadata only; the engine authoritatively applies matchers and time bounds.
         let selector = request
-            .matchers
-            .iter()
-            .flatten()
+            .matchers()
             .find(|matcher| matcher.name == b"__name__" && matcher.kind == MatchType::Equal)
             .map_or(b"selector".as_slice(), |matcher| matcher.value.as_ref());
         let selector = self
@@ -604,7 +600,8 @@ fn parse_failure(source: &[u8], errors: &[ParseError]) -> Value {
     result
 }
 
-fn precise_request(request: &Value) -> Result<Option<PreciseQueryRequest>, Error> {
+/// The time with nanoseconds, and the lookback for it.
+fn precise_request(request: &Value) -> Result<Option<(QueryTime, Duration)>, Error> {
     let Some(precise) = request.get("precise") else {
         return Ok(None);
     };
@@ -619,24 +616,23 @@ fn precise_request(request: &Value) -> Result<Option<PreciseQueryRequest>, Error
                 .try_into()?,
         })
     };
-    let lookback_ns = precise["lookback_ns"]
-        .as_i64()
+    let lookback = precise["lookback_ns"]
+        .as_u64()
         .ok_or("missing resolved precise lookback")?;
-    Ok(Some(match request["mode"].as_str() {
-        Some("instant") => PreciseQueryRequest::Instant {
-            time: timestamp(&precise["start"])?,
-            lookback_ns,
-        },
-        Some("range") => PreciseQueryRequest::Range {
+    let time = match request["mode"].as_str() {
+        Some("instant") => QueryTime::Instant(timestamp(&precise["start"])?),
+        Some("range") => QueryTime::Range {
             start: timestamp(&precise["start"])?,
             end: timestamp(&precise["end"])?,
-            interval_ns: precise["interval_ns"]
-                .as_i64()
-                .ok_or("invalid precise interval")?,
-            lookback_ns,
+            step: Duration::from_nanos(
+                precise["interval_ns"]
+                    .as_u64()
+                    .ok_or("invalid precise interval")?,
+            ),
         },
         _ => return Err("unknown precise query mode".into()),
-    }))
+    };
+    Ok(Some((time, Duration::from_nanos(lookback))))
 }
 
 fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error> {
@@ -651,6 +647,13 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         "upstream-tests" => true,
         _ => return Err("unknown fixture profile".into()),
     };
+    let milliseconds = |name: &str, default| {
+        let value = request.get(name).map_or(Some(default), Value::as_u64);
+        value
+            .map(Duration::from_millis)
+            .ok_or(format!("invalid {name}"))
+    };
+    let precise = precise_request(request)?;
     let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: extended,
@@ -658,12 +661,14 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
             extended_range_selectors: extended,
             duration_expressions: true,
         },
-        lookback_ms: request
-            .get("lookback_ms")
-            .map_or(Ok(300_000), |v| v.as_i64().ok_or("invalid lookback"))?,
-        no_step_subquery_interval_ms: request
-            .get("subquery_step_ms")
-            .map_or(Ok(60_000), |v| v.as_i64().ok_or("invalid no-step interval"))?,
+        lookback: match precise {
+            Some((_, lookback)) => lookback,
+            // The oracle takes 0 as the default too.
+            None => Some(milliseconds("lookback_ms", 0)?)
+                .filter(|lookback| !lookback.is_zero())
+                .unwrap_or(EngineOptions::default().lookback),
+        },
+        no_step_subquery_interval: milliseconds("subquery_step_ms", 60_000)?,
         start_timestamps: extended,
         delayed_name_removal: request
             .get("delayed_name_removal")
@@ -728,8 +733,8 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         );
         return Ok(json!({"id": id, "result": result}));
     }
-    let report = match precise_request(request)? {
-        Some(precise) => query.collect_precise_reported(provider, precise, &control),
+    let report = match precise {
+        Some((precise, _)) => query.collect_precise_reported(provider, precise, &control),
         None => query.collect_reported(provider, query_request, &control),
     };
     let observed = observations(&report.observations);
@@ -835,7 +840,7 @@ mod tests {
         ];
         let control = Control::default();
         let account = QueryAccounting::default();
-        let mut row = Row::new(&control, &account);
+        let mut row = netdata_promql_engine::testing::helper_api::row(&control, &account);
         let mut cursor = FixtureVector {
             points: &points,
             page_size: 17,

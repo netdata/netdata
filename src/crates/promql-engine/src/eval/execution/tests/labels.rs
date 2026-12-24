@@ -97,7 +97,7 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
             provider.series[1].source.sample = second;
             let control = Control::default();
             let mut settings = options(delayed);
-            settings.lookback_ms = 1500;
+            settings.lookback = std::time::Duration::from_millis(1500);
             let query = CompiledQuery::compile(expression, settings, &control).unwrap();
             let (result, _) = query
                 .collect(
@@ -153,7 +153,7 @@ fn label_replay_keeps_raw_workspace_independent_of_history_length() {
             let control = Control::default();
             let query = CompiledQuery::compile(
                 b"count(label_join(label_replace(counter_total,\"x\",\"$1\",\"job\",\"(.*)\"),\"y\",\"/\",\"x\",\"instance\"))",
-                EngineOptions { lookback_ms: 1_000_000_000, ..EngineOptions::default() },
+                EngineOptions { lookback: std::time::Duration::from_millis(1_000_000_000), ..EngineOptions::default() },
                 &control,
             ).unwrap();
             let mut sink = RecordingSink::default();

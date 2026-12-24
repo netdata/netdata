@@ -57,7 +57,7 @@ impl MatrixPlan {
         let lower_ms = end_ms.wrapping_sub(width_ms);
         let extension = if source.anchored || source.smoothed {
             let smoothed = source.smoothed && !source.anchored;
-            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms());
             // Raw matrix selection rounds the range and each lookback separately.
             let (Some(start), Some(end)) = (
                 end_ms
@@ -121,7 +121,7 @@ impl MatrixPlan {
         let mut source_row = crate::eval::series::Row::new(control, account);
         source_row.begin()?;
         for (ordinal, series) in catalog.roster_view(self.selector).iter().enumerate() {
-            let labels = series.label_views_checked(account);
+            let labels = crate::storage::label_views(series, account);
             let mut statistics_pending = true;
             let mut check_statistics = || -> Result<(), ExecutionError> {
                 if statistics_pending {
@@ -287,7 +287,7 @@ mod tests {
     use crate::{
         histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
         model::value::STALE_NAN_BITS,
-        plan::time::{PreciseQueryRequest, Timestamp},
+        plan::time::{QueryTime, Timestamp},
         testing::test_storage::FixtureProvider,
     };
     use std::sync::atomic::Ordering;
@@ -314,7 +314,7 @@ mod tests {
         let control = Control::default();
         let mut settings = EngineOptions::default();
         settings.parser.extended_range_selectors = true;
-        settings.lookback_ms = 1500;
+        settings.lookback = std::time::Duration::from_millis(1500);
         for (modifier, left, right) in [("anchored", 10.0, 5.0), ("smoothed", 7.5, 3.5)] {
             let query = CompiledQuery::compile(
                 format!("counter_total[1s] {modifier}").as_bytes(),
@@ -568,10 +568,7 @@ mod tests {
         provider.series[0].source.sample = sample;
         let plain = compile(b"counter_total[3ms]");
         let fixed = compile(b"counter_total[3ms] @ start()");
-        let precise = PreciseQueryRequest::Instant {
-            time: Timestamp::from_unix_parts(-1, 999_999_999),
-            lookback_ns: 300_000_000_000,
-        };
+        let precise = QueryTime::Instant(Timestamp::from_unix_parts(-1, 999_999_999));
         let precise_plain = plain.collect_precise_reported(&provider, precise, &control);
         let precise_fixed = fixed.collect_precise_reported(&provider, precise, &control);
         let wrapped = plain.collect_reported(&provider, instant(i64::MAX), &control);

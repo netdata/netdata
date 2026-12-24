@@ -164,7 +164,7 @@ fn moving_matrix_counts_its_first_live_point_once_across_overlapping_windows() {
     provider.series[0].source.sample = sparse;
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
-    options.lookback_ms = 2;
+    options.lookback = std::time::Duration::from_millis(2);
     let query = CompiledQuery::compile(
         b"delta(counter_total[0.0025] anchored offset 0.0005)",
         options,
@@ -467,7 +467,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
-    options.lookback_ms = 1000;
+    options.lookback = std::time::Duration::from_millis(1000);
     for (matrix, expected_ordinals) in [("m[1s:1s]", [5, 2]), ("(abs(m))[1s:1s]", [2, 2])] {
         let query = CompiledQuery::compile(format!(
             "double_exponential_smoothing({matrix}, time() * (time() != bool 3) + .5 * (time() == bool 3), .5)"
@@ -507,7 +507,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
         }
     }
 
-    options.lookback_ms = 300000;
+    options.lookback = std::time::Duration::from_millis(300000);
     let query = CompiledQuery::compile(
         b"double_exponential_smoothing(m[2s:1s],scalar(sf),.5)",
         options,

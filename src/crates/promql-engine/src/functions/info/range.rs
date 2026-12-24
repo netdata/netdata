@@ -95,7 +95,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     // stable-catalog subsequence contract preserves the provider's series order.
     for pattern in 1..=3 {
         for series in roster.iter() {
-            let views = series.label_views_checked(account);
+            let views = crate::storage::label_views(series, account);
             let has = |name: &[u8]| views.iter().any(|label| label.name == name);
             let presence = u8::from(has(IDS[1])) | (u8::from(has(IDS[0])) << 1);
             if pattern != presence {
