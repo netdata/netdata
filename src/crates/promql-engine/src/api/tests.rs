@@ -209,6 +209,8 @@ fn a_search_fails_like_a_query() {
     let control = Control::default();
     let away = |_: LabelsRef<'_>| ControlFlow::Continue(());
     let error = visit_series(&Away, &[], bounds, &control, away).unwrap_err();
+    let printed = r#"Error { kind: Select, message: "away", position: None }"#;
+    assert_eq!(format!("{error:?}"), printed);
     assert_eq!(
         (error.kind(), error.message()),
         (ErrorKind::Select, &b"away"[..])

@@ -20,9 +20,10 @@ pub enum ErrorKind {
     Request,
     /// The expression has no answer on this data, such as two series that would get the same labels.
     Evaluation,
-    /// The data source failed while the engine searched the series.
+    /// The data source failed while the engine searched the series of a selector, or anywhere in
+    /// [`visit_series`](crate::visit_series).
     Select,
-    /// The data source failed while the engine read samples.
+    /// The data source failed at another time: when it opened the query, searched the series for `info`, or read samples.
     Read,
     /// The data source gave what the traits in [`storage`](crate::storage) do not allow.
     Contract,
@@ -32,7 +33,7 @@ pub enum ErrorKind {
     TimedOut,
     /// There is not enough memory for the answer.
     Memory,
-    /// The engine panicked.
+    /// The engine or the data source panicked.
     Internal,
 }
 
@@ -45,11 +46,22 @@ pub struct Position {
 }
 
 /// Why there is no answer: the kind for a program, the message for a person. The messages are those of Prometheus.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Error {
     kind: ErrorKind,
     message: Vec<u8>,
     position: Option<Position>,
+}
+
+/// With the message as text: `unwrap` and an error of `main` print this.
+impl fmt::Debug for Error {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Error")
+            .field("kind", &self.kind)
+            .field("message", &String::from_utf8_lossy(&self.message))
+            .field("position", &self.position)
+            .finish()
+    }
 }
 
 impl Error {

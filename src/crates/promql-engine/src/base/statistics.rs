@@ -23,7 +23,8 @@ pub struct Timings {
 pub struct Samples {
     /// Each sample counts for each step that uses it.
     pub total_queryable_samples: u64,
-    /// Each sample counts once.
+    /// A function over a window counts each sample once, also when windows overlap. A plain selector counts the sample
+    /// that it selects at each step.
     pub samples_read: u64,
     /// The most samples that the query held at a time, by the rules of Prometheus.
     pub peak_samples: u64,

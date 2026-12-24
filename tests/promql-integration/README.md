@@ -219,7 +219,7 @@ limit of the product.
 - The context filter cases (`context_filter_case`) check the matchers for name, context, dimension and host, and how
   many contexts a search looks at. Each case is one query.
 - In the metadata cases `immutable-source-views` and `labels-of-one-moment`, and in the case of the moved chart, the
-  chart changes while a search runs. A test function of the engine calls C between two series for this.
+  chart changes while a search runs. A test function of the crate `netdata-promql` calls C between two series for this.
 
 #### Stored page formats
 

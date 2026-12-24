@@ -177,8 +177,9 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub value: Value,
-    /// What can make the value wrong, such as a function for counters over a gauge.
+    /// What can make the value wrong, such as a quantile that is not between 0 and 1.
     pub warnings: Vec<Vec<u8>>,
+    /// What can be a mistake in the expression, such as a function for counters over a metric with the name of a gauge.
     pub infos: Vec<Vec<u8>>,
 }
 
