@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -211,6 +212,18 @@ func TestCollector_Canceled(t *testing.T) {
 	}
 }
 
+func TestCollector_Cleanup(t *testing.T) {
+	srv := newTestServer(t, statsReply("curr_items 8"))
+	c := newTestCollector(t, srv.address)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, srv.open.Load())
+
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.Eventually(t, func() bool { return srv.open.Load() == 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
 func newTestCollector(t *testing.T, address string) *Collector {
 	t.Helper()
 	c := New()
@@ -224,7 +237,8 @@ func newTestCollector(t *testing.T, address string) *Collector {
 type testServer struct {
 	address     string
 	reply       atomic.Pointer[string]
-	connections atomic.Int32
+	connections atomic.Int32 // accepted since the start
+	open        atomic.Int32
 	onCommand   func() // set it before the first connection
 }
 
@@ -246,6 +260,7 @@ func newTestServer(t *testing.T, reply string) *testServer {
 				return
 			}
 			srv.connections.Add(1)
+			srv.open.Add(1)
 			go srv.serve(conn)
 		}
 	}()
@@ -258,6 +273,7 @@ func (s *testServer) setReply(reply string) {
 }
 
 func (s *testServer) serve(conn net.Conn) {
+	defer s.open.Add(-1)
 	defer func() { _ = conn.Close() }()
 
 	for sc := bufio.NewScanner(conn); sc.Scan(); {

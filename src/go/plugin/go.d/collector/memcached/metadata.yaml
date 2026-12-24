@@ -44,12 +44,13 @@ modules:
             - The `net_listeners` discoverer matches a process named `memcached`, or any process that listens on port 11211, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
             - The `docker` discoverer matches containers with port 11211, and containers of the `memcached` image or of an image whose name ends in `/memcached`. It creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
 
-            Add a job yourself if Memcached uses a Unix socket.
+            Add a job yourself if Memcached uses a Unix socket. If several Memcached servers run on the same host outside containers, Netdata finds only one of them: add a job for each of the others.
         limits:
           description: |
-            - Netdata cannot monitor a server that requires authentication (`-S` or `-Y`), or that accepts only the binary protocol (`-B binary`). A server with TLS (`-Z`) needs a listener without TLS for Netdata, for example `-l notls:127.0.0.1:11212`.
+            - Netdata cannot monitor a server that requires authentication (`-S` or `-Y`), or that accepts only the binary protocol (`-B binary`). A server with TLS (`-Z`) needs an extra listener without TLS for Netdata, as Troubleshooting shows.
             - The hits and misses show the shares since Memcached started, not those of the last seconds. On a server that has run for a long time, they change slowly.
             - The total, evicted and reclaimed items also count from the start of Memcached.
+            - The `current` line of the Connections chart shows how fast the number of open connections grows, not the number itself. With a stable number of clients it is zero.
             - With flash storage (`ext_path`), the used cache size includes the items on flash. Netdata then does not show the available size, and the alerts on the cache size do not work.
             - A failed collection leaves a gap in all charts, not a zero.
         performance_impact:
@@ -199,7 +200,10 @@ modules:
             fix: Check that `address` is the address of Memcached. Remove `-B binary` from its options if its clients do not need it. Netdata cannot monitor a server that uses SASL. If Memcached is overloaded, raise `timeout`.
           - error: "command 'stats': read tcp `local address`->`host:port`: read: connection reset by peer"
             cause: Memcached accepts only TLS connections (`-Z`), which Netdata does not support.
-            fix: Add a listener without TLS for Netdata to the options of Memcached, for example `-l notls:127.0.0.1:11212`, and set `address` to it.
+            fix: |
+              Add a listener without TLS for Netdata to the `-l` option of Memcached, and set `address` to it. For example, with `-l 192.0.2.20,notls:127.0.0.1:11212`, set `address` to `127.0.0.1:11212`.
+
+              Keep the addresses that the TLS clients use in the option. With `-l`, Memcached listens only on the listed addresses.
           - error: "command 'stats': unexpected reply: \"CLIENT_ERROR unauthenticated\""
             cause: Memcached requires a user name and a password (`-Y`), which Netdata cannot send.
             fix: Remove the job. Netdata can monitor this server only without authentication, which is safe only when no untrusted client can reach the server.
@@ -207,8 +211,8 @@ modules:
             cause: Memcached has as many clients as it allows, by default 1024.
             fix: Raise the limit with the `-c` option of Memcached, or find the application that opens too many connections.
           - error: "command 'stats': unexpected reply: \"`reply`\""
-            cause: The server at `address` is not Memcached.
-            fix: Set `address` to the address of Memcached.
+            cause: Usually the server at `address` is not Memcached. A reply that starts with `SERVER_ERROR` is a failure of Memcached itself.
+            fix: Set `address` to the address of Memcached. For `SERVER_ERROR`, check the memory of its host and the log of Memcached.
           - error: "command 'stats': connection closed before the end of the reply"
             cause: |
               The server closed the connection. One of these:
