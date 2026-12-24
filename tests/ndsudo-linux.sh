@@ -8,11 +8,12 @@
 #
 # The cases run `ndsudo --test`, which prints the argv it would execute without running it, so no
 # privileges are needed. The exception is the working directory and umask check: as root with
-# `--install-stubs`, it runs one of the stubs this script created. `--test` still resolves the executable in ndsudo's fixed PATH, so every listed
-# tool must be installed. `--install-stubs` (root) writes argv-printing stubs to /usr/local/bin for the
-# tools that are missing and removes them when the script exits; while it runs they are visible host-wide,
-# so do not run two copies at once. `--exec` additionally runs the accepted cases
-# for real (requires root or a setuid-root ndsudo, and the stubs) and compares the argv the stub received.
+# `--install-stubs`, it runs one of the stubs this script created. `--test` still resolves the executable
+# in ndsudo's fixed PATH, so every listed tool must be installed. `--install-stubs` (root) writes
+# argv-printing stubs to /usr/local/bin for the tools that are missing and removes them when the script
+# exits; while it runs they are visible host-wide, so do not run two copies at once. `--exec`
+# additionally runs the accepted cases for real (requires root or a setuid-root ndsudo, and the stubs)
+# and compares the argv the stub received.
 
 set -euo pipefail
 
