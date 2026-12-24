@@ -3542,7 +3542,7 @@ modules:
             - name: wait_type
               description: Wait type name
             - name: wait_category
-              description: Wait category (CPU, Lock, Latch, Buffer IO, etc.)
+              description: "Wait category of Query Store, such as CPU, Lock or Buffer IO. `OTHER` if the wait type has none."
           metrics:
             - name: mssql.wait_total_time
               description: Total wait time
