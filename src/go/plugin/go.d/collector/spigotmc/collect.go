@@ -8,83 +8,89 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 )
 
-const precision = 100
-
 var (
-	reTPS       = regexp.MustCompile(`(?ms)(?P<tps_1min>\d+.\d+),.*?(?P<tps_5min>\d+.\d+),.*?(?P<tps_15min>\d+.\d+).*?$.*?(?P<mem_used>\d+)/(?P<mem_alloc>\d+)[^:]+:\s*(?P<mem_max>\d+)`)
+	reTPS = regexp.MustCompile(
+		`(?ms)(?P<tps_1min>\d+.\d+),.*?(?P<tps_5min>\d+.\d+),.*?(?P<tps_15min>\d+.\d+).*?$.*?(?P<mem_used>\d+)/(?P<mem_alloc>\d+)[^:]+:\s*(?P<mem_max>\d+)`,
+	)
 	reList      = regexp.MustCompile(`(?P<players>\d+)/?(?P<hidden_players>\d+)?.*?(?P<total_players>\d+)`)
 	reCleanResp = regexp.MustCompile(`§.`)
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+type serverStats struct {
+	players  float64
+	tps1min  float64
+	tps5min  float64
+	tps15min float64
+	memUsed  float64
+	memAlloc float64
+}
+
+func (c *Collector) collect(ctx context.Context) (serverStats, error) {
 	if c.conn == nil {
-		conn, err := c.establishConn()
-		if err != nil {
-			return nil, err
+		if err := ctx.Err(); err != nil {
+			return serverStats{}, err
+		}
+		conn := c.newConn(c.Config)
+		if err := conn.connect(); err != nil {
+			return serverStats{}, fmt.Errorf("connect to RCON: %w", err)
 		}
 		c.conn = conn
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectTPS(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, fmt.Errorf("failed to collect '%s': %v", cmdTPS, err)
+	if err := ctx.Err(); err != nil {
+		return serverStats{}, err
 	}
-	if err := c.collectList(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, fmt.Errorf("failed to collect '%s': %v", cmdList, err)
+	var stats serverStats
+	if err := c.collectTPS(&stats); err != nil {
+		c.Cleanup(ctx)
+		return serverStats{}, fmt.Errorf("failed to collect '%s': %w", cmdTPS, err)
 	}
-
-	return mx, nil
+	if err := ctx.Err(); err != nil {
+		return serverStats{}, err
+	}
+	if err := c.collectList(&stats); err != nil {
+		c.Cleanup(ctx)
+		return serverStats{}, fmt.Errorf("failed to collect '%s': %w", cmdList, err)
+	}
+	return stats, ctx.Err()
 }
 
-func (c *Collector) collectTPS(mx map[string]int64) error {
+func (c *Collector) collectTPS(stats *serverStats) error {
 	resp, err := c.conn.queryTps()
 	if err != nil {
 		return err
 	}
 
-	c.Debugf("cmd '%s' response: %s", cmdTPS, resp)
-
-	if err := parseResponse(resp, reTPS, func(s string, f float64) {
-		switch {
-		case strings.HasPrefix(s, "tps"):
-			f *= precision
-		case strings.HasPrefix(s, "mem"):
-			f *= 1024 * 1024 // mb to bytes
+	return parseResponse(resp, reTPS, func(name string, value float64) {
+		switch name {
+		case "tps_1min":
+			stats.tps1min = value
+		case "tps_5min":
+			stats.tps5min = value
+		case "tps_15min":
+			stats.tps15min = value
+		case "mem_used":
+			stats.memUsed = value
+		case "mem_alloc":
+			stats.memAlloc = value
 		}
-		mx[s] = int64(f)
-	}); err != nil {
-		return err
-	}
-
-	return nil
+	})
 }
 
-func (c *Collector) collectList(mx map[string]int64) error {
+func (c *Collector) collectList(stats *serverStats) error {
 	resp, err := c.conn.queryList()
 	if err != nil {
 		return err
 	}
-	c.Debugf("cmd '%s' response: %s", cmdList, resp)
 
-	var players int64
-	if err := parseResponse(resp, reList, func(s string, f float64) {
-		switch s {
+	return parseResponse(resp, reList, func(name string, value float64) {
+		switch name {
 		case "players", "hidden_players":
-			players += int64(f)
+			stats.players += value
 		}
-	}); err != nil {
-		return err
-	}
-
-	mx["players"] = players
-
-	return nil
+	})
 }
 
 func parseResponse(resp string, re *regexp.Regexp, fn func(string, float64)) error {
@@ -114,14 +120,4 @@ func parseResponse(resp string, re *regexp.Regexp, fn func(string, float64)) err
 	}
 
 	return nil
-}
-
-func (c *Collector) establishConn() (rconConn, error) {
-	conn := c.newConn(c.Config)
-
-	if err := conn.connect(); err != nil {
-		return nil, err
-	}
-
-	return conn, nil
 }
