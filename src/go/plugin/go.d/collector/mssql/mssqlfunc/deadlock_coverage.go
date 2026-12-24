@@ -11,7 +11,6 @@ import (
 // An unfiltered session with no detected loss covers one continuous interval
 // from the later of its start and its oldest retained file through now.
 type deadlockSource struct {
-	fromFiles   bool
 	oldest      time.Time
 	coveredFrom time.Time
 	doubt       string
@@ -62,12 +61,18 @@ func (r *deadlockReader) gaps(health, extra *deadlockSource) []recordingGap {
 		doubt = cmp.Or(doubt, s.doubt)
 	}
 
+	noOlder = cmp.Or(noOlder, "SQL Server has no older records.")
+	if r.after.IsZero() && !r.before.IsZero() && !r.before.After(oldest) {
+		// No lower bound was requested and nothing survives up to the
+		// exclusive upper bound. The duration of this gap is unknown.
+		return []recordingGap{{to: r.before, text: noOlder}}
+	}
 	from := cmp.Or(r.after, oldest)
 	var gaps []recordingGap
 	if !from.IsZero() && from.Before(oldest) && from.Before(to) {
 		gaps = append(gaps, recordingGap{
 			from: from, to: earlier(to, oldest),
-			text: cmp.Or(noOlder, "SQL Server has no older records."),
+			text: noOlder,
 		})
 		from = oldest
 	}

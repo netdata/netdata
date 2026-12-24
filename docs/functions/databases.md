@@ -70,7 +70,8 @@ Shows **currently executing queries** at the moment of request. Essential for di
 Shows deadlocks that the database detected. How far back it goes depends on the database:
 
 - **MySQL/MariaDB/Percona**: only the most recent deadlock. A new one replaces it.
-- **Microsoft SQL Server** lists retained deadlocks in the selected timeframe and groups repeated ones. Check the notices for gaps, especially before the current event sessions started. SQL Server controls retention.
+- **Microsoft SQL Server** lists retained deadlocks in the selected timeframe and groups repeated ones.
+  SQL Server controls retention. Check the notices for gaps, especially before the current event sessions started.
 
 **Supported**: MySQL/MariaDB/Percona, Microsoft SQL Server
 

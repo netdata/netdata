@@ -4,12 +4,15 @@ package mssqlfunc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
@@ -27,17 +30,18 @@ type deadlockServer struct {
 
 // eventSessionState is an event session. The zero value is a server without it.
 type eventSessionState struct {
-	exists        bool
-	noFile        bool
-	noEvent       bool
-	filtered      bool
-	stopped       bool
-	started       time.Duration
-	dropped       int
-	files         []time.Duration // when each was created, the oldest first
-	deadlocks     []deadlockEvent // in the last file, or in the first one with firstDeleted
-	firstDeleted  bool            // SQL Server deletes the first file after the read of the deadlocks
-	err, filesErr error
+	exists            bool
+	noFile            bool
+	noEvent           bool
+	filtered          bool
+	stopped           bool
+	started           time.Duration
+	dropped           int
+	files             []time.Duration // when each was created, the oldest first
+	deadlocks         []deadlockEvent // in the last file, or in the first one with firstDeleted
+	firstDeleted      bool            // SQL Server deletes the first file after the read of the deadlocks
+	err, filesErr     error
+	oldestErr, rowErr error
 }
 
 type deadlockEvent struct {
@@ -127,7 +131,11 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 	if s.firstDeleted {
 		files = s.files[1:]
 	}
+	var match any = sqlmock.AnyArg()
 	for _, event := range s.deadlocks {
+		if event.digest != nil {
+			match = true
+		}
 		text := any(nil)
 		if event.text != "" {
 			text = event.text
@@ -139,9 +147,14 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 		rows.AddRow(deadlockFileName(name, file), deadlockTime(event.at).UTC().Format(eventTimeLayout), text, event.digest)
 	}
 	query := mock.ExpectQuery("WHERE f.object_name = N'xml_deadlock_report'").
-		WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg())
+		WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), match)
 	if s.filesErr != nil {
 		query.WillReturnError(s.filesErr)
+		return true
+	}
+	if s.rowErr != nil {
+		rows.AddRow(nil, nil, nil, nil).RowError(len(s.deadlocks)+1, s.rowErr)
+		query.WillReturnRows(rows)
 		return true
 	}
 	query.WillReturnRows(rows)
@@ -150,7 +163,12 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 	if len(files) > 0 {
 		rows.AddRow(deadlockFileName(name, files[0]))
 	}
-	mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel").WillReturnRows(rows)
+	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+	if s.oldestErr != nil {
+		oldest.WillReturnError(s.oldestErr)
+		return true
+	}
+	oldest.WillReturnRows(rows)
 	return false
 }
 
@@ -300,12 +318,17 @@ func TestDeadlockInfo_TwoEventSessionsRecordTheSameDeadlock(t *testing.T) {
 }
 
 func TestDeadlockInfo_CountsRepeatedDeadlocks(t *testing.T) {
+	other := strings.NewReplacer(
+		"7891", "7001",
+		"balance - 1", "balance - 7",
+		"<victimProcess id=\"process9967088c8\"/>", "<victimProcess id=\"process9932b8ca8\"/>",
+	).Replace(eventText(t, -40*time.Minute, "procedures"))
 	server := deadlockServer{
 		health: runningSession(
 			10*time.Hour,
 			deadlockEvent{at: -50 * time.Minute, text: eventText(t, -50*time.Minute, "several_victims")},
 			// The same graph at another time would be the same deadlock.
-			deadlockEvent{at: -40 * time.Minute, text: strings.ReplaceAll(eventText(t, -40*time.Minute, "procedures"), "7891", "7001")},
+			deadlockEvent{at: -40 * time.Minute, text: other},
 			deadlockEvent{at: -20 * time.Minute, text: eventText(t, -20*time.Minute, "procedures")},
 		),
 	}
@@ -316,7 +339,7 @@ func TestDeadlockInfo_CountsRepeatedDeadlocks(t *testing.T) {
 	assert.Equal(
 		t,
 		[][]any{
-			{2, 2, at(40), at(20), "shop.dbo.customers, shop.dbo.orders", "billing-job, shop-web", "billing-job"},
+			{2, 2, at(40), at(20), "shop.dbo.customers, shop.dbo.orders", "billing-job, shop-web", "billing-job, shop-web"},
 			{1, 3, at(50), at(50), "shop.dbo.stock", "billing-job, report-tool, shop-web", "billing-job, report-tool"},
 		},
 		tableRows(t, response, "Deadlocks", "Victims", "First", "Last", "Objects", "Applications", "Victim Applications"),
@@ -982,8 +1005,8 @@ func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 			read := func(from, to time.Duration) [][]any {
 				event := func(at time.Duration) deadlockEvent {
 					e := deadlockEvent{at: at, text: eventText(t, at, "procedures")}
-					if !tc.ring && !tc.legacy {
-						e.digest = make([]byte, 32)
+					if !tc.legacy {
+						e.digest = fileGraphDigest(t, e.text)
 						if at < from || at >= to {
 							e.text = ""
 						}
@@ -1015,6 +1038,82 @@ func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 			assert.Equal(t, before, read(cut-time.Minute, cut))
 			assert.Equal(t, after, read(cut, cut+time.Minute))
 			assert.Equal(t, counted, read(cut-time.Minute, cut+time.Minute))
+			assert.Equal(t, empty, read(cut-time.Hour/2, cut-time.Minute))
 		})
 	}
+}
+
+func TestDeadlockInfo_BeforeRetentionWithoutAfter(t *testing.T) {
+	server := deadlockServer{health: runningSession(time.Hour, deadlockEvent{at: -30 * time.Minute})}
+	for view, column := range map[string]string{"deadlocks": "Deadlock", "patterns": "Queries"} {
+		req := deadlockRequest(view)
+		req.Args = append(req.Args, "before:-7200")
+		rows := tableRows(t, server.request(t, req, nil), column)
+		require.Len(t, rows, 2)
+		assert.Contains(t, rows[0][0], "Not recorded")
+		assert.Contains(t, rows[1][0], "Latest report")
+	}
+}
+
+func TestDeadlockInfo_LateOptionalFailure(t *testing.T) {
+	const at = -12 * time.Hour
+	failure := mssqlDriver.Error{Number: 1205}
+	for name, health := range map[string]eventSessionState{"with health": runningSession(time.Hour), "only optional": {}} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/oldest=%t", name, late), func(t *testing.T) {
+				extra := runningSession(24*time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")})
+				if late {
+					extra.oldestErr = failure
+				} else {
+					extra.rowErr = failure
+				}
+				server := deadlockServer{health: health, extra: extra}
+				resp := server.request(t, deadlockRequest("", -24*time.Hour), nil)
+				rows := tableRows(t, resp, "Deadlock", "Query")
+				var warning bool
+				for _, row := range rows {
+					assert.NotEqual(t, "Not recorded", row[0])
+					if row[0] == "May be incomplete" && strings.Contains(row[1].(string), "1205") {
+						warning = true
+					}
+				}
+				assert.True(t, warning)
+				assert.Contains(t, rows, []any{"2 sessions, 1 victim", nil})
+			})
+		}
+	}
+}
+
+// SQL Server hashes the graph as nvarchar, without the XE envelope.
+func fileGraphDigest(t *testing.T, event string) []byte {
+	_, graph, ok := strings.Cut(event, "<value>")
+	require.True(t, ok)
+	graph, _, ok = strings.Cut(graph, "</value>")
+	require.True(t, ok)
+	data, err := binary.Append(nil, binary.LittleEndian, utf16.Encode([]rune(strings.TrimSpace(graph))))
+	require.NoError(t, err)
+	digest := sha256.Sum256(data)
+	return digest[:]
+}
+
+func TestDeadlockInfo_RingAndFilesShareIdentity(t *testing.T) {
+	const at = -20 * time.Minute
+	text := eventText(t, at, "procedures")
+	digest := fileGraphDigest(t, text)
+	ring := "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" + deadlockTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event>" + text + "</RingBufferTarget>"
+	t.Run("file fails after returning the report", func(t *testing.T) {
+		health := runningSession(time.Hour, deadlockEvent{at: at, text: text, digest: digest})
+		health.oldestErr = mssqlDriver.Error{Number: 25718}
+		server := deadlockServer{health: health, ring: ring, extra: runningSession(time.Hour)}
+		rows := tableRows(t, server.request(t, deadlockRequest("patterns", -time.Hour), nil), "Deadlocks", "First")
+		assert.Equal(t, [][]any{{1, deadlockTime(at).UnixMilli()}}, rows)
+	})
+	t.Run("file rows survive an unavailable ring", func(t *testing.T) {
+		health := runningSession(time.Hour, deadlockEvent{at: at, text: text})
+		health.rowErr = mssqlDriver.Error{Number: 25717}
+		server := deadlockServer{health: health, ring: ""}
+		rows := tableRows(t, server.request(t, deadlockRequest("", -time.Hour), nil), "Deadlock")
+		assert.Contains(t, rows, []any{"May be incomplete"})
+		assert.Contains(t, rows, []any{"2 sessions, 1 victim"})
+	})
 }

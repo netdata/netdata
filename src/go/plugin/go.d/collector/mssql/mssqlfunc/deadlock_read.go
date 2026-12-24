@@ -7,12 +7,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 
@@ -106,7 +108,7 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 	}
 
 	// Give system_health precedence even when its copy falls just outside the
-	// requested timeframe. The ring buffer already contains the full graphs.
+	// requested timeframe. Match the retained reports before filtering.
 	var health, extra *deadlockSource
 	if healthSession != nil {
 		health, err = r.readHealth(ctx, history, healthSession, extraSession != nil)
@@ -115,7 +117,7 @@ func (r *deadlockReader) read(ctx context.Context) (*deadlockHistory, error) {
 		}
 	}
 	if extraSession != nil {
-		extra, extraErr = r.readFiles(ctx, history, r.extraSession, extraSession, health != nil && health.fromFiles)
+		extra, extraErr = r.readFiles(ctx, history, r.extraSession, extraSession, health != nil)
 	}
 	if extraErr != nil {
 		if ctx.Err() != nil || errors.Is(extraErr, context.Canceled) || errors.Is(extraErr, context.DeadlineExceeded) {
@@ -142,6 +144,7 @@ func (r *deadlockReader) readHealth(
 	session *eventSession,
 	match bool,
 ) (*deadlockSource, error) {
+	var files *deadlockSource
 	var unreadable error
 	if !r.useRingBuffer && session.target.filePath != "" {
 		source, err := r.readFiles(ctx, history, healthSessionName, session, match)
@@ -149,14 +152,24 @@ func (r *deadlockReader) readHealth(
 			return source, err
 		}
 		r.log.Debugf("deadlock-info: reading the ring buffer instead of the files of %s: %v", healthSessionName, err)
-		unreadable = err
+		files, unreadable = source, err
 	}
 	source, err := r.readRingBuffer(ctx, history, session)
 	switch {
 	case err != nil:
 		return nil, err
+	case source == nil && files != nil:
+		history.addProblem("%s", files.doubt)
+		return files, nil
 	case source == nil:
 		return nil, unreadable
+	case files != nil:
+		// Some file rows arrived before fallback. Only the ring can
+		// establish coverage, but keep the earlier retained evidence.
+		if source.oldest.IsZero() || files.oldest.Before(source.oldest) {
+			source.oldest = files.oldest
+		}
+		source.doubt = files.doubt
 	case unreadable != nil:
 		source.noOlder = fmt.Sprintf(
 			"SQL Server cannot open the files of the event session %q (error %d). Its ring buffer has no older records.",
@@ -187,7 +200,7 @@ SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, N
 `
 
 // SQL Server 2016 has no timestamp_utc. Keep the single object_name predicate
-// so SQL Server can skip rendering other events. With two file sources, send
+// so SQL Server can skip rendering other events. With two sources, send
 // just the graph digest for events outside the window. The envelope (including
 // the timestamp) can differ between sessions.
 const queryDeadlockEvents = `
@@ -235,6 +248,7 @@ func (r *deadlockReader) readFiles(
 		match = false
 		from, to = "", "~"
 	}
+	var readReport bool
 	err := reader.query(
 		ctx,
 		func(rows *sql.Rows) error {
@@ -245,6 +259,7 @@ func (r *deadlockReader) readFiles(
 				return err
 			}
 			if session.target.wrote(file) {
+				readReport = true
 				addFile(file)
 				history.add(at, event.String, digest, r.after, r.before)
 			}
@@ -256,24 +271,31 @@ func (r *deadlockReader) readFiles(
 		sql.Named("to", to),
 		sql.Named("match", match),
 	)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		// SQL Server can delete a file during the scan. Check retention afterwards.
+		err = reader.query(ctx, func(rows *sql.Rows) error {
+			var file string
+			if err := rows.Scan(&file); err != nil {
+				return err
+			}
+			if session.target.wrote(file) {
+				addFile(file)
+			}
+			return nil
+		}, queryOldestEventFile, sql.Named("filePath", session.target.filePath))
 	}
-	// SQL Server can have deleted a file during the read. What counts is the oldest file after it.
-	err = reader.query(ctx, func(rows *sql.Rows) error {
-		var file string
-		err := rows.Scan(&file)
-		if session.target.wrote(file) {
-			addFile(file)
+	if err != nil {
+		if !readReport {
+			return nil, err
 		}
-		return err
-	}, queryOldestEventFile, sql.Named("filePath", session.target.filePath))
-	if err != nil {
-		return nil, err
+		// Retain the reports already read, without claiming their file
+		// series is complete, even if only the retention query failed.
+		return &deadlockSource{
+			oldest: oldest,
+			doubt:  fmt.Sprintf("Netdata could only partially read the event files of %q.", name),
+		}, err
 	}
-	source := newDeadlockSource(name, session, oldest)
-	source.fromFiles = true
-	return source, nil
+	return newDeadlockSource(name, session, oldest), nil
 }
 
 const queryHealthRingBuffer = `
@@ -342,22 +364,33 @@ func eventTime(event string) (time.Time, bool) {
 	return at, err == nil
 }
 
-// deadlockGraph cuts the graph from an event and leaves out what the parser cannot read or does not need.
-func deadlockGraph(event string) (string, error) {
+// deadlockGraph extracts the same raw text as the SQL projection.
+func deadlockGraph(event string) string {
 	const end = "</deadlock>"
 	from, to := strings.Index(event, "<deadlock>"), strings.LastIndex(event, end)
 	if from < 0 || to < from {
-		return "", errors.New("no deadlock graph")
+		return ""
 	}
-	text := withoutElement(event[from:to+len(end)], "stackFrames")
-	if strings.Contains(text, "&#") {
-		text = controlCharacters.ReplaceAllString(text, " ")
-	}
-	return text, nil
+	return event[from : to+len(end)]
 }
 
-// Both files use the same SQL digest when matching across time boundaries.
-// For ring buffers and older servers all relevant graphs are present locally.
+// SQL Server hashes nvarchar as UTF-16LE. Match it before dropping stack
+// frames or repairing invalid XML, including when a file read falls back
+// to the ring buffer after returning some reports.
+func graphDigest(graph string) [sha256.Size]byte {
+	data := make([]byte, 0, len(graph)*2)
+	for _, r := range graph {
+		if r <= 0xffff {
+			data = binary.LittleEndian.AppendUint16(data, uint16(r))
+		} else {
+			hi, lo := utf16.EncodeRune(r)
+			data = binary.LittleEndian.AppendUint16(data, uint16(hi))
+			data = binary.LittleEndian.AppendUint16(data, uint16(lo))
+		}
+	}
+	return sha256.Sum256(data)
+}
+
 func (h *deadlockHistory) add(at, event string, digest []byte, after, before time.Time) {
 	when, err := time.Parse(eventTimeLayout, at)
 	if err != nil {
@@ -365,31 +398,30 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 		return
 	}
 	inRange := !when.Before(after) && (before.IsZero() || when.Before(before))
-	var graph string
-	if event != "" {
-		graph, err = deadlockGraph(event)
-	}
-	if inRange && (graph == "" || err != nil) {
+	graph := deadlockGraph(event)
+	if inRange && graph == "" {
 		h.unreadable++
 		return
 	}
 	var hash [sha256.Size]byte
-	if graph != "" {
-		hash = sha256.Sum256([]byte(graph))
-	}
 	if graph != "" || len(digest) == sha256.Size {
-		key := hash
 		if len(digest) == sha256.Size {
-			key = [sha256.Size]byte(digest)
+			hash = [sha256.Size]byte(digest)
+		} else {
+			hash = graphDigest(graph)
 		}
-		if h.seen[key] {
+		if h.seen[hash] {
 			return
 		}
-		h.seen[key] = true
+		h.seen[hash] = true
 	}
 	h.latest = later(h.latest, when)
 	if !inRange {
 		return
+	}
+	graph = withoutElement(graph, "stackFrames")
+	if strings.Contains(graph, "&#") {
+		graph = controlCharacters.ReplaceAllString(graph, " ")
 	}
 	deadlocks, err := deadlock.Parse(graph)
 	if err != nil {

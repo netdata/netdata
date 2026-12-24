@@ -101,7 +101,11 @@ func cutStatement(batch string, f *frame) string {
 		return ""
 	}
 	if end/2 >= len(units) {
-		return strings.TrimSpace(string(utf16.Decode(units[start:]))) + "…"
+		text := strings.TrimSpace(string(utf16.Decode(units[start:])))
+		if text == "" {
+			return "" // SQL Server adds whitespace after the captured batch
+		}
+		return text + "…"
 	}
 	return strings.TrimSpace(string(utf16.Decode(units[start : end/2+1])))
 }
@@ -167,11 +171,16 @@ func (s *Side) key(statement string) string {
 	return statement + "\x00" + strings.Join(waited, "\x00")
 }
 
+type patternToken struct {
+	text, key string
+	space     bool
+}
+
 // Normalize both outputs from the same tokens. A local parameter stands for
 // a value in the key, but its name is useful in the displayed statement.
 func patternSQL(text string) (display, key string) {
-	var shown, identity strings.Builder
-	var space, afterIn bool
+	var tokens []patternToken
+	var space bool
 	for text != "" {
 		if strings.HasPrefix(text, "/*") {
 			text = afterBlockComment(text[2:])
@@ -184,24 +193,8 @@ func patternSQL(text string) (display, key string) {
 			space = true
 			continue
 		}
-		if space && shown.Len() != 0 {
-			shown.WriteByte(' ')
-		}
-		space = false
-
-		// Collapse literal lists only in IN predicates. Commas in function
-		// arguments, quoted names and other expressions are significant.
-		if afterIn && token == "(" {
-			if list := literalList.FindString(text); list != "" {
-				token = "(?)"
-				text = text[len(list):]
-			}
-		}
-		afterIn = strings.EqualFold(token, "IN")
 		id := token
 		switch c := token[0]; {
-		case token == "(?)":
-			id = "( ? )" // same tokens as a single value
 		case c == '\'', (c == 'N' || c == 'n') && len(token) > 1 && token[1] == '\'',
 			c >= '0' && c <= '9', (c == '.' || c == '$') && len(token) > 1:
 			token, id = "?", "?"
@@ -210,11 +203,62 @@ func patternSQL(text string) (display, key string) {
 		case c != '[' && c != '"':
 			id = strings.ToLower(token)
 		}
-		shown.WriteString(token)
-		identity.WriteString(id)
+		tokens = append(tokens, patternToken{text: token, key: id, space: space})
+		space = false
+	}
+
+	var shown, identity strings.Builder
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		t.show(&shown)
+		identity.WriteString(t.key)
 		identity.WriteByte(' ')
+		if t.key != "in" {
+			continue
+		}
+		n, literal := valueList(tokens[i+1:])
+		if n == 0 {
+			continue
+		}
+		identity.WriteString("( ? ) ")
+		if literal {
+			patternToken{text: "(?)", space: tokens[i+1].space}.show(&shown)
+		} else {
+			// Parameter names are useful in the displayed statement.
+			for _, item := range tokens[i+1 : i+1+n] {
+				item.show(&shown)
+			}
+		}
+		i += n
 	}
 	return strings.TrimRight(shown.String(), "; "), strings.TrimRight(identity.String(), "; ")
+}
+
+func (t patternToken) show(b *strings.Builder) {
+	if t.space && b.Len() > 0 {
+		b.WriteByte(' ')
+	}
+	b.WriteString(t.text)
+}
+
+// Only a complete IN list of values collapses. Commas in functions and
+// expressions are significant.
+func valueList(tokens []patternToken) (length int, literal bool) {
+	if len(tokens) == 0 || tokens[0].key != "(" {
+		return 0, false
+	}
+	literal = true
+	for i := 1; i+1 < len(tokens) && tokens[i].key == "?"; i += 2 {
+		literal = literal && tokens[i].text == "?"
+		switch tokens[i+1].key {
+		case ")":
+			return i + 2, literal
+		case ",":
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 // SQL Server can cut a batch inside a string, identifier or comment.
@@ -224,12 +268,9 @@ const (
 	sqlValue  = `(?:` + sqlString + "|" + sqlNumber + `)`
 )
 
-var (
-	sqlToken = regexp.MustCompile(`(?s)^(?:` + sqlValue +
-		`|--[^\r\n]*|\s+|\[(?:[^\]]|\]\])*(?:\]|$)|"(?:[^"]|"")*(?:"|$)` +
-		`|[\p{L}_#@][\p{L}\p{N}_@#$]*|.)`)
-	literalList = regexp.MustCompile(`^\s*` + sqlValue + `(?:\s*,\s*` + sqlValue + `)+\s*\)`)
-)
+var sqlToken = regexp.MustCompile(`(?s)^(?:` + sqlValue +
+	`|--[^\r\n]*|\s+|\[(?:[^\]]|\]\])*(?:\]|$)|"(?:[^"]|"")*(?:"|$)` +
+	`|[\p{L}_#@][\p{L}\p{N}_@#$]*|.)`)
 
 // Block comments nest. Quotes inside them have no effect on token boundaries.
 func afterBlockComment(text string) string {

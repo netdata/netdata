@@ -67,6 +67,11 @@ func TestNewStatement(t *testing.T) {
 			batch: "SELECT 1;SELECT 2",
 			want:  Statement{},
 		},
+		"offsets reach only SQL Server padding": {
+			frames: []frame{{Procedure: "adhoc", Start: "18", End: "40", Text: "unknown"}},
+			batch:  "\nSELECT 1;   ",
+			want:   Statement{},
+		},
 		"system procedures belong to the call from the client": {
 			frames: []frame{
 				{Procedure: "mssqlsystemresource.sys.xp_userlock", Line: 1, Text: "\nxp_userloc    "},
@@ -105,6 +110,10 @@ func TestPatternSQLDisplay(t *testing.T) {
 		"lists of any length": {
 			text: "SELECT 1 FROM t WHERE a IN (1, 2,3) AND b IN ('x')",
 			want: "SELECT ? FROM t WHERE a IN (?) AND b IN (?)",
+		},
+		"parameters in lists": {
+			text: "SELECT 1 WHERE id IN (@a,/* x */ 2,@b) AND v IN (1, /* y */ 2)",
+			want: "SELECT ? WHERE id IN (@a, ?,@b) AND v IN (?)",
 		},
 		"comments and whitespace": {
 			text: "SELECT a -- user 7\n\tFROM t /* request 'abc */ WHERE b = 1",
@@ -213,6 +222,9 @@ func TestPatternSQLTokens(t *testing.T) {
 		"delimited identifiers":     {"SET [cost@home]=1", "SET [cost@away]=1", false},
 		"system functions":          {"SET x=@@ROWCOUNT", "SET x=@@SPID", false},
 		"IN list length":            {"SET x=1 WHERE id IN (1,2)", "SET x=2 WHERE id IN (3)", true},
+		"comments in IN list":       {"WHERE id IN (1, /* x */ 2)", "WHERE id IN (3,4)", true},
+		"parameters in IN list":     {"WHERE id IN (@p1,@p2)", "WHERE id IN (3,4)", true},
+		"expression in IN list":     {"WHERE id IN (@p1,2+1)", "WHERE id IN (3,4)", false},
 		"parameter and value":       {"SET x=@value", "SET x=2", true},
 		"nested comment":            {"SET x=/* outer /* nested */ don't */ 'alpha'", "SET x= 'beta'", true},
 		"values in a function call": {"SET x=round(1,2)", "SET x=round(1,2,3)", false},

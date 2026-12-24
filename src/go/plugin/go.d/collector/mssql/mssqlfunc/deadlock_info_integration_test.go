@@ -19,7 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// Causes a deadlock and reads it from every place where SQL Server records it. Leaves an event file of some kilobytes in
+// Exercises repeated deadlocks and truncated statements across SQL Server sources. Leaves a small event file in
 // the log folder of the server. Run with MSSQL_DSN of a sysadmin login and
 // go test -tags=integration -run TestIntegration_DeadlockInfo.
 func TestIntegration_DeadlockInfo(t *testing.T) {
@@ -66,7 +66,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 	survivor.exec("BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
 	victim.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
 	require.Eventually(t, func() bool { return !lab.now(t).Before(start) }, 5*time.Second, 50*time.Millisecond)
-	survivor.start("SET NOCOUNT ON\r\n-- clients on Windows\r\nUPDATE dbo.second SET v = 2 WHERE id = 1\r\nSELECT 1")
+	survivor.start("SET NOCOUNT ON\r\n-- clients on Windows\r\nUPDATE dbo.second SET v = 2 WHERE id = 1\r\nSELECT 1; ROLLBACK")
 	lab.waitBlocked(t, survivor)
 	_, err := victim.conn.ExecContext(victim.ctx, "EXEC dbo.change_first @id = 1")
 	require.ErrorContains(t, err, "deadlock")
@@ -167,9 +167,19 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		assert.Equal(t, "Latest report", last[0])
 		assert.GreaterOrEqual(t, last[1], start.UnixMilli())
 	})
-	t.Run("repeated deadlocks", func(t *testing.T) {
-		rows := tableRows(t, call(t, DeadlockInfoConfig{}, after, "view:patterns"), "Objects", "Deadlocks", "Victim Applications")
-		assert.Contains(t, rows, []any{object("first") + ", " + object("second"), 1, "victim"})
+	t.Run("repeated deadlocks with different values and victims", func(t *testing.T) {
+		// Reverse the priorities and change the value in the ad hoc statement.
+		first, second := lab.open(t, "survivor"), lab.open(t, "victim")
+		first.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
+		second.exec("BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
+		second.start("EXEC dbo.change_first @id = 1; ROLLBACK")
+		lab.waitBlocked(t, second)
+		_, err := first.conn.ExecContext(first.ctx, "UPDATE dbo.second SET v = 7 WHERE id = 1")
+		require.ErrorContains(t, err, "deadlock")
+
+		response := call(t, DeadlockInfoConfig{SessionName: eventSession}, after, "view:patterns")
+		rows := tableRows(t, response, "Objects", "Deadlocks", "Victims", "Victim Applications")
+		assert.Contains(t, rows, []any{object("first") + ", " + object("second"), 2, 2, "survivor, victim"})
 	})
 	t.Run("an earlier batch prefix is not the waiting statement", func(t *testing.T) {
 		long := lab.open(t, "long-batch")
@@ -214,7 +224,7 @@ func TestIntegration_DeadlockInfoWindow(t *testing.T) {
 	const before = "2026-01-01T00:00:00.999Z"
 	query := strings.Replace(queryDeadlockEvents, "sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL)",
 		"(SELECT N'file' AS file_name, N'xml_deadlock_report' AS object_name, @event AS event_data)", 1)
-	graph := "<deadlock><process-list>" + strings.Repeat("x", 5000) + "</process-list></deadlock>"
+	graph := "<deadlock><process-list>" + "😀" + strings.Repeat("x", 5000) + "</process-list></deadlock>"
 	project := func(at, xml, suffix string) []byte {
 		event := "<event timestamp=\"" + at + "\"><value>" + xml + "</value>" + suffix + "</event>"
 		var file, ts string
@@ -228,6 +238,8 @@ func TestIntegration_DeadlockInfoWindow(t *testing.T) {
 		return digest
 	}
 	id := project(before, graph, "")
+	local := graphDigest(graph)
+	assert.Equal(t, local[:], id)
 	assert.Equal(t, id, project(cut, graph, "<action/>"))
 	assert.NotEqual(t, id, project(cut, strings.Replace(graph, "x</process-list>", "y</process-list>", 1), ""))
 }

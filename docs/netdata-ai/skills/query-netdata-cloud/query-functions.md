@@ -40,10 +40,9 @@ Follow [Choose The Task](./SKILL.md#choose-the-task) for explain, review and exe
 
 ## Function classes
 
-The canonical Functions v3 protocol
-(`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`) formally defines
-**two** Function classes, distinguished by the `has_history` flag
-in the `info` response:
+The Functions v3 protocol (`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`)
+describes two common table formats. Check the accepted parameters.
+`has_history: true` alone does not imply support for log pagination.
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
@@ -279,16 +278,15 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
-`mssql:deadlock-info` lists retained deadlocks in the selected timeframe,
-newest first. It returns a table with `has_history: true`. Without a
-timeframe it considers all retained reports. A session's `Parent` is the
-`Row ID` of its deadlock. An empty `Query` can mean the waiting statement
-was outside the captured `Batch`. Use `view:patterns` to count repeated
-deadlocks across the whole timeframe, including groups omitted from the list.
+`mssql:deadlock-info` returns a table of deadlocks from `after` to `before`,
+newest first. Without `after` it considers all retained reports. A session's
+`Parent` is its deadlock's `Row ID`. An empty `Query` can mean the waiting
+statement fell outside the captured `Batch`. Use `view:patterns` to count
+repeats across the timeframe, including deadlocks omitted from the list.
 When both sources hold the graph, its `system_health` time determines the
-window. Check warning rows for omitted results, unavailable records and
-uncertain coverage, including previous event session runs. A `Latest report`
-notice is context only. An empty result with warnings cannot rule out deadlocks.
+window. Check warnings for missing results and unverified periods, including
+earlier event session runs. `Latest report` gives context only. An empty
+result with warnings cannot rule out deadlocks.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

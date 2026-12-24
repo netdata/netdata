@@ -140,10 +140,10 @@ Its small event file stays in the SQL Server log folder. Allow about two minutes
 then releases the lock before the next live sample. It also checks that a blocker seen in reports and live
 samples receives credit only once.
 
-The deadlock test needs a `sysadmin` login. It causes one deadlock and reads it from the event files, from the ring
-buffer and from an event session of its own, with a login that has only the documented grant. It leaves a small event
-file in the SQL Server log folder. On a server with many events the ring buffer case is skipped, because SQL Server
-returns only a part of a large buffer.
+The deadlock tests need a `sysadmin` login. They trigger three deadlocks and read the files, ring buffer and a
+separate event session using only the documented grant. They check repeated deadlocks with different victims,
+a waiting statement beyond the captured batch, and matching reports across a time boundary. A small event file
+stays in the SQL Server log folder. The ring buffer check skips when SQL Server returns only part of the buffer.
 
 Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
 independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
