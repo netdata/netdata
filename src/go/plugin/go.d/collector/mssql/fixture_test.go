@@ -61,7 +61,7 @@ func sessionRows() *sqlmock.Rows {
 func expectAllMetrics(mock sqlmock.Sqlmock) {
 	expectRequired(mock)
 	expectOptional(mock)
-	mock.ExpectQuery(queryJobs).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
+	expectJobInventory(mock).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
 	mock.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("j1", 1, 56, 107, 1))
 	mock.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 25))
 	expectReplication(mock)
@@ -224,7 +224,24 @@ func historyRows() *sqlmock.Rows {
 
 func activityRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "runtime"}) }
 
+// expectJobInventory covers a login that can read every job table.
+func expectJobInventory(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
+	expectJobAccess(mock, 1, 1, 1)
+	return mock.ExpectQuery(queryJobs)
+}
+
+func expectJobAccess(mock sqlmock.Sqlmock, jobs, history, activity int) {
+	mock.ExpectQuery(queryJobAccess).WillReturnRows(
+		sqlmock.NewRows([]string{"jobs", "history", "activity"}).AddRow(jobs, history, activity))
+}
+
+func expectReplicationAccess(mock sqlmock.Sqlmock, publications, subscriptions int) {
+	mock.ExpectQuery(queryReplicationAccess).WillReturnRows(
+		sqlmock.NewRows([]string{"publications", "subscriptions"}).AddRow(publications, subscriptions))
+}
+
 func expectReplication(mock sqlmock.Sqlmock) {
+	expectReplicationAccess(mock, 1, 1)
 	mock.ExpectQuery(queryReplicationStatus).
 		WillReturnRows(publicationRows().AddRow("AppDB", "Pub", 3, 69, 55, 2, 10, 4))
 	mock.ExpectQuery(querySubscriptionCount).

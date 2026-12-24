@@ -391,6 +391,26 @@ WHERE d.database_id > 4
 OPTION (HASH GROUP);
 `
 
+// The access queries tell which optional tables the login can read. A refused read would be an error on the server, and
+// SQL Server would record it again in every cycle. They check a column, which also covers a grant on single columns.
+// The answer is 0 or NULL when the database, the table or the permission is missing.
+const queryJobAccess = `
+SELECT
+  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobs', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS jobs,
+  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobhistory', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS history,
+  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobactivity', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS activity;
+`
+
+const queryReplicationAccess = `
+SELECT
+  ISNULL(HAS_PERMS_BY_NAME(
+    N'distribution.dbo.MSreplication_monitordata', N'OBJECT', N'SELECT', N'publication', N'COLUMN'), 0) AS publications,
+  ISNULL(HAS_PERMS_BY_NAME(
+    N'distribution.dbo.MSpublications', N'OBJECT', N'SELECT', N'publication_id', N'COLUMN'), 0)
+    & ISNULL(HAS_PERMS_BY_NAME(
+    N'distribution.dbo.MSsubscriptions', N'OBJECT', N'SELECT', N'publication_id', N'COLUMN'), 0) AS subscriptions;
+`
+
 const queryJobs = `
 SELECT
   CONVERT(varchar(36), job_id) AS job_id,

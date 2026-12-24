@@ -29,7 +29,7 @@ func expectIOCycleStarted(m sqlmock.Sqlmock, rows *sqlmock.Rows, started time.Ti
 	expectLocks(m)
 	expectWaits(m)
 	expectOptional(m)
-	m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+	expectJobInventory(m).WillReturnRows(jobRows())
 	expectReplication(m)
 }
 

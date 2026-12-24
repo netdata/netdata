@@ -92,7 +92,8 @@ modules:
           Functions open their own connections the first time one is used: one for `running-queries` and one that the
           others share. A slow diagnostic query therefore delays neither the metrics nor the list of running queries.
           They still share SQL Server CPU, I/O and locks. The collector never writes to the server: it creates no
-          objects, changes no settings, and leaves the Extended Events sessions it reads untouched.
+          objects, changes no settings, and leaves the Extended Events sessions it reads untouched. SQL Server lists its
+          connections under the application name `Netdata`, unless the DSN sets another one with `app name`.
 
           With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions every 10
           seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it could not
@@ -794,7 +795,7 @@ modules:
               ```
 
               On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
-          - error: "`job metrics will be unavailable: SQL Server Agent jobs query failed: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)`"
+          - error: "`job metrics will be unavailable: the login has no SELECT permission on msdb.dbo.sysjobs`"
             cause: |
               The login has no access to the SQL Server Agent tables in `msdb`. Every other metric keeps being collected;
               the message is logged once.

@@ -186,7 +186,7 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		version := strconv.Itoa(major) + ".0"
 		expectRequiredOn(m, version)
 		expectOptional(m)
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
@@ -274,11 +274,11 @@ func TestCollector_Replication(t *testing.T) {
 				"merge_slow_speed":    true,
 			},
 		},
-		"no latency measured and no subscriptions": {
+		"no latency measured and no permission on the subscriptions": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 0)
 				m.ExpectQuery(queryReplicationStatus).
 					WillReturnRows(publicationRows().AddRow("AppDB", "Pub", 1, 0, 0, 999999, 0, 0))
-				m.ExpectQuery(querySubscriptionCount).WillReturnError(errors.New("denied"))
 			},
 			want: map[string]float64{
 				"replication_latency_avg":    0,
@@ -297,12 +297,11 @@ func TestCollector_Replication(t *testing.T) {
 			},
 		},
 		"not a distributor": {
-			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("invalid object name"))
-			},
+			prepare: func(m sqlmock.Sqlmock) { expectReplicationAccess(m, 0, 0) },
 		},
 		"result interrupted": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 1)
 				m.ExpectQuery(queryReplicationStatus).WillReturnRows(publicationRows().
 					AddRow("AppDB", "Pub", 1, 0, 0, 0, 0, 0).
 					RowError(0, errors.New("connection reset")))
@@ -316,7 +315,7 @@ func TestCollector_Replication(t *testing.T) {
 			expectHadrEnabled(m, 0)
 			expectRequired(m)
 			expectOptional(m)
-			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+			expectJobInventory(m).WillReturnRows(jobRows())
 			test.prepare(m)
 
 			// Replication is optional, so the cycle succeeds in every case.
