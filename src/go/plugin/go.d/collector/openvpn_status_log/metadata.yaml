@@ -39,7 +39,7 @@ modules:
           description: |
             Status version 1 records timestamps without a time zone. The collector uses the local time zone of the Netdata Agent.
             For versions 2 and 3, the collector reads the column names from the `CLIENT_LIST` header. Extra columns and changes in column order are supported.
-            A missing common name or traffic column, or a row that differs in width from the header, causes the poll to fail.
+            The header must include `Common Name`, `Bytes Received` and `Bytes Sent`. The poll fails if a client row has a different number of fields than the header declares or contains an invalid byte count.
             Missing or invalid connection times leave a gap in the duration chart. Traffic is still collected.
 
             For repeated common names, the last matching row supplies the per-user metrics. All rows contribute to total traffic.

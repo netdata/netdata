@@ -228,14 +228,21 @@ func TestCollector_InvalidClientList(t *testing.T) {
 		"duplicate column":           "HEADER,CLIENT_LIST,Common Name,Bytes Sent,Bytes Received,Bytes Sent\n",
 		"short row after valid row":  header + "CLIENT_LIST,vpn,1,2\nCLIENT_LIST,other,3\n",
 		"extra value without column": header + "CLIENT_LIST,vpn,1,2,3\n",
+		"empty final counter":        header + "CLIENT_LIST,vpn,1,2\nCLIENT_LIST,other,3,",
+		"invalid received bytes":     header + "CLIENT_LIST,vpn,SYNTHETIC_SOURCE_MARKER,2\n",
+		"negative sent bytes":        header + "CLIENT_LIST,vpn,1,-2\n",
+		"overflowing received bytes": header + "CLIENT_LIST,vpn,9223372036854775808,2\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "status.log")
 			writeStatus(t, path, title+body)
 			c := newTestCollector(t, path, allUsers)
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
+			err := c.Check(t.Context())
+			assert.Error(t, err)
+			collecttest.AssertErrorOmits(t, err, "SYNTHETIC_SOURCE_MARKER")
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.Error(t, err)
+			collecttest.AssertErrorOmits(t, err, "SYNTHETIC_SOURCE_MARKER")
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}

@@ -160,8 +160,14 @@ func parseV2V3(sc *bufio.Scanner) ([]clientInfo, error) {
 			if len(parts) != cols.width {
 				return nil, fmt.Errorf("OpenVPN client row has %d fields, header declares %d", len(parts), cols.width)
 			}
-			bytesRx, _ := strconv.ParseInt(parts[cols.bytesReceived], 10, 64)
-			bytesTx, _ := strconv.ParseInt(parts[cols.bytesSent], 10, 64)
+			bytesRx, err := strconv.ParseInt(parts[cols.bytesReceived], 10, 64)
+			if err != nil || bytesRx < 0 {
+				return nil, errors.New("invalid Bytes Received in OpenVPN client row")
+			}
+			bytesTx, err := strconv.ParseInt(parts[cols.bytesSent], 10, 64)
+			if err != nil || bytesTx < 0 {
+				return nil, errors.New("invalid Bytes Sent in OpenVPN client row")
+			}
 			var connSince int64
 			if cols.connectedSince != 0 {
 				connSince, _ = strconv.ParseInt(parts[cols.connectedSince], 10, 64)
