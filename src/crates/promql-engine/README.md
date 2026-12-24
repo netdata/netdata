@@ -17,8 +17,9 @@ live API.
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
 come from the Agent's configuration. Raw samples stay paged across metrics and time. Exact `quantile_over_time` and
-`mad_over_time` rank the current window in replay passes. Only when the ranks cannot select the value do they sort
-the float values of the window in memory. The engine counts samples and work. It sets no limits on them.
+`mad_over_time` rank the current window in several passes. They hold the float values of a window in memory, up to 512
+values, and read a larger window again for each pass. Only when the ranks cannot select the value do they sort all float
+values of the window in memory. The engine counts samples and work. It sets no limits on them.
 
 Requests keep the nanosecond clocks of the pinned server beside its millisecond sample grid. Discovery visits one series
 at a time and reads no samples.

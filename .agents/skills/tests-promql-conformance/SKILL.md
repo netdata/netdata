@@ -49,8 +49,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 - Profiles: `server-default` and `upstream-tests` differ. A case that passes under `upstream-tests` (an optional
   feature) does not qualify `server-default`.
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
-  the current window in replay passes; only when ranks cannot select the value do they sort its float bits in
-  active-window RAM.
+  the current window in passes over its float bits, which they hold in RAM up to 1 MiB; a larger window is replayed.
+  Only when ranks cannot select the value do they sort its float bits in active-window RAM.
 - The Agent answers a request with one call into the crate. `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent`
   owns the rules of that boundary and how to change it.
 - Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness
@@ -103,7 +103,7 @@ Rules with no code owner:
   from Prometheus, not as a pass.
 - Change a qualification claim (a statement in the guide or `DESIGN.md`) only with new evidence from a run.
 - You MUST NOT replace bounded replay with a complete metric/time array or hidden RAM spill. The approved U2
-  exception is an active-window vector, only for raw-bit-ambiguous quantile and MAD.
+  exception is an active-window vector for quantile and MAD: up to 512 values, and above that only for raw-bit ambiguity.
 - You MUST NOT apply native-host math where it changes the selected portable arithmetic contract.
 - Fixed executable growth: no fixed byte threshold vetoes a useful change. Report compiled code, data and BSS separately
   from runtime allocations and RSS: the sizes before and after, the absolute and relative change, the target and

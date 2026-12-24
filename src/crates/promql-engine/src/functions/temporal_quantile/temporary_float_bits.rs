@@ -1,54 +1,111 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Exact quantile sorting in the current window’s RAM scratch.
-use crate::{functions::range::quantile_rank::Plan, storage::StorageError};
+//! The floats of the current window in RAM, and the exact quantile that sorts them.
+use crate::{
+    eval::{execution::ExecutionError, series::Row},
+    functions::range::quantile_rank::Plan,
+    model::value::{SampleRef, SampleValueRef},
+    storage::StorageError,
+};
 use go_std::sort::{Operation, Program};
 
-pub(crate) struct RamWriter<'a> {
-    values: &'a mut Vec<u64>,
-    count: usize,
+/// A window with more floats is read again for each pass. These take 4 KiB for each function of a query.
+pub(crate) const HELD_FLOATS: usize = 512;
+
+/// The floats of a window in its order. Its first pass fills it, so that the later passes need no reads.
+pub(crate) struct HeldWindow<'a> {
+    floats: &'a mut Vec<u64>,
+    whole: bool,
 }
 
-impl RamWriter<'_> {
-    pub(crate) fn push_with(
-        &mut self,
-        bits: u64,
-        row: &crate::eval::series::Row,
-    ) -> Result<(), StorageError> {
-        if self.values.len() == self.count {
-            return Err(StorageError::Invalid(
-                "temporary float replay membership changed",
-            ));
+impl<'a> HeldWindow<'a> {
+    /// Only ranks take a second pass. For another function the scratch stays as it is.
+    pub(crate) fn new(ranks: bool, floats: &'a mut Vec<u64>) -> Self {
+        if ranks {
+            floats.clear();
         }
-        row.work(1);
-        self.values.push(bits);
-        Ok(())
+        Self {
+            floats,
+            whole: ranks,
+        }
+    }
+
+    pub(crate) fn push(&mut self, value: SampleValueRef<'_>) {
+        let SampleValueRef::Float(float) = value else {
+            return;
+        };
+        if !self.whole || value.is_stale() {
+            return;
+        }
+        if self.floats.len() == HELD_FLOATS {
+            self.whole = false;
+            return;
+        }
+        self.floats.push(float.to_bits());
+    }
+
+    /// Visits the floats as samples without a time, which no rank reads. Returns false when the window is not held.
+    pub(crate) fn replay(
+        &self,
+        row: &Row,
+        mut visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<bool, ExecutionError> {
+        if !self.whole {
+            return Ok(false);
+        }
+        for &bits in self.floats.iter() {
+            row.tick()?;
+            visit(SampleRef {
+                time_ms: 0,
+                start_time_ms: 0,
+                value: SampleValueRef::Float(f64::from_bits(bits)),
+            })?;
+        }
+        Ok(true)
+    }
+
+    /// The floats for a sort. It changes their order, so the window is not held any more.
+    pub(crate) fn for_sort(
+        &mut self,
+        count: u64,
+        row: &Row,
+        read: impl FnOnce(
+            &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+        ) -> Result<(), ExecutionError>,
+    ) -> Result<&mut [u64], ExecutionError> {
+        const CHANGED: StorageError =
+            StorageError::Invalid("temporary float replay membership changed");
+        let count = usize::try_from(count)
+            .map_err(|_| StorageError::Invalid("temporary float window exceeds address space"))?;
+        if !std::mem::take(&mut self.whole) {
+            self.floats.clear();
+            self.floats.reserve(count);
+            read(&mut |sample| {
+                if let SampleValueRef::Float(float) = sample.value
+                    && !sample.value.is_stale()
+                {
+                    if self.floats.len() == count {
+                        return Err(CHANGED.into());
+                    }
+                    row.work(1);
+                    self.floats.push(float.to_bits());
+                }
+                Ok(())
+            })?;
+        }
+        if self.floats.len() != count {
+            return Err(CHANGED.into());
+        }
+        Ok(self.floats)
     }
 }
 
 /// Exact current-window sorting uses RAM only after rank ambiguity requires raw float bits.
 pub(crate) fn quantile_ram(
-    count: u64,
     plan: Plan,
-    row: &crate::eval::series::Row,
-    scratch: &mut Vec<u64>,
-    materialize: impl FnOnce(&mut RamWriter) -> Result<(), crate::eval::execution::ExecutionError>,
-) -> Result<f64, crate::eval::execution::ExecutionError> {
-    let count = usize::try_from(count)
-        .map_err(|_| StorageError::Invalid("temporary float window exceeds address space"))?;
-    scratch.clear();
-    if scratch.capacity() < count {
-        scratch.reserve(count);
-    }
-    let mut writer = RamWriter {
-        values: scratch,
-        count,
-    };
-    materialize(&mut writer)?;
-    if writer.values.len() != count {
-        return Err(StorageError::Invalid("temporary float replay membership changed").into());
-    }
-    let values = writer.values;
-    let mut program = Box::new(Program::sort(count as u64));
+    row: &Row,
+    values: &mut [u64],
+) -> Result<f64, ExecutionError> {
+    let mut program = Box::new(Program::sort(values.len() as u64));
     let mut reply = None;
     loop {
         // The sort runs O(n log n) steps after the window's last replayed point.
@@ -97,14 +154,8 @@ mod tests {
         let account = QueryAccounting::default();
         let control = Control::default();
         let row = crate::eval::series::Row::new(&control, &account);
-        let mut scratch = Vec::new();
-        let actual = quantile_ram(bits.len() as u64, plan, &row, &mut scratch, |writer| {
-            for bits in bits {
-                writer.push_with(bits, &row)?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        let mut values = bits;
+        let actual = quantile_ram(plan, &row, &mut values).unwrap();
         // The middle ranks are +0 and -0. Interpolation at the integral rank yields +0.
         assert_eq!(actual.to_bits(), 0.0f64.to_bits());
     }

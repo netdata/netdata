@@ -639,7 +639,7 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 			grids := []grid{
 				{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
 			}
-			grids = append(grids, grid{-2, 12, 1, 4}, grid{900, 1200, 60, 60})
+			grids = append(grids, grid{-2, 12, 1, 4}, grid{900, 1200, 60, 60}, grid{1200, 2400, 600, 600})
 			for _, grid := range grids {
 				expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
 				doc, sel := query(scope, expr, grid.first, grid.last, grid.step, 0)
@@ -676,7 +676,8 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 				if stats["samples"].(map[string]any)["totalQueryableSamples"] != float64(memberships) ||
 					stats["netdata"].(map[string]any)["samplesRead"] != float64(distinct) ||
 					sel["readersOpened"] != float64(len(want)) || sel["cursorsOpened"] != float64(len(want)) ||
-					sel["pinnedReplayPoints"].(float64) <= 0 {
+					// Windows that overlap are read again. So is a window with more than the 512 values that the engine holds.
+					(sel["pinnedReplayPoints"].(float64) > 0) != (grid.width > grid.step || grid.width > 512) {
 					t.Fatalf("median scope %q grid %+v: want %d members, %d memberships and %d distinct inputs, got %v", scope, grid, len(want), memberships, distinct, stats)
 				}
 				if grid.width == 301 {

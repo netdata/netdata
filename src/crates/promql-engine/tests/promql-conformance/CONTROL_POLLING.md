@@ -22,7 +22,7 @@ that. Between two checks the code computes and knows no control. Paths are relat
 | The start of the compilation | `CompiledQuery::compile_accounted`, `eval/execution/mod.rs` |
 | The start of an execution, before it opens the provider and after the selection | `eval/execution/mod.rs` |
 | Before each selection, each series taken from it and each cursor open | `storage/bounded.rs` |
-| Each evaluation step of a row (`Row::begin`), and every 1,024 points that the row delivers or replays, lookups that deliver no point and steps of the in-memory quantile sort (`Row::tick`) and open windows that a point is folded into (`Row::tick_windows`) | `model/point.rs` |
+| Each evaluation step of a row (`Row::begin`), and every 1,024 points that the row delivers or replays (also from the held window of a quantile), lookups that deliver no point and steps of the in-memory quantile sort (`Row::tick`) and open windows that a point is folded into (`Row::tick_windows`) | `model/point.rs` |
 | Each evaluation step of a query that reads no series | `eval/execution/scalar.rs` |
 | Each operator at each evaluation step | `reduce_node`, `eval/execution/operators/graph/graph_run/dispatch.rs` |
 | Each operator when its state is built, and each series in the loops that build the members of a group, match the labels of two vectors, rewrite labels before the evaluation or name the output | `operators/group.rs`, `operators/numeric.rs`, `operators/graph/mod.rs`, `graph_run/mod.rs`, `functions/binary/vector_matching.rs` |

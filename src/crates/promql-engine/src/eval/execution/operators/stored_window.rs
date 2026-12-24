@@ -8,6 +8,7 @@ use crate::{
         CursorSource, MatrixInterval, MatrixStream, Read, Row, SeriesSource, open_matrix,
         open_matrix_observed,
     },
+    functions::HeldWindow,
     functions::range::extended::ForwardRange,
     functions::range::float::{RateKind, RateWindow},
     functions::range::step::{Kernel, Output},
@@ -663,11 +664,14 @@ impl FoldRun<'_> {
             {
                 fold.consume_native();
             }
+            let ranks = matches!(window.function, RangeFunction::Numeric(kind) if kind.ranks());
+            let mut held = HeldWindow::new(ranks, &mut self.numeric_scratch);
             let mut units = 0;
             let mut kernel_error = None;
             // Finish this member's matrix before surfacing an arithmetic error.
             let mut receive = |sample: SampleRef<'_>| {
                 add_units(&mut units, weight(sample.value), account);
+                held.push(sample.value);
                 if kernel_error.is_none() {
                     match &mut reducer {
                         Reducer::Extended(rate) => rate.receive(sample),
@@ -691,13 +695,13 @@ impl FoldRun<'_> {
                     }
                 }
             };
-            let needs_input_replay = matches!(
-                window.function,
-                RangeFunction::Numeric(NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
-                    | RangeFunction::Rate(RateFunction::Extrapolated(
+            let needs_input_replay = ranks
+                || matches!(
+                    window.function,
+                    RangeFunction::Rate(RateFunction::Extrapolated(
                         RateKind::Rate | RateKind::Increase
                     ))
-            );
+                );
             if consume_input
                 && !needs_input_replay
                 && !self.plan.statistics_only
@@ -750,7 +754,7 @@ impl FoldRun<'_> {
                     &mut kernel,
                     account,
                     &mut self.work,
-                    &mut self.numeric_scratch,
+                    held,
                     &arithmetic,
                     |consume| {
                         reader.visit(Read::Replay, row, |sample| {

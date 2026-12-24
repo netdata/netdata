@@ -12,4 +12,6 @@ pub(crate) mod pointwise;
 pub mod range;
 mod temporal_quantile;
 
-pub(crate) use temporal_quantile::temporary_float_bits::quantile_ram;
+#[cfg(test)]
+pub(crate) use temporal_quantile::temporary_float_bits::HELD_FLOATS;
+pub(crate) use temporal_quantile::temporary_float_bits::{HeldWindow, quantile_ram};

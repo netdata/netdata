@@ -322,16 +322,23 @@ The user approved both.
 - **Reason.** A dbengine dataset can exceed RAM along time and along series.
 - **Consequence.** Replay trades provider work for memory. Descriptors, groups, histogram payloads, diagnostics and
   owned output still grow with the data: paging does not bound total query memory.
-- **Exact temporal quantiles.** `quantile_over_time` and `mad_over_time` select ranks by replaying the window: each
+- **Exact temporal quantiles.** `quantile_over_time` and `mad_over_time` select ranks in passes over the window: each
   pass resolves one 4-bit digit of the 64-bit order key, at most 16 passes, and a pass that proves a common leading
-  prefix jumps past it (`functions/range/quantile_rank.rs`). Only when the ranks cannot select the value and the
-  window has more than 12 members does the kernel copy that window's float bits into one vector and sort
-  them with the pinned Go sort program (`functions/temporal_quantile/mod.rs`, `Pass::Backing`;
-  `temporary_float_bits.rs`, `quantile_ram`). That copy holds one window, never the history; the engine writes no
-  files; the provider supplies no storage for it.
+  prefix jumps past it (`functions/range/quantile_rank.rs`).
+  - The first pass copies the float bits of the window into one vector, and the later passes read that vector
+    (`functions/temporal_quantile/temporary_float_bits.rs`, `HeldWindow`). It holds at most 512 values (4 KiB).
+    For a window with more, each later pass replays the window from the provider. So a window need not fit in memory.
+  - Only when the ranks cannot select the value and the window has more than 12 members does the kernel sort the float
+    bits with the pinned Go sort program (`functions/temporal_quantile/mod.rs`, `Pass::Backing`; `quantile_ram`). The
+    sort needs the whole window in the vector, also above the limit. It changes the order in the vector, so a pass
+    of `mad_over_time` after it replays the window from the provider.
+  - Each such function of a query has one vector for all its series and steps. It holds one window, never the history;
+    the engine writes no files; the provider supplies no storage for it.
   - Pinned by: `common_prefix_boundaries_keep_selected_keys_and_final_nibble`,
     `completed_populations_preserve_early_and_full_depth_ranks`,
-    `current_window_ram_keeps_nan_and_zero_sort_semantics`.
+    `current_window_ram_keeps_nan_and_zero_sort_semantics`, `ranked_windows_read_their_samples_once`,
+    `a_ranked_window_above_the_limit_is_read_again_and_not_held`,
+    `a_held_window_gives_the_bits_of_a_window_that_is_read_again`.
 
 ### The series reader
 
@@ -581,8 +588,8 @@ The user approved both.
     an info series has a histogram there, Prometheus returns an error and the engine an answer. Not pinned by a test.
   - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once` and
     `samples_read_leaves_out_the_subquery_steps_between_two_windows` (`eval/execution/tests/statistics.rs`), with the
-    figures of Prometheus, and by each case list. `fresh_ranked_windows_count_the_first_digit_on_delivery` and
-    `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` pin that a replay counts nothing. In
+    figures of Prometheus, and by each case list. `ranked_windows_read_their_samples_once` and
+    `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` pin that a later pass counts nothing. In
     `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the figures of a running Agent for `last_over_time` and
     `quantile_over_time`.
 - **`info()`.** The points of each info series that the identifying matchers of `info()` select count in

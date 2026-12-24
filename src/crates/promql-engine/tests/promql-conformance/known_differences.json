@@ -945,12 +945,6 @@
     "temporal-quantile:fault-parameter-warning:upstream-tests:0:1",
     "temporal-quantile:fault-parameter-warning:upstream-tests:0:2",
     "temporal-quantile:fault-parameter-warning:upstream-tests:0:3"
-   ],
-   "F": [
-    "temporal-quantile:fault-seek:server-default:3:2",
-    "temporal-quantile:fault-seek:server-default:3:3",
-    "temporal-quantile:fault-seek:upstream-tests:3:2",
-    "temporal-quantile:fault-seek:upstream-tests:3:3"
    ]
   },
   "temporary_quantile-unscripted": {

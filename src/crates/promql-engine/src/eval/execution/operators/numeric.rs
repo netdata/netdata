@@ -4,6 +4,7 @@ use crate::{
     base::statistics::add_units,
     eval::matrix_reader::window_value,
     eval::series::{Row, SeriesReader, SeriesSource},
+    functions::HeldWindow,
     functions::range::numeric::{NumericRangeOutput, Regression},
     functions::range::step::{Kernel, Output, Pass},
     model::annotations::AnnotationKind,
@@ -261,10 +262,7 @@ impl Plan {
         work: &mut WindowWork,
         emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        if !matches!(
-            window.kind,
-            NumericRangeFunction::Mad | NumericRangeFunction::Quantile
-        ) {
+        if !window.kind.ranks() {
             let reader = crate::eval::series::open_cursor(series, bounds, control, account)?;
             return self.reduce_windows(
                 window,
@@ -436,13 +434,11 @@ pub(super) fn ranked_window(
     let mut units = 0;
     let mut distinct = 0;
     let arithmetic = Row::new(control, account);
+    let ranked = window.kind.ranks();
+    let mut held = HeldWindow::new(ranked, scratch);
     let outcome = (|| -> Result<(Output, u64), ExecutionError> {
         // A fresh stored interval supplies its own membership pass. A computed
         // interval may have a second lane available only through window_row.
-        let ranked = matches!(
-            window.kind,
-            NumericRangeFunction::Quantile | NumericRangeFunction::Mad
-        );
         let consume_forward = matches!(input, Input::Stored { disjoint } if disjoint || ranked)
             && reader.scanned_to().is_none_or(|last| last < range.start_ms);
         let mut member = |sample: SampleRef<'_>| -> Result<(), ExecutionError> {
@@ -455,6 +451,7 @@ pub(super) fn ranked_window(
                 work.max_windows = work.max_windows.max(1);
                 work.folds = work.folds.saturating_add(1);
             }
+            held.push(sample.value);
             Ok(step.receive_with(
                 &sample,
                 crate::histogram::work::HistogramWork::streaming(&arithmetic),
@@ -494,7 +491,7 @@ pub(super) fn ranked_window(
             })?;
         }
         row.samples_read(distinct);
-        let output = finish_window(&mut step, account, work, scratch, &arithmetic, |visit| {
+        let output = finish_window(&mut step, account, work, held, &arithmetic, |visit| {
             reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
                 visit(first_window_view(point.sample, grid))?;
                 Ok(ControlFlow::Continue(()))
@@ -511,9 +508,9 @@ pub(super) fn finish_window(
     step: &mut Kernel,
     account: &QueryAccounting,
     work: &mut WindowWork,
-    scratch: &mut Vec<u64>,
+    mut held: HeldWindow<'_>,
     row: &Row,
-    mut replay: impl FnMut(
+    mut read: impl FnMut(
         &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError>,
 ) -> Result<Output, ExecutionError> {
@@ -524,40 +521,35 @@ pub(super) fn finish_window(
                     Kernel::Mad(step) => step.backing_center(),
                     _ => None,
                 };
-                let value = crate::functions::quantile_ram(
-                    backing.count,
-                    backing.plan,
-                    row,
-                    scratch,
-                    |writer| {
-                        replay(&mut |sample| {
-                            if let SampleValueRef::Float(value) = sample.value
-                                && !sample.value.is_stale()
-                            {
-                                let value = center.map_or(value, |median| {
-                                    crate::functions::mad::deviation(value, median)
-                                });
-                                writer.push_with(value.to_bits(), row)?;
-                            }
-                            Ok(())
-                        })
-                    },
-                )?;
+                let values = held.for_sort(backing.count, row, &mut read)?;
+                if let Some(median) = center {
+                    for bits in &mut *values {
+                        row.tick()?;
+                        let value = f64::from_bits(*bits);
+                        *bits = crate::functions::mad::deviation(value, median).to_bits();
+                    }
+                }
+                let value = crate::functions::quantile_ram(backing.plan, row, values)?;
                 step.backed_pass(value, account)
             }
             pass => pass,
         };
         match pass {
             Pass::Complete(result) => return Ok(result),
-            Pass::Replay => replay(&mut |sample| {
-                work.folds = work
-                    .folds
-                    .saturating_add(u64::from(!sample.value.is_stale()));
-                Ok(step.receive_with(
-                    &sample,
-                    crate::histogram::work::HistogramWork::streaming(row),
-                )?)
-            })?,
+            Pass::Replay => {
+                let mut receive = |sample: SampleRef<'_>| {
+                    work.folds = work
+                        .folds
+                        .saturating_add(u64::from(!sample.value.is_stale()));
+                    Ok(step.receive_with(
+                        &sample,
+                        crate::histogram::work::HistogramWork::streaming(row),
+                    )?)
+                };
+                if !held.replay(row, &mut receive)? {
+                    read(&mut receive)?;
+                }
+            }
             Pass::Backing(_) => unreachable!("one RAM backing pass completes each median stage"),
         }
     }
@@ -567,6 +559,7 @@ pub(super) fn finish_window(
 mod tests {
     use super::*;
     use crate::eval::series::{Row, checked_point};
+    use crate::functions::HELD_FLOATS;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         histogram::FloatHistogram,
@@ -621,12 +614,12 @@ mod tests {
     }
 
     #[test]
-    fn fresh_ranked_windows_count_the_first_digit_on_delivery() {
-        // 1 and 2 have different high digits. A second pass proves the
-        // selected classes are singletons. Both deviations are exactly 0.5.
-        for (kind, expected, passes) in [
-            (NumericRangeFunction::Quantile, 1.5, 2),
-            (NumericRangeFunction::Mad, 0.5, 3),
+    fn ranked_windows_read_their_samples_once() {
+        // 1 and 2 have different high digits, so both functions need more than one pass.
+        // Both deviations are exactly 0.5.
+        for (kind, expected) in [
+            (NumericRangeFunction::Quantile, 1.5),
+            (NumericRangeFunction::Mad, 0.5),
         ] {
             for page in [1, 17] {
                 let account = QueryAccounting::default();
@@ -658,13 +651,147 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(results, [(expected, 2)]);
-                assert_eq!(
-                    source.counters.samples_returned.load(Ordering::Relaxed),
-                    2 * passes
-                );
+                assert_eq!(source.counters.samples_returned.load(Ordering::Relaxed), 2);
                 assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
             }
         }
+    }
+
+    #[test]
+    fn a_ranked_window_above_the_limit_is_read_again_and_not_held() {
+        let (control, account) = (Control::default(), QueryAccounting::default());
+        for kind in [NumericRangeFunction::Quantile, NumericRangeFunction::Mad] {
+            // The scratch goes from one window to the next, as it does between series.
+            let mut scratch = Vec::new();
+            for count in [HELD_FLOATS, HELD_FLOATS + 1, 5] {
+                let source = GeneratedSeries::new(count, 1024, linear);
+                let bounds = TimeBounds {
+                    start_ms: 1,
+                    end_ms: count as i64 * 1000,
+                };
+                let mut reader =
+                    crate::eval::series::open_cursor(&source, bounds, &control, &account).unwrap();
+                let mut row = Row::new(&control, &account);
+                let (output, units) = ranked_window(
+                    false,
+                    Input::Stored { disjoint: true },
+                    NumericWindow {
+                        kind,
+                        parameters: [0.5, 0.],
+                    },
+                    &mut reader,
+                    Grid {
+                        start_ms: bounds.end_ms,
+                        end_ms: bounds.end_ms,
+                        interval_ms: 1,
+                    },
+                    bounds.end_ms,
+                    bounds,
+                    &mut row,
+                    &control,
+                    &account,
+                    &mut WindowWork::default(),
+                    &mut scratch,
+                )
+                .unwrap();
+                let Some(OwnedValue::Float(value)) = output.value else {
+                    panic!("expected a float");
+                };
+                let expected = match kind {
+                    NumericRangeFunction::Mad => (count / 2) as f64,
+                    _ => 8. + count as f64,
+                };
+                assert_eq!((value, units), (expected, count as u64), "{kind:?}");
+                let reads = source.counters.samples_returned.load(Ordering::Relaxed);
+                if count > HELD_FLOATS {
+                    assert!(reads > count, "{kind:?}: {reads}");
+                } else {
+                    assert_eq!(reads, count, "{kind:?}");
+                }
+                assert_eq!(scratch.capacity(), HELD_FLOATS, "{kind:?}");
+            }
+        }
+    }
+
+    /// The passes over a held window against the passes over the window itself.
+    #[test]
+    fn a_held_window_gives_the_bits_of_a_window_that_is_read_again() {
+        const VALUES: [u64; 14] = [
+            0,
+            0x8000_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+            0x3ff0_0000_0000_0001,
+            0x4024_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            1,
+            0x8000_0000_0000_0001,
+            0x7ff8_0000_0000_0001,
+            0x7ff8_0000_0000_0042,
+            0xfff8_0000_0000_0003,
+            crate::model::value::STALE_NAN_BITS,
+        ];
+        let (control, account) = (Control::default(), QueryAccounting::default());
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |below: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 33) as usize % below
+        };
+        let mut sorted = [0; 2];
+        for case in 0..20_000 {
+            // Few different values, so that both zeros and several NaNs meet at one rank.
+            let kinds = [2, 6, 10, 14][next(4)];
+            let window: Vec<_> = (0..1 + next(40)).map(|_| VALUES[next(kinds)]).collect();
+            let quantile = [0., 0.25, 0.5, 0.9, 1., -1., 2.][next(7)];
+            for (index, kind) in [NumericRangeFunction::Quantile, NumericRangeFunction::Mad]
+                .into_iter()
+                .enumerate()
+            {
+                let run = |hold: bool| {
+                    let row = Row::new(&control, &account);
+                    let (mut scratch, mut reads) = (vec![7; 3], 0);
+                    let mut held = HeldWindow::new(hold, &mut scratch);
+                    let mut step = Kernel::numeric_current(kind, [quantile, 0.], 0, &account);
+                    let mut samples =
+                        |visit: &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>| {
+                            for (index, &bits) in window.iter().enumerate() {
+                                visit(SampleRef {
+                                    time_ms: index as i64,
+                                    start_time_ms: 0,
+                                    value: SampleValueRef::Float(f64::from_bits(bits)),
+                                })?;
+                            }
+                            reads += 1;
+                            Ok(())
+                        };
+                    samples(&mut |sample| {
+                        held.push(sample.value);
+                        let work = crate::histogram::work::HistogramWork::streaming(&row);
+                        Ok(step.receive_with(&sample, work)?)
+                    })
+                    .unwrap();
+                    let mut work = WindowWork::default();
+                    let output =
+                        finish_window(&mut step, &account, &mut work, held, &row, &mut samples)
+                            .unwrap();
+                    let bits = output.value.map(|value| match value {
+                        OwnedValue::Float(value) => value.to_bits(),
+                        _ => panic!("expected a float"),
+                    });
+                    ((bits, output.annotations, output.nonempty), reads)
+                };
+                let (again, _) = run(false);
+                let (once, reads) = run(true);
+                assert_eq!(once, again, "{case}: {kind:?} {quantile} {window:x?}");
+                // Only the sort for the median of a MAD destroys the order that a later pass needs.
+                assert!(reads == 1 || index == 1, "{case}: {window:x?}");
+                sorted[index] += usize::from(reads > 1);
+            }
+        }
+        assert!(sorted[1] > 100, "{sorted:?}");
     }
 
     #[test]
@@ -980,9 +1107,10 @@ mod tests {
             let account = QueryAccounting::default();
             let control = Control::default();
             let replayed = Cell::new(0);
+            // Only a window above the limit is read again.
             let bounds = TimeBounds {
                 start_ms: 1,
-                end_ms: 13,
+                end_ms: HELD_FLOATS as i64 + 1,
             };
             let mut reader = SeriesReader::new(
                 InterruptedRank {

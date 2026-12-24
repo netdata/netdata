@@ -31,6 +31,11 @@ impl NumericRangeFunction {
             Self::Smoothing => 2,
         }
     }
+
+    /// Whether the function selects ranks, for which it may need several passes over its window.
+    pub(crate) fn ranks(self) -> bool {
+        matches!(self, Self::Mad | Self::Quantile)
+    }
 }
 
 #[derive(Debug)]
@@ -214,13 +219,7 @@ impl NumericStep {
         time_ms: i64,
         account: &QueryAccounting,
     ) -> Self {
-        assert!(
-            !matches!(
-                function,
-                NumericRangeFunction::Mad | NumericRangeFunction::Quantile
-            ),
-            "order statistics use rank replay"
-        );
+        assert!(!function.ranks(), "order statistics use rank replay");
         Self {
             function,
             parameters,

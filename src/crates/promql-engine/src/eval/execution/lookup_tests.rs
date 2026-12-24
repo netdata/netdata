@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::functions::pointwise::PointwiseFunction;
+use crate::functions::{HELD_FLOATS, pointwise::PointwiseFunction};
 use crate::{model::result::OwnedValue, testing::test_storage::FixtureProvider};
 
 #[test]
@@ -1590,21 +1590,21 @@ fn projected_derived_empty_name_is_no_failure_when_on_removes_it() {
 
 #[test]
 fn instant_root_numeric_fold_avoids_a_second_complete_quantile_scan() {
-    let mut reads = Vec::new();
-    for page_size in [1, 17, 1024] {
+    // A window that is held is read by the scan and the first pass, a longer one by the later passes too.
+    for (count, page_size, reads) in [HELD_FLOATS, 4096].into_iter().flat_map(|count| {
+        let reads = if count == HELD_FLOATS { 2..3 } else { 3..50 };
+        [1, 17, 1024].map(|page_size| (count, page_size, reads.clone()))
+    }) {
         let control = Control::default();
-        let provider = FixtureProvider::new(4096, page_size, 1);
+        let time_ms = count as i64 * 1000;
+        let provider = FixtureProvider::new(count, page_size, 1);
         let query = CompiledQuery::compile(
-            b"quantile_over_time(.5,counter_total[4096s])",
+            format!("quantile_over_time(.5,counter_total[{count}s])").as_bytes(),
             EngineOptions::default(),
             &control,
         )
         .unwrap();
-        let report = query.collect_reported(
-            &provider,
-            QueryRequest::Instant { time_ms: 4_096_000 },
-            &control,
-        );
+        let report = query.collect_reported(&provider, QueryRequest::Instant { time_ms }, &control);
         let result = report.result.as_ref().unwrap();
         assert_eq!(result.series.len(), 1);
         assert!(report.annotations.is_empty());
@@ -1615,21 +1615,25 @@ fn instant_root_numeric_fold_avoids_a_second_complete_quantile_scan() {
         assert_eq!(&*series.labels.0[1].name, b"job");
         assert_eq!(&*series.labels.0[1].value, b"worker");
         assert_eq!(series.points.len(), 1);
-        assert_eq!(series.points[0].time_ms, 4_096_000);
+        assert_eq!(series.points[0].time_ms, time_ms);
         let OwnedValue::Float(value) = series.points[0].value else {
             panic!("float quantile");
         };
-        assert_eq!(value.to_bits(), 2048.5f64.to_bits());
+        assert_eq!(value.to_bits(), (count as f64 / 2.0 + 0.5).to_bits());
         let observed = &report.observations;
         assert_eq!(observed.output_samples, 1);
-        assert_eq!(observed.statistics.samples.total_queryable_samples, 4096);
-        reads.push((page_size, observed.samples_fetched));
+        assert_eq!(
+            observed.statistics.samples.total_queryable_samples,
+            count as u64
+        );
+        let fetched = observed.samples_fetched;
+        assert_eq!(fetched % count as u64, 0);
+        assert!(
+            reads.contains(&(fetched / count as u64)),
+            "instant quantile must avoid a duplicate full fold: {count} {page_size} {fetched}",
+        );
         provider.assert_closed();
     }
-    assert!(
-        reads.iter().all(|(_, fetched)| *fetched < 50 * 4096),
-        "instant quantile must avoid a duplicate full fold: {reads:?}",
-    );
 }
 
 #[test]
