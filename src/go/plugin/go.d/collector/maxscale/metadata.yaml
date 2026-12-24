@@ -63,7 +63,7 @@ modules:
             - The names of two servers must differ in more than dots, backslashes, underscores, and single quotes. With `db.one` and `db_one`, Netdata shows only one of the servers, and logs a warning.
         performance_impact:
           description: |
-            Netdata sends three requests in each collection, which is every second by default. MaxScale answers with about 10 KB, and 10 KB more for each database server. To send fewer requests, raise `update_every`.
+            Netdata sends three requests in each collection, which is every second by default. MaxScale answers with about 5 KB, plus 1.5 KB for each of its threads and 10 KB for each database server. It usually has one thread for each CPU core. To send fewer requests, raise `update_every`.
     setup:
       prerequisites:
         list:
@@ -90,6 +90,18 @@ modules:
             description: |
               Skip this step if Netdata runs on the same host as MaxScale. The official Docker image already accepts remote connections: publish its port 8989, for example with `-p 127.0.0.1:8989:8989` if Netdata runs on the Docker host.
 
+              :::caution
+
+              Everyone who can log in as `admin` through this port can change MaxScale. Before you open the port, change the default password of `admin`, and let your firewall accept only the addresses that need port 8989.
+
+              :::
+
+              Change the password of `admin`:
+
+              ```bash
+              maxctrl alter user admin 'a-new-password'
+              ```
+
               By default, the REST API listens on `127.0.0.1` only. Change this in `/etc/maxscale.cnf`:
 
               ```ini
@@ -102,12 +114,6 @@ modules:
               ```bash
               sudo systemctl restart maxscale
               ```
-
-              :::caution
-
-              Everyone who can log in as `admin` through this port can change MaxScale. Change the password of `admin` with `maxctrl alter user admin 'a-new-password'`, and let your firewall accept only the addresses that need the port.
-
-              :::
 
               Without HTTPS, the login crosses the network unencrypted. To serve HTTPS, set `admin_ssl_key` and `admin_ssl_cert` in the same section. See the [MaxScale configuration guide](https://mariadb.com/docs/maxscale/maxscale-management/deployment/installation-and-configuration/maxscale-configuration-guide).
       configuration:
@@ -297,9 +303,11 @@ modules:
             cause: |
               - `username` or `password` is wrong. A job from service discovery uses `admin` and `mariadb`, which no longer works after you change the password of `admin`.
               - The login is one of a database user. The REST API has its own users.
-              - The MaxScale options `admin_readwrite_hosts` and `admin_readonly_hosts` do not include the address of Netdata. MaxScale then gives the same answer, even when the password is right.
+              - MaxScale 24.02 or later has a list of allowed addresses in `admin_readwrite_hosts` or `admin_readonly_hosts`, without the address of Netdata. MaxScale then gives the same answer, even when the password is right.
             fix: |
-              Set `username` and `password` to the user from Prerequisites. For a discovered MaxScale, add a job with the same name to `go.d/maxscale.conf`, for example `local`. If the login works on the MaxScale host but not from the Netdata host, add the address of Netdata to `admin_readonly_hosts` and restart MaxScale.
+              Set `username` and `password` to the user from Prerequisites. For a discovered MaxScale, add a job with the same name to `go.d/maxscale.conf`, for example `local`.
+
+              If your MaxScale configuration already limits the addresses, add the one of Netdata to `admin_readonly_hosts` and restart MaxScale. Do not add this option to MaxScale before 24.02: it does not start with it.
 
               The MaxScale log, usually `/var/log/maxscale/maxscale.log`, has a line for every rejected password: `Authentication failed for`, with the name of the user.
           - error: "MaxScale REST API not found; check that the URL is correct: GET '`url`/maxscale' returned HTTP status code: 404"
@@ -354,7 +362,7 @@ modules:
               Correct the host name, or use the IP address of MaxScale.
           - error: "error on HTTP request to '`url`/maxscale': Get \"`url`/maxscale\": net/http: HTTP/1.x transport connection broken: malformed HTTP response `bytes`"
             cause: |
-              `url` has the port of a MaxScale listener for database clients, such as 4006, or the port of a database server.
+              `url` has the port of a MaxScale listener for database clients, such as 4006, or the port of a database server. The part `net/http: HTTP/1.x transport connection broken:` can be missing.
             fix: |
               Use the port of the REST API, which is 8989 by default.
           - error: "error on HTTP request to '`url`/maxscale': Get \"`url`/maxscale\": EOF"
@@ -388,6 +396,11 @@ modules:
               The host name in `url` is not in the certificate of MaxScale.
             fix: |
               Use one of the names that the message lists.
+          - error: "skipping server \"`name`\": its chart ID is taken by \"`other name`\""
+            cause: |
+              The names of two servers differ only in dots, backslashes, underscores, or single quotes, for example `db.one` and `db_one`. Their charts would have the same ID, so Netdata shows only one of the servers. The job keeps running, and Netdata logs this warning at most once an hour.
+            fix: |
+              Give one of the servers another name in MaxScale, for example `db_one_replica`.
           - error: "init HTTP client: error on creating TLS config: `reason`"
             cause: |
               A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.

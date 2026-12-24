@@ -91,8 +91,9 @@ func TestCollector_ServerAddress(t *testing.T) {
 	assert.Equal(t, map[string]string{"db": "[2001:db8::1]:3306"}, charts.addresses())
 	assert.Equal(t, chartIDs, charts.ids())
 
-	srv.servers = `{"data":[{"id":"db","attributes":{"parameters":{"address":null,"port":null,"socket":"/run/db.sock"}}}]}`
-	charts.collect()
+	srv.servers = `{"data":[{"id":"db","attributes":{"statistics":{"connections":7},
+		"parameters":{"address":null,"port":null,"socket":"/run/db.sock"}}}]}`
+	assert.Equal(t, map[string]int64{"db": 7}, charts.collect())
 	assert.Equal(t, map[string]string{"db": "/run/db.sock"}, charts.addresses())
 	assert.Equal(t, chartIDs, charts.ids())
 }

@@ -107,14 +107,17 @@ func TestCollector_Collect(t *testing.T) {
 
 func TestCollector_ThreadTotals(t *testing.T) {
 	c, srv := newTestCollector(t)
+	// Every total is different, so that no two metrics can be mixed up.
 	srv.threads = `{"data":[
-		{"attributes":{"stats":{"state":"Active","reads":27,"writes":5,"errors":3,"hangups":1,"accepts":4,
-			"sessions":10,"zombies":1,"current_descriptors":4,
-			"query_classifier_cache":{"hits":19,"misses":9,"inserts":3,"evictions":7}}}},
-		{"attributes":{"stats":{"state":"Draining","reads":8,"writes":2,"errors":6,"hangups":1,"accepts":3,
-			"sessions":2,"zombies":3,"current_descriptors":7,
-			"query_classifier_cache":{"hits":1,"misses":2,"inserts":6,"evictions":1}}}},
+		{"attributes":{"stats":{"state":"Active","reads":100,"writes":200,"accepts":300,"errors":400,"hangups":500,
+			"sessions":600,"zombies":700,"current_descriptors":800,
+			"query_classifier_cache":{"hits":900,"misses":1000,"inserts":1100,"evictions":1200}}}},
+		{"attributes":{"stats":{"state":"Active","reads":1,"writes":2,"accepts":3,"errors":4,"hangups":5,
+			"sessions":6,"zombies":7,"current_descriptors":8,
+			"query_classifier_cache":{"hits":9,"misses":10,"inserts":11,"evictions":12}}}},
 		{"attributes":{"stats":{"state":"Active"}}},
+		{"attributes":{"stats":{"state":"Draining"}}},
+		{"attributes":{"stats":{"state":"Draining"}}},
 		{"attributes":{"stats":{"state":"Dormant"}}}
 	]}`
 	srv.servers = `{"data":[]}`
@@ -123,21 +126,21 @@ func TestCollector_ThreadTotals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]float64{
 		"uptime":                     61298,
-		"threads_reads":              35,
-		"threads_writes":             7,
-		"threads_accepts":            7,
-		"threads_errors":             9,
-		"threads_hangups":            2,
-		"threads_sessions":           12,
-		"threads_zombies":            4,
-		"threads_current_fds":        11,
-		"threads_active":             2,
-		"threads_draining":           1,
+		"threads_reads":              101,
+		"threads_writes":             202,
+		"threads_accepts":            303,
+		"threads_errors":             404,
+		"threads_hangups":            505,
+		"threads_sessions":           606,
+		"threads_zombies":            707,
+		"threads_current_fds":        808,
+		"threads_active":             3,
+		"threads_draining":           2,
 		"threads_dormant":            1,
-		"threads_qc_cache_hits":      20,
-		"threads_qc_cache_misses":    11,
-		"threads_qc_cache_inserts":   9,
-		"threads_qc_cache_evictions": 8,
+		"threads_qc_cache_hits":      909,
+		"threads_qc_cache_misses":    1010,
+		"threads_qc_cache_inserts":   1111,
+		"threads_qc_cache_evictions": 1212,
 	}, got)
 }
 
