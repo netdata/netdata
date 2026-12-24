@@ -615,7 +615,7 @@ func timeMultiplier(time string) float64 {
 	// TODO: Change code to detect and modify properly IIS time (in milliseconds)
 	// Convert to microseconds:
 	//   - nginx time is in seconds with a milliseconds' resolution.
-	if strings.IndexByte(time, '.') > 0 {
+	if strings.IndexByte(time, '.') >= 0 {
 		return 1e6
 	}
 	//   - apache time is in microseconds.

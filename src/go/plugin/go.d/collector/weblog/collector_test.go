@@ -533,14 +533,14 @@ func TestCollector_Collect_customTimeUnits(t *testing.T) {
 	collr.LogType = logs.TypeJSON
 	collr.CustomTimeFields = []customTimeField{{Name: "time", Histogram: []float64{0.1, 0.5}}}
 	startLog(t, collr, line)
-	appendLog(t, collr, line+`{"time":"50000"}`+"\n"+`{"time":"1.000"}`+"\n")
+	appendLog(t, collr, line+`{"time":".200"}`+"\n"+`{"time":"50000"}`+"\n"+`{"time":"1.000"}`+"\n")
 
 	assert.Subset(t, collectSeries(t, collr), map[string]float64{
 		"custom_time_field_0_time_min":                    50000,
 		"custom_time_field_0_time_max":                    1000000,
-		"custom_time_field_0_time_avg":                    400000,
+		"custom_time_field_0_time_avg":                    350000,
 		`custom_time_field_0_time_hist_bucket{le="0.1"}`:  1,
-		`custom_time_field_0_time_hist_bucket{le="0.5"}`:  1,
+		`custom_time_field_0_time_hist_bucket{le="0.5"}`:  2,
 		`custom_time_field_0_time_hist_bucket{le="+Inf"}`: 1,
 	}, "a time with a dot is in seconds, a whole number is in microseconds")
 }
