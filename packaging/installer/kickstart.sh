@@ -3280,7 +3280,7 @@ validate_args() {
     else
       AUTO_UPDATE=1
     fi
-  elif [ "${NETDATA_INSTALL_MAJOR_VERSION}" ]; then
+  elif [ -n "${INSTALL_MAJOR_VERSION}" ]; then
     warning "Forcibly disabling auto updates as a specific major version was requested."
     AUTO_UPDATE=0
   elif [ "${NETDATA_AUTO_UPDATES}" = 1 ]; then
