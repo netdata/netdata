@@ -91,10 +91,10 @@ type (
 		reqMethod      string
 		reqURL         string
 		reqProto       string
-		reqSize        int
+		reqSize        int64
 		reqProcTime    float64
 		respCode       int
-		respSize       int
+		respSize       int64
 		upsRespTime    float64
 		sslProto       string
 		sslCipherSuite string
@@ -291,7 +291,7 @@ func (l *logLine) assignReqSize(size string) error {
 		l.reqSize = 0
 		return nil
 	}
-	v, err := strconv.Atoi(size)
+	v, err := strconv.ParseInt(size, 10, 64)
 	if err != nil || !isSizeValid(v) {
 		return errBadReqSize
 	}
@@ -305,7 +305,7 @@ func (l *logLine) assignRespSize(size string) error {
 		l.respSize = 0
 		return nil
 	}
-	v, err := strconv.Atoi(size)
+	v, err := strconv.ParseInt(size, 10, 64)
 	if err != nil || !isSizeValid(v) {
 		return errBadRespSize
 	}
@@ -510,7 +510,7 @@ func isEmptyString(s string) bool {
 	return s == emptyString || s == ""
 }
 
-func isEmptyNumber(n int) bool {
+func isEmptyNumber[T int | int64](n T) bool {
 	return n == emptyNumber
 }
 
@@ -592,7 +592,7 @@ func isRespCodeValid(code int) bool {
 	return code >= 100 && code <= 600
 }
 
-func isSizeValid(size int) bool {
+func isSizeValid(size int64) bool {
 	return size >= 0
 }
 
