@@ -193,25 +193,30 @@ func formatPeriod(first, last time.Time) string {
 	}
 }
 
-// queryPlanShape is a plan of a query: all stored plans with the same operators, and their runs together.
-type queryPlanShape struct {
-	hash          string
-	planIDs       []int64 // ascending
+// A stored plan owns its compilation and forcing state even when another plan has the same operators.
+type storedPlan struct {
+	id, queryID   int64
 	compiled      time.Time
 	forced        bool
 	forceFailures int64
 	forceReason   string
-	runs          int64
-	duration      float64 // of all runs together, in milliseconds
-	cpu           float64
-	reads         float64
-	rows          float64
-	first, last   time.Time // executions
+}
+
+// queryPlanShape aggregates runtime statistics across plans with the same operators.
+type queryPlanShape struct {
+	hash        string
+	plans       []storedPlan // ascending by plan ID
+	runs        int64
+	duration    float64 // of all runs together, in milliseconds
+	cpu         float64
+	reads       float64
+	rows        float64
+	first, last time.Time // executions
 }
 
 // label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
 // 12:30 UTC · plan 14.
-func (s queryPlanShape) label(allDuration float64, planID int64) string {
+func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
 	var parts []string
 	if s.runs == 0 {
 		parts = append(parts, "no recorded runs")
@@ -226,15 +231,25 @@ func (s queryPlanShape) label(allDuration float64, planID int64) string {
 			formatPeriod(s.first, s.last),
 		)
 	}
-	parts = append(parts, fmt.Sprintf("plan %d", planID))
-	if s.forced {
+	parts = append(parts, fmt.Sprintf("plan %d", plan.id))
+	if plan.forced {
 		parts = append(parts, "forced")
 	}
 	return strings.Join(parts, " · ")
 }
 
-func (s queryPlanShape) latestPlan() int64 {
-	return s.planIDs[len(s.planIDs)-1]
+func (s queryPlanShape) latestPlan() storedPlan {
+	return s.plans[len(s.plans)-1]
+}
+
+// displayPlan uses the requested plan for its shape and the latest plan for each other choice.
+func (s queryPlanShape) displayPlan(id int64) (storedPlan, bool) {
+	for _, plan := range s.plans {
+		if plan.id == id {
+			return plan, true
+		}
+	}
+	return s.latestPlan(), false
 }
 
 // groupPlans adds up plans with the same shape. The shape with the most total time comes first.
@@ -249,13 +264,7 @@ func groupPlans(plans []queryPlanShape) []queryPlanShape {
 			continue
 		}
 		s := &shapes[i]
-		s.planIDs = append(s.planIDs, plan.planIDs...)
-		if plan.compiled.Before(s.compiled) {
-			s.compiled = plan.compiled
-		}
-		s.forced = s.forced || plan.forced
-		s.forceFailures += plan.forceFailures
-		s.forceReason = cmp.Or(plan.forceReason, s.forceReason)
+		s.plans = append(s.plans, plan.plans...)
 		if plan.runs > 0 {
 			if s.runs == 0 || plan.first.Before(s.first) {
 				s.first = plan.first
@@ -271,10 +280,10 @@ func groupPlans(plans []queryPlanShape) []queryPlanShape {
 		s.rows += plan.rows
 	}
 	for i := range shapes {
-		slices.Sort(shapes[i].planIDs)
+		slices.SortFunc(shapes[i].plans, func(a, b storedPlan) int { return cmp.Compare(a.id, b.id) })
 	}
 	slices.SortStableFunc(shapes, func(a, b queryPlanShape) int {
-		return cmp.Or(cmp.Compare(b.duration, a.duration), cmp.Compare(b.latestPlan(), a.latestPlan()))
+		return cmp.Or(cmp.Compare(b.duration, a.duration), cmp.Compare(b.latestPlan().id, a.latestPlan().id))
 	})
 	return shapes
 }

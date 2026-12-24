@@ -395,10 +395,11 @@ WHILE @i < 3 BEGIN INSERT @r EXEC dbo.back_and_forth %d; SET @i += 1; END; WAITF
 				value,
 			))
 		}
+		owners := make(map[string]string)
 		plans := make(map[string]string)
 		waitFor(t, func() bool {
 			rows, err := lab.admin.QueryContext(t.Context(), fmt.Sprintf(`
-SELECT CONVERT(VARCHAR(20), p.plan_id), CASE WHEN p.query_plan LIKE N'%%ParameterCompiledValue="(101)"%%' THEN N'101' ELSE N'202' END
+SELECT CONVERT(VARCHAR(20), p.plan_id), CONVERT(VARCHAR(20), p.query_id), CASE WHEN p.query_plan LIKE N'%%ParameterCompiledValue="(101)"%%' THEN N'101' ELSE N'202' END
 FROM %[1]ssys.query_store_plan p
 JOIN %[1]ssys.query_store_query q ON q.query_id = p.query_id
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
@@ -406,8 +407,9 @@ WHERE t.query_sql_text LIKE N'(@id int)SELECT pad AS two_settings%%'`, databaseP
 			require.NoError(t, err)
 			defer rows.Close()
 			for rows.Next() {
-				var id, value string
-				require.NoError(t, rows.Scan(&id, &value))
+				var id, owner, value string
+				require.NoError(t, rows.Scan(&id, &owner, &value))
+				owners[id] = owner
 				plans[id] = value
 			}
 			require.NoError(t, rows.Err())
@@ -426,7 +428,7 @@ WHERE t.query_sql_text LIKE N'(@id int)SELECT pad AS two_settings%%'`, databaseP
 			require.Equal(t, 200, response.Status, response.Message)
 			assert.Contains(t, response.Help, "2 runs with this plan")
 			assert.Contains(t, response.Help, "@id = "+value)
-			assert.Contains(t, response.Help, "(this is plan "+id+")")
+			assert.Contains(t, response.Help, "(this is plan "+id+" for query ID "+owners[id]+")")
 		}
 	})
 

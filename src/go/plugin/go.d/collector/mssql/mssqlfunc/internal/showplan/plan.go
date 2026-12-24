@@ -529,10 +529,8 @@ func (r *planReader) warnings(e *element) []string {
 // left out when it has a value of the plan that looks like a name.
 func (r *planReader) conversion(expression string) string {
 	conversion := firstConversion(expression)
-	for value := range r.unquoted {
-		if strings.Contains(conversion, value) {
-			return ""
-		}
+	if r.unquoted.mayContain(conversion) {
+		return ""
 	}
 	if text := readableExpression(conversion, nil, r.options.Literals); text != hiddenValue {
 		return text

@@ -4,7 +4,6 @@ package showplan
 
 import (
 	"cmp"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,28 +34,93 @@ func AllLiterals() Literals {
 // LiteralsOf shows only the values that the query text, as the reader sees it, has as well.
 func LiteralsOf(query string) Literals {
 	known := make(map[string]struct{})
-	negative := false
+	var previous, before token
 	for rest := query; rest != ""; {
+		switch {
+		case strings.HasPrefix(rest, "--"):
+			end := strings.IndexAny(rest, "\r\n")
+			if end < 0 {
+				rest = ""
+			} else {
+				rest = rest[end:]
+			}
+			continue
+		case strings.HasPrefix(rest, "/*"):
+			rest = afterComment(rest[2:])
+			continue
+		}
+
 		var t token
-		switch t, rest = nextToken(rest); t.kind {
+		if rest[0] == '"' {
+			end := quotedEnd(rest, 0, '"')
+			t, rest = token{tokenName, rest[:end]}, rest[end:]
+		} else {
+			t, rest = nextToken(rest)
+		}
+		switch t.kind {
 		case tokenSpace:
 			continue
 		case tokenWord:
 			if strings.EqualFold(t.text, nullValue) {
 				known[nullValue] = struct{}{}
 			}
-		case tokenString, tokenNumber:
-			key := literalKey(t.text)
-			known[key] = struct{}{}
-			if negative && t.kind == tokenNumber {
-				known["-"+key] = struct{}{}
+		case tokenString:
+			if key := literalKey(t.text); key != "" {
+				known[key] = struct{}{}
 			}
+		case tokenNumber:
+			key := numberKey(t.text)
+			if previous.text == "-" {
+				if !unarySign(before) {
+					break // A possible subtraction does not establish a negative literal.
+				}
+				key = "-" + key
+			} else if previous.text == "+" && before.text == "-" {
+				break // Do not infer the result of a chain of signs.
+			}
+			known[key] = struct{}{}
 		}
-		negative = t.text == "-"
+		before, previous = previous, t
 	}
 	return Literals{
 		known: known,
 	}
+}
+
+// A minus after an operand can be subtraction. Only infer a negative literal in an unambiguous position.
+func unarySign(previous token) bool {
+	switch previous.kind {
+	case tokenCompare:
+		return true
+	case tokenSign:
+		return previous.text != ")" && previous.text != "." && previous.text != "-"
+	case tokenWord:
+		switch strings.ToLower(previous.text) {
+		case "select", "then", "else", "when", "between", "and", "or", "return", "by", "distinct", "top":
+			return true
+		}
+	}
+	return previous == (token{})
+}
+
+// SQL Server allows nested block comments.
+func afterComment(s string) string {
+	for depth := 1; len(s) > 0; {
+		switch {
+		case strings.HasPrefix(s, "/*"):
+			depth++
+			s = s[2:]
+		case strings.HasPrefix(s, "*/"):
+			depth--
+			s = s[2:]
+			if depth == 0 {
+				return s
+			}
+		default:
+			s = s[1:]
+		}
+	}
+	return ""
 }
 
 func (l Literals) shows(literal string) bool {
@@ -79,15 +143,15 @@ func (l Literals) has(key string) bool {
 	return ok
 }
 
-// literalKey makes a literal of the query text equal to the one SQL Server writes into the plan. The plan can add the N
-// prefix, midnight to a date, a currency sign to money and zeros to a number, or write a number with an exponent.
+// SQL Server can add an N or GUID prefix. The contents must match exactly. A date-like string can be plain text.
 func literalKey(literal string) string {
-	if start := strings.IndexByte(literal, '\''); start >= 0 { // 'text', N'text' or {guid'text'}
-		text := strings.TrimSuffix(strings.TrimSuffix(literal[start:], "}"), "'")
-		if date, clock, ok := strings.Cut(text, " 00:00:00"); ok && strings.Trim(clock, ".0") == "" {
-			return date
+	if start := strings.IndexByte(literal, '\''); start >= 0 {
+		quoted := strings.TrimSuffix(literal[start:], "}")
+		// In a truncated string the last quote may be the second half of an escaped pair.
+		if len(quoted) < 2 || !strings.HasSuffix(quoted, "'") || strings.Count(quoted, "'")%2 != 0 {
+			return ""
 		}
-		return text
+		return quoted[:len(quoted)-1]
 	}
 	return numberKey(literal)
 }
@@ -260,18 +324,41 @@ var (
 	beforeNull = []string{"is", "not", "then", "else"}
 )
 
-// unquotedValues counts the values that SQL Server writes into an expression without quotes, such as the text in a
-// sql_variant: [c]=Jane [Roe]. Nothing in the expression tells them from names, only the plan's list of its constants.
-type unquotedValues map[string]int
+// SQL Server can write a sql_variant as [c]=Jane [Roe]. Only the list of constants distinguishes the text from
+// names. Index their prefixes once so matching one token never scans every constant in the expression.
+type unquotedValues struct {
+	next   map[prefixByte]int
+	counts map[int]int
+}
+
+type prefixByte struct {
+	prefix int
+	b      byte
+}
 
 func unquotedOf(constants []string) unquotedValues {
-	values := make(unquotedValues)
-	for _, constant := range constants {
-		if constant != "" && !isLiteral(constant) {
-			values[constant]++
+	var u unquotedValues
+	for _, value := range constants {
+		if value == "" || isLiteral(value) {
+			continue
 		}
+		if u.next == nil {
+			u.next = make(map[prefixByte]int)
+			u.counts = make(map[int]int)
+		}
+		prefix := 0
+		for i := 0; i < len(value); i++ {
+			key := prefixByte{prefix, value[i]}
+			id := u.next[key]
+			if id == 0 {
+				id = len(u.next) + 1
+				u.next[key] = id
+			}
+			prefix = id
+		}
+		u.counts[prefix]++
 	}
-	return values
+	return u
 }
 
 // isLiteral says whether nextToken finds the end of a constant without help.
@@ -287,20 +374,46 @@ func isLiteral(constant string) bool {
 	return rest == "" && (t.kind == tokenNumber || t.kind == tokenString)
 }
 
-// first returns the longest value that s starts with. It is not a part of a longer word.
-func (u unquotedValues) first(s string) string {
-	longest := ""
-	for value := range u {
-		if len(value) <= len(longest) || !strings.HasPrefix(s, value) {
+// first finds the longest matching constant. One extra pass over the input allows lookahead for shared
+// prefixes. Overlapping near matches that would require repeated rescans make the expression ambiguous.
+func (u unquotedValues) first(s string, lookahead *int, wholeWord bool) (value string, id int) {
+	prefix := 0
+	for i := 0; i < len(s); i++ {
+		prefix = u.next[prefixByte{prefix, s[i]}]
+		if prefix == 0 {
+			break
+		}
+		*lookahead--
+		if *lookahead < 0 {
+			break
+		}
+		if _, ok := u.counts[prefix]; !ok {
 			continue
 		}
-		last, _ := utf8.DecodeLastRuneInString(value)
-		next, _ := utf8.DecodeRuneInString(s[len(value):])
-		if !isWordRune(last) || !isWordRune(next) {
-			longest = value
+		if wholeWord {
+			last, _ := utf8.DecodeLastRuneInString(s[:i+1])
+			next, _ := utf8.DecodeRuneInString(s[i+1:])
+			if isWordRune(last) && isWordRune(next) {
+				continue
+			}
+		}
+		value, id = s[:i+1], prefix
+	}
+	return value, id
+}
+
+// mayContain also checks inside names and words. Conversion warnings have no list of their own constants.
+func (u unquotedValues) mayContain(s string) bool {
+	if len(u.next) == 0 {
+		return false
+	}
+	lookahead := len(s)
+	for i := 0; i < len(s); i++ {
+		if _, id := u.first(s[i:], &lookahead, false); id != 0 || lookahead < 0 {
+			return true
 		}
 	}
-	return longest
+	return false
 }
 
 // readableExpression shortens an expression of a plan. SQL Server writes every name in full and in brackets, such as
@@ -336,26 +449,35 @@ type call struct {
 
 func (r *expressionReader) read(expression string) (text string, ok bool) {
 	ok = true
-	missing := maps.Clone(r.unquoted)
+	lookahead := 2 * len(expression)
 	afterOperand := false // Something must be between two names or values.
 	for rest := expression; rest != ""; {
-		if value := r.unquoted.first(rest); value != "" {
-			missing[value]--
+		value, id := r.unquoted.first(rest, &lookahead, true)
+		if lookahead < 0 {
+			return expression, false
+		}
+		if id != 0 {
+			r.unquoted.counts[id]--
 			ok = ok && !afterOperand
 			afterOperand = true
 			r.writeValue(value, r.literals.showsUnquoted(value))
-			r.previous = token{
-				kind: tokenString,
-				text: value,
-			}
+			r.previous = token{kind: tokenString, text: value}
 			rest = rest[len(value):]
 			continue
 		}
 		var t token
-		t, rest = nextToken(rest)
 		previous := r.previous
-		value := t.kind == tokenNumber || t.kind == tokenString
-		operand := value || t.kind == tokenName || t.kind == tokenWord
+		t, rest = nextToken(rest)
+		// In a warning or conversion the sign can be outside parentheses and absent from the Const list.
+		if t.text == "-" && unarySign(previous) {
+			if unsigned := strings.TrimLeftFunc(rest, unicode.IsSpace); unsigned != "" {
+				if number, after := nextToken(unsigned); number.kind == tokenNumber {
+					t, rest = token{tokenNumber, "-" + number.text}, after
+				}
+			}
+		}
+		isValue := t.kind == tokenNumber || t.kind == tokenString
+		operand := isValue || t.kind == tokenName || t.kind == tokenWord
 		called := t.text == "(" && afterOperand && (previous.kind == tokenName || previous.kind == tokenWord)
 		switch {
 		case afterOperand && !called:
@@ -379,7 +501,11 @@ func (r *expressionReader) read(expression string) (text string, ok bool) {
 			r.writeValue(t.text, defaultStyle || r.literals.shows(t.text))
 		case tokenSpace:
 			r.previous = previous
-			beforeCompare := rest != "" && strings.IndexByte("=<>!", rest[0]) >= 0 && r.unquoted.first(rest) == ""
+			beforeCompare := rest != "" && strings.IndexByte("=<>!", rest[0]) >= 0
+			if beforeCompare {
+				_, id := r.unquoted.first(rest, &lookahead, true)
+				beforeCompare = id == 0
+			}
 			if !beforeCompare && previous.kind != tokenCompare { // which brings its own spaces
 				r.out.WriteString(t.text)
 			}
@@ -401,7 +527,7 @@ func (r *expressionReader) read(expression string) (text string, ok bool) {
 			ok = false
 		}
 	}
-	for _, count := range missing {
+	for _, count := range r.unquoted.counts {
 		ok = ok && count <= 0
 	}
 	return r.out.String(), ok
@@ -425,8 +551,8 @@ func (r *expressionReader) call() call {
 // name writes the name that starts with the part first, and returns what follows it.
 func (r *expressionReader) name(first, rest string) string {
 	parts, rest := nameParts(first, rest)
-	if after, ok := strings.CutPrefix(rest, " as ["); ok {
-		alias, after := nextToken("[" + after)
+	if strings.HasPrefix(rest, " as [") {
+		alias, after := nextToken(rest[len(" as "):])
 		parts, rest = nameParts(alias.text, after)
 	}
 	r.out.WriteString(joinName(parts))

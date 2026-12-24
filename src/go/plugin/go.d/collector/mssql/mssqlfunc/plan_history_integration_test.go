@@ -33,7 +33,7 @@ func TestIntegration_PlanHistorySQL(t *testing.T) {
 		plan         string
 		interval     int
 		first, last  int // when the first and the last run ended
-		lastDuration int
+		lastDuration float64
 		count        int
 		duration     float64 // average
 	}
@@ -42,6 +42,18 @@ func TestIntegration_PlanHistorySQL(t *testing.T) {
 		want []string // rows in the order of Extra Time
 	}
 	queries := map[string]query{
+		"return within a window": {
+			runs: []runs{
+				{"A", 1, 60000, 300000, 120000, 2, 60001},
+				// A slower overlapping run in another stats row finished later but started before B.
+				{"A", 1, 330000, 330000, 240000, 1, 240000},
+				{"B", 1, 120000, 120000, 1, 1, 1},
+			},
+			want: []string{
+				"A > B, 1 times, 0 runs -, 1 runs 1.00 ms, extra -, mixed",
+				"B > A, 1 times, 1 runs 1.00 ms, 0 runs -, extra -, mixed",
+			},
+		},
 		"one change within an interval": {
 			runs: []runs{
 				{"A", 1, 0, 100, 2, 3, 2},
@@ -135,6 +147,26 @@ func TestIntegration_PlanHistorySQL(t *testing.T) {
 		},
 	}
 
+	// The relative IDs do not tell us whether the old plan ran again.
+	for _, plans := range []string{"AB", "BA"} {
+		old, next := plans[:1], plans[1:]
+		for _, duration := range []float64{1.5, 1, 0.999} {
+			q := query{runs: []runs{
+				{old, 1, 100, 201, duration, 2, 2},
+				{next, 1, 200, 501, 1, 5, 10},
+			}}
+			if duration >= 1 {
+				q.want = []string{old + " > " + next + ", 1 times, 2 runs 2.00 ms, 5 runs 10.00 ms, extra 40.00"}
+			} else {
+				q.want = []string{
+					old + " > " + next + ", 2 times, 0 runs -, 0 runs -, extra -, mixed",
+					next + " > " + old + ", 1 times, 0 runs -, 0 runs -, extra -, mixed",
+				}
+			}
+			queries[fmt.Sprintf("%s last duration %g ms", plans, duration)] = q
+		}
+	}
+
 	admin, err := sql.Open("sqlserver", getDSN(t))
 	require.NoError(t, err)
 	defer admin.Close()
@@ -184,7 +216,7 @@ CREATE TABLE dbo.query_store_runtime_stats (
 				return start.Add(time.Duration(r.interval)*time.Hour + time.Duration(milliseconds)*time.Millisecond)
 			}
 			exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, 1, 1, 1)",
-				plan, r.interval, at(r.first), at(r.last), r.count, r.duration*1000, int64(r.lastDuration)*1000)
+				plan, r.interval, at(r.first), at(r.last), r.count, r.duration*1000, int64(r.lastDuration*1000))
 		}
 	}
 	reader := planHistoryReader{
@@ -238,6 +270,27 @@ CREATE TABLE dbo.query_store_runtime_stats (
 			assert.ElementsMatch(t, q.want, got[name])
 		})
 	}
+	t.Run("a return is dated and filtered by completion", func(t *testing.T) {
+		end := start.Add(time.Hour + 5*time.Minute)
+		for name, window := range map[string]planHistoryQuery{
+			"inclusive start": {after: end, before: end.Add(time.Minute)},
+			"exclusive end":   {after: end.Add(-2 * time.Minute), before: end},
+		} {
+			t.Run(name, func(t *testing.T) {
+				window.sort = planHistoryLastChange
+				found, err := reader.read(t.Context(), window, 100)
+				require.NoError(t, err)
+				if window.before.Equal(end) {
+					assert.Empty(t, found)
+					return
+				}
+				require.Len(t, found, 1)
+				assert.Equal(t, "return within a window", found[0].query)
+				assert.Equal(t, "A", shapes[found[0].new.shape])
+				assert.Equal(t, end.UnixMilli(), found[0].last)
+			})
+		}
+	})
 	ranked := true
 	for _, c := range changes {
 		assert.True(t, ranked || !c.extra.Valid, "rows without Extra Time come last")

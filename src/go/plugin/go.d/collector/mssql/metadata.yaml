@@ -1786,11 +1786,11 @@ modules:
             - The costs and rows of operators are estimates. Query Store measures only whole runs. The help text
               shows how often the plan ran, and its average duration, CPU time, reads and rows.
             - Plans with the same operators and indexes are one choice in the Plan list, also when SQL Server compiled
-              them several times. The measured runs are those of all these plans. The rows of the table are from one of
-              them: the plan ID that was opened, or else the latest one.
+              them several times. The measured runs cover all these plans. The operators, compile time and forcing
+              status belong to the selected plan ID, or to the latest ID for that choice by default.
             - SQL Server counts every OPEN and every FETCH statement of a cursor as a run.
-            - `?` stands for a value that the query text does not show, such as the parameter values that the plan was
-              compiled for. A whole condition reads `?` when Netdata cannot tell a value in it from a name. Turn on
+            - `?` hides a value that Netdata cannot match to the query text, such as a compiled parameter value.
+              A whole condition reads `?` when Netdata cannot tell a value in it from a name. Turn on
               `functions.query_plan.show_values` to see the values.
             - The help text also says when the plan is forced, and whether SQL Server failed to use it. It names the
               databases where Query Store is off, because their queries are missing here.
@@ -1968,7 +1968,7 @@ modules:
               - name: Last Change
                 type: timestamp
                 unit: ""
-                description: "When the query last started to use the new plan. This is the end of the first run with it."
+                description: "When the first recorded run with the new plan finished. If a plan returns within one interval, Netdata uses the completion that shows it returned. Query Store can miss earlier runs with that plan."
               - name: Query
                 type: string
                 unit: ""
@@ -2074,7 +2074,7 @@ modules:
                 visibility: hidden
                 description: "Operators of the new plan, like Previous Plan. The dashboard can show the difference between both."
           performance: |
-            One query per request in each database with Query Store on. It reads the runtime statistics of every query that has more than one plan, for all the time that Query Store keeps, so a shorter timeframe does not make it cheaper. Netdata then reads the plans of the returned changes for the comparison, for at most 5 seconds or half the remaining time. Limited by `functions.plan_history.timeout`.
+            One query per request in each database with Query Store on. It reads the runtime statistics of every query that has more than one plan, for all the time that Query Store keeps, so a shorter timeframe does not make it cheaper. Netdata then reads the plans for comparison in rank order, for at most 5 seconds or half the remaining time. Limited by `functions.plan_history.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. The compared plans show `?` for every value that the query text does not show. Restrict access to authorized people, or turn the Function off with `functions.plan_history.disabled`.
           prerequisites:

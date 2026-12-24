@@ -78,9 +78,9 @@ func expectStatement(mock sqlmock.Sqlmock, queryID int64) {
 			"query_id", "plan_id", "shape", "forced", "failures", "reason", "compiled",
 			"runs", "duration", "cpu", "reads", "row_count", "first_run", "last_run",
 		}).
-			AddRow(70, 4, "0x01", 0, 0, "", at, 3, 60.0, 30.0, 300.0, 3.0, at, at.Add(time.Hour)).
-			AddRow(70, 5, "0x02", 1, 1, "NO_INDEX", at, 1, 20.0, 10.0, 50.0, 1.0, at, at).
-			AddRow(71, 9, "0x01", 0, 0, "", at, 0, 0.0, 0.0, 0.0, 0.0, nil, nil))
+			AddRow(70, 4, "0x01", 1, 2, "NO_PLAN", at, 3, 60.0, 30.0, 300.0, 3.0, at, at.Add(time.Hour)).
+			AddRow(71, 5, "0x02", 1, 1, "NO_INDEX", at, 1, 20.0, 10.0, 50.0, 1.0, at, at).
+			AddRow(71, 9, "0x01", 0, 0, "", at.Add(2*time.Hour), 0, 0.0, 0.0, 0.0, 0.0, nil, nil))
 }
 
 func expectPlanText(mock sqlmock.Sqlmock, planID int64, text any) {
@@ -127,13 +127,16 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"Query: " + testPlanQuery,
 		"3 runs with this plan (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
 		"This plan has 75% of the total time of the query, which has 2 plans.",
-		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9 (this is plan 9), plan hash 0x01.",
+		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9 (this is plan 9 for query ID 71), plan hash 0x01.",
 		missingPermission + ": secret",
 		"functions.query_plan.show_values",
 	} {
 		assert.Contains(t, response.Help, want)
 	}
 	assert.NotContains(t, response.Help, "forced plan")
+	assert.NotContains(t, response.Help, "NO_PLAN")
+	assert.Contains(t, response.Help, "First compiled 2026-01-01 12:00 UTC")
+	assert.NotContains(t, response.RequiredParams[1].Options[1].Name, "forced")
 
 	columns := make([]string, len(queryPlanColumns))
 	for name, column := range response.Columns {
@@ -195,8 +198,10 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 			plans, selected := planOptionNames(response.RequiredParams[1])
 			assert.Equal(t, []string{"auto", "4", "5"}, plans)
 			assert.Equal(t, "4", selected)
-			assert.Contains(t, response.RequiredParams[1].Options[1].Name, "plan 4")
-			assert.Contains(t, response.Help, "plan IDs 4, 9 (this is plan 4)")
+			assert.Contains(t, response.RequiredParams[1].Options[1].Name, "plan 4 · forced")
+			assert.Contains(t, response.Help, "First compiled 2026-01-01 10:00 UTC")
+			assert.Contains(t, response.Help, "2 times, last because of NO_PLAN")
+			assert.Contains(t, response.Help, "plan IDs 4, 9 (this is plan 4 for query ID 70)")
 		})
 	}
 }

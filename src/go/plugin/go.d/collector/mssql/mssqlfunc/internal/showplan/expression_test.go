@@ -3,6 +3,7 @@
 package showplan
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -35,7 +36,8 @@ func TestReadableExpression(t *testing.T) {
 		"values of the query text": {
 			query:      "SELECT 1 FROM t WHERE status = 1 AND total > 5 AND delta = -7 AND name LIKE 'It''s%' AND created < '2026-12-01'",
 			expression: "[t].[status]=(1) AND [t].[total]>(5.00) AND [t].[delta]=(-7) AND [t].[name] like N'It''s%' AND [t].[created]<'2026-12-01 00:00:00.000'",
-			want:       "t.status = 1 AND t.total > 5.00 AND t.delta = -7 AND t.name like N'It''s%' AND t.created < '2026-12-01 00:00:00.000'",
+			want:       "t.status = 1 AND t.total > 5.00 AND t.delta = -7 AND t.name like N'It''s%' AND t.created < ?",
+			wantAll:    "t.status = 1 AND t.total > 5.00 AND t.delta = -7 AND t.name like N'It''s%' AND t.created < '2026-12-01 00:00:00.000'",
 		},
 		"values that the query text does not have": {
 			query:      "(@id int, @name nvarchar(100))SELECT 1 FROM t WHERE id = @id AND name = @name AND status = 1 OPTION (RECOMPILE)",
@@ -91,6 +93,42 @@ func TestReadableExpression(t *testing.T) {
 			expression: "[t].[a]>(7) AND [t].[b]=(-7)",
 			want:       "t.a > 7 AND t.b = ?",
 			wantAll:    "t.a > 7 AND t.b = -7",
+		},
+		"negative literals do not authorize their magnitude": {
+			query:      "SELECT -7, - $8 FROM t WHERE a = - /* scale */ 9",
+			expression: "[a]=(-7) OR [a]=(7) OR [a]=($-8.00) OR [a]=($8.00) OR [a]=(-9) OR [a]=(9)",
+			want:       "a = -7 OR a = ? OR a = $-8.00 OR a = ? OR a = -9 OR a = ?",
+			wantAll:    "a = -7 OR a = 7 OR a = $-8.00 OR a = $8.00 OR a = -9 OR a = 9",
+		},
+		"subtraction does not authorize a negative value": {
+			query:      "SELECT a - 7, [b]-8, abs(c) - 9 FROM t",
+			expression: "[a]=(-7) OR [b]=(-8) OR [c]=(-9)",
+			want:       "a = ? OR b = ? OR c = ?",
+			wantAll:    "a = -7 OR b = -8 OR c = -9",
+		},
+		"contents of comments and identifiers are not literals": {
+			query:      "SELECT [3], \"4\" /* 5 /* nested */ 6 */ FROM t -- 7\nWHERE a = 8",
+			expression: "[a] IN ((3),(4),(5),(6),(7),(8))",
+			want:       "a IN (?,?,?,?,?,8)",
+			wantAll:    "a IN (3,4,5,6,7,8)",
+		},
+		"midnight is part of the text even for a date-like string": {
+			query:      "SELECT 'pending', '2026-12-01', 'sent 00:00:00'",
+			expression: "[a]=N'pending 00:00:00' OR [b]='2026-12-01 00:00:00' OR [c]='sent' OR [d]='sent 00:00:00'",
+			want:       "a = ? OR b = ? OR c = ? OR d = 'sent 00:00:00'",
+			wantAll:    "a = N'pending 00:00:00' OR b = '2026-12-01 00:00:00' OR c = 'sent' OR d = 'sent 00:00:00'",
+		},
+		"truncated text does not authorize a complete value": {
+			query:      "SELECT N'unfinished",
+			expression: "[a]=N'unfinished'",
+			want:       "a = ?",
+			wantAll:    "a = N'unfinished'",
+		},
+		"an unparenthesized negative plan value is one literal": {
+			query:      "SELECT 7",
+			expression: "[a]=-7 OR [b]=7",
+			want:       "a = ? OR b = 7",
+			wantAll:    "a = -7 OR b = 7",
 		},
 		"unique identifiers": {
 			query:      "SELECT 1 FROM t WHERE a = '6F9619FF-8B86-D011-B42D-00C04FC964FF'",
@@ -150,6 +188,52 @@ func TestReadableExpression(t *testing.T) {
 	}
 }
 
+func TestReadableExpressionOverlappingPrefixes(t *testing.T) {
+	// A repeated prefix could otherwise require checking nearly the whole suffix at each operator.
+	prefix := strings.Repeat("[x]+", 1000)
+	value := prefix + "[secret]"
+	expression := prefix + value
+	assert.Equal(t, hiddenValue, readableExpression(expression, []string{value}, Literals{}))
+	assert.Contains(t, readableExpression(expression, []string{value}, AllLiterals()), "[secret]")
+}
+
+func TestReadableExpressionManyValues(t *testing.T) {
+	const n = 2000
+	parts, constants := make([]string, n), make([]string, n)
+	for i := range parts {
+		constants[i] = fmt.Sprintf("Customer %04d", i)
+		parts[i] = "[shop].[dbo].[customers].[region] as [c].[region]=" + constants[i]
+	}
+	got := readableExpression(strings.Join(parts, " OR "), constants, Literals{})
+	assert.Equal(t, strings.Repeat("c.region = ? OR ", n-1)+"c.region = ?", got)
+}
+
+// Aliases and unquoted constants can both occur thousands of times in one predicate.
+func BenchmarkReadableExpression(b *testing.B) {
+	for _, n := range []int{500, 1000, 2000, 4000} {
+		for _, kind := range []string{"aliases", "unquoted"} {
+			b.Run(fmt.Sprintf("%s/%d", kind, n), func(b *testing.B) {
+				parts, constants := make([]string, n), make([]string, n)
+				for i := range parts {
+					if kind == "aliases" {
+						parts[i], constants[i] = "[shop].[dbo].[customers].[region] as [c].[region]=(3)", "(3)"
+					} else {
+						constants[i] = fmt.Sprintf("Customer %04d", i)
+						parts[i] = "[c].[region]=" + constants[i]
+					}
+				}
+				expression := strings.Join(parts, " OR ")
+				b.ReportAllocs()
+				for b.Loop() {
+					if readableExpression(expression, constants, Literals{}) == hiddenValue {
+						b.Fatal("the predicate was lost")
+					}
+				}
+			})
+		}
+	}
+}
+
 // A number, a text or a word with a digit in the result is in the query text, or it is a name, a size or a style.
 func FuzzReadableExpression(f *testing.F) {
 	f.Add("[t].[a]=N'x' OR [t].[b]=(-1)", "SELECT 1")
@@ -171,7 +255,7 @@ func FuzzReadableExpression(f *testing.F) {
 			case tokenString:
 				ok = literals.shows(found.text)
 			case tokenNumber:
-				ok = literals.shows(found.text) || found.text == "0" && previous.text == ","
+				ok = literals.shows(found.text) || previous.text == "-" && literals.shows("-"+found.text) || found.text == "0" && previous.text == ","
 			case tokenWord:
 				ok = !strings.ContainsFunc(found.text, unicode.IsDigit) ||
 					strings.Contains(expression, "["+found.text) || // a name

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,7 +134,8 @@ func (r *planHistoryReader) readDatabase(
 // less often because it is slow.
 //
 // A plan came back within an interval when its last run started after the first run of another plan had ended. So each
-// plan has two points in an interval, its first run and the start of its last run. It is not enough that the last run
+// plan has two points in an interval. Order a possible return by its start, before any first completion at the same
+// instant. Report and filter both points by their observed completion. It is not enough that the last run
 // ended later: when a plan changes on a busy server, some runs with the old plan are still under way. Nothing tells how
 // many runs were before and after another plan's, so the runs of a plan that came back count for neither side.
 //
@@ -173,44 +173,57 @@ FROM (
            LAG(reads) OVER (PARTITION BY query_id ORDER BY use_number) AS old_reads,
            LAG(row_count) OVER (PARTITION BY query_id ORDER BY use_number) AS old_row_count
     FROM (
-      SELECT query_id, shape, use_number, MAX(plan_id) AS plan_id, MIN(at) AS first_run, MAX(mixed) AS mixed,
+      SELECT query_id, shape, use_number, MAX(plan_id) AS plan_id, MIN(completed) AS first_run, MAX(mixed) AS mixed,
              SUM(runs * counted) AS runs, SUM(duration * counted) AS duration, SUM(cpu * counted) AS cpu,
              SUM(reads * counted) AS reads, SUM(row_count * counted) AS row_count
       FROM (
         SELECT points.*, 1 - same_plan AS mixed, CASE WHEN point = 1 THEN same_plan ELSE 0 END AS counted,
                SUM(starts) OVER (
-                 PARTITION BY query_id ORDER BY interval_id, at, plan_id, point ROWS UNBOUNDED PRECEDING
+                 PARTITION BY query_id ORDER BY %[8]s ROWS UNBOUNDED PRECEDING
                ) AS use_number
         FROM (
           SELECT points.*,
-                 CASE WHEN shape = LAG(shape) OVER (PARTITION BY query_id ORDER BY interval_id, at, plan_id, point)
+                 CASE WHEN shape = LAG(shape) OVER (PARTITION BY query_id ORDER BY %[8]s)
                       THEN 0 ELSE 1 END AS starts,
                  -- 1 when the two points of a plan in an interval follow each other
                  CASE WHEN shape = CASE point
-                        WHEN 1 THEN LEAD(shape) OVER (PARTITION BY query_id ORDER BY interval_id, at, plan_id, point)
-                        ELSE LAG(shape) OVER (PARTITION BY query_id ORDER BY interval_id, at, plan_id, point)
+                        WHEN 1 THEN LEAD(shape) OVER (PARTITION BY query_id ORDER BY %[8]s)
+                        ELSE LAG(shape) OVER (PARTITION BY query_id ORDER BY %[8]s)
                       END THEN 1 ELSE 0 END AS same_plan
           FROM (
-            SELECT used.*, points.point, points.at
+            SELECT used.*, points.point, points.at, points.completed, points.priority
             FROM (
-              SELECT p.query_id, p.shape, rs.runtime_stats_interval_id AS interval_id, MAX(p.plan_id) AS plan_id,
-                     MIN(rs.first_execution_time) AS first_run,
-                     -- Seconds first, because DATEADD takes no more than 24 days in milliseconds.
-                     MAX(DATEADD(MILLISECOND, -(rs.last_duration / 1000 %% 1000),
-                                 DATEADD(SECOND, -rs.last_duration / 1000000, rs.last_execution_time))) AS last_run,
-                     SUM(rs.count_executions) AS runs,
-                     SUM(rs.avg_duration * rs.count_executions) AS duration,
-                     SUM(rs.avg_cpu_time * rs.count_executions) AS cpu,
-                     SUM(rs.avg_logical_io_reads * rs.count_executions) AS reads,
-                     SUM(rs.avg_rowcount * rs.count_executions) AS row_count
-              FROM (%[5]s) AS p
-              JOIN %[1]ssys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
-              WHERE rs.count_executions > 0
-              GROUP BY p.query_id, p.shape, rs.runtime_stats_interval_id
+              SELECT query_id, shape, interval_id, MAX(plan_id) AS plan_id,
+                     MIN(first_execution_time) AS first_run, MAX(started) AS last_start,
+                     MAX(CASE WHEN latest = 1 THEN last_execution_time END) AS last_end,
+                     SUM(count_executions) AS runs,
+                     SUM(avg_duration * count_executions) AS duration,
+                     SUM(avg_cpu_time * count_executions) AS cpu,
+                     SUM(avg_logical_io_reads * count_executions) AS reads,
+                     SUM(avg_rowcount * count_executions) AS row_count
+              FROM (
+                -- Several runtime rows can describe one interval. Keep the end paired with the latest start.
+                SELECT p.query_id, p.shape, p.plan_id, rs.runtime_stats_interval_id AS interval_id,
+                       rs.first_execution_time, rs.last_execution_time, timing.started,
+                       rs.count_executions, rs.avg_duration, rs.avg_cpu_time, rs.avg_logical_io_reads, rs.avg_rowcount,
+                       ROW_NUMBER() OVER (
+                         PARTITION BY p.query_id, p.shape, rs.runtime_stats_interval_id
+                         ORDER BY timing.started DESC, rs.last_execution_time
+                       ) AS latest
+                FROM (%[5]s) AS p
+                JOIN %[1]ssys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
+                -- DATEADD takes an int. Keep the microseconds even for runs longer than 24 days.
+                CROSS APPLY (VALUES (DATEADD(MICROSECOND, -(rs.last_duration %% 1000000),
+                                     DATEADD(SECOND, -(rs.last_duration / 1000000), rs.last_execution_time)))) AS timing(started)
+                WHERE rs.count_executions > 0
+              ) AS stats
+              GROUP BY query_id, shape, interval_id
             ) AS used
             CROSS APPLY (
-              VALUES (1, first_run), (2, CASE WHEN last_run > first_run THEN last_run ELSE first_run END)
-            ) AS points(point, at)
+              VALUES (1, first_run, first_run, 1),
+                     (2, CASE WHEN last_start > first_run THEN last_start ELSE first_run END, last_end,
+                         CASE WHEN last_start > first_run THEN 0 ELSE 1 END)
+            ) AS points(point, at, completed, priority)
           ) AS points
         ) AS points
       ) AS points
@@ -234,70 +247,84 @@ ORDER BY c.%[6]s DESC;`,
 		)),
 		order,
 		fmt.Sprintf(queryStoreProcedures, db.prefix),
+		"interval_id, at, priority, first_run DESC, plan_id, point",
 	)
 }
 
-// addTexts adds the operators of both plans to the changes, the first changes first, until the time or the size is used
-// up. The other changes have no comparison.
+var errPlanTextsTooLarge = errors.New("the plans are too large")
+
+// addTexts spends both budgets in rank order. Only consecutive changes from the same database can share a read.
 func (r *planHistoryReader) addTexts(ctx context.Context, changes []planChange) error {
 	ctx, cancel := halfOfTimeLeft(ctx, planHistoryTextTime)
 	defer cancel()
 
 	var errs error
-	size := 0
+	remaining := planHistoryTextBytes
 	failed := make(map[queryStoreDatabase]bool)
-	for batch := range slices.Chunk(changes, planHistoryTextBatch) {
-		texts := make(map[queryStoreDatabase]map[int64]string)
-		for _, db := range r.databases {
-			queries := make(map[int64]string) // the query text of each plan ID
-			for _, c := range batch {
-				if c.database == db {
-					queries[c.old.planID], queries[c.new.planID] = c.query, c.query
-				}
-			}
-			if len(queries) == 0 || failed[db] {
-				continue
-			}
-			operators, err := r.operators(ctx, db, queries)
-			if err != nil {
-				failed[db] = true
-				errs = errors.Join(errs, fmt.Errorf("database %s: %w", db.name, err))
-				continue
-			}
-			texts[db] = operators
+	for len(changes) > 0 && ctx.Err() == nil {
+		db := changes[0].database
+		n := 1
+		for n < len(changes) && n < planHistoryTextBatch && changes[n].database == db {
+			n++
 		}
+		batch := changes[:n]
+		changes = changes[n:]
+		if failed[db] {
+			continue
+		}
+
+		texts, err := r.operators(ctx, db, batch, remaining)
 		for i := range batch {
 			c := &batch[i]
-			before, after := texts[c.database][c.old.planID], texts[c.database][c.new.planID]
-			if size += len(before) + len(after); size > planHistoryTextBytes {
-				return errors.Join(errs, errors.New("the plans are too large"))
+			before, haveOld := texts[c.old.planID]
+			after, haveNew := texts[c.new.planID]
+			if err != nil && (!haveOld || !haveNew) {
+				break // The read stopped partway through this comparison.
+			}
+			remaining -= len(before) + len(after)
+			if remaining < 0 {
+				return errors.Join(errs, errPlanTextsTooLarge)
 			}
 			c.old.text, c.new.text = before, after
 		}
-		if ctx.Err() != nil {
-			return errs
+		if err != nil {
+			if errors.Is(err, errPlanTextsTooLarge) {
+				return errors.Join(errs, err)
+			}
+			failed[db] = true
+			errs = errors.Join(errs, fmt.Errorf("database %s: %w", db.name, err))
 		}
 	}
 	return errs
 }
 
-// operators returns the operators of the plans whose IDs are the keys of queries, as text. It keeps one plan at a time
-// in memory, because a plan can have several megabytes.
+// operators reads each plan once, in order of first use. A timeout can leave earlier comparisons complete.
+// Keep just one XML document at a time and at most the remaining response budget of rendered text.
 func (r *planHistoryReader) operators(
 	ctx context.Context,
 	db queryStoreDatabase,
-	queries map[int64]string,
+	batch []planChange,
+	remaining int,
 ) (map[int64]string, error) {
-	params := make([]string, 0, len(queries))
-	args := make([]any, 0, len(queries))
-	for i, id := range slices.Sorted(maps.Keys(queries)) {
-		params = append(params, "@p"+strconv.Itoa(i+1))
-		args = append(args, id)
+	queries := make(map[int64]string)
+	var params []string
+	var args []any
+	var order strings.Builder
+	for _, c := range batch {
+		for _, id := range [...]int64{c.old.planID, c.new.planID} {
+			if _, seen := queries[id]; seen {
+				continue
+			}
+			queries[id] = c.query
+			args = append(args, id)
+			param := "@p" + strconv.Itoa(len(args))
+			params = append(params, param)
+			fmt.Fprintf(&order, " WHEN %s THEN %d", param, len(args))
+		}
 	}
 	rows, err := r.store.deps.DB().QueryContext(ctx, fmt.Sprintf(
-		"SELECT plan_id, COALESCE(query_plan, N'') FROM %ssys.query_store_plan WHERE plan_id IN (%s);",
-		db.prefix,
-		strings.Join(params, ","),
+		"SELECT plan_id, COALESCE(query_plan, N'') FROM %ssys.query_store_plan WHERE plan_id IN (%s) ORDER BY CASE plan_id%s END;",
+		db.prefix, strings.Join(params, ","), order.String(),
 	), args...)
 	if err != nil {
 		return nil, err
@@ -308,15 +335,22 @@ func (r *planHistoryReader) operators(
 		var id int64
 		var text string
 		if err := rows.Scan(&id, &text); err != nil {
-			return nil, err
+			return operators, err
 		}
 		plan, err := showplan.Parse(text, showplan.Options{
 			Database: db.name,
 			Literals: showplan.LiteralsOf(queries[id]),
 		})
-		if err == nil { // otherwise the change has no comparison
-			operators[id] = plan.Text(planHistoryOperators)
+		if err != nil {
+			operators[id] = ""
+			continue
 		}
+		rendered := plan.Text(planHistoryOperators)
+		remaining -= len(rendered)
+		if remaining < 0 {
+			return operators, errPlanTextsTooLarge
+		}
+		operators[id] = rendered
 	}
 	return operators, rows.Err()
 }

@@ -209,20 +209,20 @@ ORDER BY p.plan_id;`, db.prefix, queryStoreShapesSQL(db, fmt.Sprintf(`query_id I
 
 	var plans []queryPlanShape
 	for rows.Next() {
-		var queryID, planID int64
-		var plan queryPlanShape
+		var plan storedPlan
+		var shape queryPlanShape
 		var first, last sql.NullTime
 		if err := rows.Scan(
-			&queryID, &planID, &plan.hash, &plan.forced, &plan.forceFailures, &plan.forceReason, &plan.compiled,
-			&plan.runs, &plan.duration, &plan.cpu, &plan.reads, &plan.rows, &first, &last,
+			&plan.queryID, &plan.id, &shape.hash, &plan.forced, &plan.forceFailures, &plan.forceReason, &plan.compiled,
+			&shape.runs, &shape.duration, &shape.cpu, &shape.reads, &shape.rows, &first, &last,
 		); err != nil {
 			return err
 		}
-		plan.planIDs = []int64{planID}
-		plan.first, plan.last = first.Time, last.Time
-		plans = append(plans, plan)
-		if !slices.Contains(statement.queryIDs, queryID) {
-			statement.queryIDs = append(statement.queryIDs, queryID)
+		shape.plans = []storedPlan{plan}
+		shape.first, shape.last = first.Time, last.Time
+		plans = append(plans, shape)
+		if !slices.Contains(statement.queryIDs, plan.queryID) {
+			statement.queryIDs = append(statement.queryIDs, plan.queryID)
 		}
 	}
 	slices.Sort(statement.queryIDs)
