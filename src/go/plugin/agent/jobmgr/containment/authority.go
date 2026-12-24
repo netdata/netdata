@@ -91,7 +91,7 @@ type attempt struct {
 	fence     func(error)
 	fenceErr  error
 	stopGrace time.Duration
-	onStuck   func()
+	onStuck   func() bool
 	settled   chan struct{}
 	released  chan struct{}
 }
@@ -314,17 +314,22 @@ func (at *attempt) reportStuck() {
 		a.mu.Unlock()
 		return
 	}
+	first := true
 	var fenceErr error
 	if at.onStuck != nil {
-		fenceErr = callContainmentFence(func(error) { at.onStuck() }, nil)
+		fenceErr = callContainmentFence(func(error) { first = at.onStuck() }, nil)
 		at.fenceErr = errors.Join(at.fenceErr, fenceErr)
 	}
 	census := a.census
 	age := time.Since(at.started)
 	a.mu.Unlock()
 
+	level := jobmgr.DiagnosticError
+	if !first {
+		level = jobmgr.DiagnosticInfo
+	}
 	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
-		Level:      jobmgr.DiagnosticError,
+		Level:      level,
 		Name:       "job manager contained attempt is stuck",
 		Resource:   at.identity.Resource,
 		State:      at.identity.Namespace.String(),

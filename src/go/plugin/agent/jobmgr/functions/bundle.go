@@ -179,7 +179,7 @@ func (fb *functionBundle) invoke(
 	}
 	if fb.stuckCallbacks != 0 {
 		fb.mu.Unlock()
-		return functionErrorResult(503, "%s is busy: an earlier request did not stop, try again later", fb.subject())
+		return functionErrorResult(503, "%s is busy: an earlier call did not stop, try again later", fb.subject())
 	}
 	fb.invocationID++
 	invocationID := fb.invocationID
@@ -235,16 +235,19 @@ func (fb *functionBundle) invoke(
 	return response.result, response.err
 }
 
-// markStuck runs under the attempt-authority lock. Bundle admissions must therefore release bundle.mu before entering
-// the authority.
-func (fc *functionCallback) markStuck() {
+// markStuck blocks the handler and reports whether this callback is the first to do so. It runs under the
+// attempt-authority lock. Bundle admissions must therefore release bundle.mu before entering the authority.
+func (fc *functionCallback) markStuck() bool {
 	bundle := fc.bundle
 	bundle.mu.Lock()
 	defer bundle.mu.Unlock()
-	if !fc.completed {
-		fc.stuck = true
-		bundle.stuckCallbacks++
+	// The callback can return between the end of its stop grace and this call.
+	if fc.completed {
+		return false
 	}
+	fc.stuck = true
+	bundle.stuckCallbacks++
+	return bundle.stuckCallbacks == 1
 }
 
 // markCrashed closes the handler for good. A panicked handler may have corrupted its own state, so it is not entered

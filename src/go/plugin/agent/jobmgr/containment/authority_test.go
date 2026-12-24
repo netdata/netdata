@@ -336,11 +336,12 @@ func TestAuthorityReportsAttemptStuckAfterStopGrace(t *testing.T) {
 	released := event{"job manager contained attempt released", jobmgr.DiagnosticInfo}
 
 	for name, test := range map[string]struct {
-		grace  time.Duration
-		cause  error
-		stops  time.Duration
-		stuck  int
-		events []event
+		grace   time.Duration
+		cause   error
+		stops   time.Duration
+		blocked bool
+		stuck   int
+		events  []event
 	}{
 		"caller cancels, worker stops in time": {
 			grace: grace, cause: context.Canceled, stops: grace - time.Second,
@@ -353,6 +354,14 @@ func TestAuthorityReportsAttemptStuckAfterStopGrace(t *testing.T) {
 		"caller cancels, worker stops late": {
 			grace: grace, cause: context.Canceled, stops: 10 * grace, stuck: 1,
 			events: []event{contained(jobmgr.DiagnosticInfo), stuck, released},
+		},
+		"worker stops late, owner is blocked already": {
+			grace: grace, cause: context.Canceled, stops: 10 * grace, blocked: true, stuck: 1,
+			events: []event{
+				contained(jobmgr.DiagnosticInfo),
+				{"job manager contained attempt is stuck", jobmgr.DiagnosticInfo},
+				released,
+			},
 		},
 		"fuse expires, worker stops in time": {
 			grace: grace, cause: jobmgr.ErrProcessAttemptDeadline, stops: grace - time.Second,
@@ -378,7 +387,10 @@ func TestAuthorityReportsAttemptStuckAfterStopGrace(t *testing.T) {
 					},
 				}
 				if test.grace != 0 {
-					plan.OnStuck = func() { calls.Add(1) }
+					plan.OnStuck = func() bool {
+						calls.Add(1)
+						return !test.blocked
+					}
 				}
 				attempt, err := authority.start(t.Context(), plan)
 				require.NoError(t, err)
@@ -406,7 +418,7 @@ func TestAuthorityContainsStuckCallbackPanics(t *testing.T) {
 		attempt, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
 			Identity:  testIdentity(jobmgr.ProcessAttemptFunctionInvocation, "module/job", "module/job"),
 			StopGrace: time.Second,
-			OnStuck:   func() { panic("provider-sensitive-stuck-panic") },
+			OnStuck:   func() bool { panic("provider-sensitive-stuck-panic") },
 			Work: func(context.Context, jobmgr.ProcessAttemptAdmission) error {
 				<-release
 				return nil
@@ -429,7 +441,7 @@ func TestAuthorityRejectsStuckCallbackWithoutStopGrace(t *testing.T) {
 	authority := newTestAuthority(t, time.Second, time.Second, nil)
 	_, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
 		Identity: testIdentity(jobmgr.ProcessAttemptFunctionInvocation, "module/job", "module/job"),
-		OnStuck:  func() {},
+		OnStuck:  func() bool { return true },
 		Work:     func(context.Context, jobmgr.ProcessAttemptAdmission) error { return nil },
 	})
 	require.ErrorContains(t, err, "invalid attempt plan")

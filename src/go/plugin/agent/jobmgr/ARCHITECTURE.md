@@ -357,8 +357,9 @@ panic each emit a diagnostic event, while an attempt that admits or returns in t
 
 A cut does not show that a worker ignores cancellation: the cut is the first it hears of it. An attempt can declare a
 `StopGrace`, the time its worker may need to stop. If the worker still runs after that, the attempt is **stuck**: the
-authority logs an error and calls `OnStuck` once, under the same rules as a containment fence. It stays `Contained`.
-With a stop grace, a cut by the caller's own cancellation or deadline is logged at info level only.
+authority calls `OnStuck` once, under the same rules as a containment fence, and logs an error, or an info line when
+`OnStuck` reports that its owner is blocked already. The attempt stays `Contained`. With a stop grace, a cut by the
+caller's own cancellation or deadline is logged at info level only.
 
 Containment fences receive the raw cut cause and execute synchronously before settlement becomes visible. They stay under
 the authority lock to preserve that ordering, so they perform only bounded in-memory state changes: they never re-enter
@@ -1637,9 +1638,10 @@ agent-level module) stages one stable process-owned handler bundle outside contr
   loops;
 - invocations of one handler run in parallel, so one that is cut leaves the others alone;
 - an invocation or availability poll that is still running `functionStopGrace` (**15 seconds**) after its cut is stuck.
-  Until every stuck callback of the bundle has returned, new requests to it get 503 and polls are skipped, so repeated
-  requests cannot pile up workers in a handler that never stops. Unrelated bundles are not affected. The grace covers
-  the slowest cooperative handler: the SQL Server driver can wait 10 seconds for the server to confirm a cancel;
+  Until every stuck callback of the bundle has returned, new requests to it get 503 and polls are skipped. Repeated
+  requests to a handler that never stops can therefore add workers only until the first one counts as stuck. Unrelated
+  bundles are not affected. The grace covers the slowest cooperative handler: the SQL Server driver can wait 10 seconds
+  for the server to confirm a cancel;
 - a panic from a handler invocation is recovered at the bundle boundary and permanently closes that bundle. Later
   requests get 503 without re-entering the handler or accumulating one process-lifetime quarantine tombstone per
   request;

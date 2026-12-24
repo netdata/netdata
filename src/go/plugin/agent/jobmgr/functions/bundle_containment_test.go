@@ -15,6 +15,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/containment"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -230,6 +231,36 @@ func TestStuckAvailabilityPollRejectsFunctionInvocations(t *testing.T) {
 		invoke()
 		require.Equal(t, 2, calls)
 	})
+}
+
+func TestFunctionCallbackReportsFirstStuckCallback(t *testing.T) {
+	bundle := newPolledFunctionBundle(t, func() bool { return true })
+	callbacks := make([]*functionCallback, 3)
+	for i := range callbacks {
+		callbacks[i] = &functionCallback{bundle: bundle}
+		bundle.references++
+	}
+	returned, first, second := callbacks[0], callbacks[1], callbacks[2]
+
+	returned.complete()
+	assert.False(t, returned.markStuck(), "a callback that has returned must not block the handler")
+	assert.Zero(t, bundle.stuckCallbacks)
+
+	assert.True(t, first.markStuck())
+	assert.False(t, second.markStuck())
+	assert.Equal(t, 2, bundle.stuckCallbacks)
+	first.complete()
+	second.complete()
+	assert.Zero(t, bundle.stuckCallbacks)
+}
+
+func TestCrashedFunctionHandlerRejectsAvailabilityPoll(t *testing.T) {
+	bundle := newPolledFunctionBundle(t, func() bool { return true })
+	_, err := bundle.invoke(t.Context(), func(context.Context) (lifecycle.SealedResult, error) { panic("sensitive") })
+	require.NoError(t, err)
+
+	_, err = bundle.startAvailabilityPoll()
+	require.ErrorIs(t, err, jobmgr.ErrProcessAttemptBusy)
 }
 
 func newPolledFunctionBundle(t *testing.T, available func() bool) *functionBundle {

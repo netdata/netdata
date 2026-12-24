@@ -85,9 +85,9 @@ func TestStuckFunctionCallBlocksOnlyItsHandler(t *testing.T) {
 				assert.Contains(
 					t,
 					h.answer(t, 503, h.selection(handler)).ErrorMessage,
-					"an earlier request did not stop",
+					"an earlier call did not stop",
 				)
-				assert.Contains(t, h.answer(t, 503, nil).ErrorMessage, "an earlier request did not stop",
+				assert.Contains(t, h.answer(t, 503, nil).ErrorMessage, "an earlier call did not stop",
 					"a request without a job must not get the data of another job")
 				h.requireOtherJobsAnswer(t, handler)
 

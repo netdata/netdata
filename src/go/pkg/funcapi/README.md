@@ -217,8 +217,9 @@ request whose own deadline passes, or which is cancelled, before its handler ret
 or 499 (`Request cancelled.`), whatever the handler returns.
 
 One handler serves several requests at the same time, and a request that ends early does not affect the others. The
-handler SHOULD return soon after its context ends. If it is still running 15 seconds later, new requests to the handler
-get 503 until it returns. A panic closes the handler until its job restarts. In both cases the job stays selectable.
+handler SHOULD return soon after its context ends. If it is still running 15 seconds after its request was cancelled or
+timed out, new requests to the handler get 503 until it returns. A panic closes the handler until its job restarts, or
+until the plugin restarts when the handler has no job. In both cases the job stays selectable.
 
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;
