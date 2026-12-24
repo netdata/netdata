@@ -11,13 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 )
 
 // queryPools runs lvs and returns the thin pools it reports. A running lvs cannot be canceled, so the context is
 // checked before and after it.
-func (c *Collector) queryPools(ctx context.Context) (map[poolID]poolUsage, error) {
+func (c *Collector) queryPools(ctx context.Context) (map[poolID]poolStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -35,9 +34,9 @@ func (c *Collector) queryPools(ctx context.Context) (map[poolID]poolUsage, error
 	return pools, nil
 }
 
-// collectPools writes the usage of every pool. A report without pools is not an error: it removes the charts of the
+// collectPools writes the status of every pool. A report without pools is not an error: it removes the charts of the
 // last pool.
-func (c *Collector) collectPools(pools map[poolID]poolUsage) error {
+func (c *Collector) collectPools(pools map[poolID]poolStatus) error {
 	if err := c.keepUnreadablePools(pools); err != nil {
 		return err
 	}
@@ -46,18 +45,18 @@ func (c *Collector) collectPools(pools map[poolID]poolUsage) error {
 			return err
 		}
 	}
-	for id, usage := range pools {
-		writePoolUsage(c.poolGauges[id], usage)
+	for id, status := range pools {
+		c.poolMetrics[id].write(status)
 	}
 	return nil
 }
 
-// keepUnreadablePools adds to pools, without readings, the charted pools that lvs left out but that are still active.
+// keepUnreadablePools adds to pools, as unreadable, the charted pools that lvs left out but that are still active.
 // When lvs cannot read the disks of a volume group, it leaves the group out and reports no error, as if the group did
 // not exist.
-func (c *Collector) keepUnreadablePools(pools map[poolID]poolUsage) error {
+func (c *Collector) keepUnreadablePools(pools map[poolID]poolStatus) error {
 	var missing []poolID
-	for id := range c.poolGauges {
+	for id := range c.poolMetrics {
 		if _, ok := pools[id]; !ok {
 			missing = append(missing, id)
 		}
@@ -73,7 +72,9 @@ func (c *Collector) keepUnreadablePools(pools map[poolID]poolUsage) error {
 	var unreadable []string
 	for _, id := range missing {
 		if devices[id.dataDevice()] {
-			pools[id] = poolUsage{}
+			pools[id] = poolStatus{
+				state: stateUnreadable,
+			}
 			unreadable = append(unreadable, id.vg+"/"+id.lv)
 		}
 	}
@@ -88,29 +89,30 @@ func (c *Collector) keepUnreadablePools(pools map[poolID]poolUsage) error {
 }
 
 // hasPools reports whether the charted pools are exactly the given pools.
-func (c *Collector) hasPools(pools map[poolID]poolUsage) bool {
-	if len(pools) != len(c.poolGauges) {
+func (c *Collector) hasPools(pools map[poolID]poolStatus) bool {
+	if len(pools) != len(c.poolMetrics) {
 		return false
 	}
 	for id := range pools {
-		if _, ok := c.poolGauges[id]; !ok {
+		if _, ok := c.poolMetrics[id]; !ok {
 			return false
 		}
 	}
 	return true
 }
 
-// setPools replaces the template set with one entry for each pool, and keeps the gauges of the pools that remain.
-func (c *Collector) setPools(pools map[poolID]poolUsage) error {
+// setPools replaces the template set with one entry for each pool, and keeps the instruments of the pools that
+// remain.
+func (c *Collector) setPools(pools map[poolID]poolStatus) error {
 	entries := make([]chartengine.TemplateEntry, 0, len(pools))
-	gauges := make(map[poolID]metrix.SnapshotMeasureSetGauge, len(pools))
+	metrics := make(map[poolID]*poolMetrics, len(pools))
 	for id := range pools {
 		entries = append(entries, poolTemplate(c.poolCharts, id))
-		gauge, ok := c.poolGauges[id]
+		m, ok := c.poolMetrics[id]
 		if !ok {
-			gauge = newPoolGauge(c.store, id)
+			m = newPoolMetrics(c.store, id)
 		}
-		gauges[id] = gauge
+		metrics[id] = m
 	}
 
 	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
@@ -119,6 +121,6 @@ func (c *Collector) setPools(pools map[poolID]poolUsage) error {
 	if err != nil {
 		return fmt.Errorf("compile thin pool charts: %w", err)
 	}
-	c.poolGauges, c.templates = gauges, templates
+	c.poolMetrics, c.templates = metrics, templates
 	return nil
 }

@@ -35,21 +35,23 @@ type poolID struct {
 	vg, lv string
 }
 
-// poolUsage holds the used space of a thin pool, in percent. A nil field has no reading.
-type poolUsage struct {
+// poolStatus holds the state of a thin pool and its used space, in percent. A nil field has no reading: an inactive or
+// failed pool has none.
+type poolStatus struct {
+	state          poolState
 	data, metadata *float64
 }
 
-func (u poolUsage) hasReadings() bool { return u.data != nil || u.metadata != nil }
+func (s poolStatus) hasUsage() bool { return s.data != nil || s.metadata != nil }
 
-// parseLVSReport returns the usage of every thin pool in the report. An inactive or failed pool has no readings.
-func parseLVSReport(data []byte) (map[poolID]poolUsage, error) {
+// parseLVSReport returns the status of every thin pool in the report.
+func parseLVSReport(data []byte) (map[poolID]poolStatus, error) {
 	var report lvsReport
 	if err := json.Unmarshal(data, &report); err != nil {
 		return nil, err
 	}
 
-	pools := make(map[poolID]poolUsage)
+	pools := make(map[poolID]poolStatus)
 	for _, r := range report.Report {
 		for _, lv := range r.LV {
 			if !lv.isThinPool() {
@@ -59,14 +61,15 @@ func parseLVSReport(data []byte) (map[poolID]poolUsage, error) {
 				vg: lv.VGName,
 				lv: lv.LVName,
 			}
-			usage := poolUsage{
+			// A disk from another host can bring a volume group with the same name and the same pools. lvs then lists a
+			// pool twice, in either order, but only one of the two can be active.
+			if _, ok := pools[id]; ok && !lv.isActive() {
+				continue
+			}
+			pools[id] = poolStatus{
+				state:    lv.poolState(),
 				data:     parsePercent(lv.DataPercent),
 				metadata: parsePercent(lv.MetadataPercent),
-			}
-			// A disk from another host can bring a volume group with the same name and the same pools. lvs then lists a
-			// pool twice, in either order, but only one of the two can be active and have readings.
-			if _, ok := pools[id]; !ok || usage.hasReadings() {
-				pools[id] = usage
 			}
 		}
 	}

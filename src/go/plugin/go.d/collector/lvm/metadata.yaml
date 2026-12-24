@@ -27,10 +27,11 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor the data and metadata space usage of LVM thin pools, and get alerts before a pool runs out of space.
+          Monitor the health and the data and metadata space usage of LVM thin pools, and get alerts when a pool fails and before it runs out of space.
 
           Thin volumes take space from their pool only when data is written to them, so a pool can run out of space while its volumes and their file systems still look free. Each thin pool has these charts:
 
+          - **Health**: whether the pool works, is full, accepts no writes to new space, or has failed.
           - **Data space**: the used part of the space that holds the data of the thin volumes and their snapshots. When it is full, writes to the volumes wait or fail, which can damage their file systems.
           - **Metadata space**: the used part of the space that maps this data to the volumes. When it is full, reads and writes return errors, and the pool can need an offline repair.
         method_description: |
@@ -56,7 +57,7 @@ modules:
         limits:
           description: |
             - Only thin pools have charts. Other logical volumes, including the thin volumes of a pool, do not.
-            - A pool reports no usage while it is inactive, has failed, or is on physical volumes that cannot be read. Its charts have gaps, and its alerts clear.
+            - A pool reports no usage while it is inactive, has failed, or is on physical volumes that cannot be read. Its health chart shows the reason, its space charts have gaps, and its space alerts clear.
             - LVM 2.02.158 (2016) or later is required. Older versions cannot print the report that the collector reads.
         performance_impact:
           description: |
@@ -147,22 +148,36 @@ modules:
               If you created the pool after Netdata started, restart Netdata. If Netdata runs in a container, give the container access to LVM as described in Prerequisites, and recreate the container.
           - error: thin pools have no usage readings
             when: When a job you configured starts. The stock job does not log it (see Auto-Detection).
-            cause: "`lvs` reports thin pools, but no usage for any of them: they are inactive or have failed. In a container, it can also mean that the container cannot use device-mapper."
+            cause: "`lvs` reports thin pools, but none of them is active. In a container, it can also mean that the container cannot use device-mapper."
             fix: |
               Check the state of the pools on the host:
 
               ```bash
-              sudo lvs -o vg_name,lv_name,lv_active,lv_health_status
+              sudo lvs -o vg_name,lv_name,lv_active
               ```
 
               - Not active: activate the volume group with `sudo vgchange -ay` and its name.
-              - Health `failed`: the pool needs a repair. Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, and follow "Thin Pool Metadata check and repair" in [lvmthin](https://man7.org/linux/man-pages/man7/lvmthin.7.html).
-              - Active and healthy, but Netdata runs in a container: pass `/dev/mapper/control` and add the `SYS_ADMIN` capability as described in Prerequisites, and recreate the container.
+              - Active, but Netdata runs in a container: pass `/dev/mapper/control` and add the `SYS_ADMIN` capability as described in Prerequisites, and recreate the container.
 
               Then restart Netdata.
+          - error: The health chart of a pool shows a problem
+            when: The chart shows a state other than `healthy` or `inactive`. An alert raises when the state is `failed`.
+            cause: |
+              - `failed`: the kernel switched the pool to fail mode, usually after I/O errors on its metadata, and permits no I/O.
+              - `metadata_read_only`: the kernel could not write the metadata. Writes to new space fail, even if the pool has free space.
+              - `out_of_data`: the pool is full. Writes to new space wait or fail.
+              - `partial`: LVM cannot find one of the physical volumes of the pool. In a container, it can also mean that the container has no access to it.
+              - `unreadable`: the pool is active, but `lvs` does not report it, because it cannot read its physical volumes.
+              - `unknown`: `lvs` reports a state that Netdata does not know.
+            fix: |
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, and check that all disks of the volume group work.
+
+              - `failed` and `metadata_read_only`: repair the pool as described under "Thin Pool Metadata check and repair" in [lvmthin](https://man7.org/linux/man-pages/man7/lvmthin.7.html).
+              - `out_of_data`: extend the pool with `sudo lvextend`, or free space in it.
+              - `partial` and `unreadable`: restore the access to the disks. If Netdata runs in a container, pass all physical volumes to it as described in Prerequisites.
           - error: "lvs does not report active thin pools, check that their physical volumes are readable: `vg`/`pool`"
             when: While the job runs. Netdata logs it at most once an hour.
-            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pools are still active, so their charts stay, with gaps."
+            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pools are still active, so their charts stay: the health chart shows `unreadable`, and the space charts have gaps."
             fix: |
               Look for disk errors in the kernel log with `sudo dmesg`, and restore the access to the disks. The charts then continue on their own. If the disks are lost for good, restart Netdata to remove the charts.
 
@@ -206,6 +221,19 @@ modules:
             - name: volume_type
               description: Always `thin_pool`.
           metrics:
+            - name: lvm.lv_health_state
+              description: Logical volume health
+              unit: state
+              chart_type: stacked
+              dimensions:
+                - name: healthy
+                - name: inactive
+                - name: out_of_data
+                - name: metadata_read_only
+                - name: partial
+                - name: failed
+                - name: unreadable
+                - name: unknown
             - name: lvm.lv_data_space_utilization
               description: Logical volume space allocated for data
               unit: percentage

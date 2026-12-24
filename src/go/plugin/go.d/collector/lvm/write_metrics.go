@@ -10,13 +10,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// writePoolUsage observes the usage of one pool. A field without a reading is a gap: its chart stays and shows no
-// value.
-func writePoolUsage(gauge metrix.SnapshotMeasureSetGauge, usage poolUsage) {
-	gauge.ObservePoint(metrix.MeasureSetPoint{
+// write observes the status of one pool. A usage without a reading is a gap: its chart stays and shows no value.
+func (m *poolMetrics) write(status poolStatus) {
+	m.state.Enable(string(status.state))
+	m.usage.ObservePoint(metrix.MeasureSetPoint{
 		Values: []metrix.SampleValue{
-			percentHundredths(usage.data),
-			percentHundredths(usage.metadata),
+			percentHundredths(status.data),
+			percentHundredths(status.metadata),
 		},
 	})
 }
