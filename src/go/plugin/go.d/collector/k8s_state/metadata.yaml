@@ -58,7 +58,7 @@ modules:
       multi_instance: false
       additional_permissions:
         description: |
-          The service account of the Netdata Pod needs the permissions below for the whole cluster (all namespaces). The ClusterRole of the Netdata Helm chart grants them.
+          The service account of the Netdata Pod needs the permissions below for the whole cluster (all namespaces). The ClusterRole of the Netdata Helm chart grants them. Old versions of the chart do not grant the PVC permissions.
 
           | Resource | API group | Verbs | Used for |
           |:---------|:----------|:------|:---------|
@@ -492,7 +492,7 @@ modules:
                 - name: terminated
         - name: container
           description: |
-            One container of a Pod. The reasons of the waiting and terminated states are the last known ones: they stay after the container runs again, so you can see why it restarted.
+            One container of a Pod. The reason charts show the last waiting and terminated reasons that the collector has seen since it started. A reason stays after the container leaves the state, so you can see why it restarted.
           labels:
             - name: k8s_cluster_id
               description: UID of the `kube-system` Namespace. It identifies the cluster.
