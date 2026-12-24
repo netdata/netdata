@@ -61,7 +61,9 @@ func (c *rconClient) connect(ctx context.Context) error {
 		return nil
 	}
 
-	dialer := net.Dialer{Timeout: c.timeout}
+	dialer := net.Dialer{
+		Timeout: c.timeout,
+	}
 	tcpConn, err := dialer.DialContext(ctx, "tcp", c.address)
 	if err != nil {
 		return fmt.Errorf("connect to the RCON port: %w", err)

@@ -17,14 +17,22 @@ modules:
         description: ""
       keywords:
         - minecraft
+        - minecraft server
         - spigotmc
         - spigot
+        - bukkit
+        - rcon
+        - tps
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors SpigotMC server server performance, in the form of ticks per second average, memory utilization, and active users.
+          Monitor the speed, memory and players of a Minecraft server that runs Spigot.
+
+          The charts show how many ticks the server completes per second, how much memory it uses, and how many players are online.
         method_description: |
-          It sends the `tps` and `list` commands to the Server, and gathers the metrics from the responses.
+          Netdata connects to the RCON port of the server, by default `127.0.0.1:25575`, and logs in with the RCON password. It keeps the connection open, and on every collection sends the commands `tps` and `list`. Netdata only reads: it sends no command that changes the server.
+
+          The server writes `Thread RCON Client /127.0.0.1 started` to its log each time Netdata connects, with the address of the Netdata host.
       supported_platforms:
         include: []
         exclude: []
@@ -34,17 +42,49 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects SpigotMC instances running on localhost that are listening on port 25575.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) finds a server on the same host: the `net_listeners` discoverer matches a process that listens on port 25575 and has `spigot` in its command line, for example in the name of the `.jar` file, and creates a job named `local`. The rule is in `go.d/sd/net_listeners.conf`.
 
-            > **Note that the SpigotMC RCON API requires a password**. 
-            > While Netdata can automatically detect SpigotMC instances and create data collection jobs, these jobs will fail unless you provide the necessary credentials.
+            This job always fails, because it has no password. Add a job with the RCON password, as the examples show. A job named `local` in `go.d/spigotmc.conf` replaces the discovered one.
         limits:
-          description: ""
+          description: |
+            - The server must run Spigot 1.16.1 or later. Older versions do not report memory in the reply to `tps`.
+            - Paper is not supported, and neither are the servers that use its `tps` command: the reply has no memory. CraftBukkit and the original server of Minecraft have no `tps` command.
+            - The EssentialsX plugin replaces the `list` command and translates its reply. In Korean, the reply starts with the maximum number of players, and the chart shows the maximum. Set another `locale` in the configuration of EssentialsX.
+            - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The server runs the two commands on its main thread, between ticks. Both only read values that the server already has.
+
+            When the reply to `list` has 4,096 characters or more, which takes a few hundred players, Netdata opens a new connection for each collection. To have fewer connections in the server log, raise `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Enable RCON
+            description: |
+              RCON is off by default. The server reads its settings from `server.properties`, in the directory of the server.
+
+              :::caution
+
+              RCON gives full control of the server, not only read access: a client can run every command that the server console can. The connection is not encrypted, and Netdata sends the password as plain text. The port accepts connections on all addresses of the host, unless `server-ip` is set. Set a strong password, and do not open the port to the internet.
+
+              :::
+
+              1. Set these options in `server.properties`. Without a password, the server does not open the port.
+
+                 ```text
+                 enable-rcon=true
+                 rcon.password=YOUR_PASSWORD
+                 rcon.port=25575
+                 ```
+
+              2. Restart the server. It writes `RCON running on 0.0.0.0:25575` to its log.
+
+              3. Set the `password` option of the job to the same password.
+          - title: Allow connections from another host or container
+            description: |
+              Needed only when Netdata does not run on the same host as the server, or when the server runs in a container.
+
+              If you can, install Netdata on the host of the server, or connect through an SSH tunnel. Otherwise, allow TCP port 25575 in the firewall from the Netdata host only. For a container, publish the port on an address that Netdata can reach, for example `127.0.0.1:25575:25575`.
       configuration:
         file:
           name: go.d/spigotmc.conf
@@ -55,36 +95,39 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the RCON port of the server, as `host:port`.
+              default_value: 127.0.0.1:25575
+              required: true
+              group: Target
+              detailed_description: |
+                The port is `rcon.port` in `server.properties`. It is not the port that players use, by default 25565.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+            - name: password
+              description: RCON password of the server.
+              default_value: ""
+              required: true
+              group: Auth
+              detailed_description: |
+                The value of `rcon.password` in `server.properties`. Leave out the backslashes that the server writes before the characters `:`, `=`, `#` and `!` in that file.
             - name: update_every
-              description: Data collection frequency (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: address
-              description: SpigotMC server RCON address (IP:PORT).
-              default_value: 127.0.0.1:25575
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read, and write timeout duration (seconds). Includes name resolution.
-              default_value: 1
-              required: false
-              group: Target
-
-            - name: password
-              description: RCON password for authentication.
-              default_value: ""
-              required: true
-              group: Auth
-
+              detailed_description: |
+                Set it if the server can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -97,42 +140,92 @@ modules:
                 A job is identified by the host and port of `address`.
         examples:
           folding:
-            enabled: true
             title: Config
+            enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: A server on the same host. The password comes from an environment variable of Netdata.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:25575
-                    password: somePassword
+                    password: ${env:SPIGOTMC_RCON_PASSWORD}
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: A local server and a remote one, each with its own password. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:25575
-                    password: somePassword
+                    password: ${env:SPIGOTMC_RCON_PASSWORD}
 
                   - name: remote
-                    address: 203.0.113.0:25575
-                    password: somePassword
+                    address: 192.0.2.10:25575
+                    password: ${env:REMOTE_SPIGOTMC_RCON_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the RCON port of the server, for example `127.0.0.1:25575`.
+          - error: "config validation: password is not set"
+            cause: The job has no `password`. Jobs that service discovery creates have none.
+            fix: Add a job with the RCON password of the server. A job named `local` replaces the discovered one.
+          - error: "connect to the RCON port: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:25575`.
+          - error: "connect to the RCON port: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to the RCON port: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - RCON is not enabled in `server.properties`, or `rcon.password` is empty.
+              - The server is still starting. It opens the RCON port when it has loaded the world.
+              - The server uses another port, set in `rcon.port`.
+            fix: Enable RCON as Prerequisites shows, and set `address` to its port. If the server can start later than Netdata, set `autodetection_retry`.
+          - error: "connect to the RCON port: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow TCP port 25575 from the Netdata host in the firewall of the server, and check that the host is up.
+          - error: "the server rejected the RCON password"
+            cause: The `password` of the job is not the `rcon.password` that the server uses.
+            fix: Set both to the same password, and restart the server if you change `server.properties`.
+          - error: "log in to RCON: rcon: `reason`"
+            cause: The server at `address` accepted the connection, but did not answer as an RCON server. With `i/o timeout`, it did not answer at all.
+            fix: Set `address` to the RCON port, `rcon.port` in `server.properties`, and not to the port that players use.
+          - error: "the reply to 'tps' has no memory usage"
+            cause: The server is Paper, or Spigot older than 1.16.1.
+            fix: Upgrade Spigot. Netdata does not support Paper.
+          - error: "the reply to 'tps' has no averages"
+            cause: The server is not Spigot, or a plugin replaces or blocks the `tps` command.
+            fix: Send `tps` from the server console. The reply must start with `TPS from last 1m, 5m, 15m`.
+          - error: "the reply to 'list' has no number of players"
+            cause: A plugin replaces or blocks the `list` command.
+            fix: Send `list` from the server console. The reply must have the number of players and the maximum on one line.
+          - error: "command `name`: rcon: read packet size: read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server did not run the command within `timeout`. It runs RCON commands between ticks, so an overloaded or frozen server answers late.
+            fix: Raise `timeout`. If the error repeats, look for `Can't keep up!` in the log of the server.
+          - error: "command `name`: rcon: read packet size: EOF"
+            cause: The server closed the connection, usually because it stopped or restarted. The next collection opens a new one.
+            fix: Nothing, if the error does not repeat. Otherwise, check in the log of the server why it stops.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: The job failed, and it takes its `password` from a secret reference such as `${env:SPIGOTMC_RCON_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. A rejected password and an unexpected reply still show their own messages.
+            fix: |
+              To see the full message, copy the job under another name with any other text as `password`, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with `the server rejected the RCON password`, Netdata reaches the server, and the original job fails after that point for another reason. Usually the server does not answer a command within `timeout`.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - A server at full speed completes 20 ticks per second. With fewer, the server is overloaded and the game runs slower. Spigot never reports more than 20, and its averages start from 20 after a restart.
+        - Memory is the heap of the Java process: `used` is in use, and `alloc` is what Java has reserved so far. `used` rises until Java frees memory, so regular drops are normal. The limit set with `-Xmx` is not in the chart.
+        - Players include the hidden ones when EssentialsX reports them.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The SpigotMC server.
           labels: []
           metrics:
             - name: spigotmc.players

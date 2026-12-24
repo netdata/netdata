@@ -13,11 +13,12 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
 	collecttest.NewChartEngine(t, New())
 	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), chartTemplateYAML, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form retries a failed detection by default. Jobs in files opt in.
-	collecttest.AssertConfigSchemaDefaults(
-		t, collectorapi.DefaultRegistry["spigotmc"], New().Config, "autodetection_retry",
-	)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["spigotmc"], New().Config)
 }
