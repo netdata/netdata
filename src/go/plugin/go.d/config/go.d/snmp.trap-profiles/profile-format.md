@@ -627,6 +627,10 @@ current IANA registry before emission. The run also writes review artifacts unde
 `extraction-report.json`, `conflicts.json` for duplicate trap OIDs, and `source-conflicts.json` when multiple MIB files
 define the same module name.
 
+For enterprise OIDs, the generator derives the filename from the registered organization. For example, PEN `42`
+(Sun Microsystems) produces `sun-microsystems.yaml`, while PEN `42031` (organization `42`) produces `42.yaml`.
+When regenerating profiles, check that [operator overrides](#operator-overrides) still match the generated filenames.
+
 The generated `catalogue.json` is a required runtime manifest. Each entry records the raw source filename plus its exact
 `mibs`, `trap_oids`, and, when present, `metric_rule_names`. It also records a required `sha256`: exactly 64 lowercase
 hexadecimal characters computed over the exact decompressed YAML bytes, including comments and the final newline. Lazy
