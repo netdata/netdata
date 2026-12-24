@@ -473,9 +473,10 @@ func TestCONFIGRestore(t *testing.T) {
 	}
 	require.NoError(t, api.TryCONFIGCREATE(opts))
 	require.NoError(t, api.TryCONFIGSTATUSGeneration("test", "running", "g1"))
+	require.NoError(t, api.TryCONFIGUNLIST("test", "g1"))
 	require.NoError(t, api.TryCONFIGDELETEGeneration("test", "g1"))
 	assert.Equal(t, "CONFIG test create accepted single /jobs user 'file' 'get' 0x0000 0x0000 restore-v1 g1 request\n\n"+
-		"CONFIG test status running restore-v1 g1\n\nCONFIG test delete restore-v1 g1\n\n", out.String())
+		"CONFIG test status running restore-v1 g1\n\nCONFIG test delete restore-v1 g1 unlist\n\nCONFIG test delete restore-v1 g1\n\n", out.String())
 	out.Reset()
 	for _, invalid := range []ConfigRestore{
 		{Role: "request"},
@@ -489,6 +490,9 @@ func TestCONFIGRestore(t *testing.T) {
 	}
 	require.Error(t, api.TryCONFIGSTATUSGeneration("test", "running", "x\ny"))
 	require.Error(t, api.TryCONFIGDELETEGeneration("test", strings.Repeat("x", 64)))
+	require.Error(t, api.TryCONFIGUNLIST("test", ""))
+	require.Error(t, api.TryCONFIGUNLIST("test", "g1\ng2"))
+	require.Error(t, api.TryCONFIGUNLIST("test id", "g1"))
 	assert.Empty(t, out.String())
 	require.NoError(t, api.TryCONFIGDELETEGeneration("test", strings.Repeat("x", 63)))
 }

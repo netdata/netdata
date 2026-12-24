@@ -26,12 +26,16 @@ struct dyncfg_registration {
     uint64_t revision;
     uint64_t delivery;
     uint64_t health;
+    uint64_t edit_revision;
     usec_t deadline;
+    usec_t edit_deadline;
     enum dyncfg_phase phase;
     bool published;
     bool via_template;
     bool add_saved;
-    bool policy_changed;
+    bool hidden;
+    bool disable_requested;
+    bool policy_pending;
     DYNCFG_CMDS mutation;
 };
 
@@ -129,7 +133,7 @@ void dyncfg_deliver(struct dyncfg_delivery *delivery);
 void dyncfg_restore_result(BUFFER *wb, int code, void *data);
 int dyncfg_restore_dispatch(struct nrpc_request *req, char **words, size_t count);
 bool dyncfg_registration_busy(DYNCFG *df);
-struct dyncfg_delivery *dyncfg_finish_mutation(const char *id, DYNCFG *df);
+struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd);
 void dyncfg_pending_disable(const char *id, DYNCFG *df, BUFFER *command, BUFFER **payload);
 struct dyncfg_delivery *dyncfg_restore_begin(const char *id, DYNCFG *df, DYNCFG *parent, bool retry);
 DYNCFG *dyncfg_lookup(const char *id);

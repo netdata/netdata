@@ -93,7 +93,7 @@ func (dcjc *DynCfgJobController) prepareRestore(
 			delta, err = dcjc.candidates.prepareAdoptExact(config, false, dyncfg.StatusDisabled, true, candidateRetryPolicy{}, now)
 		}
 	case "file", "current":
-		if state == nil || state.Binding == nil || !state.Binding.Listed {
+		if state == nil || state.Binding == nil || !state.Binding.Listed && wire.selection != "current" {
 			return dcjc.reject(scope, current, permit, unavailableRestore)
 		}
 		if enabled {
@@ -124,10 +124,10 @@ func (dcjc *DynCfgJobController) prepareRestore(
 		return nil, err
 	}
 	reply := jobReply{command: commandRestore, candidate: delta}
-	var cleanup lifecycle.TaskCleanup
+	var cleanup lifecycle.TaskCleanup = func() error { return nil }
 	if registration.blocked() || registration.selection == "saved" {
 		cleanup = dcjc.restorePublication(scope.ID, delta.after)
-	} else {
+	} else if postimage != nil {
 		cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, delta)
 	}
 	return dcjc.prepareMutation(

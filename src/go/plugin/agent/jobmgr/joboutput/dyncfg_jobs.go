@@ -255,6 +255,9 @@ func (dcjc *DynCfgJobController) Prepare(
 	}
 
 	if failure := dcjc.identityFailure(target, record, exists); failure.valid {
+		if target.wire.child && dcjc.templates[target.module] == target.wire.generation {
+			return dcjc.rejectCompetingChild(target, failure.failure, current, scope, permit)
+		}
 		return dcjc.reject(scope, current, permit, failure.failure)
 	}
 

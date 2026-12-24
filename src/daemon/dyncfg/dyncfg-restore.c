@@ -95,7 +95,7 @@ bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old) {
         if(*s->generation == 's' || *s->generation == 'a')
             return same && r->phase != DYNCFG_WITHDRAWN;
         // An authorized stock retry may relist after its DELETE.
-        return !r || r->phase == DYNCFG_WITHDRAWN || (same && r->published);
+        return !r || r->phase == DYNCFG_WITHDRAWN || (r->hidden ? !same : same && r->published);
     }
     if(strcmp(s->restore_role, "request"))
         return false;
@@ -123,16 +123,21 @@ struct dyncfg_delivery {
 
 bool dyncfg_registration_busy(DYNCFG *df) {
     struct dyncfg_registration *r = &df->registration;
-    if(r->deadline && now_monotonic_usec() >= r->deadline) {
+    usec_t now = now_monotonic_usec();
+    if(r->edit_deadline && now >= r->edit_deadline)
+        r->edit_deadline = 0;
+    if(r->deadline && now >= r->deadline) {
         if(r->phase == DYNCFG_PENDING || r->phase == DYNCFG_ADDING || (r->via_template && !r->published)) {
             r->phase = DYNCFG_UNCERTAIN;
             df->current.status = DYNCFG_STATUS_INCOMPLETE;
         }
         r->deadline = 0;
+        if(r->policy_pending)
+            df->current.status = DYNCFG_STATUS_INCOMPLETE;
     }
     return r->phase == DYNCFG_ADDING || r->phase == DYNCFG_PENDING || r->phase == DYNCFG_UNCERTAIN ||
            (r->via_template && !r->published) ||
-           (r->mutation && r->deadline);
+           r->policy_pending || r->edit_deadline;
 }
 
 static struct dyncfg_delivery *delivery_new(const char *id, DYNCFG *df, DYNCFG *route, bool retry) {
@@ -161,7 +166,7 @@ struct dyncfg_delivery *dyncfg_restore_begin(const char *id, DYNCFG *df, DYNCFG 
 
     struct dyncfg_delivery *d = delivery_new(id, df, route, retry);
     bool unknown = dyncfg_file_unsafe(id) || (parent && dyncfg_file_unsafe(string2str(df->template)));
-    bool disabled = df->dyncfg.user_disabled || (parent && parent->dyncfg.user_disabled);
+    bool disabled = df->dyncfg.user_disabled || r->disable_requested || (parent && parent->dyncfg.user_disabled);
     bool saved = !r->add_saved && has_replacement(df);
     BUFFER *payload = df->dyncfg.payload;
     d->blocked = unknown || df->dyncfg.invalid_payload ||
@@ -171,8 +176,9 @@ struct dyncfg_delivery *dyncfg_restore_begin(const char *id, DYNCFG *df, DYNCFG 
         d->payload = buffer_dup(payload);
 
     r->phase = DYNCFG_PENDING;
+    r->policy_pending = false;
     const char *policy = unknown ? "unknown" : disabled ? "disabled" : "enabled";
-    const char *selection = d->blocked ? "blocked" : saved ? "saved" : r->add_saved ? "current" : "file";
+    const char *selection = d->blocked ? "blocked" : saved ? "saved" : (r->add_saved || r->hidden) ? "current" : "file";
     buffer_sprintf(d->command, "%s restore %s %" PRIu64 " %s %s",
                    string2str(route->function), route->registration.generation, r->revision, policy, selection);
     if(r->via_template) {
@@ -203,6 +209,8 @@ struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *
         return NULL;
     }
 
+    bool reconcile = r->hidden && parent && (parent->dyncfg.user_disabled || df->dyncfg.user_disabled ||
+                                             r->phase != DYNCFG_ADOPTED);
     *r = (struct dyncfg_registration){
         .binding = dyncfg_revision(), .published = true, .phase = DYNCFG_ADOPTED,
         .parent = parent ? parent->registration.binding : 0,
@@ -210,21 +218,19 @@ struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *
     strncpyz(r->generation, s->generation, sizeof(r->generation) - 1);
     if(strcmp(s->restore_role, "request") == 0)
         return dyncfg_restore_begin(s->id, df, parent, false);
+    if(reconcile)
+        return dyncfg_apply_policy(s->id, df, parent, DYNCFG_CMD_ENABLE);
     return NULL;
 }
 
-static struct dyncfg_delivery *policy_delivery(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd) {
+struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd) {
     struct dyncfg_registration *r = &df->registration;
     if(r->parent != parent->registration.binding || r->phase == DYNCFG_WITHDRAWN ||
        r->phase == DYNCFG_ADDING || r->phase == DYNCFG_LEGACY)
         return NULL;
 
-    if(r->mutation && dyncfg_registration_busy(df)) {
-        r->policy_changed = true;
-        return NULL;
-    }
-
-    if(r->phase == DYNCFG_PENDING || r->phase == DYNCFG_UNCERTAIN || r->phase == DYNCFG_BLOCKED || !r->published) {
+    if(r->phase == DYNCFG_PENDING || r->phase == DYNCFG_UNCERTAIN || r->phase == DYNCFG_BLOCKED ||
+       !r->published || r->hidden) {
         if(cmd == DYNCFG_CMD_RESTART)
             return NULL;
         if(r->published)
@@ -232,24 +238,31 @@ static struct dyncfg_delivery *policy_delivery(const char *id, DYNCFG *df, DYNCF
         return dyncfg_restore_begin(id, df, parent, false);
     }
 
-    if(cmd != DYNCFG_CMD_RESTART)
-        cmd = df->dyncfg.user_disabled || parent->dyncfg.user_disabled ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE;
+    if(cmd == DYNCFG_CMD_RESTART && (r->policy_pending || parent->dyncfg.user_disabled || df->dyncfg.user_disabled))
+        return NULL;
+    if(cmd != DYNCFG_CMD_RESTART) {
+        bool disabled = df->dyncfg.user_disabled || parent->dyncfg.user_disabled || r->mutation == DYNCFG_CMD_DISABLE;
+        cmd = disabled ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE;
+    }
     struct dyncfg_delivery *d = delivery_new(id, df, df, false);
+    r->policy_pending = true;
     d->policy_only = true;
     buffer_sprintf(d->command, "%s %s " DYNCFG_RESTORE_VERSION " %s %" PRIu64,
                    string2str(df->function), dyncfg_id2cmd_one(cmd), r->generation, r->revision);
     return d;
 }
 
-struct dyncfg_delivery *dyncfg_finish_mutation(const char *id, DYNCFG *df) {
-    struct dyncfg_registration *r = &df->registration;
-    r->mutation = DYNCFG_CMD_NONE;
-    r->deadline = 0;
-    DYNCFG *parent = dyncfg_parent(df);
-    if(!r->policy_changed || !parent)
-        return NULL;
-    r->policy_changed = false;
-    return policy_delivery(id, df, parent, DYNCFG_CMD_ENABLE);
+void dyncfg_resume_child(const char *id, struct nrpc_transport *transport, const char *generation, uint64_t revision) {
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    DYNCFG *df = dyncfg_lookup(id);
+    DYNCFG *parent = df ? dyncfg_parent(df) : NULL;
+    if(!parent || !dyncfg_registration_matches(parent, transport, generation) ||
+       df->registration.parent != parent->registration.binding || df->registration.published ||
+       !df->registration.via_template || df->registration.revision != revision || !has_replacement(df))
+        return;
+    struct dyncfg_delivery *delivery = dyncfg_restore_begin(id, df, parent, false);
+    dyncfg_unlock(&guard);
+    dyncfg_deliver(delivery);
 }
 
 void dyncfg_restore_children(const char *id, uint64_t binding, DYNCFG_CMDS cmd) {
@@ -277,7 +290,7 @@ void dyncfg_restore_children(const char *id, uint64_t binding, DYNCFG_CMDS cmd) 
             delivery = dyncfg_restore_begin(child, node, parent, false);
         }
         else
-            delivery = policy_delivery(child, node, parent, cmd);
+            delivery = dyncfg_apply_policy(child, node, parent, cmd);
 
         dyncfg_unlock(&guard);
         dyncfg_deliver(delivery);
@@ -331,11 +344,9 @@ static void delivery_free(struct dyncfg_delivery *d) {
 // Supersede an unacknowledged adoption without ever enabling the file.
 // The public Disable owns the reply. Persist intent only on confirmation.
 void dyncfg_pending_disable(const char *id, DYNCFG *df, BUFFER *command, BUFFER **payload) {
-    bool disabled = df->dyncfg.user_disabled;
-    df->dyncfg.user_disabled = true;
+    df->registration.disable_requested = true;
     df->registration.via_template = !df->registration.published;
     struct dyncfg_delivery *d = dyncfg_restore_begin(id, df, dyncfg_parent(df), false);
-    df->dyncfg.user_disabled = disabled;
     buffer_strcat(command, buffer_tostring(d->command));
     *payload = d->payload;
     d->payload = NULL;
@@ -372,8 +383,11 @@ void dyncfg_restore_result(BUFFER *wb __maybe_unused, int code, void *data) {
                 df->current.status = DYNCFG_STATUS_INCOMPLETE;
             }
         }
-        else if(!DYNCFG_RESP_SUCCESS(code))
-            df->current.status = DYNCFG_STATUS_INCOMPLETE;
+        else {
+            r->policy_pending = !DYNCFG_RESP_SUCCESS(code);
+            if(r->policy_pending)
+                df->current.status = DYNCFG_STATUS_INCOMPLETE;
+        }
     }
     dyncfg_unlock(&guard);
     delivery_free(d);

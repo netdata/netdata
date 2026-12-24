@@ -91,6 +91,25 @@ func (dcjc *DynCfgJobController) configRestatementCleanup(id string, status dync
 	})
 }
 
+// A hidden stock job still has retry authority. Keep its template policy
+// addressable until a relist publishes a new generation or inventory withdraws it.
+func (dcjc *DynCfgJobController) unlistCleanup(delta *candidateDelta) lifecycle.TaskCleanup {
+	id := delta.after.Identity
+	externalID := dcjc.configID(id.Module, id.Name)
+	r := &delta.after.Restore
+	if dcjc.templates[id.Module] == "" {
+		r.generation = ""
+		return dcjc.configDeleteCleanup(externalID, delta.name)
+	}
+	if delta.before.unlisted() {
+		return func() error { return nil }
+	}
+	r.policy, r.selection = "enabled", "current"
+	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
+		return api.TryCONFIGUNLIST(externalID, r.generation)
+	})
+}
+
 func (dcjc *DynCfgJobController) configDeleteCleanup(externalID, id string) lifecycle.TaskCleanup {
 	generation := dcjc.registrationGeneration(id)
 	if dcjc.templates != nil && generation == "" {

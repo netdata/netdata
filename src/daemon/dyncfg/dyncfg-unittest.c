@@ -1140,12 +1140,113 @@ static void dyncfg_restore_single_unittest(void) {
     restore_test_call("config unittest:restore:single disable", wb, NULL);
     dyncfg_status_unittest_check(plugin.count == 5 && strstr(plugin.calls[4].command, " disabled file"),
                                  id, "new Disable supersedes a lost reply");
-    restore_test_answer(&plugin.calls[4], 298);
+    // Drop the superseding Disable itself. A new Disable must never retry
+    // with the pre-existing enabled flag, even if neither reply arrived.
+    df->registration.deadline = df->registration.edit_deadline = 1;
+    CLEAN_BUFFER *second = buffer_create(0, NULL);
+    restore_test_call("config unittest:restore:single disable", second, NULL);
+    dyncfg_status_unittest_check(plugin.count == 6 && strstr(plugin.calls[5].command, " disabled file") &&
+                                 strcmp(plugin.calls[4].command, plugin.calls[5].command), id, "Disable retries cannot enable");
+    restore_test_answer(&plugin.calls[5], 298);
+    restore_test_answer(&plugin.calls[4], 503);
     restore_test_answer(&plugin.calls[2], 202);
     restore_test_answer(&plugin.calls[3], 202);
     dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(id, &status, &disabled, &degraded) && disabled,
                                  id, "old replies cannot undo disable");
+    const char *path = dyncfg_globals.dir;
+    char missing[PATH_MAX];
+    snprintfz(missing, sizeof(missing), "%s/missing", path);
+    dyncfg_globals.dir = missing;
+    restore_test_call("config unittest:restore:single enable", wb, NULL);
+    restore_test_answer(&plugin.calls[6], 202);
+    dyncfg_globals.dir = path;
+    restore_test_call("config unittest:restore:single enable", wb, NULL);
+    restore_test_answer(&plugin.calls[7], 200);
+    dyncfg_status_unittest_check(df->dyncfg.saves == 2, id, "a retry after failed persistence writes the flag");
     dyncfg_plugin_delete(localhost, id, NULL, "g3");
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_policy_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:policy";
+    const char *child = "unittest:policy:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "g1t", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *edit = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_file_unittest_load_text("sparse saved child", "unittest%3Apolicy%3Ajob.dyncfg",
+                                    "id=unittest:policy:job\nuser_disabled=false\nsource_type=none\n");
+    dyncfg_add_low_level(&parent);
+    restore_test_call("config unittest:policy disable", wb, NULL);
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 1 && strstr(plugin.calls[0].command, " disabled file"),
+                                 child, "sparse saved child inherits template policy");
+    restore_test_answer(&plugin.calls[0], 298);
+    restore_test_call("config unittest:policy enable", wb, NULL);
+    restore_test_answer(&plugin.calls[1], 202);
+    restore_test_call("config unittest:policy:job update", edit, payload);
+    restore_test_call("config unittest:policy disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 4 && strstr(plugin.calls[3].command, " disable restore-v1 "),
+                                 child, "a stalled edit cannot stall template Disable");
+    restore_test_call("config unittest:policy:job update", wb, payload);
+    dyncfg_status_unittest_check(plugin.count == 4, child, "a racing edit cannot supersede template Disable");
+    restore_test_answer(&plugin.calls[3], 200);
+    restore_test_answer(&plugin.calls[2], 202);
+    dyncfg_status_unittest_check(dyncfg_lookup(child)->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG,
+                                 child, "a committed edit remains persisted across template policy");
+    dyncfg_plugin_delete(localhost, child, NULL, "g1b");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1t");
+    dyncfg_file_unittest_remove(child);
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_hidden_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:hidden";
+    const char *child = "unittest:hidden:stock";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "g1t", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    job.source_type = DYNCFG_SOURCE_TYPE_STOCK;
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    DYNCFG_STATUS status;
+    bool disabled, degraded;
+    dyncfg_add_low_level(&parent);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_plugin_unlist(child, NULL, job.generation);
+    dyncfg_status_unittest_check(!dyncfg_unittest_tree_entry(child, &status, &disabled, &degraded),
+                                 child, "stock retry is absent from the tree");
+    restore_test_call("config unittest:hidden:stock restart", wb, NULL);
+    restore_test_call("config unittest:hidden disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 2 && strstr(plugin.calls[1].command, " disabled current"),
+                                 child, "hidden owner accepts only template policy");
+    // The failed stock probe recovered while the Disable was on the wire.
+    job.generation = "g2b";
+    job.restore_role = "publish";
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 g2b "),
+                                 child, "relist reconciles pending template policy");
+    restore_test_answer(&plugin.calls[2], 200);
+    restore_test_answer(&plugin.calls[1], 503);
+    dyncfg_plugin_unlist(child, NULL, "g1b");
+    dyncfg_plugin_status(child, DYNCFG_STATUS_DISABLED, NULL, "g2b");
+    dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(child, &status, &disabled, &degraded) &&
+                                 status == DYNCFG_STATUS_DISABLED && !disabled,
+                                 child, "old unlist and reply cannot retire relisted job");
+    restore_test_call("config unittest:hidden enable", wb, NULL);
+    restore_test_answer(&plugin.calls[3], 202);
+    restore_test_call("config unittest:hidden disable", wb, NULL);
+    dyncfg_plugin_unlist(child, NULL, "g2b");
+    dyncfg_status_unittest_check(plugin.count == 6 && strstr(plugin.calls[5].command, " disabled current"),
+                                 child, "unlist supersedes a racing visible Disable");
+    restore_test_answer(&plugin.calls[4], 503);
+    restore_test_answer(&plugin.calls[5], 298);
+    dyncfg_plugin_delete(localhost, child, NULL, "g2b");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1t");
     dyncfg_file_unittest_remove(id);
 }
 
@@ -1212,6 +1313,15 @@ static void dyncfg_restore_named_unittest(void) {
     restore_test_call("config unittest:restore:template:job remove", wb, NULL);
     dyncfg_status_unittest_check(dyncfg_file_present(child), child, "pending saved job cannot be removed as an orphan");
 
+    uint64_t previous = dyncfg_lookup(child)->registration.revision;
+    restore_test_answer(&plugin.calls[n], 404);
+    dyncfg_resume_child(child, NULL, "t1", previous);
+    dyncfg_resume_child(child, NULL, "t2", previous);
+    dyncfg_resume_child(child, NULL, "t2", previous);
+    dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " enabled saved job") &&
+                                 dyncfg_lookup(child)->registration.revision > previous, child,
+                                 "a sole claimant gets fresh policy once from its current template");
+    n++;
     restore_test_call("config unittest:restore:template disable", wb, NULL);
     dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " disabled saved job"),
                                  child, "template Disable supersedes pending adoption");
@@ -1220,6 +1330,19 @@ static void dyncfg_restore_named_unittest(void) {
     dyncfg_status_unittest_check(dyncfg_lookup(child)->dyncfg.status == DYNCFG_STATUS_DISABLED &&
                                  !dyncfg_lookup(child)->dyncfg.user_disabled, child, "template policy is separate");
     dyncfg_plugin_delete(localhost, id, NULL, "t2");
+    // A plugin-only rollback must replay a dynamic-only child even though
+    // its last registration belonged to a negotiated template.
+    n = plugin.count;
+    parent.generation = NULL;
+    parent.restore_role = NULL;
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(plugin.count == n + 1 &&
+                                 !strcmp(plugin.calls[n].command, "config unittest:restore:template add job") &&
+                                 !strcmp(plugin.calls[n].payload, buffer_tostring(payload)), child,
+                                 "older plugin receives saved child without daemon restart");
+    if(plugin.count == n + 1)
+        restore_test_answer(&plugin.calls[n], 202);
+    dyncfg_del_low_level(localhost, id);
     dyncfg_file_unittest_remove(child);
     dyncfg_file_unittest_remove(id);
 }
@@ -1426,6 +1549,8 @@ int dyncfg_unittest(void) {
     dyncfg_saved_state_unittest();
     dyncfg_status_unittest();
     dyncfg_restore_single_unittest();
+    dyncfg_restore_policy_unittest();
+    dyncfg_restore_hidden_unittest();
     dyncfg_restore_named_unittest();
 
     // ------------------------------------------------------------------------

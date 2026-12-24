@@ -329,27 +329,189 @@ func TestCollectorRestoreAddCrossesFile(t *testing.T) {
 
 func TestCollectorRestoreStockRelist(t *testing.T) {
 	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
-	configs := continuationConfigs(true)
-	for _, config := range configs {
-		config.SetSourceType(confgroup.TypeStock)
+	for name, tc := range map[string]struct {
+		id, suffix string
+		single     bool
+	}{
+		"named":  {id: restoreJob, suffix: " unlist"},
+		"single": {id: restoreTemplate, single: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configs := continuationConfigs(true)
+			for _, config := range configs {
+				config.SetSourceType(confgroup.TypeStock)
+				if tc.single {
+					config.SetName("module")
+				}
+			}
+			first := configs[0]["option_str"].(string)
+			state := &continuationCollectorState{check: func(_ context.Context, option string) error {
+				if option == first {
+					return errors.New("unavailable")
+				}
+				return nil
+			}}
+			f := newCandidateProcessFixture(t, "v2", false, state, configs, false, tc.single)
+			old := f.registration(t, tc.id, "request", 1)
+			f.send(t, "start", tc.id+" restore "+old+" 1 enabled file", "", 202)
+			f.output.waitContains(t, "CONFIG "+tc.id+" delete restore-v1 "+old+tc.suffix+"\n")
+			gen := f.registration(t, tc.id, "publish", 1)
+			require.NotEqual(t, old, gen)
+			f.output.waitContains(t, "CONFIG "+tc.id+" status running restore-v1 "+gen)
+			f.send(t, "stale", tc.id+" disable restore-v1 "+old+" 2", "", 503)
+			f.assertOption(t, "inspect", tc.id, gen, configs[1]["option_str"].(string))
+			require.Equal(t, []string{first, configs[1]["option_str"].(string)}, state.checked())
+		})
 	}
-	first := configs[0]["option_str"].(string)
-	state := &continuationCollectorState{check: func(_ context.Context, option string) error {
-		if option == first {
-			return errors.New("unavailable")
+}
+
+func TestCollectorRestoreStockHiddenDisable(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	for name, tc := range map[string]struct {
+		wait    time.Duration
+		sibling bool
+	}{
+		"before retry":   {},
+		"during retry":   {wait: 7 * time.Second},
+		"during sibling": {sibling: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				configs := continuationConfigs(true)
+				if !tc.sibling {
+					configs = configs[:1]
+				}
+				for _, cfg := range configs {
+					cfg.SetSourceType(confgroup.TypeStock)
+					cfg["autodetection_retry"] = 6
+				}
+				inFlight := tc.wait > 0 || tc.sibling
+				canceled := make(chan struct{})
+				state := &continuationCollectorState{}
+				state.check = func(ctx context.Context, _ string) error {
+					switch state.inits.Load() {
+					case 1:
+						return errors.New("unavailable")
+					case 2:
+						if inFlight {
+							<-ctx.Done()
+							close(canceled)
+							return ctx.Err()
+						}
+					}
+					return nil
+				}
+				f := newCandidateProcessFixture(t, "v2", false, state, configs, false, false)
+				gen := f.registration(t, restoreJob, "request", 1)
+				command := restoreJob + " restore " + gen
+				f.send(t, "start", command+" 1 enabled file", "", 202)
+				f.output.waitContains(t, "CONFIG "+restoreJob+" delete restore-v1 "+gen)
+				want := int32(1)
+				if inFlight {
+					want++
+					time.Sleep(tc.wait)
+					synctest.Wait()
+				}
+				require.Equal(t, want, state.inits.Load())
+				f.send(t, "off", command+" 2 disabled current", "", 298)
+				synctest.Wait()
+				if inFlight {
+					select {
+					case <-canceled:
+					default:
+						t.Error("retry check was not canceled")
+					}
+				}
+				f.send(t, "duplicate", command+" 2 disabled current", "", 298)
+				f.send(t, "stale", command+" 1 enabled file", "", 503)
+				f.send(t, "get", restoreJob+" get restore-v1 "+gen+" 3", "", 404)
+				f.send(t, "hidden", restoreJob+" enable restore-v1 "+gen+" 3", "", 503)
+				time.Sleep(12 * time.Second)
+				synctest.Wait()
+				require.Equal(t, want, state.inits.Load())
+				require.Zero(t, state.maxActive.Load())
+				require.Equal(t, 1, strings.Count(f.output.String(), "CONFIG "+restoreJob+" create "))
+				require.Equal(t, 1, strings.Count(f.output.String(), "CONFIG "+restoreJob+" delete restore-v1 "+gen+" unlist\n"))
+				f.send(t, "on", command+" 4 enabled current", "", 202)
+				next := f.registration(t, restoreJob, "publish", 1)
+				require.NotEqual(t, gen, next)
+				f.output.waitContains(t, "CONFIG "+restoreJob+" status running restore-v1 "+next)
+				f.send(t, "obsolete", command+" 5 disabled current", "", 503)
+				require.Equal(t, want+1, state.inits.Load())
+			})
+		})
+	}
+}
+
+func TestCollectorRestoreStockHiddenWithdrawal(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	synctest.Test(t, func(t *testing.T) {
+		configs := continuationConfigs(true)[:1]
+		configs[0].SetSourceType(confgroup.TypeStock)
+		configs[0]["autodetection_retry"] = 6
+		state := &continuationCollectorState{check: func(context.Context, string) error { return errors.New("unavailable") }}
+		f := newCandidateProcessFixture(t, "v2", false, state, configs, false, false)
+		gen := f.registration(t, restoreJob, "request", 1)
+		f.send(t, "start", restoreJob+" restore "+gen+" 1 enabled file", "", 202)
+		deletion := "CONFIG " + restoreJob + " delete restore-v1 " + gen
+		f.output.waitContains(t, deletion+" unlist\n")
+		time.Sleep(7 * time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), state.inits.Load())
+		require.Equal(t, 1, strings.Count(f.output.String(), deletion))
+		f.batches <- []*confgroup.Group{{Source: configs[0].Source()}}
+		f.output.waitContains(t, deletion+"\n")
+		f.send(t, "obsolete", restoreJob+" restore "+gen+" 2 enabled current", "", 503)
+		time.Sleep(12 * time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), state.inits.Load())
+	})
+}
+
+func TestCollectorRestoreStockHiddenHandoff(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	f := newIdentityFixture(t, false)
+	f.named.Configs[0].SetSourceType(confgroup.TypeStock)
+	f.observe(f.named)
+	registration := (&candidateEchoFixture{output: &candidateEchoOutput{processSynchronizedBuffer: f.output}}).registration
+	gen := registration(t, namedID, "request", 1)
+	require.Equal(t, 202, f.command([]string{namedID, "restore", gen, "1", "enabled", "file"}, ""))
+	deletion := "CONFIG " + namedID + " delete restore-v1 " + gen
+	f.output.waitContains(t, deletion+" unlist\n")
+	f.observe(f.single)
+	f.requireConflict()
+	require.NotContains(t, f.output.String(), "CONFIG "+singleID+" create")
+	f.observe(&confgroup.Group{Source: f.named.Source})
+	next := registration(t, singleID, "request", 1)
+	_, tail, deleted := strings.Cut(f.output.String(), deletion+"\n")
+	require.True(t, deleted)
+	require.Contains(t, tail, "CONFIG "+singleID+" create")
+	require.Equal(t, 404, f.command([]string{namedID, "restore", gen, "2", "enabled", "current"}, ""))
+	require.Equal(t, 298, f.command([]string{singleID, "restore", next, "3", "disabled", "file"}, ""))
+	require.Equal(t, []string{"named"}, f.state.checked())
+}
+
+func TestCollectorRestoreStockFailedRestart(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	configs := continuationConfigs(true)[:1]
+	configs[0].SetSourceType(confgroup.TypeStock)
+	configs[0]["autodetection_retry"] = 60
+	state := &continuationCollectorState{}
+	state.check = func(context.Context, string) error {
+		err := errors.New("unavailable")
+		if state.inits.Load() == 1 {
+			return collectorapi.TemporaryError(err)
 		}
-		return nil
-	}}
+		return err
+	}
 	f := newCandidateProcessFixture(t, "v2", false, state, configs, false, false)
-	old := f.registration(t, restoreJob, "request", 1)
-	f.send(t, "start", restoreJob+" restore "+old+" 1 enabled file", "", 202)
-	f.output.waitContains(t, "CONFIG "+restoreJob+" delete restore-v1 "+old)
-	gen := f.registration(t, restoreJob, "publish", 1)
-	require.NotEqual(t, old, gen)
-	f.output.waitContains(t, "CONFIG "+restoreJob+" status running restore-v1 "+gen)
-	f.send(t, "stale", restoreJob+" disable restore-v1 "+old+" 2", "", 503)
-	f.assertOption(t, "inspect", restoreJob, gen, configs[1]["option_str"].(string))
-	require.Equal(t, []string{first, configs[1]["option_str"].(string)}, state.checked())
+	gen := f.registration(t, restoreJob, "request", 1)
+	f.send(t, "start", restoreJob+" restore "+gen+" 1 enabled file", "", 202)
+	f.output.waitContains(t, "CONFIG "+restoreJob+" status failed restore-v1 "+gen)
+	f.send(t, "retry", restoreJob+" restart restore-v1 "+gen+" 2", "", 422)
+	f.output.waitContains(t, "CONFIG "+restoreJob+" delete restore-v1 "+gen+" unlist\n")
+	f.send(t, "off", restoreJob+" restore "+gen+" 3 disabled current", "", 298)
+	require.Equal(t, int32(2), state.inits.Load())
 }
 
 func TestCollectorRestoreLiveCommands(t *testing.T) {

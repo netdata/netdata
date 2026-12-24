@@ -41,6 +41,16 @@ The generation is a bare token of at most 63 bytes, unique within a plugin conne
 registration gets a fresh token. STATUS and DELETE append `restore-v1 <generation>`. The Agent
 checks the sending connection and generation before applying those frames.
 
+A named stock job can disappear from the tree while its controller still owns retries.
+`CONFIG <id> delete restore-v1 <generation> unlist` keeps a private route for template policy.
+A later DELETE ends that ownership. An authorized relist publishes a new generation and the
+Agent reconciles any outstanding policy against it.
+
+If a saved child had to wait for another job to release its output name, the plugin sends
+`CONFIG <id> restore-v1 <template-generation> <previous-revision>` when that child becomes
+eligible. The Agent checks the pending child and issues a fresh decision. The request itself
+does not authorize work.
+
 The following command strings travel inside the existing local Function framing. Only the Agent
 can originate the private restore operation. The optional name selects a child of a template.
 

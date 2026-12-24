@@ -207,12 +207,13 @@ type candidateSourceAdmission struct {
 // canonical lane serializes policy changes. Population preparation runs off-loop;
 // live runtime settlement prepares only bounded entry/header changes on the loop.
 type candidateRecord struct {
-	Identity    jobIdentity
-	competitors map[jobIdentity]competingJob
-	Restore     candidateRestore
-	Revision    uint64
-	Inventory   DiscoveredJobInventory
-	Cursor      *sourceObservation
+	Identity         jobIdentity
+	competitors      map[jobIdentity]competingJob
+	retiredRevisions map[jobIdentity]uint64
+	Restore          candidateRestore
+	Revision         uint64
+	Inventory        DiscoveredJobInventory
+	Cursor           *sourceObservation
 	// Withdrawal provenance classifies a later invalid literal replacement. It
 	// conveys no permission and never retains the withdrawn binding's payload.
 	TrustWithdrawal  *sourceObservation
@@ -262,12 +263,13 @@ type candidateRecord struct {
 }
 
 type candidateDecision struct {
-	Ignored bool
-	Binding *candidateBinding
-	Remove  bool
-	Work    *candidateWork
-	Wake    *candidateWake
-	Revoke  bool
+	RequestRestore bool
+	Ignored        bool
+	Binding        *candidateBinding
+	Remove         bool
+	Work           *candidateWork
+	Wake           *candidateWake
+	Revoke         bool
 }
 
 type candidateController struct {
@@ -839,7 +841,7 @@ func (c *candidateController) arbitrateSource(d *candidateDelta) error {
 	} else {
 		r.cancelDeferredSource()
 	}
-	if r.Phase == candidateBlocked {
+	if r.Phase == candidateBlocked || r.awaitingSavedChild() {
 		return nil
 	}
 	if r.Binding != nil && r.Binding.Config.SourceType() == confgroup.TypeDyncfg && !r.entry(r.Binding.Key).SourceOwned {

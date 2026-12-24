@@ -228,7 +228,6 @@ func (dcjc *DynCfgJobController) prepareUpdate(
 		cleanup: func(postimage dyncfg.GraphConfig, status dyncfg.Status) lifecycle.TaskCleanup {
 			return dcjc.updateCleanup(target, request, oldConfig, postimage, status)
 		},
-		removedCleanup: dcjc.configDeleteCleanup(dcjc.configID(target.module, target.name), scope.ID),
 		messages: candidateMessages{
 			busy:        "config update is busy; retry the command.",
 			deadline:    "config update timed out; retry the command.",
@@ -324,8 +323,7 @@ func (dcjc *DynCfgJobController) prepareStoredRestart(
 		cleanup: func(_ dyncfg.GraphConfig, status dyncfg.Status) lifecycle.TaskCleanup {
 			return dcjc.configStatusCleanup(target.resourceID, status)
 		},
-		removedCleanup: dcjc.configDeleteCleanup(dcjc.externalID(target.resourceID), scope.ID),
-		messages:       messages,
+		messages: messages,
 	}, current, scope, permit)
 }
 
@@ -338,7 +336,6 @@ type candidateCommand struct {
 	postimage      dyncfg.GraphConfig                                            // record for config; the status is set per outcome
 	adoptsFailures bool                                                          // whether a failure the plugin retries is adopted
 	cleanup        func(dyncfg.GraphConfig, dyncfg.Status) lifecycle.TaskCleanup // protocol frame for an adopted postimage
-	removedCleanup lifecycle.TaskCleanup                                         // protocol frame when a plain stock job is removed
 	messages       candidateMessages
 }
 
@@ -459,7 +456,6 @@ func (dcjc *DynCfgJobController) prepareCandidate(
 	failurePlan := probeFailurePlan{
 		postimage:        failedPostimage,
 		failedCleanup:    failedCleanup,
-		removedCleanup:   cmd.removedCleanup,
 		reply:            reply,
 		removePlainStock: cmd.config.SourceType() == confgroup.TypeStock,
 	}

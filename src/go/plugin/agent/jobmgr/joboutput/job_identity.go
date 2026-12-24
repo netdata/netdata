@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
@@ -34,8 +35,9 @@ func (inv DiscoveredJobInventory) identity() jobIdentity {
 // A contender retains only its latest immutable source facts, so actual
 // withdrawal can admit the survivor even without another discovery event.
 type competingJob struct {
-	inventory DiscoveredJobInventory
-	invalid   map[candidateKey]bool
+	savedRevision uint64
+	inventory     DiscoveredJobInventory
+	invalid       map[candidateKey]bool
 }
 
 func (r *candidateRecord) conflictsWith(id jobIdentity) bool {
@@ -53,8 +55,14 @@ func (dcjc *DynCfgJobController) identityFailure(target dynCfgTarget, record dyn
 	c.mu.Lock()
 	r := c.records[target.resourceID]
 	conflict := r != nil && r.conflictsWith(id)
+	template := target.wire.child || target.command == dyncfg.CommandAdd
+	retired := r != nil && template && target.wire.revision != 0 && target.wire.revision <= r.retiredRevisions[id]
+	reserved := r != nil && r.awaitingSavedChild()
 	c.mu.Unlock()
 	if !conflict && (!exists || record.Module == id.Module && record.Name == id.Name) {
+		if retired || reserved && target.command == dyncfg.CommandAdd {
+			return newDynCfgFailure(failureUnavailable, "collector registration has changed; retry the command.")
+		}
 		return dynCfgFailure{}
 	}
 	if target.command == dyncfg.CommandAdd {
@@ -63,8 +71,50 @@ func (dcjc *DynCfgJobController) identityFailure(target dynCfgTarget, record dyn
 	return newDynCfgFailure(failureNotFound, "config not found.")
 }
 
+// A rejected template restore reserves only the exact child and revision.
+// Its settings and policy are discarded. The incumbent's receipt, retry
+// deadlines and execution capabilities must remain untouched.
+func (dcjc *DynCfgJobController) rejectCompetingChild(
+	target dynCfgTarget,
+	failure jobFailure,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+) (lifecycle.PreparedResourceTransaction, error) {
+	delta, err := dcjc.candidates.prepare(scope.ID)
+	if err != nil {
+		return nil, err
+	}
+	r := delta.after
+	id := jobIdentity{Module: target.module, Name: target.name}
+	job := r.competitors[id]
+	if !r.conflictsWith(id) || target.wire.revision <= max(job.savedRevision, r.retiredRevisions[id]) {
+		return dcjc.reject(scope, current, permit, failure)
+	}
+	job.savedRevision = target.wire.revision
+	r.competitors = maps.Clone(r.competitors)
+	r.setCompetitor(id, job)
+	dcjc.observeOutputConflict(delta)
+	return dcjc.noopWithAfterApply(scope, current, permit, rejectedResult(failure), dcjc.commitRegistration(delta))
+}
+
+func (r *candidateRecord) awaitingSavedChild() bool {
+	return r.Restore.disposition == restorePending && r.Restore.selection == "saved"
+}
+
+func (dcjc *DynCfgJobController) requestContender(delta *candidateDelta) lifecycle.TaskCleanup {
+	if !delta.Decision.RequestRestore {
+		return nil
+	}
+	id := delta.after.Identity
+	revision := delta.after.Restore.revision
+	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
+		return api.TryCONFIGRESTORE(dcjc.configID(id.Module, id.Name), dcjc.templates[id.Module], revision)
+	})
+}
+
 func (r *candidateRecord) hasIndependentOwner() bool {
-	return r.Restore.blocked() || r.Binding != nil && r.Binding.Config.SourceType() == confgroup.TypeDyncfg &&
+	return r.awaitingSavedChild() || r.Restore.blocked() || r.Binding != nil && r.Binding.Config.SourceType() == confgroup.TypeDyncfg &&
 		!r.entry(r.Binding.Key).SourceOwned
 }
 
@@ -77,18 +127,33 @@ func (d *candidateDelta) withdrawIdentity() {
 	next.InventoryReceipt = old.InventoryReceipt
 	next.Inventory.Version = old.Inventory.Version
 	next.Inventory.FullName = d.name
-	next.Restore.revision = old.Restore.revision
+	next.retiredRevisions = old.retiredRevisions
+	next.retireRevision(old.Identity, old.Restore.revision)
 	next.competitors = old.competitors
 	d.after = next
 	d.Decision = candidateDecision{
-		Remove: d.Decision.Remove || old.Binding != nil && old.Binding.Listed,
+		Remove: d.Decision.Remove || old.Restore.generation != "" || old.Binding != nil && old.Binding.Listed,
 		Revoke: true,
 	}
 }
 
+// Revisions from one pair do not order another pair's template delivery.
+// At most one fence per registered module can exist in this output lane.
+func (r *candidateRecord) retireRevision(id jobIdentity, revision uint64) {
+	if revision <= r.retiredRevisions[id] {
+		return
+	}
+	if r.retiredRevisions == nil {
+		r.retiredRevisions = make(map[jobIdentity]uint64)
+	} else {
+		r.retiredRevisions = maps.Clone(r.retiredRevisions)
+	}
+	r.retiredRevisions[id] = revision
+}
+
 func (r *candidateRecord) observeCompetitor(inv DiscoveredJobInventory, invalid map[candidateKey]bool) {
 	id := inv.identity()
-	job := competingJob{inventory: inv}
+	job := competingJob{inventory: inv, savedRevision: r.competitors[id].savedRevision}
 	if len(invalid) != 0 {
 		for _, candidate := range inv.Candidates {
 			key := candidateIdentity(candidate)
@@ -103,9 +168,17 @@ func (r *candidateRecord) observeCompetitor(inv DiscoveredJobInventory, invalid 
 	// Invalid metadata preserves an incumbent's source slot but cannot
 	// acquire a lane or displace another job in a simultaneous observation.
 	if len(job.invalid) == len(inv.Candidates) {
-		delete(r.competitors, id)
-		return
+		if job.savedRevision == 0 {
+			delete(r.competitors, id)
+			return
+		}
+		job.inventory = DiscoveredJobInventory{}
+		job.invalid = nil
 	}
+	r.setCompetitor(id, job)
+}
+
+func (r *candidateRecord) setCompetitor(id jobIdentity, job competingJob) {
 	if r.competitors == nil {
 		r.competitors = make(map[jobIdentity]competingJob)
 	}
@@ -122,9 +195,15 @@ func (c *candidateController) admitSoleJob(d *candidateDelta) bool {
 	for id, job := range r.competitors {
 		r.Identity = id
 		r.competitors = nil
-		version := r.Inventory.Version
-		c.foldInventory(d, job.inventory, job.invalid)
-		r.Inventory.Version = version
+		if job.savedRevision != 0 {
+			r.Restore = candidateRestore{revision: job.savedRevision, selection: "saved"}
+			d.Decision.RequestRestore = true
+		}
+		if job.inventory.Version != 0 {
+			version := r.Inventory.Version
+			c.foldInventory(d, job.inventory, job.invalid)
+			r.Inventory.Version = version
+		}
 	}
 	return true
 }
@@ -173,6 +252,9 @@ func (dcjc *DynCfgJobController) removeAndResolveConflict(
 		cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, delta)
 	} else {
 		cleanup = dcjc.configDeleteCleanup(dcjc.configID(record.Module, record.Name), scope.ID)
+	}
+	if request := dcjc.requestContender(delta); request != nil {
+		cleanup = joinDynCfgCleanups(cleanup, request)
 	}
 	reply := adoptedReply(dyncfg.CommandRemove, "", jobFailure{})
 	reply.candidate = delta

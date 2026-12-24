@@ -56,6 +56,8 @@ void dyncfg_del_low_level(RRDHOST *host, const char *id);
 void dyncfg_status_low_level(RRDHOST *host, const char *id, DYNCFG_STATUS status);
 void dyncfg_plugin_status(const char *id, DYNCFG_STATUS status, struct nrpc_transport *transport, const char *generation);
 void dyncfg_plugin_delete(RRDHOST *host, const char *id, struct nrpc_transport *transport, const char *generation);
+void dyncfg_plugin_unlist(const char *id, struct nrpc_transport *transport, const char *generation);
+void dyncfg_resume_child(const char *id, struct nrpc_transport *transport, const char *generation, uint64_t revision);
 void dyncfg_init_low_level(bool load_saved);
 void dyncfg_shutdown_low_level(void);
 

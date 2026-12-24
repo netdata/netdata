@@ -45,6 +45,10 @@ type candidateRestore struct {
 
 func (r candidateRestore) blocked() bool { return r.disposition == restoreBlocked }
 
+func (r *candidateRecord) unlisted() bool {
+	return r != nil && r.Restore.generation != "" && r.Binding != nil && !r.Binding.Listed
+}
+
 func restoreTemplates(config DynCfgJobControllerConfig) map[string]string {
 	if !config.Restore {
 		return nil
@@ -162,6 +166,9 @@ func (dcjc *DynCfgJobController) checkRegistration(target dynCfgTarget) dynCfgFa
 	}
 	if target.command == dyncfg.CommandGet {
 		return dynCfgFailure{}
+	}
+	if state != nil && state.Binding != nil && !state.Binding.Listed && wire.selection != "current" {
+		return stale
 	}
 	if wire.revision < r.revision {
 		return stale

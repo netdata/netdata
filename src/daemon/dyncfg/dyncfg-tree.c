@@ -88,7 +88,7 @@ static void dyncfg_tree_for_host(RRDHOST *host, BUFFER *wb, const char *path, co
     DYNCFG *df;
     dfe_start_reentrant(dyncfg_globals.nodes, df) {
         CLEAN_DYNCFG_GUARD guard = dyncfg_lock(df_dfe.name);
-        if(dyncfg_lookup(df_dfe.name) != df || !UUIDeq(df->host_uuid, host->host_id) ||
+        if(df->registration.hidden || dyncfg_lookup(df_dfe.name) != df || !UUIDeq(df->host_uuid, host->host_id) ||
            strncmp(string2str(df->path), path, path_len) != 0 ||
            (id && strcmp(id, df_dfe.name) && template && df->template != template))
             continue;

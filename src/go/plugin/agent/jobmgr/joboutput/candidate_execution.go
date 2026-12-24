@@ -59,23 +59,25 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 		if err := dcjc.verifyOwnership(delta); err != nil {
 			return nil, err
 		}
-		return dcjc.noopWithAfterApply(scope, current, permit, noResponseResult(), composeAfterApply(commit, resume))
+		return dcjc.noopWithAfterApply(scope, current, permit, noResponseResult(), composeAfterApply(commit, resume), dcjc.requestContender(delta))
 	}
 	postimage, err := candidateGraphBinding(scope.ID, delta.Decision.Binding)
 	if err != nil {
 		return nil, err
 	}
 	var cleanup lifecycle.TaskCleanup = func() error { return nil }
-	if id := dcjc.externalID(scope.ID); id != "" {
-		cleanup = dcjc.configDeleteCleanup(id, scope.ID)
-	}
-	if binding := delta.Decision.Binding; binding != nil && !binding.Listed {
-		cleanup = dcjc.configDeleteCleanup(dcjc.configID(binding.Config.Module(), binding.Config.Name()), scope.ID)
-	}
 	if delta.after.Restore.blocked() {
 		// The saved record keeps its repair route as a file reference appears or disappears.
 		cleanup = dcjc.restorePublication(scope.ID, delta.after)
+	} else if delta.Decision.Binding != nil && !delta.Decision.Binding.Listed {
+		cleanup = dcjc.unlistCleanup(delta)
 	} else if postimage == nil {
+		if delta.before.unlisted() {
+			old := delta.before.Identity
+			cleanup = dcjc.configDeleteCleanup(dcjc.configID(old.Module, old.Name), scope.ID)
+		} else if id := dcjc.externalID(scope.ID); id != "" {
+			cleanup = dcjc.configDeleteCleanup(id, scope.ID)
+		}
 		delta.after.Restore.generation = ""
 	} else {
 		published := postimage
@@ -89,18 +91,21 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 	reply := internalReply()
 	reply.candidate = delta
 	reply.restart = option.restart
+	if request := dcjc.requestContender(delta); request != nil {
+		cleanup = joinDynCfgCleanups(cleanup, request)
+	}
 	return dcjc.prepareMutationAfterApplyAndFallback(ctx, scope, current, nil, permit, resourceRemovalDisposition(current), postimage, reply, cleanup, resume, option.lifecycle, nil, nil, nil)
 }
 
 func (dcjc *DynCfgJobController) candidateProjectionCleanup(id string, postimage *dyncfg.GraphConfig, delta *candidateDelta) lifecycle.TaskCleanup {
 	// Passive source replacements need a registration to obtain daemon policy.
 	previous, exists := dcjc.graph.Lookup(id)
-	if !exists && delta.before != nil && delta.before.Restore.blocked() {
+	if !exists && delta.before != nil && (delta.before.Restore.blocked() || delta.before.unlisted()) {
 		previous.Module, previous.Name = delta.before.Identity.Module, delta.before.Identity.Name
 		exists = true
 	}
 	changed := exists && (previous.Module != postimage.Module || previous.Name != postimage.Name)
-	if exists && !changed && delta.after.Enablement != candidatePassive &&
+	if exists && !changed && !delta.before.unlisted() && delta.after.Enablement != candidatePassive &&
 		delta.before != nil && delta.before.Binding != nil &&
 		delta.after.Binding != nil && delta.before.Binding.Config.SourceType() == delta.after.Binding.Config.SourceType() &&
 		delta.before.Binding.Config.Source() == delta.after.Binding.Config.Source() {
@@ -115,9 +120,10 @@ func (dcjc *DynCfgJobController) candidateProjectionCleanup(id string, postimage
 			// A genuine passive binding always needs a new Agent decision.
 			*r = candidateRestore{generation: dcjc.bindingGeneration(delta.after.Binding), revision: r.revision}
 			role = "request"
-		case r.generation == "":
+		case r.generation == "" || delta.before.unlisted():
 			// A retry can relist a previously authorized stock job.
 			r.generation = dcjc.bindingGeneration(delta.after.Binding)
+			r.selection = ""
 		}
 	}
 	registration := restoreRegistration(delta.after.Restore.generation, role)

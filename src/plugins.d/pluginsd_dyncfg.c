@@ -79,9 +79,24 @@ PARSER_RC pluginsd_config(char **words, size_t num_words, PARSER *parser) {
             return PARSER_RC_ERROR;
     }
     else if(strcmp(action, PLUGINSD_KEYWORD_CONFIG_ACTION_DELETE) == 0) {
-        if(!restore_fields(words, num_words, i, &generation, NULL))
+        bool unlist = num_words == i + 3 && !strcmp(words[i + 2], "unlist");
+        if(!restore_fields(words, num_words, i, &generation, NULL)) {
+            if(!unlist || !restore_fields(words, num_words - 1, i, &generation, NULL))
+                return PARSER_RC_ERROR;
+        }
+        if(unlist && generation)
+            dyncfg_plugin_unlist(id, parser->inflight.transport, generation);
+        else
+            dyncfg_plugin_delete(host, id, parser->inflight.transport, generation);
+    }
+    else if(strcmp(action, DYNCFG_RESTORE_VERSION) == 0) {
+        if(num_words != i + 2)
             return PARSER_RC_ERROR;
-        dyncfg_plugin_delete(host, id, parser->inflight.transport, generation);
+        char *end;
+        uint64_t revision = strtoull(words[i + 1], &end, 10);
+        if(!revision || *end)
+            return PARSER_RC_ERROR;
+        dyncfg_resume_child(id, parser->inflight.transport, words[i], revision);
     }
     else if(strcmp(action, PLUGINSD_KEYWORD_CONFIG_ACTION_STATUS) == 0) {
         char *status_str         = get_word(words, num_words, i++);

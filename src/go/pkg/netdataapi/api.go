@@ -288,6 +288,18 @@ func (a *API) TryCONFIGDELETE(id string) error {
 
 // TryCONFIGDELETEGeneration scopes a withdrawal to the published registration.
 func (a *API) TryCONFIGDELETEGeneration(id, generation string) error {
+	return a.tryConfigDelete(id, generation, "")
+}
+
+// TryCONFIGUNLIST hides a job while retaining its private policy registration.
+func (a *API) TryCONFIGUNLIST(id, generation string) error {
+	if generation == "" {
+		return fmt.Errorf("netdataapi: missing CONFIG unlist generation")
+	}
+	return a.tryConfigDelete(id, generation, " unlist")
+}
+
+func (a *API) tryConfigDelete(id, generation, suffix string) error {
 	restore := ConfigRestore{Generation: generation}
 	if err := restore.validate(false); err != nil {
 		return err
@@ -295,7 +307,7 @@ func (a *API) TryCONFIGDELETEGeneration(id, generation string) error {
 	if !ValidBareProtocolField(id) {
 		return fmt.Errorf("netdataapi: invalid CONFIG id")
 	}
-	_, _ = a.Write([]byte("CONFIG " + id + " delete" + restore.suffix() + "\n\n"))
+	_, _ = a.Write([]byte("CONFIG " + id + " delete" + restore.suffix() + suffix + "\n\n"))
 	return nil
 }
 
