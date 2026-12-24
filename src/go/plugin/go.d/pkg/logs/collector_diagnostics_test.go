@@ -56,7 +56,8 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 			validLTSV:       "status:200\n",
 			unmatchedMetric: "req_unmatched",
 			unmatchedLog:    "unmatched line",
-			dim:             marker + " invalid",
+			chart:           "requests_by_vhost",
+			dim:             "req_vhost_" + marker + " invalid",
 		},
 		"squidlog": {
 			newCollector:    func() logCollector { return squidlog.New() },
@@ -115,6 +116,7 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 					t.Cleanup(func() { collector.Cleanup(context.Background()) })
 					require.NoError(t, collector.Init(t.Context()))
 					require.NoError(t, collector.Check(t.Context()))
+					var collectErr error
 					if test.appended != "" {
 						output.Reset()
 						file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
@@ -123,12 +125,12 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 						require.NoError(t, err)
 						require.NoError(t, file.Close())
 						switch c := collector.(type) {
-						case *weblog.Collector:
+						case collectorapi.CollectorV2:
 							mx, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 							if test.wantNil {
 								require.Error(t, err)
 								collecttest.AssertErrorOmits(t, err, marker)
-								output.WriteString(err.Error())
+								collectErr = err
 								assert.Nil(t, mx)
 							} else {
 								require.NoError(t, err)
@@ -137,8 +139,9 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 									assert.Equal(t, 1.0, mx[consumer.unmatchedMetric])
 								}
 								if test.rejectedDim {
-									_, ok := c.MetricStore().Read().Value("req_vhost", metrix.Labels{"vhost": consumer.dim})
-									assert.False(t, ok)
+									for key := range mx {
+										assert.NotContains(t, key, marker)
+									}
 								}
 							}
 						case collectorapi.CollectorV1:
@@ -161,7 +164,11 @@ func TestCollectorSourceDiagnostics(t *testing.T) {
 							t.Fatalf("unsupported collector %T", c)
 						}
 					}
-					assert.Contains(t, output.String(), test.wantLog)
+					if collectErr != nil {
+						assert.ErrorContains(t, collectErr, test.wantLog)
+					} else {
+						assert.Contains(t, output.String(), test.wantLog)
+					}
 					assert.NotContains(t, output.String(), marker)
 				})
 			}
