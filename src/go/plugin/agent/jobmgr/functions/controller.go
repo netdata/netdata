@@ -909,7 +909,7 @@ func (c *Controller) buildJobGroups(
 		key.method = method.ID
 		ready := false
 		for _, bundle := range bundles {
-			if bundle.jobMethodReady(method.ID) {
+			if bundle.available(method.ID) {
 				ready = true
 				break
 			}

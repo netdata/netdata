@@ -9,12 +9,18 @@ import (
 	"maps"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
+
+// functionStopGrace is how long a cut callback may keep running before its handler counts as stuck. A handler learns
+// that its request has ended only from the cut. The slowest driver that cooperates is go-mssqldb: it waits up to 5s,
+// and in one case twice, for SQL Server to confirm a cancel.
+const functionStopGrace = 15 * time.Second
 
 type functionBundleKind uint8
 
@@ -28,26 +34,25 @@ const (
 type functionBundle struct {
 	mu sync.Mutex
 
-	kind            functionBundleKind
-	module          string
-	job             collectorapi.RuntimeJob
-	handler         funcapi.MethodHandler
-	methods         []funcapi.FunctionConfig
-	availability    map[string]bool
-	pollable        bool
-	references      int
-	retired         bool
-	cleanupStart    bool
-	cleanupErr      error
-	cleanupDone     chan struct{}
-	attempts        jobmgr.ProcessAttemptAuthority
-	identityKey     string
-	resource        string
-	target          uint64
-	invocationID    uint64
-	activeCallbacks int
-	quarantined     bool
-	quarantineFixed bool
+	kind           functionBundleKind
+	module         string
+	job            collectorapi.RuntimeJob
+	handler        funcapi.MethodHandler
+	methods        []funcapi.FunctionConfig
+	availability   map[string]bool
+	pollable       bool
+	references     int
+	retired        bool
+	cleanupStart   bool
+	cleanupErr     error
+	cleanupDone    chan struct{}
+	attempts       jobmgr.ProcessAttemptAuthority
+	identityKey    string
+	resource       string
+	target         uint64
+	invocationID   uint64
+	stuckCallbacks int  // cut callbacks still running after functionStopGrace
+	crashed        bool // a callback panicked; the handler is not entered again
 }
 
 type functionAvailabilityPoll struct {
@@ -63,6 +68,7 @@ type functionAvailabilityResult struct {
 type functionCallback struct {
 	bundle    *functionBundle
 	completed bool
+	stuck     bool
 }
 
 type functionInvocationResult struct {
@@ -104,12 +110,11 @@ func (fb *functionBundle) startAvailabilityPoll() (functionAvailabilityPoll, err
 		fb.mu.Unlock()
 		return functionAvailabilityPoll{}, nil
 	}
-	if fb.quarantined {
+	if fb.crashed || fb.stuckCallbacks != 0 {
 		fb.mu.Unlock()
 		return functionAvailabilityPoll{}, jobmgr.ErrProcessAttemptBusy
 	}
 	callback := &functionCallback{bundle: fb}
-	fb.activeCallbacks++
 	fb.references++
 	attempts := fb.attempts
 	key := fb.identityKey
@@ -127,8 +132,9 @@ func (fb *functionBundle) startAvailabilityPoll() (functionAvailabilityPoll, err
 			Key:       key,
 			Resource:  resource,
 		},
-		Target:        target,
-		OnContainment: callback.quarantineIfActive,
+		Target:    target,
+		StopGrace: functionStopGrace,
+		OnStuck:   callback.markStuck,
 		Work: func(ctx context.Context, _ jobmgr.ProcessAttemptAdmission) error {
 			defer callback.complete()
 			availability, pollErr := fb.evaluateAvailability()
@@ -163,19 +169,20 @@ func (fb *functionBundle) invoke(
 		return functionErrorResult(503, "Function handler did not complete before its deadline")
 	}
 	fb.mu.Lock()
-	if fb.retired || fb.quarantined {
+	if fb.retired {
 		fb.mu.Unlock()
 		return functionErrorResult(503, "Function handler is unavailable")
+	}
+	if fb.crashed {
+		fb.mu.Unlock()
+		return fb.crashedResult()
+	}
+	if fb.stuckCallbacks != 0 {
+		fb.mu.Unlock()
+		return functionErrorResult(503, "%s is busy: an earlier request did not stop, try again later", fb.subject())
 	}
 	fb.invocationID++
-	if fb.invocationID == 0 {
-		fb.quarantined = true
-		fb.quarantineFixed = true
-		fb.mu.Unlock()
-		return functionErrorResult(503, "Function handler is unavailable")
-	}
 	invocationID := fb.invocationID
-	fb.activeCallbacks++
 	fb.references++
 	attempts := fb.attempts
 	key := fb.identityKey
@@ -191,8 +198,9 @@ func (fb *functionBundle) invoke(
 			Key:       fmt.Sprintf("%s/invocation/%d", key, invocationID),
 			Resource:  resource,
 		},
-		Target:        target,
-		OnContainment: callback.quarantineIfActive,
+		Target:    target,
+		StopGrace: functionStopGrace,
+		OnStuck:   callback.markStuck,
 		Work: func(attemptCtx context.Context, _ jobmgr.ProcessAttemptAdmission) error {
 			defer callback.complete()
 			callCtx, cancel := context.WithCancelCause(attemptCtx)
@@ -201,8 +209,8 @@ func (fb *functionBundle) invoke(
 			})
 			sealed, callErr, panicked := callFunctionInvocation(callCtx, call)
 			if panicked {
-				callback.quarantinePermanently()
-				sealed, callErr = functionErrorResult(503, "Function handler is unavailable")
+				fb.markCrashed()
+				sealed, callErr = fb.crashedResult()
 			}
 			stop()
 			cancel(nil)
@@ -227,33 +235,40 @@ func (fb *functionBundle) invoke(
 	return response.result, response.err
 }
 
-func (fc *functionCallback) quarantineIfActive(error) {
-	if fc == nil || fc.bundle == nil {
-		return
-	}
-	// Containment invokes this fence under the attempt-authority lock.
-	// Bundle admissions must therefore release bundle.mu before entering it.
+// markStuck runs under the attempt-authority lock. Bundle admissions must therefore release bundle.mu before entering
+// the authority.
+func (fc *functionCallback) markStuck() {
 	bundle := fc.bundle
 	bundle.mu.Lock()
+	defer bundle.mu.Unlock()
 	if !fc.completed {
-		bundle.quarantined = true
+		fc.stuck = true
+		bundle.stuckCallbacks++
 	}
-	bundle.mu.Unlock()
 }
 
-func (fc *functionCallback) quarantinePermanently() {
-	if fc == nil || fc.bundle == nil {
-		return
+// markCrashed closes the handler for good. A panicked handler may have corrupted its own state, so it is not entered
+// again merely because the callback unwound.
+func (fb *functionBundle) markCrashed() {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	fb.crashed = true
+}
+
+func (fb *functionBundle) crashedResult() (lifecycle.SealedResult, error) {
+	owner := "Netdata"
+	if fb.job != nil {
+		owner = "the job"
 	}
-	bundle := fc.bundle
-	bundle.mu.Lock()
-	if !fc.completed {
-		bundle.quarantined = true
-		// A panicked handler may have corrupted its own state. Do not re-enter
-		// it merely because the callback unwound and released physical ownership.
-		bundle.quarantineFixed = true
+	return functionErrorResult(503, "%s is unavailable: a request crashed, restart %s", fb.subject(), owner)
+}
+
+// subject names the handler in error messages.
+func (fb *functionBundle) subject() string {
+	if fb.job != nil {
+		return fmt.Sprintf("Function handler of job %q", fb.job.Name())
 	}
-	bundle.mu.Unlock()
+	return fmt.Sprintf("Function handler of %q", fb.module)
 }
 
 func (fc *functionCallback) complete() {
@@ -267,19 +282,8 @@ func (fc *functionCallback) complete() {
 		return
 	}
 	fc.completed = true
-	if bundle.activeCallbacks <= 0 {
-		bundle.mu.Unlock()
-		panic("jobmgr Function bundle: active callback underflow")
-	}
-	bundle.activeCallbacks--
-	// A sibling can cross its logical deadline before its caller records
-	// retained ownership. Once established, quarantine therefore stays closed
-	// until every callback admitted before it has physically returned.
-	if bundle.quarantined &&
-		bundle.activeCallbacks == 0 &&
-		!bundle.retired &&
-		!bundle.quarantineFixed {
-		bundle.quarantined = false
+	if fc.stuck {
+		bundle.stuckCallbacks--
 	}
 	if bundle.references <= 0 {
 		bundle.mu.Unlock()
@@ -605,22 +609,13 @@ func (fb *functionBundle) commitAvailability(next map[string]bool) bool {
 	return true
 }
 
-// A job can exit between its last poll and a membership reconciliation.
-// Temporary callback quarantine fences dispatch independently of publication.
-func (fb *functionBundle) jobMethodReady(method string) bool {
-	if !fb.job.IsRunning() {
-		return false
-	}
-	fb.mu.Lock()
-	defer fb.mu.Unlock()
-	return fb.availability[method]
-}
-
+// available reports whether the method is ready to serve requests. A job can exit between its last poll and a
+// membership reconciliation. A stuck or crashed handler stays available: invoke rejects its requests with the reason.
 func (fb *functionBundle) available(method string) bool {
-	if fb == nil {
+	if fb == nil || fb.job != nil && !fb.job.IsRunning() {
 		return false
 	}
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
-	return !fb.retired && !fb.quarantined && fb.availability[method]
+	return !fb.retired && fb.availability[method]
 }

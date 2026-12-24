@@ -307,7 +307,7 @@ func (mg *methodGeneration) availableJobNames(methodID string) []string {
 		mg.selectorMu.RLock()
 	}
 	for name, bundle := range mg.bundles {
-		if bundle.job != nil && bundle.available(methodID) && bundle.job.IsRunning() {
+		if bundle.available(methodID) {
 			names = append(names, name)
 		}
 	}
