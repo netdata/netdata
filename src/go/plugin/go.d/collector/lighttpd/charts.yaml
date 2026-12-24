@@ -1,7 +1,7 @@
 version: v1
 context_namespace: lighttpd
 
-# Keep the existing chart IDs and default order.
+# The explicit chart IDs keep existing references to the charts valid, such as lighttpd_local.net.
 groups:
   - family: requests
     metrics:
@@ -11,14 +11,11 @@ groups:
         context: requests
         title: Requests
         units: requests/s
-        algorithm: incremental
         dimensions:
           - selector: total_accesses
             name: requests
 
   - family: bandwidth
-    chart_defaults:
-      priority: 70001
     metrics:
       - total_kilobytes
     charts:
@@ -27,7 +24,7 @@ groups:
         title: Bandwidth
         units: kilobits/s
         type: area
-        algorithm: incremental
+        priority: 70001
         dimensions:
           - selector: total_kilobytes
             name: sent
@@ -35,8 +32,6 @@ groups:
               multiplier: 8
 
   - family: servers
-    chart_defaults:
-      priority: 70002
     metrics:
       - servers_idle
       - servers_busy
@@ -46,6 +41,7 @@ groups:
         title: Servers
         units: servers
         type: stacked
+        priority: 70002
         dimensions:
           - selector: servers_idle
             name: idle
@@ -53,8 +49,6 @@ groups:
             name: busy
 
   - family: connections
-    chart_defaults:
-      priority: 70003
     metrics:
       - scoreboard_waiting
       - scoreboard_open
@@ -74,6 +68,7 @@ groups:
         context: scoreboard
         title: ScoreBoard
         units: connections
+        priority: 70003
         dimensions:
           - selector: scoreboard_waiting
             name: waiting
@@ -103,8 +98,6 @@ groups:
             name: response end
 
   - family: uptime
-    chart_defaults:
-      priority: 70004
     metrics:
       - uptime_seconds
     charts:
@@ -112,6 +105,7 @@ groups:
         context: uptime
         title: Uptime
         units: seconds
+        priority: 70004
         dimensions:
           - selector: uptime_seconds
             name: uptime

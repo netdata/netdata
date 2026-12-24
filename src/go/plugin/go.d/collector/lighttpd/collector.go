@@ -32,7 +32,7 @@ func New() *Collector {
 	return &Collector{
 		Config:  defaultConfig(),
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newCollectorMetrics(store),
 	}
 }
 
@@ -41,7 +41,7 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics metrics
+	metrics collectorMetrics
 
 	httpClient *http.Client
 }
@@ -50,28 +50,30 @@ func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return err
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("create HTTP client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
+	_, err := c.fetchServerStatus(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	status, err := c.collect(ctx)
+	status, err := c.fetchServerStatus(ctx)
 	if err != nil {
 		return err
 	}
-	c.metrics.write(status)
+	c.metrics.observe(status)
+
 	return nil
 }
 

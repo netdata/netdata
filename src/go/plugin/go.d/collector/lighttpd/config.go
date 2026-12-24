@@ -31,12 +31,15 @@ func defaultConfig() Config {
 	}
 }
 
-func (c Config) validateConfig() error {
+func (c *Collector) validateConfig() error {
 	if c.URL == "" {
-		return errors.New("URL is required but not set")
+		return errors.New("'url' not set")
+	}
+	if _, err := web.ParseURL(c.URL); err != nil {
+		return err
 	}
 	if !strings.HasSuffix(c.URL, "?auto") {
-		return errors.New("Lighttpd status URL must end in '?auto'")
+		return errors.New("'url' must end with '?auto'")
 	}
 	return nil
 }
