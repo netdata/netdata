@@ -88,6 +88,9 @@ type databaseMetrics struct {
 	ioStallRead             metrix.SnapshotCounter
 	ioStallWrite            metrix.SnapshotCounter
 
+	ioOperations struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotCounter }
+	ioLatency    struct{ dataRead, dataWrite, logRead, logWrite metrix.SnapshotGauge }
+
 	logFlushes     metrix.SnapshotCounter
 	logFlushed     metrix.SnapshotCounter
 	logGrowths     metrix.SnapshotCounter
@@ -235,7 +238,7 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 }
 
 func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
-	return databaseMetrics{
+	m := databaseMetrics{
 		state:                   newStateSet(meter, "database_state", databaseStates.names()...),
 		accessMode:              newStateSet(meter, "database_access_mode", "read_only", "read_write"),
 		activeTransactions:      meter.Gauge("database_active_transactions"),
@@ -255,6 +258,16 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 		logSizeFree:    meter.Gauge("database_log_size_free"),
 		logPercentUsed: meter.Gauge("database_log_percent_used"),
 	}
+
+	m.ioOperations.dataRead = meter.Counter("database_io_operations_data_read")
+	m.ioOperations.dataWrite = meter.Counter("database_io_operations_data_write")
+	m.ioOperations.logRead = meter.Counter("database_io_operations_log_read")
+	m.ioOperations.logWrite = meter.Counter("database_io_operations_log_write")
+	m.ioLatency.dataRead = meter.Gauge("database_io_latency_data_read", metrix.WithFloat(true))
+	m.ioLatency.dataWrite = meter.Gauge("database_io_latency_data_write", metrix.WithFloat(true))
+	m.ioLatency.logRead = meter.Gauge("database_io_latency_log_read", metrix.WithFloat(true))
+	m.ioLatency.logWrite = meter.Gauge("database_io_latency_log_write", metrix.WithFloat(true))
+	return m
 }
 
 func newLockMetrics(meter metrix.SnapshotMeter) lockMetrics {

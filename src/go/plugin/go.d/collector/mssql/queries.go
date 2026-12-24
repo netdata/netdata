@@ -198,15 +198,27 @@ SELECT name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
-const queryDatabaseIOStall = `
+// queryDatabaseIO reads the counters of the user databases and tempdb since the start of the server.
+// Without the hint, SQL Server can read every row of sys.master_files again for each file, which takes
+// more than a second with 100 databases.
+const queryDatabaseIO = `
 SELECT
-  DB_NAME(a.database_id) AS database_name,
-  SUM(io_stall_read_ms) AS io_stall_read_ms,
-  SUM(io_stall_write_ms) AS io_stall_write_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) a
-INNER JOIN sys.master_files b ON a.database_id = b.database_id AND a.file_id = b.file_id
-WHERE a.database_id > 4
-GROUP BY a.database_id;
+  io.database_id,
+  DB_NAME(io.database_id) AS database_name,
+  MAX(i.sqlserver_start_time) AS server_start,
+  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_reads END) AS data_reads,
+  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.io_stall_read_ms END) AS data_read_ms,
+  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.num_of_writes END) AS data_writes,
+  SUM(CASE WHEN f.type = 1 THEN 0 ELSE io.io_stall_write_ms END) AS data_write_ms,
+  SUM(CASE WHEN f.type = 1 THEN io.num_of_reads ELSE 0 END) AS log_reads,
+  SUM(CASE WHEN f.type = 1 THEN io.io_stall_read_ms ELSE 0 END) AS log_read_ms,
+  SUM(CASE WHEN f.type = 1 THEN io.num_of_writes ELSE 0 END) AS log_writes,
+  SUM(CASE WHEN f.type = 1 THEN io.io_stall_write_ms ELSE 0 END) AS log_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
+INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
+CROSS JOIN sys.dm_os_sys_info AS i
+WHERE io.database_id > 4 OR io.database_id = 2 -- user databases and tempdb
+GROUP BY io.database_id;
 `
 
 const queryDatabaseLogGrowths = `

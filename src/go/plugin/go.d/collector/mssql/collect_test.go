@@ -19,6 +19,10 @@ import (
 
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
+	// The latency of I/O needs an earlier read of the counters.
+	m.ExpectQuery(queryDatabaseIO).
+		WillReturnRows(databaseIORows().AddRow(5, "AppDB", serverStart, 90, 10, 180, 13, 6, 9, 32, 10))
+	require.NoError(t, runCycle(t, c, t.Context(), c.collectDatabaseIO))
 	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
@@ -104,6 +108,14 @@ func TestCollector_Collect(t *testing.T) {
 				"database_data_file_size":            9000,
 				"database_io_stall_read":             25,
 				"database_io_stall_write":            30,
+				"database_io_operations_data_read":   100,
+				"database_io_operations_data_write":  200,
+				"database_io_operations_log_read":    10,
+				"database_io_operations_log_write":   40,
+				"database_io_latency_data_read":      0.5,
+				"database_io_latency_data_write":     0.25,
+				"database_io_latency_log_read":       0.25,
+				"database_io_latency_log_write":      0.25,
 				"database_log_flushes":               7,
 				"database_log_flushed":               290,
 				"database_log_growths":               94,

@@ -632,6 +632,14 @@ groups:
     metrics:
       - database_io_stall_read
       - database_io_stall_write
+      - database_io_latency_data_read
+      - database_io_latency_data_write
+      - database_io_latency_log_read
+      - database_io_latency_log_write
+      - database_io_operations_data_read
+      - database_io_operations_data_write
+      - database_io_operations_log_read
+      - database_io_operations_log_write
     charts:
       - context: database_io_stall
         title: Database I/O stall time
@@ -644,6 +652,36 @@ groups:
             name: read
           - selector: database_io_stall_write
             name: write
+      - context: database_io_latency
+        title: Average time of a database I/O operation
+        units: milliseconds
+        priority: 70034
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_io_latency_data_read
+            name: data_read
+          - selector: database_io_latency_data_write
+            name: data_write
+          - selector: database_io_latency_log_read
+            name: log_read
+          - selector: database_io_latency_log_write
+            name: log_write
+      - context: database_io_operations
+        title: Database I/O operations
+        units: operations/s
+        priority: 70034
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_io_operations_data_read
+            name: data_read
+          - selector: database_io_operations_data_write
+            name: data_write
+          - selector: database_io_operations_log_read
+            name: log_read
+          - selector: database_io_operations_log_write
+            name: log_write
 
   - family: lock stats
     chart_defaults:

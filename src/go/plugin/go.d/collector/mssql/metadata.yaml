@@ -47,7 +47,7 @@ modules:
           | Area | Charts appear |
           |:-----|:--------------|
           | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
-          | Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
+          | Database: transactions, transaction log usage and growth, data and log file sizes, I/O latency, operations and stall time, state | For every database; data file sizes and the I/O charts need `VIEW ANY DEFINITION` |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
@@ -118,6 +118,8 @@ modules:
             - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
               (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
               own query. A query without a worker thread is not in `mssql.active_sessions`.
+            - `mssql.database_io_latency` is the average time of the reads and writes since the previous collection. It has no
+              value while a database reads or writes nothing. The latency and operations charts also cover `tempdb`.
             - `mssql.tempdb_space` covers the data files of `tempdb`, not its log. `user_objects` are temporary tables and
               table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
               versions, and `other` the extents that small objects share. `free` is free space in the files, which can
@@ -191,7 +193,7 @@ modules:
           | Grant | Needed for |
           |:------|:-----------|
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
-          | `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
+          | `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
@@ -213,7 +215,7 @@ modules:
               ```sql
               CREATE LOGIN netdata_user WITH PASSWORD = 'YourStrongPassword!';
               GRANT VIEW SERVER STATE TO netdata_user;
-              -- Data file sizes, I/O stall, and Always On Availability Groups
+              -- Data file sizes, database I/O, and Always On Availability Groups
               GRANT VIEW ANY DEFINITION TO netdata_user;
 
               -- SQL Server Agent jobs (skip on Express, which has no Agent)
@@ -3531,6 +3533,24 @@ modules:
               dimensions:
                 - name: read
                 - name: write
+            - name: mssql.database_io_latency
+              description: Average time of a database I/O operation
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: data_read
+                - name: data_write
+                - name: log_read
+                - name: log_write
+            - name: mssql.database_io_operations
+              description: Database I/O operations
+              unit: operations/s
+              chart_type: line
+              dimensions:
+                - name: data_read
+                - name: data_write
+                - name: log_read
+                - name: log_write
             - name: mssql.database_data_file_size
               description: Data file size
               unit: bytes

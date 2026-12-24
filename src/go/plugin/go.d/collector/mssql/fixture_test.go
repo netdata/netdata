@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -128,8 +129,8 @@ func expectDatabases(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryDatabaseStatus).WillReturnRows(sqlmock.NewRows([]string{"database", "state", "read_only"}).
 		AddRow("AppDB", 0, false).
 		AddRow("model_hidden", 1, true))
-	mock.ExpectQuery(queryDatabaseIOStall).
-		WillReturnRows(sqlmock.NewRows([]string{"database", "read", "write"}).AddRow("AppDB", 25, 30))
+	mock.ExpectQuery(queryDatabaseIO).
+		WillReturnRows(databaseIORows().AddRow(5, "AppDB", serverStart, 100, 15, 200, 18, 10, 10, 40, 12))
 	mock.ExpectQuery(queryDatabaseLogGrowths).
 		WillReturnRows(sqlmock.NewRows([]string{"database", "growths"}).AddRow("AppDB", 94))
 	mock.ExpectQuery(queryDatabaseLogCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).
@@ -137,6 +138,17 @@ func expectDatabases(mock sqlmock.Sqlmock) {
 		AddRow("AppDB", "Log File(s) Used Size (KB)", 257).
 		AddRow("AppDB", "Log Truncations", 3).
 		AddRow("AppDB", "Log File(s) Size (KB)", 1024))
+}
+
+var serverStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+// databaseIORows has the reads and writes, each with its milliseconds, of the data files and then the log.
+func databaseIORows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{
+		"id", "database", "server_start",
+		"data_reads", "data_read_ms", "data_writes", "data_write_ms",
+		"log_reads", "log_read_ms", "log_writes", "log_write_ms",
+	})
 }
 
 func expectLocks(mock sqlmock.Sqlmock) {

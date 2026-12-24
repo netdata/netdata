@@ -77,6 +77,8 @@ type Collector struct {
 	hadrEnabled bool // Always On availability groups are enabled on the instance
 	hadrChecked bool
 
+	databaseIO databaseIOHistory
+
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob
 
