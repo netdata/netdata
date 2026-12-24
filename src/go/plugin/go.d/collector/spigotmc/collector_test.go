@@ -4,349 +4,304 @@ package spigotmc
 
 import (
 	"context"
-	"errors"
+	"net"
 	"os"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/gorcon/rcon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataRespTsp = `
-§6TPS from last 1m, 5m, 15m: §a*20.0, §a*20.0, §a*20.0
-§6Current Memory Usage: §a332/392 mb (Max: 6008 mb)
-`
-	dataRespListClean             = `There are 4 of a max 50 players online: player1, player2, player3, player4`
-	dataRespListDoubleS           = `There are 4 of a max 50 players online: player1, player2, player3, player4`
-	dataRespListDoubleSWithHidden = `§6There are §c3§6/§c1§6 out of maximum §c50§6 players online.`
-	dataRespListDoubleSNonEng     = `§6当前有 §c4§6 个玩家在线,最大在线人数为 §c50§6 个玩家.`
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
+	for name, tc := range map[string]struct {
+		address  string
+		password string
+		wantErr  string
 	}{
-		"fails with default config": {
-			wantFail: true,
-			config:   New().Config,
+		"default address": {
+			address:  New().Address,
+			password: "secret",
 		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				conf.Password = "pass"
-				return conf
-			}(),
+		"no address": {
+			password: "secret",
+			wantErr:  "config validation: address is not set",
 		},
-	}
-
-	for name, test := range tests {
+		"no password": {
+			address: New().Address,
+			wantErr: "config validation: password is not set",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			c.Address = tc.address
+			c.Password = tc.password
+			err := c.Init(t.Context())
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.EqualError(t, err, tc.wantErr)
 			}
-		})
-	}
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newConn = func(Config) rconConn { return prepareMockOk() }
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newConn = func(Config) rconConn { return prepareMockOk() }
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockRcon
-		wantFail    bool
-	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOk,
-		},
-		"err on connect": {
-			wantFail:    true,
-			prepareMock: prepareMockErrOnConnect,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.newConn = func(Config) rconConn { return mock }
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock             func() *mockRcon
-		wantMetrics             map[string]int64
-		disconnectBeforeCleanup bool
-		disconnectAfterCleanup  bool
-	}{
-		"success case: clean": {
-			prepareMock:             prepareMockOkClean,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"mem_alloc": 411041792,
-				"mem_max":   6299844608,
-				"mem_used":  348127232,
-				"players":   4,
-				"tps_15min": 2000,
-				"tps_1min":  2000,
-				"tps_5min":  2000,
-			},
-		},
-		"success case: double s": {
-			prepareMock:             prepareMockOk,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"mem_alloc": 411041792,
-				"mem_max":   6299844608,
-				"mem_used":  348127232,
-				"players":   4,
-				"tps_15min": 2000,
-				"tps_1min":  2000,
-				"tps_5min":  2000,
-			},
-		},
-		"success case: double s with hidden": {
-			prepareMock:             prepareMockOkSWithHidden,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"mem_alloc": 411041792,
-				"mem_max":   6299844608,
-				"mem_used":  348127232,
-				"players":   4,
-				"tps_15min": 2000,
-				"tps_1min":  2000,
-				"tps_5min":  2000,
-			},
-		},
-		"success case: non english": {
-			prepareMock:             prepareMockOkSNonEng,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"mem_alloc": 411041792,
-				"mem_max":   6299844608,
-				"mem_used":  348127232,
-				"players":   4,
-				"tps_15min": 2000,
-				"tps_1min":  2000,
-				"tps_5min":  2000,
-			},
-		},
-		"unexpected response": {
-			prepareMock:             prepareMockUnexpectedResponse,
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-		},
-		"empty response": {
-			prepareMock:             prepareMockEmptyResponse,
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-			wantMetrics:             nil,
-		},
-		"err on connect": {
-			prepareMock:             prepareMockErrOnConnect,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  false,
-		},
-		"err on query status": {
-			prepareMock:             prepareMockErrOnQuery,
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
-		},
+	c, server := newTestCollector(t)
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"players":   2,
+		"tps_1min":  2000,
+		"tps_5min":  1950,
+		"tps_15min": 1725,
+		"mem_used":  332 * 1024 * 1024,
+		"mem_alloc": 392 * 1024 * 1024,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	assert.Equal(t, 1, server.loginCount())
+}
+
+func TestCollector_TPSPrecision(t *testing.T) {
+	c, server := newTestCollector(t)
+	server.setReplies(map[string]string{
+		cmdTPS:  strings.NewReplacer("*20.0", "19.99", "19.5", "18.93", "17.25", "0.29").Replace(tpsReply),
+		cmdList: listReply,
+	})
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, 1999.0, got["tps_1min"])
+	assert.Equal(t, 1893.0, got["tps_5min"])
+	assert.Equal(t, 29.0, got["tps_15min"])
+}
+
+func TestCollector_LongListReply(t *testing.T) {
+	c, server := newTestCollector(t)
+	server.setReplies(map[string]string{
+		cmdTPS:  tpsReply,
+		cmdList: "There are 600 of a max of 1000 players online: " + strings.Repeat("player_with_16ch, ", 600),
+	})
+
+	for range 3 {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, 600.0, got["players"])
 	}
+}
 
-	for name, test := range tests {
+func TestCollector_FailedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		replies map[string]string
+		wantErr string
+	}{
+		"connection closed before the reply to tps": {
+			replies: map[string]string{cmdList: listReply},
+			wantErr: "command 'tps mem': ",
+		},
+		"connection closed before the reply to list": {
+			replies: map[string]string{cmdTPS: tpsReply},
+			wantErr: "command 'list': ",
+		},
+		"unexpected reply": {
+			replies: map[string]string{cmdTPS: "Unknown command.", cmdList: listReply},
+			wantErr: "the reply to 'tps mem' has no averages",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.newConn = func(Config) rconConn { return mock }
+			c, server := newTestCollector(t)
+			want, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
 
-			mx := collr.Collect(context.Background())
+			server.setReplies(tc.replies)
+			_, err = collecttest.CollectScalarSeries(c)
+			require.ErrorContains(t, err, tc.wantErr)
 
-			require.Equal(t, test.wantMetrics, mx, "want metrics")
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-				assert.Equal(t, len(charts), len(*collr.Charts()), "want charts")
-			}
-
-			assert.Equal(t, test.disconnectBeforeCleanup, mock.disconnectCalled, "disconnect before cleanup")
-			collr.Cleanup(context.Background())
-			assert.Equal(t, test.disconnectAfterCleanup, mock.disconnectCalled, "disconnect after cleanup")
+			// The next poll uses a new connection.
+			server.setReplies(spigotReplies())
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			assert.Equal(t, 2, server.loginCount())
 		})
 	}
 }
 
-func prepareMockOkClean() *mockRcon {
-	return &mockRcon{
-		responseTps:  dataRespTsp,
-		responseList: dataRespListClean,
+func TestCollector_WrongPassword(t *testing.T) {
+	c, _ := newTestCollector(t)
+	c.Password = "guess"
+	require.NoError(t, c.Init(t.Context()))
+
+	err := c.Check(t.Context())
+	require.ErrorIs(t, err, rcon.ErrAuthFailed)
+	public, _ := dyncfg.PublicMessage(err)
+	assert.Equal(t, "the server rejected the RCON password", public)
+}
+
+func TestCollector_ConnectionRefused(t *testing.T) {
+	c, server := newTestCollector(t)
+	require.NoError(t, server.listener.Close())
+	assert.ErrorContains(t, c.Check(t.Context()), "connect to the RCON port: ")
+}
+
+func TestCollector_Canceled(t *testing.T) {
+	c, server := newTestCollector(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.Zero(t, server.loginCount())
+
+	require.NoError(t, c.Check(t.Context()))
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+}
+
+func newTestCollector(t *testing.T) (*Collector, *rconServer) {
+	t.Helper()
+	server := startRCONServer(t)
+
+	c := New()
+	c.Address = server.listener.Addr().String()
+	c.Password = server.password
+	c.Timeout = confopt.Duration(10 * time.Second)
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() {
+		c.Cleanup(context.Background())
+		c.Cleanup(context.Background())
+	})
+	return c, server
+}
+
+func spigotReplies() map[string]string {
+	return map[string]string{cmdTPS: tpsReply, cmdList: listReply}
+}
+
+// rconServer plays the RCON port of a Minecraft server. It closes the connection on a command without a reply.
+type rconServer struct {
+	listener net.Listener
+	password string
+
+	mu      sync.Mutex
+	replies map[string]string
+	logins  int
+}
+
+func startRCONServer(t *testing.T) *rconServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	s := &rconServer{
+		listener: listener,
+		password: "secret",
+		replies:  spigotReplies(),
+	}
+	go s.serve()
+	return s
+}
+
+func (s *rconServer) setReplies(replies map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replies = replies
+}
+
+func (s *rconServer) loginCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logins
+}
+
+func (s *rconServer) serve() {
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = conn.Close() }()
+			s.serveConnection(conn)
+		}()
 	}
 }
 
-func prepareMockOk() *mockRcon {
-	return &mockRcon{
-		responseTps:  dataRespTsp,
-		responseList: dataRespListDoubleS,
+func (s *rconServer) serveConnection(conn net.Conn) {
+	for {
+		var request rcon.Packet
+		if _, err := request.ReadFrom(conn); err != nil {
+			return
+		}
+
+		if request.Type == rcon.SERVERDATA_AUTH {
+			id := s.login(request)
+			if _, err := rcon.NewPacket(rcon.SERVERDATA_AUTH_RESPONSE, id, "").WriteTo(conn); err != nil {
+				return
+			}
+			continue
+		}
+
+		s.mu.Lock()
+		reply, ok := s.replies[request.Body()]
+		s.mu.Unlock()
+		if !ok {
+			return
+		}
+		if err := s.sendReply(conn, request.ID, reply); err != nil {
+			return
+		}
 	}
 }
 
-func prepareMockOkSWithHidden() *mockRcon {
-	return &mockRcon{
-		responseTps:  dataRespTsp,
-		responseList: dataRespListDoubleSWithHidden,
+// sendReply splits a long reply into packets, as Minecraft does.
+func (s *rconServer) sendReply(conn net.Conn, id int32, reply string) error {
+	for {
+		size := min(len(reply), 4096)
+		if _, err := rcon.NewPacket(rcon.SERVERDATA_RESPONSE_VALUE, id, reply[:size]).WriteTo(conn); err != nil {
+			return err
+		}
+		if reply = reply[size:]; reply == "" {
+			return nil
+		}
 	}
 }
 
-func prepareMockOkSNonEng() *mockRcon {
-	return &mockRcon{
-		responseTps:  dataRespTsp,
-		responseList: dataRespListDoubleSNonEng,
+// login returns the ID of the answer: -1 reports a wrong password.
+func (s *rconServer) login(request rcon.Packet) int32 {
+	if request.Body() != s.password {
+		return -1
 	}
-}
-
-func prepareMockErrOnConnect() *mockRcon {
-	return &mockRcon{
-		errOnConnect: true,
-	}
-}
-
-func prepareMockErrOnQuery() *mockRcon {
-	return &mockRcon{
-		errOnQuery: true,
-	}
-}
-
-func prepareMockUnexpectedResponse() *mockRcon {
-	resp := "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
-
-	return &mockRcon{
-		responseTps:  resp,
-		responseList: resp,
-	}
-}
-
-func prepareMockEmptyResponse() *mockRcon {
-	return &mockRcon{
-		responseTps:  "",
-		responseList: "",
-	}
-}
-
-type mockRcon struct {
-	errOnConnect     bool
-	responseTps      string
-	responseList     string
-	errOnQuery       bool
-	disconnectCalled bool
-}
-
-func (m *mockRcon) connect() error {
-	if m.errOnConnect {
-		return errors.New("mock.connect() error")
-	}
-	return nil
-}
-
-func (m *mockRcon) disconnect() error {
-	m.disconnectCalled = true
-	return nil
-}
-
-func (m *mockRcon) queryTps() (string, error) {
-	if m.errOnQuery {
-		return "", errors.New("mock.queryTps() error")
-	}
-	return m.responseTps, nil
-}
-
-func (m *mockRcon) queryList() (string, error) {
-	if m.errOnQuery {
-		return "", errors.New("mock.queryList() error")
-	}
-	return m.responseList, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logins++
+	return request.ID
 }
