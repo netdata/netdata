@@ -121,7 +121,7 @@ func (r *queryPlanReader) database(name string) (queryStoreDatabase, error) {
 	return queryStoreDatabase{}, errStatementGone
 }
 
-func missingDatabase(reason, database string) *unreadableError {
+func missingDatabase(reason missingReason, database string) *unreadableError {
 	var missing missingData
 	missing.add(reason, database)
 	return &unreadableError{
@@ -130,8 +130,8 @@ func missingDatabase(reason, database string) *unreadableError {
 }
 
 // databaseError names the database when err is about it.
-func databaseError(ctx context.Context, db queryStoreDatabase, err error) error {
-	if reason := missingReason(ctx, err); reason != "" {
+func (r *queryPlanReader) databaseError(ctx context.Context, db queryStoreDatabase, err error) error {
+	if reason, ok := r.reasonOf(ctx, err); ok {
 		return missingDatabase(reason, db.name)
 	}
 	return err
@@ -159,11 +159,11 @@ WHERE q.query_id = @query;`, db.prefix, maxQueryTextLength+1, fmt.Sprintf(queryS
 		return nil, errStatementGone
 	}
 	if err != nil {
-		return nil, databaseError(ctx, db, err)
+		return nil, r.databaseError(ctx, db, err)
 	}
 
 	if err := r.readPlans(ctx, db, statement); err != nil {
-		return nil, databaseError(ctx, db, err)
+		return nil, r.databaseError(ctx, db, err)
 	}
 	if len(statement.plans) == 0 {
 		return nil, errStatementGone
@@ -257,7 +257,7 @@ func (r *queryPlanReader) planText(ctx context.Context, database string, planID 
 		return "", errStatementGone
 	}
 	if err != nil {
-		return "", databaseError(ctx, db, err)
+		return "", r.databaseError(ctx, db, err)
 	}
 	return text.String, nil
 }

@@ -193,7 +193,7 @@ func TestPlanHistory(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, 7, counted.reads, "support, database list, runs of each database, texts for the two with changes")
 	require.Len(t, rows, 3)
-	assert.Equal(t, missingPermission+": secret", rows[0]["Query"])
+	assert.Equal(t, missingDatabaseAccess("monitoring", planHistoryName).of("secret"), rows[0]["Query"])
 	assert.Equal(t, map[string]any{"severity": "warning"}, rows[0][rowOptionsColumn])
 	assert.Equal(t, noStatementID, rows[0][statementIDColumn])
 	assert.Equal(t, map[string]any{
@@ -402,7 +402,11 @@ func TestPlanHistory_MissingQueryTexts(t *testing.T) {
 
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, 2)
-	assert.Equal(t, []any{missingPermission + ": secret", "still there"}, []any{rows[0]["Query"], rows[1]["Query"]})
+	assert.Equal(
+		t,
+		[]any{missingDatabaseAccess("monitoring", planHistoryName).of("secret"), "still there"},
+		[]any{rows[0]["Query"], rows[1]["Query"]},
+	)
 }
 
 func TestPlanHistory_DisappearingQuery(t *testing.T) {
@@ -640,7 +644,7 @@ func TestPlanHistory_Errors(t *testing.T) {
 				m.ExpectQuery(`FROM \[shop\]`).WillReturnError(errNoUser)
 			},
 			wantStatus:  403,
-			wantMessage: "plan-history requires VIEW SERVER STATE. " + missingPermission + ": shop",
+			wantMessage: missingDatabaseAccess("monitoring", planHistoryName).of("shop"),
 		},
 		"the statement for the runs fails halfway": {
 			prepare: func(m sqlmock.Sqlmock) {

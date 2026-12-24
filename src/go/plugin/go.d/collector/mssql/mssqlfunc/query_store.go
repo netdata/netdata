@@ -199,7 +199,11 @@ func unixMilliseconds(expression string) string {
 
 // databasePrefix returns what precedes the schema of an object in another database.
 func databasePrefix(name string) string {
-	return "[" + strings.ReplaceAll(name, "]", "]]") + "]."
+	return quoteName(name) + "."
+}
+
+func quoteName(name string) string {
+	return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
 }
 
 // buildSQL returns the statement that lists the limit highest queries of all databases by sortColumn.

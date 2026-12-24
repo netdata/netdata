@@ -10,10 +10,12 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -147,9 +149,10 @@ func TestIntegration_QueryHistory_RestrictedLogin(t *testing.T) {
 		_, err := db.ExecContext(context.Background(), "DROP LOGIN ["+login+"]")
 		assert.NoError(t, err)
 	})
-	exec("GRANT " + ServerInfo{
+	server := ServerInfo{
 		MajorVersion: majorVersion,
-	}.serverStatePermission() + " TO [" + login + "]")
+	}
+	exec("GRANT " + server.serverStatePermission() + " TO [" + login + "]")
 	exec("GRANT VIEW ANY DEFINITION TO [" + login + "]")
 
 	name := func(role string) string { return fmt.Sprintf("nd_%s_%d", role, suffix) }
@@ -239,7 +242,12 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 	type result map[string]map[string]any // values by column, by query
 	read := func(sort string, after, before time.Time) (map[string]result, []string) {
 		t.Helper()
-		response := callQueryHistory(ctx, restricted, QueryHistoryConfig{}, funcapi.RawMethodRequest{
+		handler := newRouter(&testDeps{
+			db:   restricted,
+			info: server,
+		}, logger.New(), FunctionsConfig{})
+		response := handler.HandleRaw(ctx, funcapi.RawMethodRequest{
+			Method: queryHistoryMethodID,
 			Args: []string{
 				"__sort:" + sort,
 				fmt.Sprintf("after:%d", after.Unix()),
@@ -341,10 +349,10 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 		assert.GreaterOrEqual(t, blocked["intervalEnd"], blocked["lastExecution"])
 	}
 	require.Contains(t, early[noWaits], "blocked_query")
-	for _, database := range []string{hidden, denied} {
-		assert.NotContains(t, early, database)
-		assert.True(t, hasNotice(notices, missingPermission, database), "%s in %v", database, notices)
-	}
+	assert.NotContains(t, early, hidden)
+	assert.NotContains(t, early, denied)
+	assert.True(t, hasNotice(notices, missingDatabaseAccess(login, queryHistoryName), hidden), "%v", notices)
+	assert.True(t, hasNotice(notices, deniedInDatabase(login, "VIEW DATABASE STATE"), denied), "%v", notices)
 	if hasWaits {
 		assert.Nil(t, early[noWaits]["blocked_query"]["totalWait"])
 		assert.Nil(t, early[noWaits]["blocked_query"]["totalLockWait"])
@@ -380,11 +388,11 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	}
 }
 
-func hasNotice(notices []string, reason, database string) bool {
-	for _, notice := range notices {
-		if strings.HasPrefix(notice, reason) && strings.Contains(notice, database) {
-			return true
-		}
-	}
-	return false
+// hasNotice reports whether a notice names the database for this reason. The server can have more databases, which are
+// then in the same notice.
+func hasNotice(notices []string, reason missingReason, database string) bool {
+	beginning, _, _ := strings.Cut(reason.text, "{")
+	return slices.ContainsFunc(notices, func(notice string) bool {
+		return strings.HasPrefix(notice, beginning) && strings.Contains(notice, database)
+	})
 }

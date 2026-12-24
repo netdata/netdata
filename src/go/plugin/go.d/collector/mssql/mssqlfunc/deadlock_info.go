@@ -134,7 +134,7 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		var readErr error
 		history, readErr = reader.read(queryCtx, query.view)
 		if readErr != nil {
-			failure = f.errorResponse(queryCtx, timeout, server, readErr)
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
 	})
 	if err != nil {
@@ -175,6 +175,7 @@ func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
 func (f *funcDeadlockInfo) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
@@ -185,7 +186,7 @@ func (f *funcDeadlockInfo) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	}
 	if isPermissionError(err) {
-		return funcapi.ErrorResponse(403, "%s", server.deadlockPermissionMessage())
+		return refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	f.router.log.Warningf("deadlock-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
@@ -724,9 +725,4 @@ func isPermissionError(err error) bool {
 	return strings.Contains(msg, "view server state") ||
 		strings.Contains(msg, "permission") ||
 		strings.Contains(msg, "denied")
-}
-
-func (s ServerInfo) deadlockPermissionMessage() string {
-	permission := s.serverStatePermission()
-	return fmt.Sprintf("deadlock-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }

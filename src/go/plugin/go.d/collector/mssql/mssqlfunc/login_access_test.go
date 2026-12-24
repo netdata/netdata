@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+func TestQueryStoreAccess(t *testing.T) {
+	const noDatabaseAccess = "Query History reads its data inside each database. Run as an administrator: " +
+		"GRANT CONNECT ANY DATABASE TO [monitoring]; or in each database: CREATE USER [monitoring] FOR LOGIN [monitoring];"
+	const noServerPermission = "The login monitoring does not have the permission VIEW SERVER STATE. " +
+		"Run as an administrator: GRANT VIEW SERVER STATE TO [monitoring];"
+
+	for name, tc := range map[string]struct {
+		databases  []databaseRow
+		wantStatus int
+		want       string
+	}{
+		"no access to a database": {
+			databases:  []databaseRow{{name: "Shop", closed: true}},
+			wantStatus: 403,
+			want:       "The login monitoring has no access to the database Shop. " + noDatabaseAccess,
+		},
+		"no access to databases": {
+			databases:  []databaseRow{{name: "Billing", closed: true}, {name: "HR", closed: true}, {name: "Shop", closed: true}},
+			wantStatus: 403,
+			want:       "The login monitoring has no access to the databases Billing, HR and Shop. " + noDatabaseAccess,
+		},
+		"no permission on the server": {
+			databases: []databaseRow{
+				{name: "Billing", lacks: "VIEW DATABASE STATE", noServerPermission: true},
+				{name: "Shop", lacks: "VIEW DATABASE STATE", noServerPermission: true},
+			},
+			wantStatus: 403,
+			want:       noServerPermission,
+		},
+		"no right at all": {
+			databases: []databaseRow{
+				{name: "Billing", closed: true, noServerPermission: true},
+				{name: "Shop", lacks: "VIEW DATABASE STATE", noServerPermission: true},
+			},
+			wantStatus: 403,
+			want: "The login monitoring has no access to the database Billing. " + noDatabaseAccess + " " +
+				noServerPermission,
+		},
+		"denied in a database": {
+			databases:  []databaseRow{{name: "Shop", lacks: "VIEW DATABASE STATE"}},
+			wantStatus: 403,
+			want: "The login monitoring is denied VIEW DATABASE STATE in Shop. " +
+				"Run in that database as an administrator: GRANT VIEW DATABASE STATE TO [monitoring];",
+		},
+		"denied in databases": {
+			databases: []databaseRow{
+				{name: "Billing", lacks: "VIEW DATABASE PERFORMANCE STATE"},
+				{name: "Shop", lacks: "VIEW DATABASE PERFORMANCE STATE"},
+			},
+			wantStatus: 403,
+			want: "The login monitoring is denied VIEW DATABASE PERFORMANCE STATE in Billing and Shop. " +
+				"Run in each of them as an administrator: GRANT VIEW DATABASE PERFORMANCE STATE TO [monitoring];",
+		},
+		"one reason is no permission": {
+			databases:  []databaseRow{{name: "Archive", offline: true}, {name: "Shop", closed: true}},
+			wantStatus: 403,
+			want: "No data from databases that are not online: Archive. " +
+				"The login monitoring has no access to the database Shop. " + noDatabaseAccess,
+		},
+		"Query Store is off in the closed database": {
+			databases:  []databaseRow{{name: "Shop", closed: true, off: true}},
+			wantStatus: 503,
+			want: "Query Store is not enabled on any user database that the monitoring login can read. " +
+				"Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(tc.databases...))
+
+			response := callQueryHistory(t.Context(), db, QueryHistoryConfig{}, funcapi.RawMethodRequest{})
+
+			assert.Equal(t, tc.wantStatus, response.Status)
+			assert.Equal(t, tc.want, response.Message)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRefusedResponse(t *testing.T) {
+	azure := ServerInfo{
+		MajorVersion:     12,
+		AzureSQLDatabase: true,
+	}
+	permission := func(login string, granted int) func(sqlmock.Sqlmock) {
+		return func(m sqlmock.Sqlmock) {
+			m.ExpectQuery("ORIGINAL_LOGIN").
+				WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow(login, granted))
+		}
+	}
+	for name, tc := range map[string]struct {
+		server     ServerInfo
+		permission string
+		prepare    func(sqlmock.Sqlmock)
+		want       string
+	}{
+		"the name of the login needs quotes": {
+			permission: "VIEW SERVER STATE",
+			prepare:    permission(`DOMAIN\nd[1]`, 0),
+			want: `The login DOMAIN\nd[1] does not have the permission VIEW SERVER STATE. ` +
+				`Run as an administrator: GRANT VIEW SERVER STATE TO [DOMAIN\nd[1]]];`,
+		},
+		"user of an Azure SQL Database": {
+			server:     azure,
+			permission: "VIEW DATABASE STATE",
+			prepare: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery(`USER_NAME.+DB_NAME`).
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
+			},
+			want: "The login monitoring does not have the permission VIEW DATABASE STATE. " +
+				"Run as an administrator: GRANT VIEW DATABASE STATE TO [monitoring];",
+		},
+		"something else is missing": {
+			permission: "VIEW SERVER STATE",
+			prepare:    permission("monitoring", 1),
+			want: "SQL Server refused the query of the login monitoring: " +
+				"The user does not have permission to perform this action.",
+		},
+		"the question fails": {
+			permission: "VIEW SERVER STATE",
+			prepare: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("ORIGINAL_LOGIN").WillReturnError(errors.New("connection reset"))
+			},
+			want: "The monitoring login does not have the permission VIEW SERVER STATE.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			tc.prepare(mock)
+
+			response := refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
+
+			assert.Equal(t, 403, response.Status)
+			assert.Equal(t, tc.want, response.Message)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestStatePermission(t *testing.T) {
+	azure := ServerInfo{
+		MajorVersion:     12,
+		AzureSQLDatabase: true,
+	}
+	for name, tc := range map[string]struct {
+		server ServerInfo
+		want   string
+	}{
+		"SQL Server 2019": {
+			server: ServerInfo{
+				MajorVersion: 15,
+			},
+			want: "VIEW SERVER STATE",
+		},
+		"SQL Server 2022": {
+			server: ServerInfo{
+				MajorVersion: 16,
+			},
+			want: "VIEW SERVER PERFORMANCE STATE",
+		},
+		"Azure SQL Database": {
+			server: azure,
+			want:   "VIEW DATABASE PERFORMANCE STATE",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.server.serverStatePermission())
+			assert.Equal(t, tc.want, FunctionsConfig{}.errorInfoPermission(tc.server))
+		})
+	}
+	ringBuffer := FunctionsConfig{
+		ErrorInfo: ErrorInfoConfig{
+			UseRingBuffer: true,
+		},
+	}
+	assert.Equal(t, "VIEW DATABASE STATE", ringBuffer.errorInfoPermission(azure))
+}
+
+// databaseRow is a database in the answer to queryStoreDatabaseStates. By default Netdata can read it.
+type databaseRow struct {
+	name                        string
+	offline, inUse, off, closed bool
+	lacks                       string // a permission
+	noServerPermission          bool
+}
+
+func databaseRows(databases ...databaseRow) *sqlmock.Rows {
+	rows := sqlmock.NewRows(
+		[]string{"name", "online", "in_use", "is_on", "is_closed", "lacks", "login", "has_server_permission"},
+	)
+	for _, d := range databases {
+		var lacks any
+		if d.lacks != "" {
+			lacks = d.lacks
+		}
+		rows.AddRow(d.name, !d.offline, d.inUse, !d.off, d.closed, lacks, "monitoring", !d.noServerPermission)
+	}
+	return rows
+}

@@ -29,10 +29,11 @@ const (
 
 	// queryHistoryConversionTime limits the search for implicit conversions. It reads the plans, which can be large.
 	queryHistoryConversionTime = 5 * time.Second
-
-	// missingWaits is a reason of missingData.
-	missingWaits = "No wait statistics from databases that have the wait capture of Query Store turned off"
 )
+
+var missingWaits = missingReason{
+	text: "No wait statistics from databases that have the wait capture of Query Store turned off: " + namesMark,
+}
 
 // queryHistoryReader answers one request.
 type queryHistoryReader struct {

@@ -4,6 +4,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,22 +20,74 @@ import (
 
 var errQueryStoreNotSupported = errors.New("this server has no Query Store: it needs SQL Server 2016 or later")
 
-// Reasons why the data of a database is missing. The names of the databases follow.
+// missingReason tells why the data of databases is missing. It is comparable, so that it can group them.
+type missingReason struct {
+	text    string // has a mark where the names belong, or none when they do not matter
+	refused bool   // a permission would make the databases readable
+}
+
 const (
-	missingNotOnline  = "No data from databases that are not online"
-	missingSingleUser = "No data from databases in single-user mode that the monitoring login cannot open"
-	missingPermission = "Cannot read Query Store. Check the monitoring login's database access and permissions"
-	missingReplica    = "No data from databases on an availability replica that does not allow reads"
-	missingTurnedOff  = "Query Store is off"
+	namesMark     = "{names}"     // "Billing and Shop"
+	databasesMark = "{databases}" // "the databases Billing and Shop"
+	thereMark     = "{there}"     // "each of them"
 )
 
+var (
+	missingNotOnline = missingReason{
+		text: "No data from databases that are not online: " + namesMark,
+	}
+	missingSingleUser = missingReason{
+		text: "No data from databases in single-user mode that the monitoring login cannot open: " + namesMark,
+	}
+	missingReplica = missingReason{
+		text: "No data from databases on an availability replica that does not allow reads: " + namesMark,
+	}
+	missingTurnedOff = missingReason{
+		text: "Query Store is off: " + namesMark,
+	}
+)
+
+// of returns the text for these databases.
+func (r missingReason) of(names ...string) string {
+	databases, there := "the database ", "that database"
+	if len(names) > 1 {
+		databases, there = "the databases ", "each of them"
+	}
+	list := joinNames(names)
+	return strings.NewReplacer(
+		namesMark, list,
+		databasesMark, databases+list,
+		thereMark, there,
+	).Replace(r.text)
+}
+
 // queryStoreDatabaseStates lists the user databases, also those that cannot be read.
+//
+// It asks for the rights of the login first, because SQL Server records every read that it refuses as an error. On an
+// availability replica that is read-only, it does not tell whether the replica refuses reads or only the user is
+// missing, so the read has to find out.
+// SQL Server 2022 needs less than VIEW DATABASE STATE. Before that, the answer for the smaller permission is NULL.
 // READPAST leaves out a database that is being created. Without it the read waits until CREATE DATABASE ends.
 const queryStoreDatabaseStates = `
 SELECT name,
   CASE WHEN state_desc = 'ONLINE' THEN 1 ELSE 0 END AS online,
   CASE WHEN user_access_desc = 'SINGLE_USER' AND HAS_DBACCESS(name) = 0 THEN 1 ELSE 0 END AS in_use,
-  COALESCE(is_query_store_on, 0) AS is_on
+  COALESCE(is_query_store_on, 0) AS is_on,
+  CASE WHEN HAS_DBACCESS(name) = 0
+    AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
+    THEN 1 ELSE 0 END AS is_closed,
+  CASE WHEN is_query_store_on = 1 AND state_desc = 'ONLINE' AND HAS_DBACCESS(name) = 1
+    THEN CASE
+      WHEN COALESCE(
+        HAS_PERMS_BY_NAME(QUOTENAME(name), N'DATABASE', N'VIEW DATABASE PERFORMANCE STATE'),
+        HAS_PERMS_BY_NAME(QUOTENAME(name), N'DATABASE', N'VIEW DATABASE STATE')
+      ) <> 0 THEN NULL
+      WHEN HAS_PERMS_BY_NAME(QUOTENAME(name), N'DATABASE', N'VIEW DATABASE STATE') = 0 THEN N'VIEW DATABASE STATE'
+      ELSE N'VIEW DATABASE PERFORMANCE STATE'
+    END
+  END AS lacks,
+  ORIGINAL_LOGIN() AS login,
+  COALESCE(HAS_PERMS_BY_NAME(NULL, NULL, @serverPermission), 1) AS has_server_permission
 FROM sys.databases WITH (READPAST)
 WHERE name NOT IN ('master', 'tempdb', 'model', 'msdb')
 ORDER BY name;
@@ -67,10 +120,12 @@ type queryStoreReader struct {
 	store     *queryStore
 	databases []queryStoreDatabase // that can be read, as far as known
 	missing   missingData
-	off       []string // databases with Query Store off
+	noAccess  missingReason // for databases that the login cannot open
+	off       []string      // databases with Query Store off
 }
 
-func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreReader, error) {
+// newQueryStoreReader returns a reader for a Function with this name in the dashboard.
+func newQueryStoreReader(ctx context.Context, store *queryStore, function string) (*queryStoreReader, error) {
 	supported, err := store.supported(ctx)
 	if err != nil {
 		return nil, err
@@ -94,17 +149,26 @@ func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreRea
 		return r, nil
 	}
 
-	rows, err := store.deps.DB().QueryContext(ctx, queryStoreDatabaseStates)
+	serverPermission := store.deps.ServerInfo().serverStatePermission()
+	rows, err := store.deps.DB().QueryContext(
+		ctx,
+		queryStoreDatabaseStates,
+		sql.Named("serverPermission", serverPermission),
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name string
-		var online, inUse, on bool
-		if err := rows.Scan(&name, &online, &inUse, &on); err != nil {
+		var name, login string
+		var online, inUse, on, closed, hasServerPermission bool
+		var lacks sql.NullString
+		if err := rows.Scan(
+			&name, &online, &inUse, &on, &closed, &lacks, &login, &hasServerPermission,
+		); err != nil {
 			return nil, err
 		}
+		r.noAccess = missingDatabaseAccess(login, function)
 		switch {
 		case !on:
 			r.off = append(r.off, name)
@@ -112,6 +176,15 @@ func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreRea
 			r.missing.add(missingNotOnline, name)
 		case inUse:
 			r.missing.add(missingSingleUser, name)
+		case closed:
+			r.missing.add(r.noAccess, name)
+		case lacks.Valid && !hasServerPermission:
+			r.missing.add(missingReason{
+				text:    missingServerPermission(login, serverPermission),
+				refused: true,
+			}, name)
+		case lacks.Valid:
+			r.missing.add(deniedInDatabase(login, lacks.String), name)
 		default:
 			r.databases = append(r.databases, queryStoreDatabase{
 				name:   name,
@@ -150,8 +223,8 @@ func (r *queryStoreReader) offText() string {
 // drop continues without a database whose read failed with err. It returns an error when the request cannot continue:
 // err itself when it is not about the database, or an unreadableError when no database is left.
 func (r *queryStoreReader) drop(ctx context.Context, db queryStoreDatabase, err error) error {
-	reason := missingReason(ctx, err)
-	if reason == "" {
+	reason, ok := r.reasonOf(ctx, err)
+	if !ok {
 		return err
 	}
 	r.missing.add(reason, db.name)
@@ -164,15 +237,43 @@ func (r *queryStoreReader) drop(ctx context.Context, db queryStoreDatabase, err 
 	return nil
 }
 
+// reasonOf tells why one database cannot be read. It is false when the error is not about the database, but about the
+// request or the connection.
+func (r *queryStoreReader) reasonOf(ctx context.Context, err error) (missingReason, bool) {
+	sqlErr, ok := errors.AsType[mssqlDriver.Error](err)
+	if ctx.Err() != nil || !ok {
+		return missingReason{}, false
+	}
+	switch sqlErr.Number {
+	case 916:
+		return r.noAccess, true
+	case 922, 927, 942, 945, 952, 954, 955:
+		return missingNotOnline, true
+	case 924:
+		return missingSingleUser, true
+	case 976, 978, 979, 982, 983:
+		return missingReplica, true
+	}
+	const longest = maxQueryTextLength / 2 // leaves room for the names
+	return missingReason{
+		text: fmt.Sprintf(
+			"No data from databases that failed with %q: %s",
+			strmutil.TruncateText(sqlErr.Message, longest),
+			namesMark,
+		),
+		refused: isPermissionError(err),
+	}, true
+}
+
 // missingData groups databases by the reason why data is missing, in the order of the first occurrence.
 type missingData []missingDatabases
 
 type missingDatabases struct {
-	reason string
+	reason missingReason
 	names  []string
 }
 
-func (m *missingData) add(reason, database string) {
+func (m *missingData) add(reason missingReason, database string) {
 	i := slices.IndexFunc(*m, func(d missingDatabases) bool { return d.reason == reason })
 	if i < 0 {
 		i = len(*m)
@@ -183,34 +284,24 @@ func (m *missingData) add(reason, database string) {
 	(*m)[i].names = append((*m)[i].names, database)
 }
 
-// Keep each notice within the query cell budget. Split only between names,
-// repeating the reason so each row is meaningful on its own.
+// texts returns one text per reason. A text that would not fit into a query cell is split between names, and each part
+// has the reason, so that it can be read on its own.
 func (m missingData) texts() []string {
 	var texts []string
 	for _, d := range m {
-		// A server error message may itself be longer than a query cell.
-		longest := 0
-		for _, name := range d.names {
-			longest = max(longest, len(name))
-		}
-		reason := strmutil.TruncateText(d.reason, maxQueryTextLength-len(": ")-longest)
-		var line strings.Builder
-		for _, name := range d.names {
-			if line.Len() > 0 && line.Len()+len(", ")+len(name) > maxQueryTextLength {
-				texts = append(texts, line.String())
-				line.Reset()
+		const separator = len(" and ")
+		reason := len(d.reason.text) + len("the databases ")
+		first, size := 0, reason
+		for i, name := range d.names {
+			if i > first && size+len(name)+separator > maxQueryTextLength {
+				texts = append(texts, d.reason.of(d.names[first:i]...))
+				first, size = i, reason
 			}
-			if line.Len() == 0 {
-				line.WriteString(reason)
-				line.WriteString(": ")
-			} else {
-				line.WriteString(", ")
-			}
-			line.WriteString(name)
+			size += len(name) + separator
 		}
-		texts = append(texts, line.String())
+		texts = append(texts, d.reason.of(d.names[first:]...))
 	}
-	return texts
+	return slices.Compact(texts)
 }
 
 // unreadableError tells why none of the databases with Query Store on can be read.
@@ -218,34 +309,22 @@ type unreadableError struct {
 	missing missingData
 }
 
+func (e *unreadableError) refused() bool {
+	return slices.ContainsFunc(e.missing, func(d missingDatabases) bool { return d.reason.refused })
+}
+
 func (e *unreadableError) Error() string {
-	return strings.Join(e.missing.texts(), ". ")
-}
-
-// deniesAccess reports whether a grant or a database user would make some database readable.
-func (e *unreadableError) deniesAccess() bool {
-	return slices.ContainsFunc(e.missing, func(d missingDatabases) bool { return d.reason == missingPermission })
-}
-
-// missingReason tells why one database cannot be read. It is empty when the error is not about the database, but about
-// the request or the connection.
-func missingReason(ctx context.Context, err error) string {
-	var sqlErr mssqlDriver.Error
-	if ctx.Err() != nil || !errors.As(err, &sqlErr) {
-		return ""
+	var text strings.Builder
+	for _, reason := range e.missing.texts() {
+		if text.Len() > 0 {
+			text.WriteString(" ")
+		}
+		text.WriteString(reason)
+		if !strings.HasSuffix(reason, ";") {
+			text.WriteString(".")
+		}
 	}
-	switch sqlErr.Number {
-	case 922, 927, 942, 945, 952, 954, 955:
-		return missingNotOnline
-	case 924:
-		return missingSingleUser
-	case 976, 978, 979, 982, 983:
-		return missingReplica
-	}
-	if isPermissionError(err) {
-		return missingPermission
-	}
-	return fmt.Sprintf("No data from databases that failed with %q", sqlErr.Message)
+	return text.String()
 }
 
 // requestedTimeRange returns the timeframe of a request. Without before it ends now, and without after it is as long
@@ -276,7 +355,6 @@ func requestedTimeRange(
 // queryStoreErrorResponse is the answer of a Function that reads Query Store with a queryStoreReader.
 func (r *router) queryStoreErrorResponse(
 	ctx context.Context,
-	method string,
 	timeout mssqlFunctionTimeout,
 	err error,
 ) *funcapi.FunctionResponse {
@@ -292,17 +370,14 @@ func (r *router) queryStoreErrorResponse(
 			err.Error() + ". Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;",
 		)
 	case errors.As(err, &unreadable):
-		if !unreadable.deniesAccess() {
+		if !unreadable.refused() {
 			return funcapi.UnavailableResponse(unreadable.Error())
 		}
-		return r.queryStorePermissionError(method, unreadable.Error())
+		return funcapi.ErrorResponse(403, "%s", unreadable)
 	case isPermissionError(err):
-		return r.queryStorePermissionError(method, missingPermission)
+		server := r.deps.ServerInfo()
+		return refusedResponse(ctx, r.deps.DB(), server, server.serverStatePermission(), err)
 	default:
 		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)
 	}
-}
-
-func (r *router) queryStorePermissionError(method, reason string) *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(403, "%s requires %s. %s", method, r.serverStatePermission(), reason)
 }

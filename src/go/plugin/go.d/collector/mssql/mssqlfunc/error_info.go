@@ -96,7 +96,7 @@ func (f *funcErrorInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		var readErr error
 		history, readErr = reader.read(queryCtx)
 		if readErr != nil {
-			failure = f.errorResponse(queryCtx, timeout, server, readErr)
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
 	})
 	if err != nil {
@@ -132,6 +132,7 @@ func errorInfoResponse(history *errorHistory) *funcapi.FunctionResponse {
 func (f *funcErrorInfo) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
@@ -142,22 +143,17 @@ func (f *funcErrorInfo) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	}
 	if isPermissionError(err) {
-		return funcapi.ErrorResponse(403, "%s", f.router.cfg.errorInfoPermissionMessage(server))
+		return refusedResponse(ctx, db, server, f.router.cfg.errorInfoPermission(server), err)
 	}
 	f.router.log.Warningf("error-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "error-info query failed: %v", err)
 }
 
-func (c FunctionsConfig) errorInfoPermissionMessage(server ServerInfo) string {
-	permission := server.serverStatePermission()
+func (c FunctionsConfig) errorInfoPermission(server ServerInfo) string {
 	if server.AzureSQLDatabase && c.ErrorInfo.UseRingBuffer {
-		permission = "VIEW DATABASE STATE"
+		return "VIEW DATABASE STATE"
 	}
-	return fmt.Sprintf(
-		"error-info requires %s permission. Grant with: GRANT %s TO [netdata_user];",
-		permission,
-		permission,
-	)
+	return server.serverStatePermission()
 }
 
 // errorInfoRow is an error, or a notice.

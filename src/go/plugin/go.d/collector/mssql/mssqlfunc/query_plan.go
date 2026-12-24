@@ -17,6 +17,7 @@ import (
 
 const (
 	queryPlanMethodID = "query-plan"
+	queryPlanName     = "Query Plan"
 	queryPlanFunction = "mssql:" + queryPlanMethodID
 	queryPlanHelp     = "The execution plans of a query that Query Store recorded, one row per operator. " +
 		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " +
@@ -35,7 +36,7 @@ const (
 func queryPlanFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryPlanMethodID,
-		Name:           "Query Plan",
+		Name:           queryPlanName,
 		UpdateEvery:    300, // a plan seldom changes
 		Help:           queryPlanHelp,
 		RequireCloud:   true,
@@ -119,7 +120,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		case errors.Is(err, errStatementGone), errors.Is(err, errPlanGone):
 			return funcapi.ErrorResponse(404, "%s", err)
 		default:
-			return r.queryStoreErrorResponse(queryCtx, queryPlanMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 	})
 }
@@ -168,7 +169,7 @@ func (f *funcQueryPlan) respond(
 	info bool,
 	request queryPlanRequest,
 ) (*funcapi.FunctionResponse, error) {
-	store, err := newQueryStoreReader(ctx, f.router.queryStore)
+	store, err := newQueryStoreReader(ctx, f.router.queryStore, queryPlanName)
 	if err != nil {
 		return nil, err
 	}

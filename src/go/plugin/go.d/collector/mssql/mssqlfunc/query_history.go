@@ -14,6 +14,7 @@ import (
 
 const (
 	queryHistoryMethodID = "query-history"
+	queryHistoryName     = "Query History"
 	queryHistoryHelp     = "SQL queries from Query Store that may have overlapped the selected timeframe. " +
 		"Totals include whole intervals (1 hour by default) between Interval Start and Interval End. " +
 		"Late finishes are estimated from execution times and durations. " +
@@ -136,7 +137,7 @@ var queryHistoryColumns = func() []queryColumn {
 func queryHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryHistoryMethodID,
-		Name:           "Query History",
+		Name:           queryHistoryName,
 		UpdateEvery:    10,
 		Help:           queryHistoryHelp,
 		RequireCloud:   true,
@@ -189,7 +190,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
 		reader, cols, err := f.newReader(queryCtx)
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 		sortParam := funcapi.BuildSortParam(cols)
 		if req.Info {
@@ -207,7 +208,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		}
 		rows, err := reader.read(queryCtx, query, cols, r.cfg.queryHistoryLimit())
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 		if err := reader.addConversions(queryCtx, rows, cols); err != nil {
 			r.log.Debugf("query-history: implicit conversions are incomplete: %v", err)
@@ -258,7 +259,7 @@ func parseQueryHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (queryH
 
 // newReader returns a reader and the columns that this server supports.
 func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, []queryColumn, error) {
-	store, err := newQueryStoreReader(ctx, f.router.queryStore)
+	store, err := newQueryStoreReader(ctx, f.router.queryStore, queryHistoryName)
 	if err != nil {
 		return nil, nil, err
 	}

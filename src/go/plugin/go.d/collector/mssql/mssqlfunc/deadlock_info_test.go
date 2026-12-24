@@ -946,12 +946,12 @@ func TestDeadlockInfo_Errors(t *testing.T) {
 		"no permission": {
 			server:  failed(eventSessionState{err: denied}),
 			status:  403,
-			message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			message: "the permission VIEW SERVER PERFORMANCE STATE",
 		},
 		"no permission for the files": {
 			server:  failed(eventSessionState{exists: true, filesErr: denied}),
 			status:  403,
-			message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			message: "the permission VIEW SERVER PERFORMANCE STATE",
 		},
 		"timeout": {
 			server:  failed(eventSessionState{err: context.DeadlineExceeded}),
@@ -1422,7 +1422,7 @@ func TestDeadlockInfo_OnlyDedicatedSessionFails(t *testing.T) {
 	}{
 		"lookup denied": {
 			server: deadlockServer{extra: eventSessionState{err: mssqlDriver.Error{Number: 297}}},
-			status: 403, message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			status: 403, message: "the permission VIEW SERVER PERFORMANCE STATE",
 		},
 		"missing files": {
 			server: deadlockServer{extra: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing dedicated file"}}},

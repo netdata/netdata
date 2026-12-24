@@ -525,7 +525,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 				notices = append(notices, row["Query"].(string))
 			}
 		}
-		assert.True(t, hasNotice(notices, missingPermission, lab.hidden), notices)
+		assert.True(t, hasNotice(notices, missingDatabaseAccess(login.name, planHistoryName), lab.hidden), "%v", notices)
 
 		selections := map[string]string{
 			paramStatement: change[statementIDColumn].(string),
@@ -544,6 +544,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 			paramStatement: statementID(lab.hidden, 1),
 		})
 		assert.Equal(t, 403, response.Status, response.Message)
+		assert.Contains(t, response.Message, missingDatabaseAccess(login.name, queryPlanName).of(lab.hidden))
 	})
 
 	t.Run("a schema change in an open transaction does not block", func(t *testing.T) {

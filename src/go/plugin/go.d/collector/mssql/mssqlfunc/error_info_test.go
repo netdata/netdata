@@ -739,7 +739,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 				},
 			},
 			wantStatus: 403,
-			want:       "GRANT VIEW SERVER PERFORMANCE STATE",
+			want:       "the permission VIEW SERVER PERFORMANCE STATE",
 		},
 	}
 	for name, tc := range tests {
@@ -789,52 +789,4 @@ func TestIsPermissionError_MissingServerState(t *testing.T) {
 		Message: "VIEW SERVER STATE permission was denied",
 	}
 	assert.True(t, isPermissionError(err))
-}
-
-func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
-	tests := map[string]struct {
-		majorVersion  int
-		engineEdition int
-		want          string
-	}{
-		"SQL Server 2022": {
-			majorVersion:  16,
-			engineEdition: 3,
-			want:          "VIEW SERVER PERFORMANCE STATE",
-		},
-		"SQL Server 2019": {
-			majorVersion:  15,
-			engineEdition: 3,
-			want:          "VIEW SERVER STATE",
-		},
-		"Azure SQL Database": {
-			majorVersion:  12,
-			engineEdition: engineEditionAzureSQLDatabase,
-			want:          "VIEW DATABASE PERFORMANCE STATE",
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			router := newTestRouter(nil)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     tc.majorVersion,
-				AzureSQLDatabase: tc.engineEdition == engineEditionAzureSQLDatabase,
-			}
-			assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), tc.want)
-			assert.Contains(t, router.deps.ServerInfo().deadlockPermissionMessage(), tc.want)
-			assert.Contains(t, router.topQueriesPermissionMessage(), tc.want)
-		})
-	}
-}
-
-func TestErrorInfoPermissionMessage_AzureSQLDatabaseRingBuffer(t *testing.T) {
-	router := newTestRouter(nil)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
-	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), "VIEW DATABASE STATE")
 }

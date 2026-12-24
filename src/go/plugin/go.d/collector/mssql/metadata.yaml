@@ -237,7 +237,7 @@ modules:
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | A database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
+          | `CONNECT ANY DATABASE`, or a database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -847,17 +847,38 @@ modules:
               USE [YourDatabaseName];
               CREATE USER [netdata_user] FOR LOGIN [netdata_user];
               ```
-          - error: "`query-history requires VIEW SERVER STATE. Cannot read Query Store. Check the monitoring login's database access and permissions`"
+          - error: "`The login netdata_user does not have the permission VIEW SERVER STATE. Run as an administrator: GRANT VIEW SERVER STATE TO [netdata_user];`"
             when: |
-              Query History, Query Plan or Plan History returns HTTP 403, and the message starts with the name of the
-              Function. SQL Server 2022 and later require `VIEW SERVER PERFORMANCE STATE`.
+              Opening a Function in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message names
+              `VIEW SERVER PERFORMANCE STATE`, and on Azure SQL Database a permission of the database.
             cause: |
-              The login cannot read any of the databases and SQL Server denied access to at least one.
-              The message lists the known reasons, which can differ between databases.
+              Functions read the same kind of system views as the metrics, and need the same permission.
             fix: |
-              Verify the server permission and the login's access to each named database. Check for an explicit
-              denial such as `DENY VIEW DATABASE STATE` even if a database user exists. Follow
-              [Give access to Query Store history](#give-access-to-query-store-history) to create any missing users.
+              Run the statement from the message. It has the name of your monitoring login.
+          - error: "`The login netdata_user has no access to the database YourDatabaseName. Query History reads its data inside each database.`"
+            when: |
+              Opening `query-history`, `query-plan` or `plan-history` in the dashboard. The response is HTTP 403 when none
+              of the databases can be read. Otherwise the text is in the first rows of the result, or above the plan.
+            cause: |
+              A login can only read Query Store in databases that it can connect to.
+            fix: |
+              The message ends with two alternatives. Run one of them as an administrator:
+
+              - `GRANT CONNECT ANY DATABASE` is one statement for the whole server. It also covers databases that are
+                created later.
+              - `CREATE USER` gives access to one database. Run it in each database that the message names.
+
+              Either way the login cannot read your tables, unless they are granted to `public`.
+          - error: "`The login netdata_user is denied VIEW DATABASE STATE in YourDatabaseName. Run in that database as an administrator: GRANT VIEW DATABASE STATE TO [netdata_user];`"
+            when: |
+              Opening `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places as the message
+              about missing access.
+            cause: |
+              Someone ran `DENY VIEW DATABASE STATE` in that database, for the login or for a role that it belongs to. A
+              `DENY` in a database is stronger than a grant on the server.
+            fix: |
+              Run the statement from the message in that database. It replaces a `DENY` for the login itself. A `DENY` for
+              a role stays in force until you revoke it for the role.
           - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
             when: |
               Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503.
@@ -912,14 +933,6 @@ modules:
               ```
 
               Adjust them as described in [Record more detail](#record-more-detail).
-          - error: "`running-queries requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
-            when: |
-              Opening `running-queries` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the
-              message names `VIEW SERVER PERFORMANCE STATE`.
-            cause: |
-              The monitoring login lacks the server-level state permission. The same grant feeds the metrics.
-            fix: |
-              Run the `GRANT` statement from the message as an administrator.
           - error: "Blocking History and Session History are not in the list of Functions, or return `There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.`"
             cause: |
               No job of this Agent has recorded sessions. Session history is off by default.
@@ -947,24 +960,6 @@ modules:
             fix: |
               Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
               that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
-          - error: "`deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
-            when: |
-              Opening `deadlock-info` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
-              names `VIEW SERVER PERFORMANCE STATE`.
-            cause: |
-              Reading the `system_health` Extended Events session needs the server-level state permission the message
-              names.
-            fix: |
-              Run the `GRANT` statement from the message as an administrator.
-          - error: "`error-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
-            when: |
-              Opening `error-info` in the dashboard; the response is HTTP 403. The message names `VIEW SERVER PERFORMANCE
-              STATE` on SQL Server 2022 and later.
-            cause: |
-              Reading the Extended Events session target needs the state permission the message names, at the scope of
-              the session.
-            fix: |
-              Run the `GRANT` statement from the message as an administrator.
           - error: "`error-info not enabled: The event session netdata_errors was not found. The event session system_health was not found.`"
             when: |
               Opening `error-info` in the dashboard; the response is HTTP 503. The message gives the reason for each
@@ -1369,9 +1364,16 @@ modules:
                      ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;
                      ```
 
-                  3. Create a user for the monitoring login in **every** user database that has Query Store on. The
-                     server-level grant of the login covers the rest. With a user in only some of the databases, the
-                     Function can fail with HTTP 403.
+                  3. Let the monitoring login open the databases that have Query Store on. The server-level grant of the
+                     login covers the rest. This statement is for the whole server, also for databases that are created
+                     later:
+
+                     ```sql
+                     GRANT CONNECT ANY DATABASE TO [netdata_user];
+                     ```
+
+                     Or create a user in **every** database that has Query Store on. With a user in only some of the
+                     databases, the Function can fail with HTTP 403.
 
                      ```sql
                      USE [YourDatabaseName];

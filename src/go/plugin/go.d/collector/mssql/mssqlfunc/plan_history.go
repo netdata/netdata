@@ -15,6 +15,7 @@ import (
 
 const (
 	planHistoryMethodID = "plan-history"
+	planHistoryName     = "Plan History"
 	planHistoryHelp     = "Queries that started to use another execution plan in the selected timeframe, from Query Store. " +
 		"Last Change uses the first recorded completion with the new plan. When the query used that plan before, " +
 		"it uses the completion that shows the plan returned. " +
@@ -240,7 +241,7 @@ func emptyAsNil(text string) any {
 func planHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             planHistoryMethodID,
-		Name:           "Plan History",
+		Name:           planHistoryName,
 		UpdateEvery:    60,
 		Help:           planHistoryHelp,
 		RequireCloud:   true,
@@ -291,9 +292,9 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 	}
 	timeout := r.cfg.planHistoryTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		store, err := newQueryStoreReader(queryCtx, r.queryStore)
+		store, err := newQueryStoreReader(queryCtx, r.queryStore, planHistoryName)
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, planHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 		if req.Info {
 			return &funcapi.FunctionResponse{
@@ -307,7 +308,7 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 		}
 		changes, err := reader.read(queryCtx)
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, planHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 		return f.response(store, changes, sortParam)
 	})
