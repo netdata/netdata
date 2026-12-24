@@ -115,7 +115,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 	databaseBlocked := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 1)
 	databaseBlocked.databaseBlocked = true
 	onePlan := []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, allTime: 1}}
-	// A plan choice is a plan shape, identified by the fingerprint Plan History events carry.
+	// A plan choice is a plan shape, identified by the fingerprint Plan Changes events carry.
 	indexOnlyShape, subplanShape := pgsmFingerprint(indexOnly), pgsmFingerprint(subplan)
 
 	tests := map[string]struct {

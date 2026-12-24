@@ -217,12 +217,12 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		columns[column.(map[string]any)["index"].(int)] = name
 	}
 	require.Equal(t, []string{
-		"Order", "Operator", "Cost %", "Est. Rows", "Object", "Index", "Conditions", "Warnings",
+		"Order", "Operator", "Cost %", "Object", "Index", "Conditions", "Est. Rows", "Warnings",
 		"Est. Executions", "Self Cost", "Est. Total Cost", "Details", "Depth", "Parent",
 	}, columns)
 	rows := response.Data.([][]any)
 	require.Len(t, rows, 4)
-	assert.Equal(t, []any{1, "SELECT", nil, nil, "", "", "", "Type conversion can prevent an index seek"}, rows[0][:8])
+	assert.Equal(t, []any{1, "SELECT", nil, "", "", "", nil, "Type conversion can prevent an index seek"}, rows[0][:8])
 	assert.Equal(t, []any{0, nil}, rows[0][12:])
 	assert.Equal(t, []any{3, "Index Scan"}, rows[2][:2])
 	assert.InDelta(t, 85.6, rows[2][2], 0.1)
@@ -230,8 +230,9 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"dbo.customers",
 		"ix_customers_email",
 		"Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
+		1.0,
 		"",
-	}, rows[2][4:8])
+	}, rows[2][3:8])
 	assert.Equal(t, []any{2, 2}, rows[2][12:])
 }
 

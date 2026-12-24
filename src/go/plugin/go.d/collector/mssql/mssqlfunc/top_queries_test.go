@@ -190,8 +190,8 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM sys\.dm_exec_query_stats`).
 		WillReturnRows(sqlmock.NewRows(planCacheProbeColumns))
 	mock.ExpectQuery(`CROSS APPLY sys\.dm_exec_sql_text`).
-		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "database", "calls", "totalTime", "avgTime"}).
-			AddRow("0x1122334455667788", "SELECT 1", "appdb", 7, 42.0, 6.0))
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "appdb", 6.0))
 	mock.ExpectQuery("server_event_session_fields").WithArgs("netdata_errors").
 		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("netdata_errors.xel"))
 	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("netdata_errors_0_*.xel", "netdata_errors_0_", "error_reported", 500).
@@ -244,8 +244,8 @@ func TestTopQueries_QueryStoreRowsOpenTheirPlans(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 0 .*query_store_runtime_stats`).
 		WillReturnRows(sqlmock.NewRows([]string{"count_executions", "avg_duration"}))
 	mock.ExpectQuery(`MIN\(rs.query_id\) AS \[statementId\]`).
-		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "database", "calls", "totalTime", "avgTime", "statementId"}).
-			AddRow("0x1122334455667788", "SELECT 1", "shop", 7, 42.0, 6.0, 70))
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime", "statementId"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "shop", 6.0, 70))
 	// The reads of errors and plan operators fail here, and the rows are still complete.
 
 	response := newFuncTopQueries(newTestRouter(db)).collectData(t.Context(), "")

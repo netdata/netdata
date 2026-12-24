@@ -99,30 +99,38 @@ var queryHistoryColumns = func() []queryColumn {
 			"avg_cpu_time",
 			"SUM(rs.avg_cpu_time * rs.count_executions) / 1000.0",
 		),
-		totalReads,
-		totalColumn("totalWait", "Total Wait Time", queryStoreWaitColumn, queryStoreWaitExpression("rs.wait_ms")),
 		totalColumn(
 			"totalLockWait",
 			"Total Lock Wait Time",
 			queryStoreWaitColumn,
 			queryStoreWaitExpression("rs.lock_wait_ms"),
 		),
-		queryColumn{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      queryHistoryConversionColumn,
-				Tooltip:   "Implicit Conversion",
-				Type:      funcapi.FieldTypeString,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNone,
-				Sort:      funcapi.FieldSortAscending,
-				Summary:   funcapi.FieldSummaryCount,
-				Filter:    funcapi.FieldFilterMultiselect,
-			},
-			expression: "CAST(NULL AS NVARCHAR(1))", // Filled from the last plan after ranking.
-			IsIdentity: true,
-		},
+		totalColumn("totalWait", "Total Wait Time", queryStoreWaitColumn, queryStoreWaitExpression("rs.wait_ms")),
+		totalReads,
 	)
-	return slices.Insert(cols, position("calls"), firstExecution, lastExecution, intervalStart, intervalEnd)
+	conversion := queryColumn{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:      queryHistoryConversionColumn,
+			Tooltip:   "Implicit Conversion",
+			Type:      funcapi.FieldTypeString,
+			Visible:   true,
+			Transform: funcapi.FieldTransformNone,
+			Sort:      funcapi.FieldSortAscending,
+			Summary:   funcapi.FieldSummaryCount,
+			Filter:    funcapi.FieldFilterMultiselect,
+		},
+		expression: "CAST(NULL AS NVARCHAR(1))", // Filled from the last plan after ranking.
+		IsIdentity: true,
+	}
+	return slices.Insert(
+		cols,
+		position("database")+1,
+		conversion,
+		lastExecution,
+		firstExecution,
+		intervalStart,
+		intervalEnd,
+	)
 }()
 
 func queryHistoryFunctionConfig() funcapi.FunctionConfig {
