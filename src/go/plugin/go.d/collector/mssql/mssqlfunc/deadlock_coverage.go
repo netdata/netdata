@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
-// recordingGapLimit is the highest number of single rows for times without a complete record.
-const recordingGapLimit = 10
+const (
+	// recordingGapLimit is the highest number of single rows for times without a complete record.
+	recordingGapLimit = 10
+
+	// healthRunsRetry keeps a dashboard that refreshes itself from repeating a read that takes too long.
+	healthRunsRetry = 10 * time.Minute
+)
 
 // endOfTime is after all times. An event session that runs records up to it.
 var endOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -69,6 +74,10 @@ func (r *deadlockReader) gaps(ctx context.Context, health, extra *deadlockSource
 			oldest = source.oldest
 		}
 	}
+	noOlderText := "SQL Server has no older records."
+	if health != nil {
+		noOlderText = cmp.Or(health.noOlder, noOlderText)
+	}
 	now := time.Now()
 	window := timeRange{
 		from: r.after,
@@ -110,7 +119,7 @@ func (r *deadlockReader) gaps(ctx context.Context, health, extra *deadlockSource
 		if part.from.Before(oldest) {
 			gaps = append(gaps, recordingGap{
 				timeRange: timeRange{from: part.from, to: earlier(part.to, oldest)},
-				text:      "SQL Server has no older records.",
+				text:      noOlderText,
 			})
 			part.from = oldest
 		}
@@ -166,9 +175,15 @@ func limitGaps(gaps []recordingGap) []recordingGap {
 // healthRunCache keeps when the event session system_health recorded before its last start. That no longer changes, and
 // SQL Server needs seconds to read months of events.
 type healthRunCache struct {
-	mu      sync.Mutex
-	started time.Time
+	mu   sync.Mutex
+	last healthRuns
+}
+
+type healthRuns struct {
+	started time.Time // of the current run
 	covered []timeRange
+	err     error
+	retry   time.Time // when to read again after an error
 }
 
 // SQL Server records this event every minute.
@@ -180,13 +195,29 @@ WHERE object_name = N'scheduler_monitor_system_health_ring_buffer_recorded';
 
 func (c *healthRunCache) read(ctx context.Context, db Queryer, health *deadlockSource) ([]timeRange, error) {
 	c.mu.Lock()
-	started, covered := c.started, c.covered
+	last := c.last
 	c.mu.Unlock()
 	// SQL Server calculates the start again for every read, with a small error.
-	if !health.started.IsZero() && health.started.Sub(started).Abs() < time.Second {
-		return covered, nil
+	if !health.started.IsZero() && health.started.Sub(last.started).Abs() < time.Second &&
+		(last.err == nil || time.Now().Before(last.retry)) {
+		return last.covered, last.err
 	}
 
+	covered, err := readHealthRuns(ctx, db, health)
+	if ctx.Err() == nil {
+		c.mu.Lock()
+		c.last = healthRuns{
+			started: health.started,
+			covered: covered,
+			err:     err,
+			retry:   time.Now().Add(healthRunsRetry),
+		}
+		c.mu.Unlock()
+	}
+	return covered, err
+}
+
+func readHealthRuns(ctx context.Context, db Queryer, health *deadlockSource) ([]timeRange, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		// The list of deadlocks is useful without this proof.
 		var cancel context.CancelFunc
@@ -210,18 +241,13 @@ func (c *healthRunCache) read(ctx context.Context, db Queryer, health *deadlockS
 	if err != nil {
 		return nil, err
 	}
-	covered = joinHeartbeats(beats)
-	if !health.started.IsZero() {
-		c.mu.Lock()
-		c.started, c.covered = health.started, covered
-		c.mu.Unlock()
-	}
-	return covered, nil
+	return joinHeartbeats(beats), nil
 }
 
 // joinHeartbeats returns the times in which a heartbeat follows another without a pause.
 func joinHeartbeats(beats []time.Time) []timeRange {
-	const pause = 3 * time.Minute
+	// The first heartbeat comes a minute after a start, so a restart makes a pause of more than a minute.
+	const pause = 90 * time.Second
 	slices.SortFunc(beats, time.Time.Compare)
 	var runs []timeRange
 	for _, at := range beats {

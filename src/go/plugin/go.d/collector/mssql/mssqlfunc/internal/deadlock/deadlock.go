@@ -146,6 +146,10 @@ type sessionKey struct {
 
 // Parse returns the deadlocks of a graph. SQL Server writes one graph for all that it finds at the same time.
 func Parse(text string) ([]Deadlock, error) {
+	// SQL Server counts both characters of a Windows line end in the offsets of statements. An XML parser makes one
+	// character of them unless the first one is escaped.
+	text = strings.ReplaceAll(text, "\r", "&#xD;")
+
 	var g graph
 	if err := xml.Unmarshal([]byte(text), &g); err != nil {
 		return nil, err
@@ -312,7 +316,7 @@ func (g *graph) addLocks(
 			involved[key] = true
 		}
 	}
-	if len(involved) == 1 {
+	if len(involved) == 1 && (r.XMLName.Local == "exchangeEvent" || r.XMLName.Local == "SyncPoint") {
 		// The workers of one request coordinate through this resource. That matters only when no other session
 		// takes part.
 		for key := range involved {

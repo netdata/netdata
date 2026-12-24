@@ -55,6 +55,7 @@ type deadlockSource struct {
 	started time.Time             // zero when the event session does not run
 	covered []timeRange
 	doubt   string // why deadlocks can be missing even while the event session ran
+	noOlder string // why there are no older records, when that is not because SQL Server deleted them
 }
 
 type recordedDeadlock struct {
@@ -134,10 +135,21 @@ func (r *deadlockReader) readHealth(ctx context.Context, history *deadlockHistor
 		unreadable = err
 	}
 	source, err := r.readRingBuffer(ctx, history, session)
-	if source == nil && err == nil {
-		err = unreadable
+	switch {
+	case err != nil:
+		return nil, err
+	case source == nil:
+		return nil, unreadable
+	case unreadable != nil:
+		source.noOlder = fmt.Sprintf(
+			"SQL Server cannot open the files of the event session %q (error %d). Its ring buffer has no older records.",
+			healthSessionName,
+			sqlErrorNumber(unreadable),
+		)
+	default:
+		source.noOlder = "The ring buffer of SQL Server has no older records."
 	}
-	return source, err
+	return source, nil
 }
 
 // readExtra reads the event session of a DBA. It returns nil when there is nothing to read.
@@ -156,7 +168,11 @@ func (r *deadlockReader) readExtra(ctx context.Context, history *deadlockHistory
 	source, err := r.readFiles(ctx, history, r.extraSession, session)
 	if err != nil && ctx.Err() == nil {
 		r.log.Debugf("deadlock-info: cannot read the event session %q: %v", r.extraSession, err)
-		history.addProblem("Cannot read the files of the event session %q.", r.extraSession)
+		reason := ""
+		if number := sqlErrorNumber(err); number != 0 {
+			reason = fmt.Sprintf(" (SQL Server error %d)", number)
+		}
+		history.addProblem("Cannot read the files of the event session %q%s.", r.extraSession, reason)
 		return nil, nil
 	}
 	return source, err
@@ -164,8 +180,15 @@ func (r *deadlockReader) readExtra(ctx context.Context, history *deadlockHistory
 
 // isUnreadableEventFile reports whether SQL Server cannot find or open the files of an event session.
 func isUnreadableEventFile(err error) bool {
+	number := sqlErrorNumber(err)
+	return number == 25717 || number == 25718
+}
+
+// sqlErrorNumber returns the number of an error from SQL Server, or zero.
+func sqlErrorNumber(err error) int32 {
 	var sqlErr mssqlDriver.Error
-	return errors.As(err, &sqlErr) && (sqlErr.Number == 25717 || sqlErr.Number == 25718)
+	errors.As(err, &sqlErr)
+	return sqlErr.Number
 }
 
 const queryOldestEventFile = `
@@ -198,18 +221,6 @@ func (r *deadlockReader) readFiles(
 			oldest = created
 		}
 	}
-	err := reader.query(ctx, func(rows *sql.Rows) error {
-		var file string
-		err := rows.Scan(&file)
-		if session.target.wrote(file) {
-			addFile(file)
-		}
-		return err
-	}, queryOldestEventFile, sql.Named("filePath", session.target.filePath))
-	if err != nil {
-		return nil, err
-	}
-
 	from, to := "", "~" // before and after all times
 	if !r.after.IsZero() {
 		from = r.after.UTC().Format(eventTimeLayout)
@@ -217,7 +228,7 @@ func (r *deadlockReader) readFiles(
 	if !r.before.IsZero() {
 		to = r.before.UTC().Format(eventTimeLayout)
 	}
-	err = reader.query(
+	err := reader.query(
 		ctx,
 		func(rows *sql.Rows) error {
 			var file, at string
@@ -236,6 +247,18 @@ func (r *deadlockReader) readFiles(
 		sql.Named("from", from),
 		sql.Named("to", to),
 	)
+	if err != nil {
+		return nil, err
+	}
+	// SQL Server can have deleted a file during the read. What counts is the oldest file after it.
+	err = reader.query(ctx, func(rows *sql.Rows) error {
+		var file string
+		err := rows.Scan(&file)
+		if session.target.wrote(file) {
+			addFile(file)
+		}
+		return err
+	}, queryOldestEventFile, sql.Named("filePath", session.target.filePath))
 	if err != nil {
 		return nil, err
 	}

@@ -37,7 +37,7 @@ func (f *frame) offsets() (start, end int, hasEnd bool) {
 
 // text returns the statement that SQL Server wrote into the frame, or an empty string.
 func (f *frame) text() string {
-	text := strings.TrimSuffix(strings.TrimPrefix(f.Text, "\n"), "    ") // added by SQL Server
+	text := strings.TrimSuffix(withoutFirstLineEnd(f.Text), "    ") // added by SQL Server
 	if trimmed := strings.TrimSpace(text); trimmed == "" || trimmed == "unknown" {
 		return ""
 	}
@@ -68,7 +68,7 @@ func newStatement(frames []frame, batch string) Statement {
 	}
 
 	// The outermost text from the client is the batch.
-	batch = strings.TrimPrefix(batch, "\n")
+	batch = withoutFirstLineEnd(batch)
 	for i := len(frames) - 1; i >= 0; i-- {
 		if frames[i].Procedure == "adhoc" {
 			if text := cutStatement(batch, &frames[i]); text != "" {
@@ -82,6 +82,11 @@ func newStatement(frames []frame, batch string) Statement {
 	return Statement{
 		Text: strings.TrimSpace(batch),
 	}
+}
+
+// withoutFirstLineEnd removes the line end that SQL Server writes before a text.
+func withoutFirstLineEnd(text string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(text, "\r"), "\n")
 }
 
 // cutStatement returns the statement of a frame from its batch.
@@ -170,7 +175,7 @@ var (
 	// variables, names and numbers. The end of a cut text ends a string or a comment.
 	sqlToken = regexp.MustCompile(`(?s)N?'(?:[^']|'')*(?:'|$)` +
 		`|/\*.*?(?:\*/|$)|--[^\n]*` +
-		`|\[[^\]]*(?:\]|$)|"[^"]*(?:"|$)` +
+		`|\[(?:[^\]]|\]\])*(?:\]|$)|"(?:[^"]|"")*(?:"|$)` +
 		`|@[\p{L}\p{N}_@#$]*` +
 		`|[\p{L}_#][\p{L}\p{N}_@#$]*` +
 		`|0[xX][0-9a-fA-F]*|[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?`)

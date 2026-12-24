@@ -3,6 +3,7 @@
 package deadlock
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,6 +300,25 @@ func TestParse_Resources(t *testing.T) {
 				},
 			},
 		},
+		"a lock whose owner is not named": {
+			processes: twoSessions,
+			resources: `<keylock objectname="a" mode="X"><owner-list><owner id="p1" mode="X"/></owner-list>` +
+				`<waiter-list><waiter id="p2" mode="S" requestType="wait"/></waiter-list></keylock>` +
+				`<keylock objectname="b" mode="X"><owner-list/>` +
+				`<waiter-list><waiter id="p1" mode="S" requestType="wait"/></waiter-list></keylock>`,
+			want: []sessionSummary{
+				{
+					id:     51,
+					held:   "X key lock on a",
+					waited: "S key lock on b",
+				},
+				{
+					id:        52,
+					waited:    "S key lock on a",
+					blockedBy: []int{51},
+				},
+			},
+		},
 		"no resources": {
 			processes: twoSessions,
 			want: []sessionSummary{
@@ -336,6 +356,25 @@ func TestParse_Resources(t *testing.T) {
 			assert.Equal(t, test.want, summarize(deadlocks[0]))
 		})
 	}
+}
+
+func TestParse_KeepsLineEndsThatOffsetsCount(t *testing.T) {
+	const batch = "BEGIN TRAN\r\nUPDATE a SET v = 1\r\nUPDATE b SET v = 2\r\nCOMMIT"
+	start := 2 * strings.Index(batch, "UPDATE b")
+	process := fmt.Sprintf(
+		`<process id="p1" spid="51" ecid="0"><executionStack><frame procname="adhoc" line="3" stmtstart="%d" stmtend="%d">`+
+			"\r\nunknown    </frame></executionStack><inputbuf>\r\n%s   </inputbuf></process>",
+		start,
+		start+2*len("UPDATE b SET v = 2")-2,
+		batch,
+	)
+
+	deadlocks, err := Parse(graphXML("", process, ""))
+
+	require.NoError(t, err)
+	require.Len(t, deadlocks, 1)
+	assert.Equal(t, "UPDATE b SET v = 2", deadlocks[0].Sessions[0].Statement.Text)
+	assert.Equal(t, batch, deadlocks[0].Sessions[0].Batch)
 }
 
 func TestParse_Errors(t *testing.T) {

@@ -2444,7 +2444,9 @@ modules:
 
             - Rows named `Not recorded` or `May be incomplete` come first. They name the times for which SQL Server has no
               records, or can have lost some. Without such a row, the list has every deadlock that SQL Server recorded in
-              the timeframe.
+              the timeframe. Stops of less than about 30 seconds can go unnoticed.
+            - The list comes from the server that answers now. After a failover of an availability group, the earlier
+              deadlocks are on the other replica.
             - When the timeframe has no deadlock, a row has the time of the latest one on record.
             - The deadlocks chart and its alert count victims. One deadlock can have several, so these numbers can be higher
               than the number of deadlocks.
@@ -2591,7 +2593,7 @@ modules:
               - name: Queries
                 type: string
                 unit: ""
-                description: "Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for."
+                description: "Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name."
               - name: Deadlocks
                 type: integer
                 unit: "deadlocks"

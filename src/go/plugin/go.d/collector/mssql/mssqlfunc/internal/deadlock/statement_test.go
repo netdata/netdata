@@ -24,6 +24,15 @@ func TestNewStatement(t *testing.T) {
 				Text: "UPDATE t SET",
 			},
 		},
+		"SQL Server puts a line end of Windows before the texts": {
+			frames: []frame{
+				{Procedure: "adhoc", Line: 3, Start: "24", End: "46", Text: "\r\nunknown    "},
+			},
+			batch: "\r\nBEGIN TRAN\r\nUPDATE t SET\r\nCOMMIT   ",
+			want: Statement{
+				Text: "UPDATE t SET",
+			},
+		},
 		"offsets count UTF-16 units": {
 			frames: []frame{
 				{Procedure: "adhoc", Line: 1, Start: "22", End: "36", Text: "unknown"},
@@ -106,6 +115,10 @@ func TestWithoutValues(t *testing.T) {
 		"names keep their digits and quotes": {
 			text: `SELECT @p1, [col 1], "col's 2" FROM #tmp1`,
 			want: `SELECT @p1, [col 1], "col's 2" FROM #tmp1`,
+		},
+		"names with an escaped bracket or quote": {
+			text: `SELECT [a]]'b], "c""'d" FROM t WHERE e = 'x'`,
+			want: `SELECT [a]]'b], "c""'d" FROM t WHERE e = ?`,
 		},
 		"a string that SQL Server cut": {
 			text: "UPDATE t SET note = N'card 41",
