@@ -44,6 +44,11 @@ func TestCollector_Init(t *testing.T) {
 	shellFile, err := filepath.EvalSymlinks(shell)
 	require.NoError(t, err)
 
+	// Every user can write to this file, so it is unsafe to run whoever owns it.
+	unsafeFile := filepath.Join(t.TempDir(), "postqueue")
+	require.NoError(t, os.WriteFile(unsafeFile, []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, os.Chmod(unsafeFile, 0o777))
+
 	tests := map[string]struct {
 		binaryPath  string
 		wantBinPath string
@@ -66,6 +71,10 @@ func TestCollector_Init(t *testing.T) {
 		},
 		"missing file": {
 			binaryPath: filepath.Join(t.TempDir(), "postqueue"),
+			wantErr:    true,
+		},
+		"file that every user can change": {
+			binaryPath: unsafeFile,
 			wantErr:    true,
 		},
 	}

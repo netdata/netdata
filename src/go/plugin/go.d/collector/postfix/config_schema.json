@@ -44,7 +44,7 @@
       "ui:help": "The binary and every directory above it must be owned by root and must not be writable by group or others."
     },
     "timeout": {
-      "ui:help": "Postfix reads every queued message to list the queue, so a server with a very large queue needs a higher value. Accepts decimals, for example `1.5`."
+      "ui:help": "To list the queue, Postfix opens the file of every queued message, so a server with a very large queue needs a higher value. Accepts decimals, for example `1.5`."
     }
   }
 }

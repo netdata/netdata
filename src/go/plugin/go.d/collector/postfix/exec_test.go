@@ -31,6 +31,18 @@ func TestUnprivilegedPostqueue_ListQueue(t *testing.T) {
 	assert.Equal(t, "/usr/sbin/postqueue|-p|", string(output))
 }
 
+func TestUnprivilegedPostqueue_ListQueueStopsAtTimeout(t *testing.T) {
+	useFakeNDRun(t, `exec sleep 30`)
+	postqueue := &unprivilegedPostqueue{
+		binPath: "/usr/sbin/postqueue",
+		timeout: 100 * time.Millisecond,
+	}
+
+	_, err := postqueue.listQueue(t.Context())
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestUnprivilegedPostqueue_ListQueueStopsWithContext(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
 	useFakeNDRun(t, `: > '`+started+`'; exec sleep 30`)
