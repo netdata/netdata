@@ -300,3 +300,37 @@ func TestCollector_Collect_CronJobs(t *testing.T) {
 		assert.True(t, math.IsNaN(sample(t, c, "cronjob_last_completion_duration", labels)))
 	})
 }
+
+func TestCollector_Collect_JobSuspension(t *testing.T) {
+	stubClusterMetadata(t)
+	synctest.Test(t, func(t *testing.T) {
+		cj := prepareCronJob("nightly")
+		running := prepareCronJobRunningJob("active", cj)
+		unstarted := prepareCronJobSuspendedJob("new", cj)
+		unstarted.Status.StartTime = nil
+		client := fake.NewClientset(cj, running, unstarted)
+		c, engine := startCollector(t, client)
+		collecttest.CollectPlan(t, c, engine)
+		assert.Equal(t, 1.0, sample(t, c, "cronjob_running", nil))
+		assert.Zero(t, sample(t, c, "cronjob_suspended", nil))
+
+		jobs := client.BatchV1().Jobs(cj.Namespace)
+		paused := prepareCronJobSuspendedJob(running.Name, cj)
+		paused.Status.StartTime = nil
+		_, err := jobs.Update(t.Context(), paused, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		synctest.Wait()
+		collecttest.CollectPlan(t, c, engine)
+		assert.Zero(t, sample(t, c, "cronjob_running", nil))
+		assert.Equal(t, 1.0, sample(t, c, "cronjob_suspended", nil))
+
+		// The informer can coalesce a delete and recreation into one update for the same key.
+		replacement := paused.DeepCopy()
+		replacement.UID = "replacement"
+		_, err = jobs.Update(t.Context(), replacement, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		synctest.Wait()
+		collecttest.CollectPlan(t, c, engine)
+		assert.Zero(t, sample(t, c, "cronjob_suspended", nil))
+	})
+}

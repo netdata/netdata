@@ -135,6 +135,7 @@ type cronJobState struct {
 }
 
 type jobState struct {
+	uid        string
 	cronJobUID string
 	conditions []batchv1.JobCondition
 

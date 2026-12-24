@@ -20,11 +20,14 @@ func (c *Collector) updateJobState(r resource) {
 	if owner == nil || owner.Kind != "CronJob" {
 		return
 	}
-	st := &jobState{
-		cronJobUID: string(owner.UID),
+	st := c.state.jobs[r.source()]
+	if st == nil || st.uid != string(job.UID) {
+		st = &jobState{uid: string(job.UID)}
+		c.state.jobs[r.source()] = st
 	}
-	c.state.jobs[r.source()] = st
+	st.cronJobUID = string(owner.UID)
 
+	// Suspension can clear StartTime. Keep counting a previously started Job until it is replaced.
 	if job.Status.StartTime != nil {
 		st.startTime = new(job.Status.StartTime.Time)
 	}
