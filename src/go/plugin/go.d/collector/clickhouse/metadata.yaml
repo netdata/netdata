@@ -390,7 +390,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned.
               type: select
               required: true

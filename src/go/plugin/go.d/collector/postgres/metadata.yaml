@@ -759,7 +759,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source.
               type: select
               required: true
@@ -1073,7 +1073,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the sessions, highest first. Query duration shows the longest-running statements first.
               type: select
               required: true
