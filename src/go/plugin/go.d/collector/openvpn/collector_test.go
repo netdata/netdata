@@ -257,6 +257,25 @@ func documentedUserContexts(t *testing.T) []string {
 	return contexts
 }
 
+// V1 ended every user chart ID with one of these suffixes. Reusing an ID
+// for a different username would attach that user's samples to the old history.
+func TestCollector_UserChartsAvoidLegacyIDs(t *testing.T) {
+	c, s := newTestCollector(t, allUsers)
+	for _, name := range []string{"user_traffic", "user_connection_time", "vpn_user_traffic", "vpn_user_connection_time"} {
+		s.rows = append(s.rows, userRow(name, "ignored", 1, 2, 3))
+	}
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	users := make(map[string]bool)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["username"] != "" {
+			users[a.Labels["username"]] = true
+			assert.False(t, strings.HasSuffix(a.ChartID, "_user_traffic"), a.ChartID)
+			assert.False(t, strings.HasSuffix(a.ChartID, "_user_connection_time"), a.ChartID)
+		}
+	}
+	assert.Len(t, users, len(s.rows))
+}
+
 func TestUsernameLabel_AgentLimit(t *testing.T) {
 	prefix := strings.Repeat("a", 799)
 	assert.Equal(t, prefix, usernameLabel(prefix))

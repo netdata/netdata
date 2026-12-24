@@ -13,6 +13,15 @@ import (
 func usernameLabel(name string) string {
 	const hex = "0123456789ABCDEF"
 	const maxLabel = 799 // RRDLABELS_MAX_VALUE_LENGTH includes the terminating byte.
+	// A V1 chart ID ends in _user_traffic or _user_connection_time.
+	// Escape the final underscore if a V2 ID would reuse that namespace.
+	escapeAt := -1
+	for _, suffix := range []string{"user_traffic", "user_connection_time"} {
+		if name == suffix || strings.HasSuffix(name, "_"+suffix) {
+			escapeAt = strings.LastIndexByte(name, '_')
+			break
+		}
+	}
 	onlyUnderscores := strings.Trim(name, "_") == ""
 	var b strings.Builder
 	b.Grow(min(len(name), maxLabel))
@@ -20,7 +29,7 @@ func usernameLabel(name string) string {
 		c := name[i]
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
-			c == '-', c == '@', c == '+', c == '_' && !onlyUnderscores:
+			c == '-', c == '@', c == '+', c == '_' && !onlyUnderscores && i != escapeAt:
 			b.WriteByte(c)
 		default:
 			b.WriteByte(':')
