@@ -44,9 +44,6 @@ func TestCollector_Init(t *testing.T) {
 		"defaults": {
 			configure: func(*Collector) {},
 		},
-		"HTTP/2": {
-			configure: func(c *Collector) { c.ForceHTTP2 = true },
-		},
 		"missing URL": {
 			configure: func(c *Collector) { c.URL = "" },
 			wantErr:   "config validation: 'url' not set",
@@ -73,6 +70,73 @@ func TestCollector_Init(t *testing.T) {
 			}
 			c.Cleanup(t.Context())
 			c.Cleanup(t.Context())
+		})
+	}
+}
+
+func TestCollector_ClientOptions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		configure func(c *Collector, serverURL string)
+		handler   func(api http.Handler) http.HandlerFunc
+		wantErr   string
+	}{
+		"force_http2": {
+			configure: func(c *Collector, serverURL string) { c.URL, c.ForceHTTP2 = serverURL, true },
+			handler: func(api http.Handler) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if r.ProtoMajor != 2 {
+						w.WriteHeader(http.StatusHTTPVersionNotSupported)
+						return
+					}
+					api.ServeHTTP(w, r)
+				}
+			},
+		},
+		"not_follow_redirects": {
+			configure: func(c *Collector, serverURL string) { c.URL, c.NotFollowRedirect = serverURL, true },
+			handler: func(api http.Handler) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if target, ok := strings.CutPrefix(r.URL.Path, "/target"); ok {
+						r.URL.Path = target
+						api.ServeHTTP(w, r)
+						return
+					}
+					http.Redirect(w, r, "/target"+r.URL.Path, http.StatusFound)
+				}
+			},
+			wantErr: "redirect",
+		},
+		"proxy_url": {
+			configure: func(c *Collector, serverURL string) { c.URL, c.ProxyURL = "http://nginx.example.com", serverURL },
+			handler: func(api http.Handler) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Host != "nginx.example.com" {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					api.ServeHTTP(w, r)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, api := newTestCollector(t)
+			srv := httptest.NewUnstartedServer(tc.handler(api))
+			srv.Config.Protocols = new(http.Protocols)
+			srv.Config.Protocols.SetHTTP1(true)
+			srv.Config.Protocols.SetUnencryptedHTTP2(true)
+			srv.Start()
+			t.Cleanup(srv.Close)
+			tc.configure(c, srv.URL)
+			require.NoError(t, c.Init(t.Context()))
+
+			err := c.Check(t.Context())
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }
@@ -283,6 +347,12 @@ func TestCollector_Fields(t *testing.T) {
 		prefix     string
 		want       map[string]float64
 	}{
+		"connections": {
+			path:   "/api/8/connections",
+			body:   `{"accepted":1,"dropped":2,"active":3,"idle":4}`,
+			prefix: "connections_",
+			want:   map[string]float64{"accepted": 1, "dropped": 2, "active": 3, "idle": 4},
+		},
 		"SSL": {
 			path: "/api/8/ssl",
 			body: `{"handshakes":1,"handshakes_failed":2,"session_reuses":3,"no_common_protocol":4,"no_common_cipher":5,
@@ -313,6 +383,12 @@ func TestCollector_Fields(t *testing.T) {
 				"requests": 1, "requests_discarded": 2, "bytes_received": 3, "bytes_sent": 4,
 				"responses_1xx": 11, "responses_2xx": 12, "responses_3xx": 13, "responses_4xx": 14, "responses_5xx": 15,
 			},
+		},
+		"HTTP upstream": {
+			path:   "/api/8/http/upstreams",
+			body:   `{"app":{"zone":"shared","keepalive":3,"zombies":4,"peers":[{"id":0},{"id":1,"server":"192.0.2.1:80"}]}}`,
+			prefix: "http_upstream_",
+			want:   map[string]float64{"peers": 2, "keepalive": 3, "zombies": 4},
 		},
 		"HTTP upstream server": {
 			path: "/api/8/http/upstreams",
@@ -351,6 +427,12 @@ func TestCollector_Fields(t *testing.T) {
 				"bytes_sent": 5, "sessions_2xx": 12, "sessions_4xx": 14, "sessions_5xx": 15,
 			},
 		},
+		"stream upstream": {
+			path:   "/api/8/stream/upstreams",
+			body:   `{"app":{"zone":"shared","zombies":4,"peers":[{"id":0},{"id":1,"server":"192.0.2.1:80"}]}}`,
+			prefix: "stream_upstream_",
+			want:   map[string]float64{"peers": 2, "zombies": 4},
+		},
 		"stream upstream server": {
 			path:   "/api/8/stream/upstreams",
 			body:   `{"app":{"zone":"shared","peers":[{` + peerFields + `,"connections":5}]}}`,
@@ -358,6 +440,17 @@ func TestCollector_Fields(t *testing.T) {
 			want: map[string]float64{
 				"active": 1, "bytes_sent": 2, "bytes_received": 3, "downtime": 4, "connections": 5, "state_up": 1,
 				"state_down": 0, "state_unavail": 0, "state_checking": 0, "state_unhealthy": 0,
+			},
+		},
+		"resolver zone": {
+			path: "/api/8/resolvers",
+			body: `{"zone":{"requests":{"name":1,"srv":2,"addr":3},"responses":{"noerror":4,"formerr":5,"servfail":6,
+				"nxdomain":7,"notimp":8,"refused":9,"timedout":10,"unknown":11}}}`,
+			prefix: "resolver_zone_",
+			want: map[string]float64{
+				"requests_name": 1, "requests_srv": 2, "requests_addr": 3, "responses_noerror": 4,
+				"responses_formerr": 5, "responses_servfail": 6, "responses_nxdomain": 7, "responses_notimp": 8,
+				"responses_refused": 9, "responses_timedout": 10, "responses_unknown": 11,
 			},
 		},
 	} {
@@ -369,7 +462,8 @@ func TestCollector_Fields(t *testing.T) {
 
 			got := make(map[string]float64)
 			for metric, values := range samples(c) {
-				if field, ok := strings.CutPrefix(metric, tc.prefix); ok {
+				field, ok := strings.CutPrefix(metric, tc.prefix)
+				if ok && !strings.HasPrefix(field, "server_") { // an upstream has metrics for itself and for its servers
 					require.Len(t, values, 1, metric)
 					got[field] = values[0]
 				}
@@ -490,6 +584,20 @@ func TestCollector_EndpointDiscovery(t *testing.T) {
 	assert.Equal(t, 1, api.calls("/api/"))
 }
 
+func TestCollector_DiscoveryFailure(t *testing.T) {
+	c, api := newTestCollector(t)
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+
+	c.discoveredAt = time.Now().Add(-2 * discoveryInterval)
+	api.set("/api/8", "")
+	require.ErrorContains(t, failedCycle(t.Context(), t, c), "/api/8' returned HTTP status code: 404")
+
+	collecttest.CollectPlan(t, c, engine)
+	assert.NotEmpty(t, samples(c)["http_requests_total"], "the known endpoints are still in use")
+	assert.Equal(t, 2, api.calls("/api/8"), "the next attempt waits for the next discovery")
+}
+
 func TestCollector_ReusesConnections(t *testing.T) {
 	c, api := newTestCollector(t)
 	require.NoError(t, c.Check(t.Context()))
@@ -522,6 +630,11 @@ func TestCollector_UpstreamServerLifecycle(t *testing.T) {
 
 	api.set(path, upstreams)
 	assert.Equal(t, serverCharts{values: all}, poll())
+
+	renamed := strings.ReplaceAll(upstreams, `"name": "`, `"name": "renamed-`)
+	require.NotEqual(t, upstreams, renamed)
+	api.set(path, renamed)
+	assert.Equal(t, serverCharts{values: all}, poll(), "the name is only a label")
 
 	api.set(path, "{}")
 	assert.Equal(t, serverCharts{gaps: all}, poll(), "first miss")
