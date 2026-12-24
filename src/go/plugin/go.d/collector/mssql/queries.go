@@ -432,12 +432,14 @@ const queryHadrEnabled = `
 SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
 `
 
+// ISNULL returns the type of its first argument. The states are tinyint, which cannot hold -1, so they
+// become int first. Otherwise SQL Server rejects the whole query.
 const queryAGHealth = `
 SELECT
   ag.name AS ag_name,
-  ISNULL(ags.synchronization_health, -1) AS synchronization_health,
-  ISNULL(ags.primary_recovery_health, -1) AS primary_recovery_health,
-  ISNULL(ags.secondary_recovery_health, -1) AS secondary_recovery_health
+  ISNULL(CAST(ags.synchronization_health AS int), -1) AS synchronization_health,
+  ISNULL(CAST(ags.primary_recovery_health AS int), -1) AS primary_recovery_health,
+  ISNULL(CAST(ags.secondary_recovery_health AS int), -1) AS secondary_recovery_health
 FROM sys.availability_groups AS ag
 INNER JOIN sys.dm_hadr_availability_group_states AS ags
   ON ag.group_id = ags.group_id;
@@ -449,9 +451,9 @@ SELECT
   ar.replica_server_name,
   LOWER(ar.availability_mode_desc) AS availability_mode,
   LOWER(ar.failover_mode_desc) AS failover_mode,
-  ISNULL(ars.role, -1) AS role,
-  ISNULL(ars.connected_state, -1) AS connected_state,
-  ISNULL(ars.synchronization_health, -1) AS synchronization_health
+  ISNULL(CAST(ars.role AS int), -1) AS role,
+  ISNULL(CAST(ars.connected_state AS int), -1) AS connected_state,
+  ISNULL(CAST(ars.synchronization_health AS int), -1) AS synchronization_health
 FROM sys.availability_replicas AS ar
 INNER JOIN sys.availability_groups AS ag
   ON ar.group_id = ag.group_id
@@ -466,14 +468,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  -1 AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  NULL AS secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id
@@ -486,14 +488,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  ISNULL(drs.secondary_lag_seconds, -1) AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  drs.secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id

@@ -3730,7 +3730,10 @@ modules:
                 - name: not_healthy
                 - name: partially_healthy
         - name: availability group database replica
-          description: One database of an availability group replica; secondary lag needs SQL Server 2016 or later.
+          description: |
+            One database of an availability group replica. Secondary lag needs SQL Server 2016 or later, and only the
+            primary reports it. The primary has no queue, rate or lag of its own. The log send queue of a replica has a gap
+            while the replica is disconnected or its data movement is suspended, because SQL Server does not report it then.
           labels:
             - name: ag_name
               description: Availability group name
@@ -3819,7 +3822,7 @@ modules:
                 - name: normal
                 - name: unknown
         - name: WSFC cluster member
-          description: One node of the failover cluster.
+          description: One node of the failover cluster. Quorum votes need a Windows cluster.
           labels:
             - name: cluster_member
               description: Cluster member name

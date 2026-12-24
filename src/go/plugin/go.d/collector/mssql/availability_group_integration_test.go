@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build integration
+
+package mssql
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
+
+// A failed query or an unreadable row only leaves a gap, so this test calls every query itself and
+// compares the number of values with the number of rows. It needs a server with Always On turned on.
+// Without an availability group it still finds a query that fails.
+func TestIntegration_AvailabilityGroups(t *testing.T) {
+	db := openAdmin(t)
+	c := New()
+	c.DSN = getDSN(t)
+	c.Timeout = confopt.Duration(10 * time.Second)
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	require.NoError(t, c.Check(t.Context()))
+	require.NoError(t, c.detectAvailabilityGroups(t.Context()))
+	if !c.hadrEnabled {
+		t.Skip("Always On is turned off")
+	}
+
+	collectors := map[string]func(context.Context) error{
+		"health":             c.collectAGHealth,
+		"replicas":           c.collectAGReplicas,
+		"databases":          c.collectAGDatabases,
+		"cluster":            c.collectAGCluster,
+		"cluster members":    c.collectAGClusterMembers,
+		"failover readiness": c.collectAGFailoverReadiness,
+		"page repair":        c.collectAGPageRepair,
+	}
+	if c.currentServerInfo().majorVersion >= majorVersion2019 {
+		collectors["threads"] = c.collectAGThreads
+	}
+	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		for name, collect := range collectors {
+			assert.NoError(t, collect(ctx), name)
+		}
+		return nil
+	}))
+
+	for metric, countRows := range map[string]string{
+		"ag_sync_health_status":      "SELECT COUNT(*) FROM sys.dm_hadr_availability_group_states",
+		"ag_recovery_status":         "SELECT COUNT(*) FROM sys.dm_hadr_availability_group_states",
+		"ag_replica_role_state":      "SELECT COUNT(*) FROM sys.dm_hadr_availability_replica_states",
+		"ag_replica_connected_state": "SELECT COUNT(*) FROM sys.dm_hadr_availability_replica_states",
+		"ag_db_sync_state":           "SELECT COUNT(*) FROM sys.dm_hadr_database_replica_states",
+		"ag_db_log_send_queue_size":  "SELECT COUNT(log_send_queue_size) FROM sys.dm_hadr_database_replica_states",
+		"ag_db_failover_status":      "SELECT COUNT(*) FROM sys.dm_hadr_database_replica_cluster_states",
+		"ag_cluster_member_state":    "SELECT COUNT(*) FROM sys.dm_hadr_cluster_members",
+	} {
+		var want int
+		require.NoError(t, db.QueryRowContext(t.Context(), countRows).Scan(&want), metric)
+		got := 0
+		reader := c.MetricStore().Read(metrix.ReadFlatten())
+		reader.ForEachByName(metric, func(labels metrix.LabelView, value float64) {
+			// A state metric has one series for each state. Only the active one counts.
+			if _, isState := labels.Get(metric); !isState || value == 1 {
+				got++
+			}
+		})
+		assert.Equal(t, want, got, metric)
+	}
+}
