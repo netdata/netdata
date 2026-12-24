@@ -14,6 +14,7 @@ use crate::{
 };
 
 use crate::histogram::stats::{Projection, StatisticsDecoder};
+use std::ops::Range;
 
 enum HeaderKernel {
     Fold(MovingFold),
@@ -323,7 +324,7 @@ pub(in super::super) enum MovingFold {
     Count(Option<Box<WindowUnits<1>>>),
     Present(Option<Box<WindowUnits>>),
     Number(Option<Box<LiveSlots<Number>>>),
-    Extremum(Option<Box<LiveSlots<Extremum>>>),
+    Extremum(Option<Box<Extrema>>),
     Timestamp(Option<Box<LiveSlots<Timestamp>>>),
 }
 
@@ -432,7 +433,7 @@ trait FoldSlots: Sized {
 
     fn feed(
         &mut self,
-        offsets: std::ops::Range<usize>,
+        offsets: Range<usize>,
         kind: FoldKind,
         sample: &SampleRef<'_>,
         units: u64,
@@ -457,7 +458,7 @@ impl<T: Slot> FoldSlots for LiveSlots<T> {
 
     fn feed(
         &mut self,
-        offsets: std::ops::Range<usize>,
+        offsets: Range<usize>,
         kind: FoldKind,
         sample: &SampleRef<'_>,
         units: u64,
@@ -514,7 +515,7 @@ impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
 
     fn feed(
         &mut self,
-        offsets: std::ops::Range<usize>,
+        offsets: Range<usize>,
         _: FoldKind,
         _: &SampleRef<'_>,
         units: u64,
@@ -590,43 +591,126 @@ impl Slot for Number {
     }
 }
 
-pub(in super::super) struct Extremum {
-    point: Option<(f64, i64)>,
+/// The extremum of each open window. An older window holds every float that a newer one holds, so a float that
+/// beats the extremum of an older window beats those of all newer ones, and neighbours can share one.
+pub(in super::super) struct Extrema {
+    slots: LiveSlots<ExtremumSlot>,
     units: u64,
-    histograms: bool,
+    /// The slot of the first shared extremum, which is that of the oldest window.
+    first: u32,
+    /// The number of shared extrema: from the first on, one in each slot.
+    shared: u32,
 }
 
-impl Slot for Extremum {
-    fn new(_: FoldKind) -> Self {
-        Self {
-            point: None,
+/// An open window and, beside it, a shared extremum of any window: there are never more of these than windows,
+/// and one ring takes less memory than two.
+#[derive(Clone, Copy, Default)]
+struct ExtremumSlot {
+    expiry: u64,
+    histogram: bool,
+    /// The slot of the newest window that has the extremum.
+    last: u32,
+    value: f64,
+    time_ms: i64,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Extrema>() == 40 && size_of::<ExtremumSlot>() == 32);
+
+impl Extrema {
+    fn newest(&self) -> Option<&ExtremumSlot> {
+        let older = self.shared.checked_sub(1)?;
+        Some(&self.slots.slots[self.slots.after(self.first as usize, older as usize)])
+    }
+}
+
+impl FoldSlots for Extrema {
+    type Completed = (Option<(f64, i64)>, u64, bool);
+
+    fn open(capacity: usize, _: FoldKind) -> Result<Self, ExecutionError> {
+        if u32::try_from(capacity).is_err() {
+            return Err(StorageError::Invalid("cannot allocate moving window workspace").into());
+        }
+        Ok(Self {
+            slots: LiveSlots::new(capacity, ExtremumSlot::default)?,
             units: 0,
-            histograms: false,
-        }
+            first: 0,
+            shared: 0,
+        })
     }
 
-    fn receive(&mut self, kind: FoldKind, sample: &SampleRef<'_>, units: u64, row: &Row) {
-        add_units(&mut self.units, units, row.account);
-        if let SampleValueRef::Float(value) = sample.value {
-            if self
-                .point
-                .is_none_or(|(old, _)| kind.replaces_extremum(old, value))
-            {
-                self.point = Some((value, sample.time_ms));
+    fn feed(
+        &mut self,
+        offsets: Range<usize>,
+        kind: FoldKind,
+        sample: &SampleRef<'_>,
+        units: u64,
+        row: &Row,
+    ) {
+        self.slots.credit(
+            &mut self.units,
+            offsets.clone(),
+            units,
+            row.account,
+            |slot| &mut slot.expiry,
+        );
+        let SampleValueRef::Float(value) = sample.value else {
+            for slot in self.slots.live_mut(offsets.end).skip(offsets.start) {
+                slot.histogram = true;
             }
-        } else {
-            self.histograms = true;
+            return;
+        };
+        debug_assert_eq!(offsets.start, 0, "a companion is a histogram");
+        while let Some(newest) = self.newest() {
+            #[cfg(test)]
+            crate::testing::test_storage::stretched(1);
+            if !kind.replaces_extremum(newest.value, value) {
+                break;
+            }
+            self.shared -= 1;
+        }
+        let last = self.slots.after(self.slots.head, offsets.end - 1) as u32;
+        if self.newest().is_none_or(|newest| newest.last != last) {
+            let slot = self.slots.after(self.first as usize, self.shared as usize);
+            let slot = &mut self.slots.slots[slot];
+            (slot.value, slot.time_ms, slot.last) = (value, sample.time_ms, last);
+            self.shared += 1;
         }
     }
 
-    fn finish(self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
-        let note = (self.point.is_some() && self.histograms)
-            .then_some(AnnotationKind::HistogramIgnoredInMixedRange);
-        let value = self.point.map(|(value, time)| match kind {
+    fn close(&mut self, _: FoldKind) -> Self::Completed {
+        let head = self.slots.head;
+        let first = self.slots.slots[self.first as usize];
+        let point = (self.shared != 0).then_some((first.value, first.time_ms));
+        if self.shared != 0 && first.last as usize == head {
+            self.first = self.slots.after(self.first as usize, 1) as u32;
+            self.shared -= 1;
+        }
+        // The extremum beside the closed window can belong to an open one.
+        let closed = self.slots.slots[head];
+        self.slots.settle(ExtremumSlot {
+            expiry: 0,
+            histogram: false,
+            ..closed
+        });
+        let units = self
+            .slots
+            .expire(&mut self.units, closed.expiry, |slot| slot.expiry);
+        (point, units, closed.histogram)
+    }
+
+    fn finish(
+        (point, units, histograms): Self::Completed,
+        kind: FoldKind,
+        row: &Row,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let note =
+            (point.is_some() && histograms).then_some(AnnotationKind::HistogramIgnoredInMixedRange);
+        let value = point.map(|(value, time)| match kind {
             FoldKind::TsMin | FoldKind::TsMax => time as f64 / 1000.0,
             _ => value,
         });
-        Ok(output(value, self.units, note, row.account))
+        Ok(output(value, units, note, row.account))
     }
 }
 
@@ -739,4 +823,186 @@ fn advance<S: SeriesSource, T: FoldSlots>(
     }
     let (result, units) = settle(state, kind, tick == scan.ticks.end_ms, row)?;
     Ok((result, units, None))
+}
+
+#[cfg(test)]
+mod extrema_tests {
+    use super::*;
+    use crate::{base::accounting::QueryAccounting, histogram::FloatHistogram};
+
+    const KINDS: [FoldKind; 4] = [
+        FoldKind::Min,
+        FoldKind::Max,
+        FoldKind::TsMin,
+        FoldKind::TsMax,
+    ];
+
+    fn scan(start_ms: i64, end_ms: i64, step_ms: i64, width: i64) -> MovingScan {
+        MovingScan {
+            ticks: TimeBounds { start_ms, end_ms },
+            schedule: WindowSchedule {
+                width,
+                step_ms,
+                range_ns: width * 1_000_000,
+                max_windows: ((width - 1) / step_ms + 1) as usize,
+            },
+            statistics_only: false,
+        }
+    }
+
+    /// What a window gives: the bits of its value, its units and whether it has the note.
+    type Seen = (Option<u64>, u64, bool);
+
+    /// Each window by itself, from all of its samples. `None` is a histogram, and `true` a companion.
+    fn alone(
+        kind: FoldKind,
+        points: &[(i64, Option<f64>, bool)],
+        tick: i64,
+        width: i64,
+        histogram_units: u64,
+    ) -> Seen {
+        let mut best: Option<(f64, i64)> = None;
+        let (mut units, mut histograms) = (0, false);
+        for &(time, value, companion) in points {
+            if time <= tick - width || time > tick || (companion && time == tick) {
+                continue;
+            }
+            let Some(value) = value else {
+                units += histogram_units;
+                histograms = true;
+                continue;
+            };
+            units += 1;
+            if best.is_none_or(|(old, _)| kind.replaces_extremum(old, value)) {
+                best = Some((value, time));
+            }
+        }
+        let value = best.map(|(value, time)| match kind {
+            FoldKind::TsMin | FoldKind::TsMax => time as f64 / 1000.0,
+            _ => value,
+        });
+        (value.map(f64::to_bits), units, best.is_some() && histograms)
+    }
+
+    #[test]
+    fn shared_extrema_equal_those_of_each_window_alone() {
+        let account = QueryAccounting::default();
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        let histogram = FloatHistogram::default();
+        let histogram = SampleValueRef::FloatHistogram(histogram.as_ref());
+        let nan = |payload: u64| f64::from_bits(0x7ff8_0000_0000_0000 + payload);
+        let pools: [&[f64]; 4] = [
+            &[0.0, -0.0, 1.0],
+            &[0.0, -0.0, nan(0), nan(1), nan(3)],
+            &[1.0, 2.0, 3.0, f64::INFINITY, f64::NEG_INFINITY, nan(1)],
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        ];
+        let mut state = 1_u64;
+        let mut random = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        let (mut edges, mut notes) = (0, 0);
+        for case in 0..4000 {
+            let step = 1 + random(8) as i64;
+            let width = 1 + random(40) as i64;
+            let end = step * random(13) as i64;
+            let scan = scan(0, end, step, width);
+            let pool = pools[case % pools.len()];
+            let histograms = random(3);
+            let mut points = Vec::new();
+            for time in 1 - width..=end {
+                if random(3) == 0 {
+                    continue;
+                }
+                let value = pool[random(pool.len() as u64) as usize];
+                let native = random(8) < histograms;
+                points.push((time, (!native).then_some(value), false));
+                if !native && random(8) < histograms {
+                    points.push((time, None, true));
+                }
+            }
+            for kind in KINDS {
+                let operator = WindowOperator::Select(kind);
+                let mut fold = MovingFold::new(operator).unwrap();
+                let mut work = WindowWork::default();
+                let mut next = points.iter().peekable();
+                let mut members = 0;
+                for tick in (0..=end).step_by(step as usize) {
+                    while let Some(&(time_ms, value, companion)) =
+                        next.next_if(|(time, ..)| *time <= tick)
+                    {
+                        edges += u64::from(companion && time_ms == tick);
+                        let sample = SampleRef {
+                            time_ms,
+                            start_time_ms: 0,
+                            value: value.map_or(histogram, SampleValueRef::Float),
+                        };
+                        fold.receive_computed(
+                            &scan, operator, tick, sample, companion, &row, &mut work,
+                        )
+                        .unwrap();
+                    }
+                    let (output, units) =
+                        fold.settle_computed(operator, tick == end, &row).unwrap();
+                    let value = output.value.map(|value| match value {
+                        OwnedValue::Float(value) => value.to_bits(),
+                        OwnedValue::Histogram(_) => panic!("an extremum is a float"),
+                    });
+                    let note = output.annotations[0].is_some();
+                    let expected = alone(kind, &points, tick, width, weight(histogram));
+                    assert_eq!((value, units, note), expected, "{kind:?} {tick} {points:?}");
+                    assert_eq!(output.nonempty, units != 0);
+                    notes += u64::from(note);
+                    members += points
+                        .iter()
+                        .filter(|(time, _, companion)| {
+                            *time > tick - width && *time <= tick && !(*companion && *time == tick)
+                        })
+                        .count() as u64;
+                }
+                assert_eq!(work.folds, members);
+            }
+        }
+        assert!(edges > 100 && notes > 100, "{edges} {notes}");
+    }
+
+    #[test]
+    fn a_sample_is_not_compared_in_each_open_window() {
+        let account = QueryAccounting::default();
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        // Each sample is in 1,000 windows, so the row looks at its control for almost each one.
+        let scan = scan(0, 4_000, 1, 1_000);
+        for (name, value) in [
+            ("rising", (|time| time as f64) as fn(i64) -> f64),
+            ("falling", |time| -time as f64),
+            ("equal", |_| 1.0),
+        ] {
+            for kind in KINDS {
+                let operator = WindowOperator::Select(kind);
+                let mut fold = MovingFold::new(operator).unwrap();
+                let mut work = WindowWork::default();
+                let ((), longest) = crate::testing::test_storage::longest_stretch(|| {
+                    for tick in 0..=2_000 {
+                        let sample = SampleRef {
+                            time_ms: tick,
+                            start_time_ms: 0,
+                            value: SampleValueRef::Float(value(tick)),
+                        };
+                        fold.receive_computed(
+                            &scan, operator, tick, sample, false, &row, &mut work,
+                        )
+                        .unwrap();
+                        fold.settle_computed(operator, false, &row).unwrap();
+                    }
+                });
+                assert_eq!(work.folds, 2_001 * 1_000);
+                assert!((1..=4).contains(&longest), "{name} {kind:?}: {longest}");
+            }
+        }
+    }
 }

@@ -31,7 +31,7 @@ fn numerical_member<'a>(
 }
 
 pub(super) struct LiveSlots<T> {
-    slots: Vec<T>,
+    slots: Box<[T]>,
     head: usize,
 }
 
@@ -47,7 +47,10 @@ impl<T> LiveSlots<T> {
         for _ in 0..capacity {
             slots.push(init());
         }
-        Ok(Self { slots, head: 0 })
+        Ok(Self {
+            slots: slots.into_boxed_slice(),
+            head: 0,
+        })
     }
 
     pub(super) fn is_single(&self) -> bool {
@@ -62,14 +65,21 @@ impl<T> LiveSlots<T> {
     }
 
     pub(super) fn at_mut(&mut self, offset: usize) -> &mut T {
+        debug_assert!(offset < self.slots.len());
+        let slot = self.after(self.head, offset);
+        &mut self.slots[slot]
+    }
+
+    /// The slot that comes `offset` slots after `slot`.
+    fn after(&self, slot: usize, offset: usize) -> usize {
         let length = self.slots.len();
-        debug_assert!(offset < length);
-        let index = self.head + offset;
-        &mut self.slots[if index < length {
-            index
+        debug_assert!(offset <= length);
+        let after = slot + offset;
+        if after < length {
+            after
         } else {
-            index - length
-        }]
+            after - length
+        }
     }
 
     // Every member in [start, end) expires just after end - 1. Only a
