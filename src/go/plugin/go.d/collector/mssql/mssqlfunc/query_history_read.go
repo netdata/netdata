@@ -180,7 +180,7 @@ func (r *queryHistoryReader) readDatabase(
 // queryHistorySQL returns a complete local ranking, including query text. A database
 // can only displace rows from other databases once its whole result has been read.
 func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, sortColumn string, limit int) string {
-	expressions := queryHistoryExpressions(cols, db.name)
+	expressions := queryHistoryExpressions(cols, db)
 	captureMode := "0"
 	var waitColumns, waitJoins string
 	if hasWaits {
@@ -213,15 +213,19 @@ func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, s
 	// Query Store timestamps are execution ends. A late finisher may overlap the
 	// window if the earliest end minus the longest duration precedes @startedBefore.
 	// The margin avoids adding the next interval for every frequent short query.
+	//
+	// The statistics are sorted by the ID of the query text, because sorting long texts takes ten times as long. Equal
+	// texts can have several IDs, so the first one stands for all. Query Store can have many more queries than those
+	// that ran in the window, and only the texts of those are compared.
 	return fmt.Sprintf(`SELECT TOP %[1]d
   %[2]s,
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.plan_id END) AS [lastPlan],
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.query_id END) AS [lastQuery],
   %[3]s AS [capturesWaits]
 FROM (
-  SELECT rs.*, q.query_id, q.query_hash, qt.query_sql_text,%[4]s
+  SELECT rs.*, q.query_id, q.query_hash, q.query_text_id,%[4]s
          ROW_NUMBER() OVER (
-           PARTITION BY q.query_hash, qt.query_sql_text
+           PARTITION BY q.query_hash, q.query_text_id
            ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC
          ) AS execution_rank
   FROM (
@@ -246,16 +250,27 @@ FROM (
       AND rs.runtime_stats_interval_id = eligible.runtime_stats_interval_id
   ) AS rs
   INNER JOIN %[5]ssys.query_store_plan p ON p.plan_id = rs.plan_id
-  INNER JOIN %[5]ssys.query_store_query q ON q.query_id = p.query_id
-  INNER JOIN %[5]ssys.query_store_query_text qt ON qt.query_text_id = q.query_text_id%[6]s
+  INNER JOIN (
+    SELECT q.query_id, q.query_hash,
+           MIN(q.query_text_id) OVER (PARTITION BY q.query_hash, qt.query_sql_text) AS query_text_id
+    FROM %[5]ssys.query_store_query q
+    INNER JOIN %[5]ssys.query_store_query_text qt ON qt.query_text_id = q.query_text_id
+    WHERE q.query_id IN (
+      SELECT p.query_id
+      FROM %[5]ssys.query_store_runtime_stats_interval i
+      INNER JOIN %[5]ssys.query_store_runtime_stats s ON s.runtime_stats_interval_id = i.runtime_stats_interval_id
+      INNER JOIN %[5]ssys.query_store_plan p ON p.plan_id = s.plan_id
+      WHERE i.end_time > @after
+    )
+  ) AS q ON q.query_id = p.query_id%[6]s
 ) AS rs
-GROUP BY rs.query_hash, rs.query_sql_text
+GROUP BY rs.query_hash, rs.query_text_id
 ORDER BY [%[7]s] DESC;`, limit, strings.Join(expressions, ",\n  "), captureMode, waitColumns, db.prefix, waitJoins, sortColumn)
 }
 
 // queryHistoryExpressions selects the columns. Query Store has the averages of each interval, so they are weighted by
 // the number of executions.
-func queryHistoryExpressions(cols []queryColumn, database string) []string {
+func queryHistoryExpressions(cols []queryColumn, db queryStoreDatabase) []string {
 	const calls = "SUM(rs.count_executions)"
 	expressions := make([]string, len(cols))
 	for i, col := range cols {
@@ -264,8 +279,14 @@ func queryHistoryExpressions(cols []queryColumn, database string) []string {
 		switch {
 		case col.expression != "":
 			expression = col.expression
+		case col.id == queryColumnText:
+			expression = fmt.Sprintf(
+				"(SELECT LEFT(qt.query_sql_text, %d) FROM %ssys.query_store_query_text qt WHERE qt.query_text_id = rs.query_text_id)",
+				maxQueryTextLength+1,
+				db.prefix,
+			)
 		case col.id == queryColumnDatabase:
-			expression = "N'" + strings.ReplaceAll(database, "'", "''") + "'"
+			expression = "N'" + strings.ReplaceAll(db.name, "'", "''") + "'"
 		case col.aggregate == aggregateTotal:
 			expression = col.inMilliseconds(weighted)
 		case col.aggregate == aggregateAverage:

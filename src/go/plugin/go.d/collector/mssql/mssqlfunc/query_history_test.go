@@ -302,12 +302,12 @@ func TestQueryHistory_PartialDatabaseReadCannotDisplaceReadableQueries(t *testin
 		"implicitConversion", "lastPlan", "lastQuery", "capturesWaits",
 	}
 	// SQL Server can fail after it has started returning results. Keep only complete reads.
-	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(rs.query_sql_text.+FROM \[sales\]`).
+	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(qt.query_sql_text.+FROM \[sales\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
 			AddRow("0x01", "first", 0.0, 1.0, 9, "sales", nil, 1, 10, 1).
 			AddRow("0x04", "unread", 0.0, 1.0, 8, "sales", nil, 2, 20, 1).
 			RowError(1, errReplica))
-	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(rs.query_sql_text.+FROM \[shop\]`).
+	mock.ExpectQuery(`SELECT TOP 2 .+LEFT\(qt.query_sql_text.+FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
 			AddRow("0x02", "second", 0.0, 1.0, 2, "shop", nil, 1, 10, 1).
 			AddRow("0x03", "third", 0.0, 1.0, 1, "shop", nil, 2, 20, 1))
