@@ -132,9 +132,6 @@ func TestCollector_FailedReport(t *testing.T) {
 		"empty response":  {},
 		"invalid JSON":    {data: []byte("invalid")},
 		"no thin pools":   {data: readFile(t, "testdata/lvs-report-no-thin.json")},
-		"no usable percentages": {data: []byte(`{"report":[{"lv":[
-			{"vg_name":"vg","lv_name":"pool","lv_attr":"t","data_percent":"-","metadata_percent":""}
-		]}]}`)},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -161,6 +158,38 @@ func TestCollector_FailedReport(t *testing.T) {
 			assert.Equal(t, before, chartReadings(t, poll(), charts))
 		})
 	}
+}
+
+func TestCollector_DiscoveryWithoutReadings(t *testing.T) {
+	empty := []byte(`{"report":[{"lv":[
+		{"vg_name":"vg","lv_name":"inactive","lv_attr":"t","data_percent":"-","metadata_percent":""}
+	]}]}`)
+	require.Error(t, newTestCollector(t, &mockLVM{
+		data: empty,
+	}).Check(t.Context()))
+
+	fixture := readFile(t, "testdata/lvs-report.json")
+	cli := &mockLVM{
+		data: fixture,
+	}
+	c := newTestCollector(t, cli)
+	require.NoError(t, c.Check(t.Context()))
+	poll := newPoller(t, c)
+	charts := make(map[string]chartengine.CreateChartAction)
+	want := chartReadings(t, poll(), charts)
+
+	// A valid inventory still identifies the new pool when the whole poll has no usable values.
+	cli.data = empty
+	_, err := collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+	assert.Equal(t, metrix.CollectStatusFailed, c.MetricStore().Read().CollectMeta().LastAttemptStatus)
+
+	cli.data = fixture
+	want["vg/inactive"] = readings{
+		"usage_data":     nil,
+		"usage_metadata": nil,
+	}
+	assert.Equal(t, want, chartReadings(t, poll(), charts))
 }
 
 func TestCollector_Cancellation(t *testing.T) {

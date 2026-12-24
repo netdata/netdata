@@ -41,7 +41,7 @@ func unavailableUsage() poolUsage {
 	}
 }
 
-func (c *Collector) queryThinPools(ctx context.Context) (map[poolID]poolUsage, error) {
+func (c *Collector) discoverThinPools(ctx context.Context) (map[poolID]poolUsage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -84,6 +84,11 @@ func (c *Collector) queryThinPools(ctx context.Context) (map[poolID]poolUsage, e
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A complete report identifies pools even if none has a reading. Keep
+	// those identities across a failed poll without publishing any values.
+	if err := c.addPools(pools); err != nil {
 		return nil, err
 	}
 	if !hasReading {

@@ -68,20 +68,13 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	pools, err := c.queryThinPools(ctx)
-	if err != nil {
-		return err
-	}
-	// Keep the identities discovered by the probe, never its readings.
-	return c.addPools(pools)
+	_, err := c.discoverThinPools(ctx)
+	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	pools, err := c.queryThinPools(ctx)
+	pools, err := c.discoverThinPools(ctx)
 	if err != nil {
-		return err
-	}
-	if err := c.addPools(pools); err != nil {
 		return err
 	}
 	c.writeUsage(pools)
