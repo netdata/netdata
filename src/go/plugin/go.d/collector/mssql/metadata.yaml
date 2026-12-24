@@ -1780,7 +1780,11 @@ modules:
                 - name: partially_healthy
                 - name: healthy
         - name: availability group database replica
-          description: One database within an availability group replica; secondary lag requires SQL Server 2016+, and redo rate averages bytes redone over active redo time since SQL Server startup.
+          description: |
+            One database within an availability group replica. Secondary lag requires SQL Server 2016+, and only the primary
+            reports it. Redo rate averages bytes redone over active redo time since SQL Server startup. The primary has no
+            queue, rate or lag of its own. The log send queue of a replica has a gap while the replica is disconnected or its
+            data movement is suspended, because SQL Server does not report it then.
           labels:
             - name: ag_name
               description: Availability group name
@@ -1869,7 +1873,7 @@ modules:
                 - name: forced
                 - name: unknown
         - name: WSFC cluster member
-          description: One node of the failover cluster.
+          description: One node of the failover cluster. Quorum votes need a Windows cluster.
           labels:
             - name: cluster_member
               description: Cluster member name

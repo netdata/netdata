@@ -1082,11 +1082,52 @@ func TestCollector_Collect(t *testing.T) {
 							int64(2), int64(0),
 							int64(0), int64(0),
 							int64(0), int64(0), int64(0),
-							int64(-1)),
+							nil),
 				)
 			},
 			collectFn:      func(c *Collector, mx map[string]int64) error { return c.collectAGDatabaseReplicas(mx) },
 			notWantMetrics: []string{"ag_db_testag_server1_mydb_secondary_lag_seconds"},
+		},
+		"ag database replicas: values that are not reported": {
+			prepareMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(queryAGDatabaseReplicas16).WillReturnRows(
+					sqlmock.NewRows([]string{
+						"ag_name", "replica_server_name", "database_name",
+						"synchronization_state", "is_suspended",
+						"log_send_queue_size", "log_send_rate",
+						"redo_queue_size", "redo_rate", "filestream_send_rate",
+						"secondary_lag_seconds",
+					}).
+						// the primary, a stopped secondary and a replica without any state
+						AddRow("ag", "A", "db", int64(2), int64(0), nil, nil, nil, nil, nil, nil).
+						AddRow("ag", "B", "db", int64(0), int64(1), nil, int64(700), int64(400), int64(900), int64(0), nil).
+						AddRow("ag", "C", "db", int64(-1), int64(-1), nil, nil, nil, nil, nil, nil),
+				)
+			},
+			collectFn: func(c *Collector, mx map[string]int64) error { return c.collectAGDatabaseReplicas(mx) },
+			wantMetrics: map[string]int64{
+				"ag_db_ag_a_db_sync_state_synchronized":      1,
+				"ag_db_ag_a_db_not_suspended":                1,
+				"ag_db_ag_b_db_sync_state_not_synchronizing": 1,
+				"ag_db_ag_b_db_suspended":                    1,
+				"ag_db_ag_b_db_not_suspended":                0,
+				"ag_db_ag_b_db_log_send_rate":                700,
+				"ag_db_ag_b_db_redo_queue_size":              400,
+				"ag_db_ag_b_db_redo_rate":                    900,
+				"ag_db_ag_b_db_filestream_send_rate":         0,
+				"ag_db_ag_c_db_suspended":                    0,
+				"ag_db_ag_c_db_not_suspended":                0,
+			},
+			notWantMetrics: []string{
+				"ag_db_ag_a_db_log_send_queue_size",
+				"ag_db_ag_a_db_log_send_rate",
+				"ag_db_ag_a_db_redo_queue_size",
+				"ag_db_ag_a_db_redo_rate",
+				"ag_db_ag_a_db_filestream_send_rate",
+				"ag_db_ag_a_db_secondary_lag_seconds",
+				"ag_db_ag_b_db_log_send_queue_size",
+				"ag_db_ag_b_db_secondary_lag_seconds",
+			},
 		},
 		"ag cluster: quorum normal": {
 			prepareMock: func(mock sqlmock.Sqlmock) {
@@ -1110,6 +1151,20 @@ func TestCollector_Collect(t *testing.T) {
 			},
 			collectFn: func(c *Collector, mx map[string]int64) error { return c.collectAGCluster(mx) },
 			wantErr:   true,
+		},
+		"ag cluster members: votes that are not reported": {
+			prepareMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(queryAGClusterMembers).WillReturnRows(
+					sqlmock.NewRows([]string{"member_name", "member_state", "number_of_quorum_votes"}).
+						AddRow("NODE1", int64(1), nil),
+				)
+			},
+			collectFn: func(c *Collector, mx map[string]int64) error { return c.collectAGClusterMembers(mx) },
+			wantMetrics: map[string]int64{
+				"ag_cluster_member_node1_up":   1,
+				"ag_cluster_member_node1_down": 0,
+			},
+			notWantMetrics: []string{"ag_cluster_member_node1_quorum_votes"},
 		},
 		"ag cluster members: two nodes": {
 			prepareMock: func(mock sqlmock.Sqlmock) {

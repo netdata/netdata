@@ -1321,6 +1321,8 @@ func (c *Collector) collectAGReplicaStates(mx map[string]int64) error {
 	return rows.Err()
 }
 
+// collectAGDatabaseReplicas leaves a gap for a value that SQL Server does not report. The primary has no queue,
+// rate or lag of its own, and the send queue of a stopped or suspended replica is unknown, not empty.
 func (c *Collector) collectAGDatabaseReplicas(mx map[string]int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
 	defer cancel()
@@ -1335,8 +1337,8 @@ func (c *Collector) collectAGDatabaseReplicas(mx map[string]int64) error {
 	for rows.Next() {
 		var agName, replicaServer, dbName string
 		var syncState, isSuspended int64
-		var logSendQueue, logSendRate, redoQueue, redoRate, filestreamRate int64
-		var secondaryLag int64
+		var logSendQueue, logSendRate, redoQueue, redoRate, filestreamRate sql.NullInt64 // bytes and bytes/s
+		var secondaryLag sql.NullInt64                                                   // seconds
 
 		if err := rows.Scan(
 			&agName, &replicaServer, &dbName,
@@ -1373,23 +1375,27 @@ func (c *Collector) collectAGDatabaseReplicas(mx map[string]int64) error {
 		mx[fmt.Sprintf("ag_db_%s_sync_state_initializing", drID)] = boolToInt(syncState == 4)
 
 		// queue sizes and rates (already converted to bytes in SQL)
-		mx[fmt.Sprintf("ag_db_%s_log_send_queue_size", drID)] = logSendQueue
-		mx[fmt.Sprintf("ag_db_%s_log_send_rate", drID)] = logSendRate
-		mx[fmt.Sprintf("ag_db_%s_redo_queue_size", drID)] = redoQueue
-		mx[fmt.Sprintf("ag_db_%s_redo_rate", drID)] = redoRate
-		mx[fmt.Sprintf("ag_db_%s_filestream_send_rate", drID)] = filestreamRate
+		setReported(mx, fmt.Sprintf("ag_db_%s_log_send_queue_size", drID), logSendQueue)
+		setReported(mx, fmt.Sprintf("ag_db_%s_log_send_rate", drID), logSendRate)
+		setReported(mx, fmt.Sprintf("ag_db_%s_redo_queue_size", drID), redoQueue)
+		setReported(mx, fmt.Sprintf("ag_db_%s_redo_rate", drID), redoRate)
+		setReported(mx, fmt.Sprintf("ag_db_%s_filestream_send_rate", drID), filestreamRate)
 
-		// suspended
-		mx[fmt.Sprintf("ag_db_%s_suspended", drID)] = isSuspended
+		// suspended: -1=unknown, 0=active, 1=suspended
+		mx[fmt.Sprintf("ag_db_%s_suspended", drID)] = boolToInt(isSuspended == 1)
 		mx[fmt.Sprintf("ag_db_%s_not_suspended", drID)] = boolToInt(isSuspended == 0)
 
-		// secondary lag (only meaningful on SQL 2016+, -1 = not available)
-		if secondaryLag >= 0 {
-			mx[fmt.Sprintf("ag_db_%s_secondary_lag_seconds", drID)] = secondaryLag
-		}
+		// secondary lag (SQL Server 2016+, only the primary reports it)
+		setReported(mx, fmt.Sprintf("ag_db_%s_secondary_lag_seconds", drID), secondaryLag)
 	}
 
 	return rows.Err()
+}
+
+func setReported(mx map[string]int64, key string, value sql.NullInt64) {
+	if value.Valid {
+		mx[key] = value.Int64
+	}
 }
 
 func (c *Collector) collectAGCluster(mx map[string]int64) error {
@@ -1429,7 +1435,8 @@ func (c *Collector) collectAGClusterMembers(mx map[string]int64) error {
 
 	for rows.Next() {
 		var memberName string
-		var memberState, quorumVotes int64
+		var memberState int64
+		var quorumVotes sql.NullInt64 // NULL without a Windows cluster
 		if err := rows.Scan(&memberName, &memberState, &quorumVotes); err != nil {
 			c.Debugf("AG cluster member scan failed: %v", err)
 			continue
@@ -1447,7 +1454,7 @@ func (c *Collector) collectAGClusterMembers(mx map[string]int64) error {
 		// member state: 0=offline, 1=online
 		mx[fmt.Sprintf("ag_cluster_member_%s_up", mID)] = boolToInt(memberState == 1)
 		mx[fmt.Sprintf("ag_cluster_member_%s_down", mID)] = boolToInt(memberState == 0)
-		mx[fmt.Sprintf("ag_cluster_member_%s_quorum_votes", mID)] = quorumVotes
+		setReported(mx, fmt.Sprintf("ag_cluster_member_%s_quorum_votes", mID), quorumVotes)
 	}
 
 	return rows.Err()
