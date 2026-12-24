@@ -61,7 +61,7 @@ modules:
             - The charts depend on one line that Netdata reads when the job starts: the oldest of the last 100 lines that fits the format. A field that is missing or `-` in that line has no chart, even if later lines have it. After you change the log format, rotate the log and restart the job.
             - After a log rotation, it can take up to 60 collections, one minute by default, until Netdata opens the new file. It does not count the requests that were logged there in the meantime.
             - Lines that do not fit the format count in Total Requests and as `unmatched` in Excluded Requests, and in no other chart.
-            - In a JSON, LTSV or regexp log, Netdata reads up to 4 KB of a line. The rest counts as another line, which does not fit the format.
+            - In an LTSV or regexp log, Netdata reads up to 4 KB of a line. The rest counts as another line, which does not fit the format. In a JSON log, a longer line stops the collection, see [Known Errors](#known-errors).
             - The number of unique clients is for one collection. You cannot add it up to get the visitors of an hour or a day.
             - Each virtual host in the log becomes a dimension. If the log has the host name that the client sent, such as `$http_host`, random names from scanners become dimensions too.
             - IIS logs the request time in milliseconds, but Netdata reads whole numbers as microseconds. Its processing times are 1000 times too low.

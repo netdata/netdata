@@ -545,6 +545,20 @@ func TestCollector_Collect_customTimeUnits(t *testing.T) {
 	}, "a time with a dot is in seconds, a whole number is in microseconds")
 }
 
+func TestCollector_Collect_sizesOver32Bits(t *testing.T) {
+	collr := New()
+	collr.LogType = logs.TypeJSON
+	startLog(t, collr, `{"request_length":100,"bytes_sent":100}`+"\n")
+	appendLog(t, collr, `{"request_length":5000000000,"bytes_sent":6000000000}`+"\n")
+
+	assert.Subset(t, collectSeries(t, collr), map[string]float64{
+		"requests":       1,
+		"req_unmatched":  0,
+		"bytes_received": 5_000_000_000,
+		"bytes_sent":     6_000_000_000,
+	})
+}
+
 func TestCollector_Collect_upgradedConnectionHasNoRequestTime(t *testing.T) {
 	collr := New()
 	collr.LogType = logs.TypeJSON
