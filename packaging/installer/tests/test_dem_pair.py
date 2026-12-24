@@ -206,6 +206,43 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(stage.exists(), result.stderr)
             self.assertEqual(list(parent.iterdir()), [])
 
+    def stage_with_only_usable_parent(self, tmpdir, prefix, usable, cwd=None):
+        body = ('TMPDIR=' + shlex.quote(str(tmpdir)) + ' DP_PREFIX=' + shlex.quote(str(prefix)) + '\n'
+                'dem_pair_source_stage_probe() { '
+                '[ "$DP_STAGE_PARENT" = ' + shlex.quote(str(usable)) + ' ] || return 126; "$DP_DEST/exec-check"; }\n'
+                'dem_pair_source_stage_new || exit $?; printf "%s\\n" "$DP_DEST"')
+        return subprocess.run(['sh', '-c', '. ' + shlex.quote(str(HELPER)) + '\n' + body],
+                              text=True, capture_output=True, cwd=cwd)
+
+    def test_source_stage_uses_the_prefix_when_every_temporary_directory_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='noexec stage ') as directory:
+            tmpdir, prefix = Path(directory).resolve() / 'tmp', Path(directory).resolve() / 'pre fix'
+            tmpdir.mkdir()
+            prefix.mkdir()
+            result = self.stage_with_only_usable_parent(tmpdir, prefix, prefix)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            stage = Path(result.stdout.strip())
+            self.assertEqual(stage.parent, prefix)
+            self.assertIn(f'staging check failed in {tmpdir}; harmless if another directory passes', result.stderr)
+            self.assertEqual(list(tmpdir.iterdir()) + list(prefix.iterdir()), [])
+
+    def test_source_stage_reports_failure_and_cleans_up_when_the_prefix_is_rejected_too(self):
+        with tempfile.TemporaryDirectory(prefix='noexec stage ') as directory:
+            prefix = Path(directory).resolve()
+            result = self.stage_with_only_usable_parent(prefix, prefix, '/nowhere')
+            self.assertEqual(result.returncode, 126, result.stderr)
+            self.assertIn('no staging directory permits', result.stderr)
+            self.assertEqual(list(prefix.iterdir()), [])
+
+    def test_source_stage_does_not_use_the_working_directory_for_an_empty_prefix(self):
+        with tempfile.TemporaryDirectory(prefix='noexec stage ') as directory:
+            tmpdir, cwd = Path(directory).resolve() / 'tmp', Path(directory).resolve() / 'cwd'
+            tmpdir.mkdir()
+            cwd.mkdir()
+            result = self.stage_with_only_usable_parent(tmpdir, '', cwd, cwd=cwd)
+            self.assertEqual(result.returncode, 126, result.stderr)
+            self.assertNotIn(str(cwd), result.stderr)
+
     @unittest.skipUnless(os.geteuid() == 0 and SWITCH_USER, 'service boundary requires private root scope')
     def test_source_stage_private_tmpdir_preserves_service_access_and_parent_permissions(self):
         import pwd
