@@ -18,10 +18,28 @@ import (
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
+type inventory struct {
+	templates *chartengine.TemplateSet
+	pools     map[string]poolMetrics
+	vdevs     map[string]metrix.SnapshotMeasureSetGauge
+}
+
+// The job commits the store after Collect returns. On an abort, the last
+// committed inventory still owns the handles and supplies gaps for a partial scan.
+func (c *Collector) reconcileInventory() {
+	if c.previous.templates == nil {
+		return
+	}
+	if c.retention.SuccessfulCommits() == c.changedAt {
+		c.current = c.previous
+	}
+	c.previous = inventory{}
+}
+
 // Native entries keep tank.one and tank_one separate. A static instance suffix
 // would replace dots with underscores and add the two pools' measurements.
 func (c *Collector) setCharts(pools map[string]zpoolEntry, vdevs map[string]string) error {
-	if c.templates != nil && sameNames(pools, c.pools) && sameNames(vdevs, c.vdevs) {
+	if c.current.templates != nil && sameNames(pools, c.current.pools) && sameNames(vdevs, c.current.vdevs) {
 		return nil
 	}
 
@@ -31,7 +49,7 @@ func (c *Collector) setCharts(pools map[string]zpoolEntry, vdevs map[string]stri
 	for name := range pools {
 		prefix := fmt.Sprintf("pool_%x", name)
 		entries = append(entries, c.entry(c.spec.Groups[0], prefix, "zfspool", name))
-		m, ok := c.pools[name]
+		m, ok := c.current.pools[name]
 		if !ok {
 			m = newPoolMetrics(c.store, prefix, name)
 		}
@@ -40,7 +58,7 @@ func (c *Collector) setCharts(pools map[string]zpoolEntry, vdevs map[string]stri
 	for path := range vdevs {
 		prefix := fmt.Sprintf("vdev_%x", path)
 		entries = append(entries, c.entry(c.spec.Groups[1], prefix, "vdev", path))
-		m, ok := c.vdevs[path]
+		m, ok := c.current.vdevs[path]
 		if !ok {
 			m = newVdevMetrics(c.store, prefix, path)
 		}
@@ -52,7 +70,11 @@ func (c *Collector) setCharts(pools map[string]zpoolEntry, vdevs map[string]stri
 	if err != nil {
 		return fmt.Errorf("compile zfspool charts: %w", err)
 	}
-	c.templates, c.pools, c.vdevs = templates, poolMeters, vdevMeters
+	c.current = inventory{
+		templates: templates,
+		pools:     poolMeters,
+		vdevs:     vdevMeters,
+	}
 	return nil
 }
 

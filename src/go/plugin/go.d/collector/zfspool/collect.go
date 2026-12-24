@@ -10,6 +10,7 @@ import (
 )
 
 func (c *Collector) collect(ctx context.Context) error {
+	c.reconcileInventory()
 	pools, vdevs, err := c.query(ctx)
 	if err != nil {
 		if pools == nil {
@@ -19,21 +20,26 @@ func (c *Collector) collect(ctx context.Context) error {
 		// A partial scan still supplies pool readings and any vdevs already read.
 		// Only a complete scan can retire vdevs. Keep gaps for the rest.
 		c.Limit("zfspool:list-vdevs", 1, time.Hour).Warning(err)
-		for path := range c.vdevs {
+		for path := range c.current.vdevs {
 			if _, ok := vdevs[path]; !ok {
 				vdevs[path] = ""
 			}
 		}
 	}
 
+	before := c.current
 	if err := c.setCharts(pools, vdevs); err != nil {
 		return err
 	}
+	if before.templates != c.current.templates {
+		c.previous = before
+		c.changedAt = c.retention.SuccessfulCommits()
+	}
 	for name, pool := range pools {
-		c.pools[name].write(pool)
+		c.current.pools[name].write(pool)
 	}
 	for path, state := range vdevs {
-		c.vdevs[path].ObservePoint(vdevHealth(state))
+		c.current.vdevs[path].ObservePoint(vdevHealth(state))
 	}
 	return ctx.Err()
 }

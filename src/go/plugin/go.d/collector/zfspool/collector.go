@@ -51,17 +51,19 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec      zpoolCli
-	store     metrix.CollectorStore
-	spec      *charttpl.Spec
-	templates *chartengine.TemplateSet
-	pools     map[string]poolMetrics
-	vdevs     map[string]metrix.SnapshotMeasureSetGauge
+	exec  zpoolCli
+	store metrix.CollectorStore
+	spec  *charttpl.Spec
+
+	retention metrix.DescriptorRetention
+	current   inventory
+	previous  inventory
+	changedAt uint64
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.current.templates }
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -83,6 +85,14 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("decode zfspool charts: %w", err)
 	}
 	c.spec = spec
+
+	// Each scan writes every active instrument, including explicit gaps. The
+	// store retires omitted descriptors after exactly one successful commit.
+	retention, ok := c.store.(metrix.DescriptorRetention)
+	if !ok || retention.DescriptorRetentionWindow() != 1 {
+		return fmt.Errorf("zfspool requires one-cycle descriptor retention")
+	}
+	c.retention = retention
 	return c.setCharts(nil, nil)
 }
 

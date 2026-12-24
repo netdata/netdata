@@ -333,6 +333,37 @@ func TestCollector_UnknownHealthAndPartialSpace(t *testing.T) {
 	assert.Equal(t, map[string]float64{"used": 0, "fragmentation": 4, "utilization": 0}, got)
 }
 
+func TestCollector_AbortedInventoryChange(t *testing.T) {
+	cli := fixtureCLI(dataZpoolListWithVdev)
+	c := newTestCollector(t, cli)
+	poll := newPoller(t, c)
+	initial := poll()
+	ids := make(map[string]bool)
+	for _, action := range initial.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["vdev"] != "" {
+			ids[a.ChartID] = true
+		}
+	}
+	require.NotEmpty(t, ids)
+
+	// The runtime can abort after Collect returns, before the new membership is committed.
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	cli.vdevData = []byte("NAME HEALTH\nrpool ONLINE\n  new-disk ONLINE")
+	cycle.BeginCycle()
+	require.NoError(t, c.Collect(t.Context()))
+	cycle.AbortCycle()
+
+	cli.vdevErr = errors.New("list failed")
+	plan := poll()
+	assertVdevUpdates(t, plan, ids, true)
+	for _, action := range plan.Actions {
+		assert.NotEqual(t, chartengine.ActionCreateChart, action.Kind())
+		assert.NotEqual(t, chartengine.ActionRemoveChart, action.Kind())
+	}
+}
+
 func TestCollector_IdentityAndRemoval(t *testing.T) {
 	cli := &mockZpoolCLIExec{
 		listData: []byte("NAME HEALTH\ntank ONLINE\ntank.one DEGRADED\ntank_one FAULTED"),
