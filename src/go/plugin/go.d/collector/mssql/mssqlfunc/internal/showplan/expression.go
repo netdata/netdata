@@ -3,9 +3,11 @@
 package showplan
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -63,7 +65,10 @@ func (l Literals) shows(literal string) bool {
 
 // showsUnquoted is shows for a value that SQL Server writes without quotes, although the query text has them.
 func (l Literals) showsUnquoted(value string) bool {
-	return l.has("'"+value) || l.has(literalKey(value))
+	if isNumber(value) {
+		return l.shows(value)
+	}
+	return l.has("'" + value)
 }
 
 func (l Literals) has(key string) bool {
@@ -75,7 +80,7 @@ func (l Literals) has(key string) bool {
 }
 
 // literalKey makes a literal of the query text equal to the one SQL Server writes into the plan. The plan can add the N
-// prefix, midnight to a date, a currency sign to money and zeros to a decimal number.
+// prefix, midnight to a date, a currency sign to money and zeros to a number, or write a number with an exponent.
 func literalKey(literal string) string {
 	if start := strings.IndexByte(literal, '\''); start >= 0 { // 'text', N'text' or {guid'text'}
 		text := strings.TrimSuffix(strings.TrimSuffix(literal[start:], "}"), "'")
@@ -84,11 +89,41 @@ func literalKey(literal string) string {
 		}
 		return text
 	}
-	text := strings.Replace(literal, "$", "", 1)
-	if whole, fraction, ok := strings.Cut(text, "."); ok {
-		text = strings.TrimSuffix(whole+"."+strings.TrimRight(fraction, "0"), ".")
+	return numberKey(literal)
+}
+
+// numberKey is the same for the same value: 1.2e+001, 12.00 and $12.
+func numberKey(number string) string {
+	digits := strings.TrimLeft(number, "$+-")
+	sign := ""
+	if strings.Contains(strings.TrimSuffix(number, digits), "-") {
+		sign = "-"
 	}
-	return text
+	if isHex(digits) {
+		return sign + digits
+	}
+	if strings.ContainsAny(digits, "eE") {
+		if value, err := strconv.ParseFloat(digits, 64); err == nil {
+			digits = strconv.FormatFloat(value, 'f', -1, 64)
+		}
+	}
+	if whole, fraction, ok := strings.Cut(digits, "."); ok {
+		digits = strings.TrimSuffix(cmp.Or(whole, "0")+"."+strings.TrimRight(fraction, "0"), ".")
+	}
+	return sign + digits
+}
+
+func isNumber(text string) bool {
+	unsigned := strings.TrimPrefix(text, "-")
+	if unsigned == "" {
+		return false
+	}
+	t, rest := nextToken(unsigned)
+	return t.kind == tokenNumber && rest == ""
+}
+
+func isHex(number string) bool {
+	return strings.HasPrefix(number, "0x") || strings.HasPrefix(number, "0X")
 }
 
 type tokenKind uint8
@@ -98,7 +133,7 @@ const (
 	tokenSpace
 	tokenName   // [bracketed], or xmlReader
 	tokenWord   // keyword, function, type or variable
-	tokenNumber // 10, 10.5, 1e3, 0x1F or $10.5
+	tokenNumber // 10, 10.5, .5, 1e3, 0x1F or $10.5
 	tokenString // 'text', N'text' or {guid'text'}
 	tokenCompare
 	tokenSign // punctuation and the other operators
@@ -115,6 +150,7 @@ const xmlReader = "XML Reader with XPath filter"
 var (
 	comparisons = []string{"<>", "<=", ">=", "!=", "!<", "!>", "=", "<", ">"} // longer ones first
 	reMoney     = regexp.MustCompile(`^\$[-+]?\d`)
+	reFraction  = regexp.MustCompile(`^\.\d`)
 )
 
 // nextToken splits the first token off a non-empty T-SQL expression.
@@ -141,7 +177,7 @@ func nextToken(s string) (token, string) {
 		}
 	case first == '$' && reMoney.MatchString(s):
 		return split(tokenNumber, numberEnd(s, 2))
-	case unicode.IsDigit(first):
+	case unicode.IsDigit(first), reFraction.MatchString(s):
 		return split(tokenNumber, numberEnd(s, size))
 	case first != '$' && isWordRune(first):
 		return split(tokenWord, endOf(s, isWordRune))
@@ -182,7 +218,7 @@ func quotedEnd(s string, open int, quote byte) int {
 
 // numberEnd returns the end of a number whose first digit, sign or both are before start.
 func numberEnd(s string, start int) int {
-	hex := strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")
+	hex := isHex(s)
 	for i, r := range s[start:] {
 		previous := s[start+i-1]
 		exponentSign := !hex && (r == '+' || r == '-') && (previous == 'e' || previous == 'E')

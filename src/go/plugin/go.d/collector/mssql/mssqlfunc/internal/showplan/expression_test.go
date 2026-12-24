@@ -43,6 +43,19 @@ func TestReadableExpression(t *testing.T) {
 			want:       "t.id = ? AND t.name = ? AND t.status = 1 AND t.rate <= ? AND t.key = ?",
 			wantAll:    "t.id = 4242 AND t.name = N'Customer '' 77' AND t.status = 1 AND t.rate <= -1.5e+003 AND t.key = 0x1F2E",
 		},
+		"numbers are compared by their value": {
+			query:      "SELECT 1 FROM t WHERE a = 1.2e+01 AND b = 4.24242E42 AND c < .5 AND d = -$7.5",
+			expression: "[t].[a]=(1.2e+010) OR [t].[a]=(1.2e+001) OR [t].[a]=(12) OR [t].[b]=(4.2424200000000002e+042) OR [t].[c]<(0.5) OR [t].[c]=(5) OR [t].[d]=($-7.5000)",
+			want:       "t.a = ? OR t.a = 1.2e+001 OR t.a = 12 OR t.b = 4.2424200000000002e+042 OR t.c < 0.5 OR t.c = ? OR t.d = $-7.5000",
+			wantAll:    "t.a = 1.2e+010 OR t.a = 1.2e+001 OR t.a = 12 OR t.b = 4.2424200000000002e+042 OR t.c < 0.5 OR t.c = 5 OR t.d = $-7.5000",
+		},
+		"a value without quotes is shown only when all of it is in the query text": {
+			query:      "SELECT 1 FROM t WHERE a <> '' AND b = 'x' AND c = 42 AND d = 'Jane ''x'''",
+			expression: "[t].[e]=Jane'' OR [t].[e]=Jane ''x'' OR [t].[e]=4$2 OR [t].[e]=42",
+			constants:  []string{"Jane''", "Jane ''x''", "4$2", "42"},
+			want:       "t.e = ? OR t.e = Jane ''x'' OR t.e = ? OR t.e = 42",
+			wantAll:    "t.e = Jane'' OR t.e = Jane ''x'' OR t.e = 4$2 OR t.e = 42",
+		},
 		"part of a value is not the value": {
 			query:      "SELECT 1 FROM t WHERE a = 42 AND b = 'user'",
 			expression: "[t].[a]=(424) AND [t].[b]='user5' AND [t].[c]='42'",
