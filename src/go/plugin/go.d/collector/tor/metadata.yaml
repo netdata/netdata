@@ -250,7 +250,7 @@ modules:
             fix: |
               To see the full message, copy the job under another name without `password`, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-              If the copy fails only with `Tor requires authentication, and the job has no password`, Netdata reaches Tor, and the password is the problem.
+              If the copy fails only with `Tor requires authentication, and the job has no password`, Netdata reaches Tor, and the original job fails after that point for another reason. Check that Tor is version 0.3.5 or later, and that the secret has no line break inside.
     metrics:
       folding:
         title: Metrics
