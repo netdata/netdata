@@ -46,7 +46,7 @@ modules:
 
           | Area | Charts appear |
           |:-----|:--------------|
-          | Instance: connections, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+          | Instance: connections, active sessions and what they wait for, CPU usage, worker threads, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
           | Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
@@ -79,6 +79,7 @@ modules:
           |:-----|:------|
           | Counters, sessions, waits, locks | `sys.dm_os_performance_counters`, `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_os_wait_stats`, `sys.dm_tran_locks` |
           | Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
+          | Active sessions, CPU and worker threads | `sys.dm_exec_requests`, `sys.dm_exec_sessions`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_schedulers`, `sys.dm_os_sys_info` |
           | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases` |
           | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
           | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
@@ -106,6 +107,20 @@ modules:
             - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
               still exists; if the history is purged before collection, it is reported as `ok`.
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
+            - The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
+              happened between two collections.
+            - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
+              ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
+              is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
+              `parallelism` only when they all wait for each other. Running Queries shows the wait of the request itself,
+              which for a parallel query is usually a parallelism wait, so the two can differ. On Linux, a commit that
+              waits for the disk can count as `preemptive`, which is a call to the operating system.
+            - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
+              (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
+              own query. A query without a worker thread is not in `mssql.active_sessions`.
+            - The worker thread alert is raised when more than 90% of the worker threads are in use for a minute. Every
+              query of the collector needs a worker thread too. When blocked sessions take the last ones within seconds,
+              the collection fails, and the charts have a gap instead of an alert. The blocking alert can cover this case.
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
               between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
               the age of a transaction that was open during a clock change is off by the size of the change. Later versions
@@ -3239,6 +3254,45 @@ modules:
               dimensions:
                 - name: user
                 - name: internal
+            - name: mssql.active_sessions
+              description: Active sessions by what they do
+              unit: sessions
+              chart_type: stacked
+              dimensions:
+                - name: cpu
+                - name: lock
+                - name: buffer_io
+                - name: tran_log_io
+                - name: other_disk_io
+                - name: network_io
+                - name: latch
+                - name: buffer_latch
+                - name: memory
+                - name: preemptive
+                - name: replication
+                - name: other
+                - name: parallelism
+            - name: mssql.cpu_usage
+              description: CPU usage of SQL Server (100% = 1 core)
+              unit: percentage
+              chart_type: stacked
+              dimensions:
+                - name: user
+                - name: system
+            - name: mssql.tasks_waiting
+              description: Tasks waiting to run
+              unit: tasks
+              chart_type: line
+              dimensions:
+                - name: cpu
+                - name: worker_thread
+            - name: mssql.worker_threads
+              description: Worker threads
+              unit: threads
+              chart_type: line
+              dimensions:
+                - name: active
+                - name: limit
             - name: mssql.blocked_processes
               description: Blocked processes
               unit: processes

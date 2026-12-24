@@ -76,6 +76,15 @@ func TestCollector_Collect(t *testing.T) {
 				"os_memory_available":          235,
 				"os_pagefile_used":             510,
 				"os_pagefile_available":        490,
+				"active_sessions_cpu":          1,
+				"active_sessions_lock":         2,
+				"active_sessions_buffer_io":    0,
+				"cpu_user_ms":                  9100,
+				"cpu_system_ms":                1200,
+				"tasks_waiting_cpu":            6,
+				"tasks_waiting_worker_thread":  11,
+				"worker_threads_active":        95,
+				"worker_threads_limit":         576,
 			},
 		},
 		{
@@ -155,6 +164,7 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 	for _, major := range []int{16, 15, 16} {
 		version := strconv.Itoa(major) + ".0"
 		expectRequiredOn(m, version)
+		expectOptional(m)
 		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 		expectReplication(m)
 
@@ -282,6 +292,7 @@ func TestCollector_Replication(t *testing.T) {
 			c, m := mockCollector(t)
 			expectHadrEnabled(m, 0)
 			expectRequired(m)
+			expectOptional(m)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			test.prepare(m)
 

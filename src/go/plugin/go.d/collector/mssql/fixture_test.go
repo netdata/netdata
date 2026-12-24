@@ -59,6 +59,7 @@ func sessionRows() *sqlmock.Rows {
 
 func expectAllMetrics(mock sqlmock.Sqlmock) {
 	expectRequired(mock)
+	expectOptional(mock)
 	mock.ExpectQuery(queryJobs).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
 	mock.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("j1", 1, 56, 107, 1))
 	mock.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 25))
@@ -152,6 +153,25 @@ func expectWaits(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryWaitStats).
 		WillReturnRows(sqlmock.NewRows([]string{"type", "total", "resource", "signal", "max", "tasks"}).
 			AddRow("PAGEIOLATCH_SH", 700, 600, 100, 14, 500))
+}
+
+// expectOptional covers the areas that every instance has, and that leave gaps when they fail.
+func expectOptional(mock sqlmock.Sqlmock) {
+	expectLoad(mock)
+}
+
+func expectLoad(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows().
+		AddRow(51, true, "").
+		AddRow(52, true, "LCK_M_S").
+		AddRow(53, true, "LCK_M_S"))
+	mock.ExpectQuery(querySchedulers).
+		WillReturnRows(sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"}).
+			AddRow(9100, 1200, 6, 11, 95, 576))
+}
+
+func activeSessionRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "is_user", "wait_type"})
 }
 
 func jobRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "name", "enabled"}) }

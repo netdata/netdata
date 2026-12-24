@@ -29,10 +29,12 @@ func TestArtifacts(t *testing.T) {
 	// Health writes the unit of the percentage chart as "%" and counts deadlocks over the lookup window.
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
-		switch alerts[i].Units {
-		case "%":
+		switch {
+		case alerts[i].On == "mssql.worker_threads":
+			alerts[i].Units = "threads" // a share of the limit, calculated from a chart of threads
+		case alerts[i].Units == "%":
 			alerts[i].Units = "percentage"
-		case "deadlocks":
+		case alerts[i].Units == "deadlocks":
 			alerts[i].Units = "deadlocks/s"
 		}
 	}

@@ -34,6 +34,42 @@ SELECT
 FROM sys.dm_exec_sessions;
 `
 
+// queryActiveSessions returns the waits of every session that runs a request, with an empty wait type
+// for a task that does not wait. The rows of workers come from parallel queries, whose request shows
+// only the wait of the coordinator. They include workers of system sessions, which have no user row.
+const queryActiveSessions = `
+SELECT r.session_id, CAST(1 AS bit) AS is_user, COALESCE(r.wait_type, N'') AS wait_type
+FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
+WHERE s.is_user_process = 1 AND r.session_id <> @@SPID
+UNION
+SELECT t.session_id, CAST(0 AS bit), CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
+FROM sys.dm_os_tasks AS t
+INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
+WHERE t.exec_context_id > 0;
+`
+
+// querySchedulers leaves out the hidden schedulers, which run internal work, and the one that is
+// reserved for the dedicated administrator connection.
+const querySchedulers = `
+SELECT
+  i.process_user_time_ms,
+  i.process_kernel_time_ms,
+  s.runnable_tasks,
+  s.queued_tasks,
+  s.active_workers,
+  i.max_workers_count
+FROM sys.dm_os_sys_info AS i
+CROSS JOIN (
+  SELECT
+    SUM(CAST(runnable_tasks_count AS bigint)) AS runnable_tasks,
+    SUM(work_queue_count) AS queued_tasks,
+    SUM(CAST(active_workers_count AS bigint)) AS active_workers
+  FROM sys.dm_os_schedulers
+  WHERE status = N'VISIBLE ONLINE'
+) AS s;
+`
+
 const queryBatchRequests = `
 SELECT cntr_value
 FROM sys.dm_os_performance_counters

@@ -157,6 +157,7 @@ func TestCollector_JobInventory(t *testing.T) {
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {
 		t.Helper()
 		expectRequired(m)
+		expectOptional(m)
 		expectRowsOrError(m.ExpectQuery(queryJobs), rows)
 		if wantExecutions {
 			m.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("a", 0, 3, 14, 0))

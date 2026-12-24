@@ -44,6 +44,14 @@ type instanceMetrics struct {
 	osPagefileUsed       metrix.SnapshotGauge
 	osPagefileAvailable  metrix.SnapshotGauge
 
+	activeSessions     [activityNone]metrix.SnapshotGauge
+	cpuUser            metrix.SnapshotCounter
+	cpuSystem          metrix.SnapshotCounter
+	tasksWaitingCPU    metrix.SnapshotGauge
+	tasksWaitingWorker metrix.SnapshotGauge
+	workersActive      metrix.SnapshotGauge
+	workersLimit       metrix.SnapshotGauge
+
 	bufferCacheHitRatio      metrix.SnapshotGauge
 	bufferPageLifeExpectancy metrix.SnapshotGauge
 	bufferPageReads          metrix.SnapshotCounter
@@ -162,6 +170,10 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 }
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
+	var activeSessions [activityNone]metrix.SnapshotGauge
+	for i, name := range activityNames {
+		activeSessions[i] = meter.Gauge("active_sessions_" + name)
+	}
 	return instanceMetrics{
 		userConnections:      meter.Gauge("user_connections"),
 		userSessions:         meter.Gauge("session_connections_user"),
@@ -181,6 +193,14 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		osMemoryAvailable:    meter.Gauge("os_memory_available"),
 		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
 		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
+
+		activeSessions:     activeSessions,
+		cpuUser:            meter.Counter("cpu_user_ms"),
+		cpuSystem:          meter.Counter("cpu_system_ms"),
+		tasksWaitingCPU:    meter.Gauge("tasks_waiting_cpu"),
+		tasksWaitingWorker: meter.Gauge("tasks_waiting_worker_thread"),
+		workersActive:      meter.Gauge("worker_threads_active"),
+		workersLimit:       meter.Gauge("worker_threads_limit"),
 
 		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
 		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),

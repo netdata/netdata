@@ -30,6 +30,101 @@ groups:
           - selector: session_connections_internal
             name: internal
 
+  - family: load
+    metrics:
+      - active_sessions_cpu
+      - active_sessions_lock
+      - active_sessions_buffer_io
+      - active_sessions_tran_log_io
+      - active_sessions_other_disk_io
+      - active_sessions_network_io
+      - active_sessions_latch
+      - active_sessions_buffer_latch
+      - active_sessions_memory
+      - active_sessions_preemptive
+      - active_sessions_replication
+      - active_sessions_other
+      - active_sessions_parallelism
+      - cpu_user_ms
+      - cpu_system_ms
+      - tasks_waiting_cpu
+      - tasks_waiting_worker_thread
+      - worker_threads_active
+      - worker_threads_limit
+    charts:
+      - context: active_sessions
+        title: Active sessions by what they do
+        units: sessions
+        type: stacked
+        priority: 70000
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: active_sessions_cpu
+            name: cpu
+          - selector: active_sessions_lock
+            name: lock
+          - selector: active_sessions_buffer_io
+            name: buffer_io
+          - selector: active_sessions_tran_log_io
+            name: tran_log_io
+          - selector: active_sessions_other_disk_io
+            name: other_disk_io
+          - selector: active_sessions_network_io
+            name: network_io
+          - selector: active_sessions_latch
+            name: latch
+          - selector: active_sessions_buffer_latch
+            name: buffer_latch
+          - selector: active_sessions_memory
+            name: memory
+          - selector: active_sessions_preemptive
+            name: preemptive
+          - selector: active_sessions_replication
+            name: replication
+          - selector: active_sessions_other
+            name: other
+          - selector: active_sessions_parallelism
+            name: parallelism
+      - context: cpu_usage
+        title: CPU usage of SQL Server (100% = 1 core)
+        units: percentage
+        type: stacked
+        priority: 70000
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cpu_user_ms
+            name: user
+            options:
+              divisor: 10
+          - selector: cpu_system_ms
+            name: system
+            options:
+              divisor: 10
+      - context: tasks_waiting
+        title: Tasks waiting to run
+        units: tasks
+        priority: 70000
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: tasks_waiting_cpu
+            name: cpu
+          - selector: tasks_waiting_worker_thread
+            name: worker_thread
+      - context: worker_threads
+        title: Worker threads
+        units: threads
+        priority: 70000
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: worker_threads_active
+            name: active
+          - selector: worker_threads_limit
+            name: limit
+
   - family: processes
     metrics:
       - blocked_processes
