@@ -68,7 +68,7 @@ require (
 	github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6
 	github.com/netdata/systemd-journal-sdk/go v0.11.1-0.20261223115731-68f5c987834c
 	github.com/oiweiwei/go-msrpc v1.6.7
-	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
+	github.com/oiweiwei/gokrb5.fork/v9 v9.0.9
 	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/prometheus-community/pro-bing v0.9.1
 	github.com/prometheus/client_model v0.6.3
