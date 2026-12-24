@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -52,7 +51,7 @@ type planChange struct {
 	database  queryStoreDatabase
 	queryID   int64
 	hash      string
-	query     string
+	query     planQueryText
 	procedure string
 	changes   int64
 	last      int64 // milliseconds since 1970
@@ -122,7 +121,6 @@ func (r *planHistoryReader) readDatabase(
 		); err != nil {
 			return nil, err
 		}
-		c.query = strmutil.TruncateText(c.query, maxQueryTextLength)
 		changes = append(changes, c)
 	}
 	return changes, rows.Err()
@@ -306,7 +304,7 @@ func (r *planHistoryReader) operators(
 	batch []planChange,
 	remaining int,
 ) (map[int64]string, error) {
-	queries := make(map[int64]string)
+	queries := make(map[int64]planQueryText)
 	var params []string
 	var args []any
 	var order strings.Builder
@@ -339,7 +337,7 @@ func (r *planHistoryReader) operators(
 		}
 		plan, err := showplan.Parse(text, showplan.Options{
 			Database: db.name,
-			Literals: showplan.LiteralsOf(queries[id]),
+			Literals: queries[id].literals(),
 		})
 		if err != nil {
 			operators[id] = ""

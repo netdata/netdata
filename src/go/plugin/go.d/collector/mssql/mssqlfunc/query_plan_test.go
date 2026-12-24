@@ -67,10 +67,14 @@ func expectListedStatements(mock sqlmock.Sqlmock, database string, rows ...[]any
 
 // expectStatement prepares a query with two plan shapes. The first one has plan IDs 4 and 9.
 func expectStatement(mock sqlmock.Sqlmock, queryID int64) {
+	expectStatementText(mock, queryID, testPlanQuery)
+}
+
+func expectStatementText(mock sqlmock.Sqlmock, queryID int64, query string) {
 	mock.ExpectQuery(`PLAN PER VALUE.+FROM \[shop\].+WHERE q.query_id = @query`).
 		WithArgs(sql.Named("query", queryID)).
 		WillReturnRows(sqlmock.NewRows([]string{"text", "hash", "variant", "procedure"}).
-			AddRow(testPlanQuery, "0xAA", 0, "dbo.find_customer"))
+			AddRow(query, "0xAA", 0, "dbo.find_customer"))
 	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`FROM \[shop\]\.sys\.query_store_plan.+t.query_sql_text = one_text.query_sql_text`).
 		WithArgs(sql.Named("query", queryID)).

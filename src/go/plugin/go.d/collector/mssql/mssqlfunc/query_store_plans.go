@@ -12,8 +12,24 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
+
+// Both readers fetch one extra character so an exact fit is distinguishable from a truncated statement.
+// Keep display formatting separate. A cut through a number or an escaped quote can create a different literal.
+type planQueryText string
+
+func (q planQueryText) display() string {
+	return strmutil.TruncateText(string(q), maxQueryTextLength)
+}
+
+func (q planQueryText) literals() showplan.Literals {
+	if len(q) > maxQueryTextLength {
+		return showplan.Literals{}
+	}
+	return showplan.LiteralsOf(string(q))
+}
 
 // queryStoreShapesSQL lists the plans of a database that meet a condition, each with the shape that tells different
 // plans apart. Plans with the same operators have the same query_plan_hash, also after a new compile. A cursor has two

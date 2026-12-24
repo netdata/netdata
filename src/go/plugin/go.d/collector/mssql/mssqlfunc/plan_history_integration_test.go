@@ -263,7 +263,7 @@ CREATE TABLE dbo.query_store_runtime_stats (
 		if c.mixed {
 			text += ", mixed"
 		}
-		got[c.query] = append(got[c.query], text)
+		got[c.query.display()] = append(got[c.query.display()], text)
 	}
 	for name, q := range queries {
 		t.Run(name, func(t *testing.T) {
@@ -285,7 +285,7 @@ CREATE TABLE dbo.query_store_runtime_stats (
 					return
 				}
 				require.Len(t, found, 1)
-				assert.Equal(t, "return within a window", found[0].query)
+				assert.Equal(t, "return within a window", found[0].query.display())
 				assert.Equal(t, "A", shapes[found[0].new.shape])
 				assert.Equal(t, end.UnixMilli(), found[0].last)
 			})

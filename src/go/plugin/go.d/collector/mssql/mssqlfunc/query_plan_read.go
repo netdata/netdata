@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"slices"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // queryPlanStatements is how many queries the selector offers. Rows of other Functions open any query.
@@ -33,7 +31,7 @@ type listedStatement struct {
 // plannedStatement is the query to show.
 type plannedStatement struct {
 	queryStoreStatement
-	text      string // as other Functions show it, cut at the same length
+	text      planQueryText
 	hash      string
 	variant   bool // one of several plans that SQL Server chooses by the value of a parameter
 	procedure string
@@ -163,7 +161,6 @@ WHERE q.query_id = @query;`, db.prefix, maxQueryTextLength+1, fmt.Sprintf(queryS
 	if err != nil {
 		return nil, databaseError(ctx, db, err)
 	}
-	statement.text = strmutil.TruncateText(statement.text, maxQueryTextLength)
 
 	if err := r.readPlans(ctx, db, statement); err != nil {
 		return nil, databaseError(ctx, db, err)

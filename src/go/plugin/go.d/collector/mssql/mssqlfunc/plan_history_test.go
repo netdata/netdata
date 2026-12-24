@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -322,6 +323,61 @@ func TestPlanValuesInBothFunctions(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Contains(t, changes[0].old.text, masked)
 	assert.Contains(t, changes[0].new.text, masked)
+}
+
+func TestPlanFunctions_TruncatedQuery(t *testing.T) {
+	const prefix = "SELECT * FROM t WHERE other = @id AND id = "
+	for name, tc := range map[string]struct {
+		start, rest string
+		constant    string
+		want        string
+	}{
+		"number":            {"7", "12345", "(7)", "?"},
+		"exponent":          {"7e-", "12345", "(7)", "?"},
+		"group":             {"-(7  ", "  ) OPTION (RECOMPILE)", "(7)", "?"},
+		"escaped quote":     {"N'abc'", "'def'", "N'abc'", "?"},
+		"hex":               {"0xAB", "CDEF12", "0xAB", "?"},
+		"complete at limit": {"7", "   ", "(7)", "7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			visible := prefix + strings.Repeat(" ", maxQueryTextLength-3-len(prefix)-len(tc.start)) + tc.start
+			query := visible + tc.rest
+			if len(query) > maxQueryTextLength {
+				query = query[:maxQueryTextLength+1] // SQL reads one extra character.
+				visible += "..."
+			} else {
+				visible = query
+			}
+			xml := strings.ReplaceAll(testPlanXML(t), "=[@email]", "="+tc.constant)
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			expectQueryHistoryDatabases(mock, "shop")
+			expectStatementText(mock, 70, query)
+			expectPlanText(mock, 9, xml)
+			expectListedStatements(mock, "shop")
+			response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 70), "")
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.True(t, strings.HasPrefix(response.Help, "Query: "+visible+"\n"))
+			data, err := json.Marshal(response.Data)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "customers.email,0) = "+tc.want)
+
+			expectQueryHistoryDatabases(mock, "shop")
+			mock.ExpectQuery("ORDER BY extra DESC").WillReturnRows(sqlmock.NewRows(planHistorySQLColumns).
+				AddRow(70, "0xAA", query, "", 1, 1000, 5.0, false,
+					"0x01", 2, 1, 1.0, 1.0, 1.0, 1.0, "0x02", 3, 5, 2.0, 2.0, 2.0, 2.0))
+			mock.ExpectQuery("query_plan").WillReturnRows(sqlmock.NewRows([]string{"plan_id", "query_plan"}).
+				AddRow(2, xml).AddRow(3, xml))
+			rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}))
+			require.NoError(t, mock.ExpectationsWereMet())
+			require.Len(t, rows, 1)
+			assert.Equal(t, visible, rows[0]["Query"])
+			for _, column := range []string{"Previous Plan", "Plan"} {
+				assert.Contains(t, rows[0][column], "customers.email,0) = "+tc.want)
+			}
+		})
+	}
 }
 
 func TestPlanHistoryReader_AddTexts_PreservesCompletedComparisons(t *testing.T) {

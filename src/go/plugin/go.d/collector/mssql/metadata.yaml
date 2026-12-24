@@ -1790,8 +1790,9 @@ modules:
               status belong to the selected plan ID, or to the latest ID for that choice by default.
             - SQL Server counts every OPEN and every FETCH statement of a cursor as a run.
             - `?` hides a value that Netdata cannot match to the query text, such as a compiled parameter value.
-              A whole condition reads `?` when Netdata cannot tell a value in it from a name. Turn on
-              `functions.query_plan.show_values` to see the values.
+              When the query text exceeds 4,096 bytes, Netdata hides plan values because the text is incomplete.
+              A whole condition reads `?` when Netdata cannot tell a value from a name.
+              Turn on `functions.query_plan.show_values` to see the values.
             - The help text also says when the plan is forced, and whether SQL Server failed to use it. It names the
               databases where Query Store is off, because their queries are missing here.
             - The order of the rows is the order of the plan. Every other order is a flat list.
@@ -2076,7 +2077,7 @@ modules:
           performance: |
             One query per request in each database with Query Store on. It reads the runtime statistics of every query that has more than one plan, for all the time that Query Store keeps, so a shorter timeframe does not make it cheaper. Netdata then reads the plans for comparison in rank order, for at most 5 seconds or half the remaining time. Limited by `functions.plan_history.timeout`.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values. The compared plans show `?` for every value that the query text does not show. Restrict access to authorized people, or turn the Function off with `functions.plan_history.disabled`.
+            Query text can hold literal values, such as personal data in conditions or inserted values. The compared plans hide values that Netdata cannot match to the query text. When the query exceeds 4,096 bytes, they hide all plan values. Restrict access to authorized people, or turn the Function off with `functions.plan_history.disabled`.
           prerequisites:
             list:
               - title: Turn on Query Store for plan changes

@@ -255,7 +255,7 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 	if text == "" {
 		return unusable("Query Store has no operators for this plan"), ""
 	}
-	literals := showplan.LiteralsOf(statement.text)
+	literals := statement.text.literals()
 	if f.router.cfg.QueryPlan.ShowValues {
 		literals = showplan.AllLiterals()
 	}
@@ -297,7 +297,7 @@ func (f *funcQueryPlan) help(
 	note string,
 ) string {
 	paragraphs := []string{
-		"Query: " + statement.text,
+		"Query: " + statement.text.display(),
 		"This is the estimated plan that SQL Server compiled for the query. Its costs and rows are estimates. " +
 			"Query Store measures whole runs, not single operators.",
 		statement.runsHelp(shape),
@@ -422,7 +422,7 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 		}
 		options = append(options, funcapi.ParamOption{
 			ID:      displayed.optionID(),
-			Name:    statementLabel(displayed.text, displayed.database, runs, displayed.duration(), 0),
+			Name:    statementLabel(displayed.text.display(), displayed.database, runs, displayed.duration(), 0),
 			Default: true,
 		})
 	}
