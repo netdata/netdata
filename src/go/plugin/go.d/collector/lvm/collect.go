@@ -7,6 +7,8 @@ package lvm
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -68,14 +70,18 @@ func (c *Collector) keepUnreadablePools(pools map[poolID]poolUsage) error {
 	if err != nil {
 		return fmt.Errorf("list device-mapper devices: %w", err)
 	}
+	var unreadable []string
 	for _, id := range missing {
-		if !devices[id.dataDevice()] {
-			continue
+		if devices[id.dataDevice()] {
+			pools[id] = poolUsage{}
+			unreadable = append(unreadable, id.vg+"/"+id.lv)
 		}
-		pools[id] = poolUsage{}
-		c.Limit("lvm:unreadable-pool", 1, time.Hour).Warningf(
-			"thin pool %s/%s is active, but lvs does not report it: check that its physical volumes are readable",
-			id.vg, id.lv,
+	}
+	if len(unreadable) > 0 {
+		slices.Sort(unreadable)
+		c.Limit("lvm:unreadable-pools", 1, time.Hour).Warningf(
+			"lvs does not report active thin pools, check that their physical volumes are readable: %s",
+			strings.Join(unreadable, ", "),
 		)
 	}
 	return nil

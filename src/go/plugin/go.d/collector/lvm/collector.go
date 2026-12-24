@@ -37,7 +37,9 @@ func New() *Collector {
 			Timeout: confopt.Duration(2 * time.Second),
 		},
 		sysBlockDir: "/sys/block",
-		store:       metrix.NewCollectorStore(),
+		// Every successful poll writes every charted pool. A pool without a write is gone: its series and descriptors
+		// are retired at once, together with its charts.
+		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
 }
 

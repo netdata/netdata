@@ -201,6 +201,11 @@ func TestCollector_RemovedPool(t *testing.T) {
 			want: map[string]poolReadings{"vg/second": secondReadings},
 		},
 		{
+			name: "one pool replaced by another",
+			rows: []string{first},
+			want: map[string]poolReadings{"vg/first": firstReadings},
+		},
+		{
 			name: "last pool removed",
 			want: map[string]poolReadings{},
 		},
@@ -217,33 +222,58 @@ func TestCollector_RemovedPool(t *testing.T) {
 }
 
 // lvs leaves out a volume group whose disks it cannot read, without an error.
-func TestCollector_UnreadablePool(t *testing.T) {
+func TestCollector_UnreadablePools(t *testing.T) {
 	var log bytes.Buffer
-	pool, other := poolRow("vg-0", "pool-1", "42.00", "10.00"), poolRow("vg", "other", "1.00", "2.00")
+	report := lvsOutput(
+		poolRow("vg-0", "pool-1", "42.00", "10.00"),
+		poolRow("vg", "data", "1.00", "2.00"),
+		poolRow("vg", "removed", "3.00", "4.00"),
+	)
 	lvs := &mockLVS{
-		output: lvsOutput(pool, other),
+		output: report,
 	}
 	c := newTestCollector(t, lvs)
 	c.Logger = logger.NewWithWriter(&log)
-	device := filepath.Join(c.sysBlockDir, "dm-3")
-	require.NoError(t, os.MkdirAll(filepath.Join(device, "dm"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(device, "dm", "name"), []byte("vg--0-pool--1_tdata\n"), 0o644))
+	addDeviceMapperDevice(t, c.sysBlockDir, "dm-3", "vg--0-pool--1_tdata")
+	addDeviceMapperDevice(t, c.sysBlockDir, "dm-4", "vg-data_tdata")
 	poll := newPoller(t, c)
 	want := poll()
 
-	// The pool that is still active keeps its charts, with gaps, for longer than the default chart expiry.
+	// The pools that are still active keep their charts, with gaps, for longer than the default chart expiry.
 	lvs.output = lvsOutput()
 	for range 10 {
-		require.Equal(t, map[string]poolReadings{"vg-0/pool-1": {}}, poll())
+		require.Equal(t, map[string]poolReadings{"vg-0/pool-1": {}, "vg/data": {}}, poll())
 	}
-	assert.Equal(t, 1, strings.Count(log.String(), "thin pool vg-0/pool-1 is active, but lvs does not report it"))
+	assert.Equal(t, 1, strings.Count(log.String(), "lvs does not report active thin pools"))
+	assert.Contains(t, log.String(), "readable: vg-0/pool-1, vg/data")
 
-	lvs.output = lvsOutput(pool, other)
+	lvs.output = report
 	assert.Equal(t, want, poll())
 
 	lvs.output = lvsOutput()
-	require.NoError(t, os.RemoveAll(device))
-	assert.Empty(t, poll())
+	require.NoError(t, os.RemoveAll(filepath.Join(c.sysBlockDir, "dm-3")))
+	assert.Equal(t, map[string]poolReadings{"vg/data": {}}, poll())
+}
+
+func TestCollector_UnknownDevices(t *testing.T) {
+	report := lvsOutput(poolRow("vg", "pool", "42.00", "10.00"))
+	lvs := &mockLVS{
+		output: report,
+	}
+	c := newTestCollector(t, lvs)
+	poll := newPoller(t, c)
+	want := poll()
+	templates := c.ChartTemplateSet()
+
+	// Without the list of devices, a missing pool can be active or removed.
+	lvs.output = lvsOutput()
+	require.NoError(t, os.RemoveAll(c.sysBlockDir))
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Same(t, templates, c.ChartTemplateSet())
+
+	lvs.output = report
+	assert.Equal(t, want, poll())
 }
 
 func TestCollector_StableTemplates(t *testing.T) {
@@ -311,6 +341,13 @@ func newTestCollector(t *testing.T, lvs *mockLVS) *Collector {
 	c.sysBlockDir = t.TempDir()
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
+}
+
+func addDeviceMapperDevice(t *testing.T, sysBlockDir, device, name string) {
+	t.Helper()
+	dir := filepath.Join(sysBlockDir, device, "dm")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "name"), []byte(name+"\n"), 0o644))
 }
 
 type mockLVS struct {

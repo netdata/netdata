@@ -160,11 +160,11 @@ modules:
               - Active and healthy, but Netdata runs in a container: pass `/dev/mapper/control` and add the `SYS_ADMIN` capability as described in Prerequisites, and recreate the container.
 
               Then restart Netdata.
-          - error: "thin pool `vg`/`pool` is active, but lvs does not report it: check that its physical volumes are readable"
+          - error: "lvs does not report active thin pools, check that their physical volumes are readable: `vg`/`pool`"
             when: While the job runs. Netdata logs it at most once an hour.
-            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pool is still in use, so its charts stay, with gaps."
+            cause: "`lvs` leaves out a volume group when it cannot read its physical volumes, for example after a disk failure or a lost connection to a storage server. The pools are still active, so their charts stay, with gaps."
             fix: |
-              Look for disk errors in the kernel log with `sudo dmesg`, and restore the access to the disks. The charts then continue on their own.
+              Look for disk errors in the kernel log with `sudo dmesg`, and restore the access to the disks. The charts then continue on their own. If the disks are lost for good, restart Netdata to remove the charts.
 
               If Netdata runs in a container, LVM in the container does not notice that the disks are back. Make it look for them again:
 

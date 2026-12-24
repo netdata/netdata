@@ -21,13 +21,16 @@ func (id poolID) dataDevice() string {
 
 // deviceMapperNames returns the names of all device-mapper devices in the kernel, from <sysBlockDir>/dm-*/dm/name.
 func deviceMapperNames(sysBlockDir string) (map[string]bool, error) {
-	paths, err := filepath.Glob(filepath.Join(sysBlockDir, "dm-*", "dm", "name"))
+	entries, err := os.ReadDir(sysBlockDir)
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]bool, len(paths))
-	for _, path := range paths {
-		name, err := os.ReadFile(path)
+	names := make(map[string]bool)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "dm-") {
+			continue
+		}
+		name, err := os.ReadFile(filepath.Join(sysBlockDir, entry.Name(), "dm", "name"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // The device was removed after the directory was listed.
 		}
