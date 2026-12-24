@@ -1,0 +1,812 @@
+version: v1
+context_namespace: nginxplus
+
+# Keep the original priorities and fixed chart IDs. A missing instance reports
+# gaps for two polls, then its first omitted observation retires the chart.
+groups:
+  - family: connections
+    metrics:
+      - connections_accepted
+      - connections_dropped
+      - connections_active
+      - connections_idle
+    charts:
+      - id: client_connections_rate
+        context: client_connections_rate
+        title: Client connections rate
+        units: connections/s
+        algorithm: incremental
+        dimensions:
+          - selector: connections_accepted
+            name: accepted
+          - selector: connections_dropped
+            name: dropped
+      - id: client_connections_count
+        context: client_connections_count
+        title: Client connections
+        units: connections
+        priority: 70001
+        dimensions:
+          - selector: connections_active
+            name: active
+          - selector: connections_idle
+            name: idle
+
+  - family: ssl
+    metrics:
+      - ssl_handshakes
+      - ssl_handshakes_failed
+      - ssl_no_common_protocol
+      - ssl_no_common_cipher
+      - ssl_handshake_timeout
+      - ssl_peer_rejected_cert
+      - ssl_verify_failures_no_cert
+      - ssl_verify_failures_expired_cert
+      - ssl_verify_failures_revoked_cert
+      - ssl_verify_failures_hostname_mismatch
+      - ssl_verify_failures_other
+      - ssl_session_reuses
+    charts:
+      - id: ssl_handshakes_rate
+        context: ssl_handshakes_rate
+        title: SSL handshakes rate
+        units: handshakes/s
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: ssl_handshakes
+            name: successful
+          - selector: ssl_handshakes_failed
+            name: failed
+      - id: ssl_handshakes_failures_rate
+        context: ssl_handshakes_failures_rate
+        title: SSL handshakes failures rate
+        units: failures/s
+        type: stacked
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: ssl_no_common_protocol
+            name: no_common_protocol
+          - selector: ssl_no_common_cipher
+            name: no_common_cipher
+          - selector: ssl_handshake_timeout
+            name: timeout
+          - selector: ssl_peer_rejected_cert
+            name: peer_rejected_cert
+      - id: ssl_verification_errors_rate
+        context: ssl_verification_errors_rate
+        title: SSL verification errors rate
+        units: errors/s
+        type: stacked
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: ssl_verify_failures_no_cert
+            name: no_cert
+          - selector: ssl_verify_failures_expired_cert
+            name: expired_cert
+          - selector: ssl_verify_failures_revoked_cert
+            name: revoked_cert
+          - selector: ssl_verify_failures_hostname_mismatch
+            name: hostname_mismatch
+          - selector: ssl_verify_failures_other
+            name: other
+      - id: ssl_session_reuses_rate
+        context: ssl_session_reuses_rate
+        title: Session reuses during SSL handshake
+        units: reuses/s
+        priority: 70005
+        algorithm: incremental
+        dimensions:
+          - selector: ssl_session_reuses
+            name: ssl_session
+
+  - family: http requests
+    metrics:
+      - http_requests_total
+      - http_requests_current
+    charts:
+      - id: http_requests_rate
+        context: http_requests_rate
+        title: HTTP requests rate
+        units: requests/s
+        priority: 70006
+        algorithm: incremental
+        dimensions:
+          - selector: http_requests_total
+            name: requests
+      - id: http_requests_count
+        context: http_requests_count
+        title: HTTP requests
+        units: requests
+        priority: 70007
+        dimensions:
+          - selector: http_requests_current
+            name: requests
+
+  - family: uptime
+    metrics:
+      - nginx_uptime
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70046
+        dimensions:
+          - selector: nginx_uptime
+            name: uptime
+
+  - chart_defaults:
+      instances:
+        by_labels: [http_server_zone]
+    groups:
+      - family: http requests
+        metrics:
+          - http_server_zone_requests
+          - http_server_zone_requests_processing
+          - http_server_zone_requests_discarded
+        charts:
+          - context: http_server_zone_requests_rate
+            title: HTTP Server Zone requests rate
+            units: requests/s
+            priority: 70008
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_server_zone_requests
+                name: requests
+          - context: http_server_zone_requests_processing_count
+            title: HTTP Server Zone currently processed requests
+            units: requests
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_server_zone_requests_processing
+                name: processing
+          - context: http_server_zone_requests_discarded_rate
+            title: HTTP Server Zone requests discarded rate
+            units: requests/s
+            priority: 70011
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_server_zone_requests_discarded
+                name: discarded
+
+      - family: http responses
+        metrics:
+          - http_server_zone_responses_1xx
+          - http_server_zone_responses_2xx
+          - http_server_zone_responses_3xx
+          - http_server_zone_responses_4xx
+          - http_server_zone_responses_5xx
+        charts:
+          - context: http_server_zone_responses_per_code_class_rate
+            title: HTTP Server Zone responses rate
+            units: responses/s
+            type: stacked
+            priority: 70013
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_server_zone_responses_1xx
+                name: 1xx
+              - selector: http_server_zone_responses_2xx
+                name: 2xx
+              - selector: http_server_zone_responses_3xx
+                name: 3xx
+              - selector: http_server_zone_responses_4xx
+                name: 4xx
+              - selector: http_server_zone_responses_5xx
+                name: 5xx
+
+      - family: http traffic
+        metrics:
+          - http_server_zone_bytes_received
+          - http_server_zone_bytes_sent
+        charts:
+          - context: http_server_zone_traffic_rate
+            title: HTTP Server Zone traffic
+            units: bytes/s
+            type: area
+            priority: 70015
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_server_zone_bytes_received
+                name: received
+              - selector: http_server_zone_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+  - chart_defaults:
+      instances:
+        by_labels: [http_location_zone]
+    groups:
+      - family: http requests
+        metrics:
+          - http_location_zone_requests
+          - http_location_zone_requests_discarded
+        charts:
+          - context: http_location_zone_requests_rate
+            title: HTTP Location Zone requests rate
+            units: requests/s
+            priority: 70009
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_location_zone_requests
+                name: requests
+          - context: http_location_zone_requests_discarded_rate
+            title: HTTP Location Zone requests discarded rate
+            units: requests/s
+            priority: 70012
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_location_zone_requests_discarded
+                name: discarded
+
+      - family: http responses
+        metrics:
+          - http_location_zone_responses_1xx
+          - http_location_zone_responses_2xx
+          - http_location_zone_responses_3xx
+          - http_location_zone_responses_4xx
+          - http_location_zone_responses_5xx
+        charts:
+          - context: http_location_zone_responses_per_code_class_rate
+            title: HTTP Location Zone responses rate
+            units: responses/s
+            type: stacked
+            priority: 70014
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_location_zone_responses_1xx
+                name: 1xx
+              - selector: http_location_zone_responses_2xx
+                name: 2xx
+              - selector: http_location_zone_responses_3xx
+                name: 3xx
+              - selector: http_location_zone_responses_4xx
+                name: 4xx
+              - selector: http_location_zone_responses_5xx
+                name: 5xx
+
+      - family: http traffic
+        metrics:
+          - http_location_zone_bytes_received
+          - http_location_zone_bytes_sent
+        charts:
+          - context: http_location_zone_traffic_rate
+            title: HTTP Location Zone traffic rate
+            units: bytes/s
+            type: area
+            priority: 70016
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_location_zone_bytes_received
+                name: received
+              - selector: http_location_zone_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+  - family: http upstream
+    chart_defaults:
+      instances:
+        by_labels: [http_upstream_name, http_upstream_zone]
+    metrics:
+      - http_upstream_peers
+      - http_upstream_zombies
+      - http_upstream_keepalive
+    charts:
+      - context: http_upstream_peers_count
+        title: HTTP Upstream peers
+        units: peers
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_upstream_peers
+            name: peers
+      - context: http_upstream_zombies_count
+        title: HTTP Upstream zombies
+        units: servers
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_upstream_zombies
+            name: zombie
+      - context: http_upstream_keepalive_count
+        title: HTTP Upstream keepalive
+        units: connections
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_upstream_keepalive
+            name: keepalive
+
+  - chart_defaults:
+      instances:
+        by_labels: [http_upstream_name, http_upstream_zone, http_upstream_server_address]
+    groups:
+      - family: http upstream requests
+        metrics:
+          - http_upstream_server_requests
+        charts:
+          - context: http_upstream_server_requests_rate
+            title: HTTP Upstream Server requests
+            units: requests/s
+            priority: 70023
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_requests
+                name: requests
+
+      - family: http upstream responses
+        metrics:
+          - http_upstream_server_responses_1xx
+          - http_upstream_server_responses_2xx
+          - http_upstream_server_responses_3xx
+          - http_upstream_server_responses_4xx
+          - http_upstream_server_responses_5xx
+        charts:
+          - context: http_upstream_server_responses_per_code_class_rate
+            title: HTTP Upstream Server responses
+            units: responses/s
+            type: stacked
+            priority: 70024
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_responses_1xx
+                name: 1xx
+              - selector: http_upstream_server_responses_2xx
+                name: 2xx
+              - selector: http_upstream_server_responses_3xx
+                name: 3xx
+              - selector: http_upstream_server_responses_4xx
+                name: 4xx
+              - selector: http_upstream_server_responses_5xx
+                name: 5xx
+
+      - family: http upstream response time
+        metrics:
+          - http_upstream_server_response_time
+          - http_upstream_server_header_time
+        charts:
+          - context: http_upstream_server_response_time
+            title: HTTP Upstream Server average response time
+            units: milliseconds
+            priority: 70025
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_response_time
+                name: response
+          - context: http_upstream_server_response_header_time
+            title: HTTP Upstream Server average response header time
+            units: milliseconds
+            priority: 70026
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_header_time
+                name: header
+
+      - family: http upstream traffic
+        metrics:
+          - http_upstream_server_bytes_received
+          - http_upstream_server_bytes_sent
+        charts:
+          - context: http_upstream_server_traffic_rate
+            title: HTTP Upstream Server traffic rate
+            units: bytes/s
+            type: area
+            priority: 70027
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_bytes_received
+                name: received
+              - selector: http_upstream_server_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+      - family: http upstream state
+        metrics:
+          - http_upstream_server_state_up
+          - http_upstream_server_state_down
+          - http_upstream_server_state_draining
+          - http_upstream_server_state_unavail
+          - http_upstream_server_state_checking
+          - http_upstream_server_state_unhealthy
+          - http_upstream_server_downtime
+        charts:
+          - context: http_upstream_server_state
+            title: HTTP Upstream Server state
+            units: state
+            priority: 70020
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_state_up
+                name: up
+              - selector: http_upstream_server_state_down
+                name: down
+              - selector: http_upstream_server_state_draining
+                name: draining
+              - selector: http_upstream_server_state_unavail
+                name: unavail
+              - selector: http_upstream_server_state_checking
+                name: checking
+              - selector: http_upstream_server_state_unhealthy
+                name: unhealthy
+          - context: http_upstream_server_downtime
+            title: HTTP Upstream Server downtime
+            units: seconds
+            priority: 70021
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_downtime
+                name: downtime
+
+      - family: http upstream connections
+        metrics:
+          - http_upstream_server_active
+        charts:
+          - context: http_upstream_server_connections_count
+            title: HTTP Upstream Server connections
+            units: connections
+            priority: 70022
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: http_upstream_server_active
+                name: active
+
+  - family: http cache
+    chart_defaults:
+      instances:
+        by_labels: [http_cache]
+    metrics:
+      - http_cache_state_warm
+      - http_cache_state_cold
+      - http_cache_served_responses
+      - http_cache_written_responses
+      - http_cache_bypassed_responses
+      - http_cache_served_bytes
+      - http_cache_written_bytes
+      - http_cache_bypassed_bytes
+      - http_cache_size
+    charts:
+      - context: http_cache_state
+        title: HTTP Cache state
+        units: state
+        priority: 70028
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_cache_state_warm
+            name: warm
+          - selector: http_cache_state_cold
+            name: cold
+      - context: http_cache_iops
+        title: HTTP Cache IOPS
+        units: responses/s
+        priority: 70029
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_cache_served_responses
+            name: served
+          - selector: http_cache_written_responses
+            name: written
+          - selector: http_cache_bypassed_responses
+            name: bypassed
+      - context: http_cache_io
+        title: HTTP Cache IO
+        units: bytes/s
+        priority: 70030
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_cache_served_bytes
+            name: served
+          - selector: http_cache_written_bytes
+            name: written
+          - selector: http_cache_bypassed_bytes
+            name: bypassed
+      - context: http_cache_size
+        title: HTTP Cache size
+        units: bytes
+        priority: 70031
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: http_cache_size
+            name: size
+
+  - chart_defaults:
+      instances:
+        by_labels: [stream_server_zone]
+    groups:
+      - family: stream connections
+        metrics:
+          - stream_server_zone_connections
+          - stream_server_zone_connections_processing
+          - stream_server_zone_connections_discarded
+        charts:
+          - context: stream_server_zone_connections_rate
+            title: Stream Server Zone connections rate
+            units: connections/s
+            priority: 70032
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_server_zone_connections
+                name: accepted
+          - context: stream_server_zone_connections_processing_count
+            title: Stream Server Zone connections processed
+            units: connections
+            priority: 70033
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_server_zone_connections_processing
+                name: processing
+          - context: stream_server_zone_connections_discarded_rate
+            title: Stream Server Zone connections discarded
+            units: connections/s
+            priority: 70034
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_server_zone_connections_discarded
+                name: discarded
+
+      - family: stream sessions
+        metrics:
+          - stream_server_zone_sessions_2xx
+          - stream_server_zone_sessions_4xx
+          - stream_server_zone_sessions_5xx
+        charts:
+          - context: stream_server_zone_sessions_per_code_class_rate
+            title: Stream Server Zone sessions rate
+            units: sessions/s
+            type: stacked
+            priority: 70035
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_server_zone_sessions_2xx
+                name: 2xx
+              - selector: stream_server_zone_sessions_4xx
+                name: 4xx
+              - selector: stream_server_zone_sessions_5xx
+                name: 5xx
+
+      - family: stream traffic
+        metrics:
+          - stream_server_zone_bytes_received
+          - stream_server_zone_bytes_sent
+        charts:
+          - context: stream_server_zone_traffic_rate
+            title: Stream Server Zone traffic rate
+            units: bytes/s
+            type: area
+            priority: 70036
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_server_zone_bytes_received
+                name: received
+              - selector: stream_server_zone_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+  - family: stream upstream
+    chart_defaults:
+      instances:
+        by_labels: [stream_upstream_name, stream_upstream_zone]
+    metrics:
+      - stream_upstream_peers
+      - stream_upstream_zombies
+    charts:
+      - context: stream_upstream_peers_count
+        title: Stream Upstream peers
+        units: peers
+        priority: 70037
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: stream_upstream_peers
+            name: peers
+      - context: stream_upstream_zombies_count
+        title: Stream Upstream zombies
+        units: servers
+        priority: 70038
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: stream_upstream_zombies
+            name: zombie
+
+  - chart_defaults:
+      instances:
+        by_labels: [stream_upstream_name, stream_upstream_zone, stream_upstream_server_address]
+    groups:
+      - family: stream upstream connections
+        metrics:
+          - stream_upstream_server_connections
+          - stream_upstream_server_active
+        charts:
+          - context: stream_upstream_server_connections_rate
+            title: Stream Upstream Server connections
+            units: connections/s
+            priority: 70041
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_upstream_server_connections
+                name: forwarded
+          - context: stream_upstream_server_connections_count
+            title: Stream Upstream Server connections
+            units: connections
+            priority: 70042
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_upstream_server_active
+                name: active
+
+      - family: stream upstream traffic
+        metrics:
+          - stream_upstream_server_bytes_received
+          - stream_upstream_server_bytes_sent
+        charts:
+          - context: stream_upstream_server_traffic_rate
+            title: Stream Upstream Server traffic rate
+            units: bytes/s
+            type: area
+            priority: 70043
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_upstream_server_bytes_received
+                name: received
+              - selector: stream_upstream_server_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+      - family: stream upstream state
+        metrics:
+          - stream_upstream_server_state_up
+          - stream_upstream_server_state_down
+          - stream_upstream_server_state_unavail
+          - stream_upstream_server_state_checking
+          - stream_upstream_server_state_unhealthy
+          - stream_upstream_server_downtime
+        charts:
+          - context: stream_upstream_server_state
+            title: Stream Upstream Server state
+            units: state
+            priority: 70039
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_upstream_server_state_up
+                name: up
+              - selector: stream_upstream_server_state_down
+                name: down
+              - selector: stream_upstream_server_state_unavail
+                name: unavail
+              - selector: stream_upstream_server_state_checking
+                name: checking
+              - selector: stream_upstream_server_state_unhealthy
+                name: unhealthy
+          - context: stream_upstream_server_downtime
+            title: Stream Upstream Server downtime
+            units: seconds
+            priority: 70040
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: stream_upstream_server_downtime
+                name: downtime
+
+  - chart_defaults:
+      instances:
+        by_labels: [resolver_zone]
+    groups:
+      - family: resolver requests
+        metrics:
+          - resolver_zone_requests_name
+          - resolver_zone_requests_srv
+          - resolver_zone_requests_addr
+        charts:
+          - context: resolver_zone_requests_rate
+            title: Resolver requests rate
+            units: requests/s
+            type: stacked
+            priority: 70044
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: resolver_zone_requests_name
+                name: name
+              - selector: resolver_zone_requests_srv
+                name: srv
+              - selector: resolver_zone_requests_addr
+                name: addr
+
+      - family: resolver responses
+        metrics:
+          - resolver_zone_responses_noerror
+          - resolver_zone_responses_formerr
+          - resolver_zone_responses_servfail
+          - resolver_zone_responses_nxdomain
+          - resolver_zone_responses_notimp
+          - resolver_zone_responses_refused
+          - resolver_zone_responses_timedout
+          - resolver_zone_responses_unknown
+        charts:
+          - context: resolver_zone_responses_rate
+            title: Resolver responses rate
+            units: responses/s
+            type: stacked
+            priority: 70045
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: resolver_zone_responses_noerror
+                name: noerror
+              - selector: resolver_zone_responses_formerr
+                name: formerr
+              - selector: resolver_zone_responses_servfail
+                name: servfail
+              - selector: resolver_zone_responses_nxdomain
+                name: nxdomain
+              - selector: resolver_zone_responses_notimp
+                name: notimp
+              - selector: resolver_zone_responses_refused
+                name: refused
+              - selector: resolver_zone_responses_timedout
+                name: timedout
+              - selector: resolver_zone_responses_unknown
+                name: unknown

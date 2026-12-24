@@ -3,9 +3,8 @@
 package nginxplus
 
 import (
-	"context"
-	"net/http"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,11 +14,17 @@ func TestMissingBearerFileStopsRequest(t *testing.T) {
 	c := New()
 	c.BearerTokenFile = filepath.Join(t.TempDir(), "missing-token")
 
-	c.httpClient = &http.Client{}
-	_, err := c.queryAPIVersion(context.Background())
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	_, err := c.queryAPIVersion(t.Context())
 	require.ErrorContains(t, err, "bearer token file")
-	require.ErrorContains(t, c.queryAvailableEndpoints(context.Background()), "bearer token file")
-	metrics := &nginxMetrics{}
-	require.NotPanics(t, func() { c.queryNginxInfo(context.Background(), metrics) })
-	require.Empty(t, metrics)
+	require.ErrorContains(t, c.queryAvailableEndpoints(t.Context()), "bearer token file")
+
+	var wg sync.WaitGroup
+	var info *nginxInfo
+	enabled := true
+	queryEndpoint(t.Context(), c, &wg, urlPathAPINginx, &enabled, &info)
+	wg.Wait()
+	require.Nil(t, info)
+	require.True(t, enabled)
 }

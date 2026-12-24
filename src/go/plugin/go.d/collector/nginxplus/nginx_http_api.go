@@ -44,63 +44,49 @@ type (
 )
 
 type (
+	nginxHTTPResponses struct {
+		Class1xx int64 `json:"1xx"`
+		Class2xx int64 `json:"2xx"`
+		Class3xx int64 `json:"3xx"`
+		Class4xx int64 `json:"4xx"`
+		Class5xx int64 `json:"5xx"`
+	}
 	nginxHTTPRequests struct {
 		Total   int64 `json:"total"`
 		Current int64 `json:"current"`
 	}
 	nginxHTTPServerZones map[string]struct {
-		Processing int64 `json:"processing"`
-		Requests   int64 `json:"requests"`
-		Responses  struct {
-			Class1xx int64 `json:"1xx"`
-			Class2xx int64 `json:"2xx"`
-			Class3xx int64 `json:"3xx"`
-			Class4xx int64 `json:"4xx"`
-			Class5xx int64 `json:"5xx"`
-			Total    int64
-		} `json:"responses"`
-		Discarded int64 `json:"discarded"`
-		Received  int64 `json:"received"`
-		Sent      int64 `json:"sent"`
+		Processing int64              `json:"processing"`
+		Requests   int64              `json:"requests"`
+		Responses  nginxHTTPResponses `json:"responses"`
+		Discarded  int64              `json:"discarded"`
+		Received   int64              `json:"received"`
+		Sent       int64              `json:"sent"`
 	}
 	nginxHTTPLocationZones map[string]struct {
-		Requests  int64 `json:"requests"`
-		Responses struct {
-			Class1xx int64 `json:"1xx"`
-			Class2xx int64 `json:"2xx"`
-			Class3xx int64 `json:"3xx"`
-			Class4xx int64 `json:"4xx"`
-			Class5xx int64 `json:"5xx"`
-			Total    int64
-		} `json:"responses"`
-		Discarded int64 `json:"discarded"`
-		Received  int64 `json:"received"`
-		Sent      int64 `json:"sent"`
+		Requests  int64              `json:"requests"`
+		Responses nginxHTTPResponses `json:"responses"`
+		Discarded int64              `json:"discarded"`
+		Received  int64              `json:"received"`
+		Sent      int64              `json:"sent"`
 	}
 	nginxHTTPUpstreams map[string]struct {
 		Peers []struct {
-			Id           int64  `json:"id"`
-			Server       string `json:"server"`
-			Name         string `json:"name"`
-			Backup       bool   `json:"backup"`
-			Weight       int64  `json:"weight"`
-			State        string `json:"state"`
-			Active       int64  `json:"active"`
-			Requests     int64  `json:"requests"`
-			HeaderTime   int64  `json:"header_time"`
-			ResponseTime int64  `json:"response_time"`
-			Responses    struct {
-				Class1xx int64 `json:"1xx"`
-				Class2xx int64 `json:"2xx"`
-				Class3xx int64 `json:"3xx"`
-				Class4xx int64 `json:"4xx"`
-				Class5xx int64 `json:"5xx"`
-				Total    int64
-			} `json:"responses"`
-			Sent         int64 `json:"sent"`
-			Received     int64 `json:"received"`
-			Fails        int64 `json:"fails"`
-			Unavail      int64 `json:"unavail"`
+			Id           int64              `json:"id"`
+			Server       string             `json:"server"`
+			Name         string             `json:"name"`
+			Backup       bool               `json:"backup"`
+			Weight       int64              `json:"weight"`
+			State        string             `json:"state"`
+			Active       int64              `json:"active"`
+			Requests     int64              `json:"requests"`
+			HeaderTime   int64              `json:"header_time"`
+			ResponseTime int64              `json:"response_time"`
+			Responses    nginxHTTPResponses `json:"responses"`
+			Sent         int64              `json:"sent"`
+			Received     int64              `json:"received"`
+			Fails        int64              `json:"fails"`
+			Unavail      int64              `json:"unavail"`
 			HealthChecks struct {
 				Checks    int64 `json:"checks"`
 				Fails     int64 `json:"fails"`
@@ -161,7 +147,6 @@ type (
 			Class2xx int64 `json:"2xx"`
 			Class4xx int64 `json:"4xx"`
 			Class5xx int64 `json:"5xx"`
-			Total    int64 `json:"total"`
 		} `json:"sessions"`
 		Discarded int64 `json:"discarded"`
 		Received  int64 `json:"received"`

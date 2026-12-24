@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -35,13 +36,13 @@ type nginxMetrics struct {
 	connections       *nginxConnections
 	ssl               *nginxSSL
 	httpRequests      *nginxHTTPRequests
-	httpServerZones   *nginxHTTPServerZones
-	httpLocationZones *nginxHTTPLocationZones
-	httpUpstreams     *nginxHTTPUpstreams
-	httpCaches        *nginxHTTPCaches
-	streamServerZones *nginxStreamServerZones
-	streamUpstreams   *nginxStreamUpstreams
-	resolvers         *nginxResolvers
+	httpServerZones   nginxHTTPServerZones
+	httpLocationZones nginxHTTPLocationZones
+	httpUpstreams     nginxHTTPUpstreams
+	httpCaches        nginxHTTPCaches
+	streamServerZones nginxStreamServerZones
+	streamUpstreams   nginxStreamUpstreams
+	resolvers         nginxResolvers
 }
 
 func (c *Collector) queryAPIVersion(ctx context.Context) (int64, error) {
@@ -146,236 +147,51 @@ func (c *Collector) queryAvailableEndpoints(ctx context.Context) error {
 }
 
 func (c *Collector) queryMetrics(ctx context.Context) *nginxMetrics {
-	ms := &nginxMetrics{}
-	wg := &sync.WaitGroup{}
-
-	for _, task := range []struct {
-		do bool
-		fn func(context.Context, *nginxMetrics)
-	}{
-		{do: c.endpoints.nginx, fn: c.queryNginxInfo},
-		{do: c.endpoints.connections, fn: c.queryConnections},
-		{do: c.endpoints.ssl, fn: c.querySSL},
-		{do: c.endpoints.httpRequest, fn: c.queryHTTPRequests},
-		{do: c.endpoints.httpServerZones, fn: c.queryHTTPServerZones},
-		{do: c.endpoints.httpLocationZones, fn: c.queryHTTPLocationZones},
-		{do: c.endpoints.httpUpstreams, fn: c.queryHTTPUpstreams},
-		{do: c.endpoints.httpCaches, fn: c.queryHTTPCaches},
-		{do: c.endpoints.streamServerZones, fn: c.queryStreamServerZones},
-		{do: c.endpoints.streamUpstreams, fn: c.queryStreamUpstreams},
-		{do: c.endpoints.resolvers, fn: c.queryResolvers},
-	} {
-		if task.do {
-			wg.Go(func() { task.fn(ctx, ms) })
-		}
-	}
-
+	var wg sync.WaitGroup
+	var ms nginxMetrics
+	ep := &c.endpoints
+	queryEndpoint(ctx, c, &wg, urlPathAPINginx, &ep.nginx, &ms.info)
+	queryEndpoint(ctx, c, &wg, urlPathAPIConnections, &ep.connections, &ms.connections)
+	queryEndpoint(ctx, c, &wg, urlPathAPISSL, &ep.ssl, &ms.ssl)
+	queryEndpoint(ctx, c, &wg, urlPathAPIHTTPRequests, &ep.httpRequest, &ms.httpRequests)
+	queryEndpoint(ctx, c, &wg, urlPathAPIHTTPServerZones, &ep.httpServerZones, &ms.httpServerZones)
+	queryEndpoint(ctx, c, &wg, urlPathAPIHTTPLocationZones, &ep.httpLocationZones, &ms.httpLocationZones)
+	queryEndpoint(ctx, c, &wg, urlPathAPIHTTPUpstreams, &ep.httpUpstreams, &ms.httpUpstreams)
+	queryEndpoint(ctx, c, &wg, urlPathAPIHTTPCaches, &ep.httpCaches, &ms.httpCaches)
+	queryEndpoint(ctx, c, &wg, urlPathAPIStreamServerZones, &ep.streamServerZones, &ms.streamServerZones)
+	queryEndpoint(ctx, c, &wg, urlPathAPIStreamUpstreams, &ep.streamUpstreams, &ms.streamUpstreams)
+	queryEndpoint(ctx, c, &wg, urlPathAPIResolvers, &ep.resolvers, &ms.resolvers)
 	wg.Wait()
-
-	return ms
+	return &ms
 }
 
-func (c *Collector) queryNginxInfo(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPINginx, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
+// Each request owns a distinct endpoint flag and result. Only publish a fully
+// decoded response, as a JSON error may leave a partially populated map.
+func queryEndpoint[T any](ctx context.Context, c *Collector, wg *sync.WaitGroup, path string, enabled *bool, dst *T) {
+	if !*enabled {
 		return
 	}
-
-	var v nginxInfo
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.nginx = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.info = &v
+	wg.Go(func() {
+		endpoint := fmt.Sprintf(path, c.apiVersion)
+		req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, endpoint)
+		var value T
+		if err == nil {
+			err = c.doHTTP(req, &value)
+		}
+		if err == nil {
+			*dst = value
+			return
+		}
+		if errors.Is(err, errPathNotFound) {
+			*enabled = false
+		}
+		if ctx.Err() == nil {
+			c.Limit("nginxplus:"+path, 1, time.Hour).Warningf("query %s: %v", endpoint, err)
+		}
+	})
 }
 
-func (c *Collector) queryConnections(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIConnections, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxConnections
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.connections = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.connections = &v
-}
-
-func (c *Collector) querySSL(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPISSL, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxSSL
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.ssl = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.ssl = &v
-}
-
-func (c *Collector) queryHTTPRequests(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIHTTPRequests, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxHTTPRequests
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.httpRequest = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.httpRequests = &v
-}
-
-func (c *Collector) queryHTTPServerZones(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIHTTPServerZones, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxHTTPServerZones
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.httpServerZones = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.httpServerZones = &v
-}
-
-func (c *Collector) queryHTTPLocationZones(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIHTTPLocationZones, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxHTTPLocationZones
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.httpLocationZones = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.httpLocationZones = &v
-}
-
-func (c *Collector) queryHTTPUpstreams(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIHTTPUpstreams, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxHTTPUpstreams
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.httpUpstreams = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.httpUpstreams = &v
-}
-
-func (c *Collector) queryHTTPCaches(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIHTTPCaches, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxHTTPCaches
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.httpCaches = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.httpCaches = &v
-}
-
-func (c *Collector) queryStreamServerZones(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIStreamServerZones, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxStreamServerZones
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.streamServerZones = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.streamServerZones = &v
-}
-
-func (c *Collector) queryStreamUpstreams(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIStreamUpstreams, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxStreamUpstreams
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.streamUpstreams = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.streamUpstreams = &v
-}
-
-func (c *Collector) queryResolvers(ctx context.Context, ms *nginxMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, fmt.Sprintf(urlPathAPIResolvers, c.apiVersion))
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var v nginxResolvers
-
-	if err := c.doHTTP(req, &v); err != nil {
-		c.endpoints.resolvers = !errors.Is(err, errPathNotFound)
-		c.Warning(err)
-		return
-	}
-
-	ms.resolvers = &v
-}
-
-var (
-	errPathNotFound = errors.New("path not found")
-)
+var errPathNotFound = errors.New("path not found")
 
 func (c *Collector) doHTTP(req *http.Request, dst any) error {
 	c.Debugf("executing %s '%s'", req.Method, req.URL.Redacted())
@@ -391,15 +207,7 @@ func (c *Collector) doHTTP(req *http.Request, dst any) error {
 }
 
 func (n *nginxMetrics) empty() bool {
-	return n.info != nil &&
-		n.connections == nil &&
-		n.ssl == nil &&
-		n.httpRequests == nil &&
-		n.httpServerZones == nil &&
-		n.httpLocationZones == nil &&
-		n.httpUpstreams == nil &&
-		n.httpCaches == nil &&
-		n.streamServerZones == nil &&
-		n.streamUpstreams == nil &&
-		n.resolvers != nil
+	return n.info == nil && n.connections == nil && n.ssl == nil && n.httpRequests == nil &&
+		len(n.httpServerZones) == 0 && len(n.httpLocationZones) == 0 && len(n.httpUpstreams) == 0 && len(n.httpCaches) == 0 &&
+		len(n.streamServerZones) == 0 && len(n.streamUpstreams) == 0 && len(n.resolvers) == 0
 }

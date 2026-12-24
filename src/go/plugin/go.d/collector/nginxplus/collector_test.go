@@ -5,580 +5,480 @@ package nginxplus
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataAPI8APIVersions, _       = os.ReadFile("testdata/api-8/api_versions.json")
-	dataAPI8Connections, _       = os.ReadFile("testdata/api-8/connections.json")
-	dataAPI8EndpointsHTTP, _     = os.ReadFile("testdata/api-8/endpoints_http.json")
-	dataAPI8EndpointsRoot, _     = os.ReadFile("testdata/api-8/endpoints_root.json")
-	dataAPI8EndpointsStream, _   = os.ReadFile("testdata/api-8/endpoints_stream.json")
-	dataAPI8HTTPCaches, _        = os.ReadFile("testdata/api-8/http_caches.json")
-	dataAPI8HTTPLocationZones, _ = os.ReadFile("testdata/api-8/http_location_zones.json")
-	dataAPI8HTTPRequests, _      = os.ReadFile("testdata/api-8/http_requests.json")
-	dataAPI8HTTPServerZones, _   = os.ReadFile("testdata/api-8/http_server_zones.json")
-	dataAPI8HTTPUpstreams, _     = os.ReadFile("testdata/api-8/http_upstreams.json")
-	dataAPI8SSL, _               = os.ReadFile("testdata/api-8/ssl.json")
-	dataAPI8StreamServerZones, _ = os.ReadFile("testdata/api-8/stream_server_zones.json")
-	dataAPI8StreamUpstreams, _   = os.ReadFile("testdata/api-8/stream_upstreams.json")
-	dataAPI8Resolvers, _         = os.ReadFile("testdata/api-8/resolvers.json")
-	data404, _                   = os.ReadFile("testdata/404.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":            dataConfigJSON,
-		"dataConfigYAML":            dataConfigYAML,
-		"dataAPI8APIVersions":       dataAPI8APIVersions,
-		"dataAPI8Connections":       dataAPI8Connections,
-		"dataAPI8EndpointsHTTP":     dataAPI8EndpointsHTTP,
-		"dataAPI8EndpointsRoot":     dataAPI8EndpointsRoot,
-		"dataAPI8EndpointsStream":   dataAPI8EndpointsStream,
-		"dataAPI8HTTPCaches":        dataAPI8HTTPCaches,
-		"dataAPI8HTTPLocationZones": dataAPI8HTTPLocationZones,
-		"dataAPI8HTTPRequests":      dataAPI8HTTPRequests,
-		"dataAPI8HTTPServerZones":   dataAPI8HTTPServerZones,
-		"dataAPI8HTTPUpstreams":     dataAPI8HTTPUpstreams,
-		"dataAPI8SSL":               dataAPI8SSL,
-		"dataAPI8StreamServerZones": dataAPI8StreamServerZones,
-		"dataAPI8StreamUpstreams":   dataAPI8StreamUpstreams,
-		"dataAPI8Resolvers":         dataAPI8Resolvers,
-		"data404":                   data404,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	jsonConfig := readFile(t, "testdata/config.json")
+	yamlConfig := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), jsonConfig, yamlConfig)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		config   Config
-	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
-		},
-	}
+	c := New()
+	c.Cleanup(t.Context())
+	c.URL = ""
+	require.Error(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+	c = New()
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+}
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+func TestCollector_ChartTemplate(t *testing.T) {
+	c := New()
+	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
+	collecttest.NewChartEngine(t, c)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), c.ChartTemplateYAML(), nil)
+}
+
+func TestMetadataDocumentsChartLabels(t *testing.T) {
+	var metadata struct {
+		Modules []struct {
+			Metrics struct {
+				Scopes []struct {
+					Labels  []struct{ Name string }
+					Metrics []struct{ Name string }
+				}
 			}
-		})
+		}
 	}
+	require.NoError(t, yaml.Unmarshal(readFile(t, "metadata.yaml"), &metadata))
+	require.Len(t, metadata.Modules, 1)
+	documented := make(map[string][]string)
+	for _, scope := range metadata.Modules[0].Metrics.Scopes {
+		var keys []string
+		for _, label := range scope.Labels {
+			keys = append(keys, label.Name)
+		}
+		slices.Sort(keys)
+		for _, metric := range scope.Metrics {
+			documented[metric.Name] = keys
+		}
+	}
+
+	c, _ := newTestCollector(t)
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	observed := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			keys := slices.Sorted(maps.Keys(a.Labels))
+			assert.Equal(t, documented[a.Meta.Context], keys, a.ChartID)
+			observed[a.Meta.Context] = keys
+		}
+	}
+	assert.Equal(t, documented, observed)
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (collr *Collector, cleanup func())
-	}{
-		"success when all requests OK": {
-			wantFail: false,
-			prepare:  caseAPI8AllRequestsOK,
-		},
-		"success when all requests except stream OK": {
-			wantFail: false,
-			prepare:  caseAPI8AllRequestsExceptStreamOK,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-	}
-
-	for name, test := range tests {
+	for name, updates := range map[string]map[string]string{
+		"invalid data":          {"/api/": "not JSON"},
+		"no versions":           {"/api/": "[]"},
+		"discovery failure":     {"/api/8/http": ""},
+		"unsupported endpoints": {"/api/8": `["slabs"]`},
+		"all requests failed":   {"/api/8": `["nginx","connections"]`, "/api/8/nginx": "", "/api/8/connections": "bad JSON"},
+		"empty inventory only":  {"/api/8": `["resolvers"]`, "/api/8/resolvers": "{}"},
+		"connection refused":    nil,
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+			// A failed Check does not start a job. Exercise direct collection
+			// independently, without a previous probe's discovery state.
+			prepare := func() *Collector {
+				c, api := newTestCollector(t)
+				if updates == nil {
+					api.server.Close()
+				}
+				for path, body := range updates {
+					api.set(path, body)
+				}
+				return c
 			}
+			require.Error(t, prepare().Check(t.Context()))
+			c := prepare()
+			require.Error(t, failedCycle(t, c, t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare         func(t *testing.T) (collr *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
-	}{
-		"success when all requests OK": {
-			prepare: caseAPI8AllRequestsOK,
-			wantNumOfCharts: len(baseCharts) +
-				len(httpCacheChartsTmpl) +
-				len(httpServerZoneChartsTmpl) +
-				len(httpLocationZoneChartsTmpl)*2 +
-				len(httpUpstreamChartsTmpl) +
-				len(httpUpstreamServerChartsTmpl)*2 +
-				len(streamServerZoneChartsTmpl) +
-				len(streamUpstreamChartsTmpl) +
-				len(streamUpstreamServerChartsTmpl)*2 +
-				len(resolverZoneChartsTmpl)*2,
-			wantMetrics: map[string]int64{
-				"connections_accepted":                                                                   6079,
-				"connections_active":                                                                     1,
-				"connections_dropped":                                                                    0,
-				"connections_idle":                                                                       8,
-				"http_cache_cache_backend_bypassed_bytes":                                                67035,
-				"http_cache_cache_backend_bypassed_responses":                                            109,
-				"http_cache_cache_backend_served_bytes":                                                  0,
-				"http_cache_cache_backend_served_responses":                                              0,
-				"http_cache_cache_backend_size":                                                          0,
-				"http_cache_cache_backend_state_cold":                                                    0,
-				"http_cache_cache_backend_state_warm":                                                    1,
-				"http_cache_cache_backend_written_bytes":                                                 0,
-				"http_cache_cache_backend_written_responses":                                             0,
-				"http_location_zone_server_api_bytes_received":                                           1854427,
-				"http_location_zone_server_api_bytes_sent":                                               4668778,
-				"http_location_zone_server_api_requests":                                                 9188,
-				"http_location_zone_server_api_requests_discarded":                                       0,
-				"http_location_zone_server_api_responses":                                                9188,
-				"http_location_zone_server_api_responses_1xx":                                            0,
-				"http_location_zone_server_api_responses_2xx":                                            9187,
-				"http_location_zone_server_api_responses_3xx":                                            0,
-				"http_location_zone_server_api_responses_4xx":                                            1,
-				"http_location_zone_server_api_responses_5xx":                                            0,
-				"http_location_zone_server_dashboard_bytes_received":                                     0,
-				"http_location_zone_server_dashboard_bytes_sent":                                         0,
-				"http_location_zone_server_dashboard_requests":                                           0,
-				"http_location_zone_server_dashboard_requests_discarded":                                 0,
-				"http_location_zone_server_dashboard_responses":                                          0,
-				"http_location_zone_server_dashboard_responses_1xx":                                      0,
-				"http_location_zone_server_dashboard_responses_2xx":                                      0,
-				"http_location_zone_server_dashboard_responses_3xx":                                      0,
-				"http_location_zone_server_dashboard_responses_4xx":                                      0,
-				"http_location_zone_server_dashboard_responses_5xx":                                      0,
-				"http_requests_current":                                                                  1,
-				"http_requests_total":                                                                    8363,
-				"http_server_zone_server_backend_bytes_received":                                         1773834,
-				"http_server_zone_server_backend_bytes_sent":                                             4585734,
-				"http_server_zone_server_backend_requests":                                               8962,
-				"http_server_zone_server_backend_requests_discarded":                                     0,
-				"http_server_zone_server_backend_requests_processing":                                    1,
-				"http_server_zone_server_backend_responses":                                              8961,
-				"http_server_zone_server_backend_responses_1xx":                                          0,
-				"http_server_zone_server_backend_responses_2xx":                                          8960,
-				"http_server_zone_server_backend_responses_3xx":                                          0,
-				"http_server_zone_server_backend_responses_4xx":                                          1,
-				"http_server_zone_server_backend_responses_5xx":                                          0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_active":                     0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_bytes_received":             0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_bytes_sent":                 0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_downtime":                   1020,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_header_time":                0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_requests":                   26,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_response_time":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses":                  0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_1xx":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_2xx":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_3xx":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_4xx":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_5xx":              0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_checking":             0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_down":                 0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_draining":             0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_unavail":              1,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_unhealthy":            0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_up":                   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_active":                     0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_bytes_received":             86496,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_bytes_sent":                 9180,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_downtime":                   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_header_time":                1,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_requests":                   102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_response_time":              1,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses":                  102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_1xx":              0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_2xx":              102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_3xx":              0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_4xx":              0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_5xx":              0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_checking":             0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_down":                 0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_draining":             0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_unavail":              0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_unhealthy":            0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_up":                   1,
-				"http_upstream_backend_zone_http_backend_keepalive":                                      0,
-				"http_upstream_backend_zone_http_backend_peers":                                          2,
-				"http_upstream_backend_zone_http_backend_zombies":                                        0,
-				"resolver_zone_resolver-http_requests_addr":                                              0,
-				"resolver_zone_resolver-http_requests_name":                                              0,
-				"resolver_zone_resolver-http_requests_srv":                                               2939408,
-				"resolver_zone_resolver-http_responses_formerr":                                          0,
-				"resolver_zone_resolver-http_responses_noerror":                                          0,
-				"resolver_zone_resolver-http_responses_notimp":                                           0,
-				"resolver_zone_resolver-http_responses_nxdomain":                                         2939404,
-				"resolver_zone_resolver-http_responses_refused":                                          0,
-				"resolver_zone_resolver-http_responses_servfail":                                         0,
-				"resolver_zone_resolver-http_responses_timedout":                                         4,
-				"resolver_zone_resolver-http_responses_unknown":                                          0,
-				"resolver_zone_resolver-stream_requests_addr":                                            0,
-				"resolver_zone_resolver-stream_requests_name":                                            638797,
-				"resolver_zone_resolver-stream_requests_srv":                                             0,
-				"resolver_zone_resolver-stream_responses_formerr":                                        0,
-				"resolver_zone_resolver-stream_responses_noerror":                                        433136,
-				"resolver_zone_resolver-stream_responses_notimp":                                         0,
-				"resolver_zone_resolver-stream_responses_nxdomain":                                       40022,
-				"resolver_zone_resolver-stream_responses_refused":                                        165639,
-				"resolver_zone_resolver-stream_responses_servfail":                                       0,
-				"resolver_zone_resolver-stream_responses_timedout":                                       0,
-				"resolver_zone_resolver-stream_responses_unknown":                                        0,
-				"ssl_handshake_timeout":                                                                  4,
-				"ssl_handshakes":                                                                         15804607,
-				"ssl_handshakes_failed":                                                                  37862,
-				"ssl_no_common_cipher":                                                                   24,
-				"ssl_no_common_protocol":                                                                 16648,
-				"ssl_peer_rejected_cert":                                                                 0,
-				"ssl_session_reuses":                                                                     13096060,
-				"ssl_verify_failures_expired_cert":                                                       0,
-				"ssl_verify_failures_hostname_mismatch":                                                  0,
-				"ssl_verify_failures_other":                                                              0,
-				"ssl_verify_failures_no_cert":                                                            0,
-				"ssl_verify_failures_revoked_cert":                                                       0,
-				"stream_server_zone_tcp_server_bytes_received":                                           0,
-				"stream_server_zone_tcp_server_bytes_sent":                                               0,
-				"stream_server_zone_tcp_server_connections":                                              0,
-				"stream_server_zone_tcp_server_connections_discarded":                                    0,
-				"stream_server_zone_tcp_server_connections_processing":                                   0,
-				"stream_server_zone_tcp_server_sessions":                                                 0,
-				"stream_server_zone_tcp_server_sessions_2xx":                                             0,
-				"stream_server_zone_tcp_server_sessions_4xx":                                             0,
-				"stream_server_zone_tcp_server_sessions_5xx":                                             0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_active":          0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_bytes_received":  0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_bytes_sent":      0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_connections":     0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_downtime":        0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_state_checking":  0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_state_down":      0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_state_unavail":   0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_state_unhealthy": 0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12346_zone_tcp_servers_state_up":        1,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_active":          0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_bytes_received":  0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_bytes_sent":      0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_connections":     0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_downtime":        0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_state_checking":  0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_state_down":      0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_state_unavail":   0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_state_unhealthy": 0,
-				"stream_upstream_stream_backend_server_127.0.0.1:12347_zone_tcp_servers_state_up":        1,
-				"stream_upstream_stream_backend_zone_tcp_servers_peers":                                  2,
-				"stream_upstream_stream_backend_zone_tcp_servers_zombies":                                0,
-			},
-		},
-		"success when all requests except stream OK": {
-			prepare: caseAPI8AllRequestsExceptStreamOK,
-			wantNumOfCharts: len(baseCharts) +
-				len(httpCacheChartsTmpl) +
-				len(httpServerZoneChartsTmpl) +
-				len(httpLocationZoneChartsTmpl)*2 +
-				len(httpUpstreamChartsTmpl) +
-				len(httpUpstreamServerChartsTmpl)*2 +
-				len(resolverZoneChartsTmpl)*2,
-			wantMetrics: map[string]int64{
-				"connections_accepted":                                                        6079,
-				"connections_active":                                                          1,
-				"connections_dropped":                                                         0,
-				"connections_idle":                                                            8,
-				"http_cache_cache_backend_bypassed_bytes":                                     67035,
-				"http_cache_cache_backend_bypassed_responses":                                 109,
-				"http_cache_cache_backend_served_bytes":                                       0,
-				"http_cache_cache_backend_served_responses":                                   0,
-				"http_cache_cache_backend_size":                                               0,
-				"http_cache_cache_backend_state_cold":                                         0,
-				"http_cache_cache_backend_state_warm":                                         1,
-				"http_cache_cache_backend_written_bytes":                                      0,
-				"http_cache_cache_backend_written_responses":                                  0,
-				"http_location_zone_server_api_bytes_received":                                1854427,
-				"http_location_zone_server_api_bytes_sent":                                    4668778,
-				"http_location_zone_server_api_requests":                                      9188,
-				"http_location_zone_server_api_requests_discarded":                            0,
-				"http_location_zone_server_api_responses":                                     9188,
-				"http_location_zone_server_api_responses_1xx":                                 0,
-				"http_location_zone_server_api_responses_2xx":                                 9187,
-				"http_location_zone_server_api_responses_3xx":                                 0,
-				"http_location_zone_server_api_responses_4xx":                                 1,
-				"http_location_zone_server_api_responses_5xx":                                 0,
-				"http_location_zone_server_dashboard_bytes_received":                          0,
-				"http_location_zone_server_dashboard_bytes_sent":                              0,
-				"http_location_zone_server_dashboard_requests":                                0,
-				"http_location_zone_server_dashboard_requests_discarded":                      0,
-				"http_location_zone_server_dashboard_responses":                               0,
-				"http_location_zone_server_dashboard_responses_1xx":                           0,
-				"http_location_zone_server_dashboard_responses_2xx":                           0,
-				"http_location_zone_server_dashboard_responses_3xx":                           0,
-				"http_location_zone_server_dashboard_responses_4xx":                           0,
-				"http_location_zone_server_dashboard_responses_5xx":                           0,
-				"http_requests_current":                                                       1,
-				"http_requests_total":                                                         8363,
-				"http_server_zone_server_backend_bytes_received":                              1773834,
-				"http_server_zone_server_backend_bytes_sent":                                  4585734,
-				"http_server_zone_server_backend_requests":                                    8962,
-				"http_server_zone_server_backend_requests_discarded":                          0,
-				"http_server_zone_server_backend_requests_processing":                         1,
-				"http_server_zone_server_backend_responses":                                   8961,
-				"http_server_zone_server_backend_responses_1xx":                               0,
-				"http_server_zone_server_backend_responses_2xx":                               8960,
-				"http_server_zone_server_backend_responses_3xx":                               0,
-				"http_server_zone_server_backend_responses_4xx":                               1,
-				"http_server_zone_server_backend_responses_5xx":                               0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_active":          0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_bytes_received":  0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_bytes_sent":      0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_downtime":        1020,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_header_time":     0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_requests":        26,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_response_time":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses":       0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_1xx":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_2xx":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_3xx":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_4xx":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_responses_5xx":   0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_checking":  0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_down":      0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_draining":  0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_unavail":   1,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_unhealthy": 0,
-				"http_upstream_backend_server_127.0.0.1:81_zone_http_backend_state_up":        0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_active":          0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_bytes_received":  86496,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_bytes_sent":      9180,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_downtime":        0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_header_time":     1,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_requests":        102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_response_time":   1,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses":       102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_1xx":   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_2xx":   102,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_3xx":   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_4xx":   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_responses_5xx":   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_checking":  0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_down":      0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_draining":  0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_unavail":   0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_unhealthy": 0,
-				"http_upstream_backend_server_127.0.0.1:82_zone_http_backend_state_up":        1,
-				"http_upstream_backend_zone_http_backend_keepalive":                           0,
-				"http_upstream_backend_zone_http_backend_peers":                               2,
-				"http_upstream_backend_zone_http_backend_zombies":                             0,
-				"resolver_zone_resolver-http_requests_addr":                                   0,
-				"resolver_zone_resolver-http_requests_name":                                   0,
-				"resolver_zone_resolver-http_requests_srv":                                    2939408,
-				"resolver_zone_resolver-http_responses_formerr":                               0,
-				"resolver_zone_resolver-http_responses_noerror":                               0,
-				"resolver_zone_resolver-http_responses_notimp":                                0,
-				"resolver_zone_resolver-http_responses_nxdomain":                              2939404,
-				"resolver_zone_resolver-http_responses_refused":                               0,
-				"resolver_zone_resolver-http_responses_servfail":                              0,
-				"resolver_zone_resolver-http_responses_timedout":                              4,
-				"resolver_zone_resolver-http_responses_unknown":                               0,
-				"resolver_zone_resolver-stream_requests_addr":                                 0,
-				"resolver_zone_resolver-stream_requests_name":                                 638797,
-				"resolver_zone_resolver-stream_requests_srv":                                  0,
-				"resolver_zone_resolver-stream_responses_formerr":                             0,
-				"resolver_zone_resolver-stream_responses_noerror":                             433136,
-				"resolver_zone_resolver-stream_responses_notimp":                              0,
-				"resolver_zone_resolver-stream_responses_nxdomain":                            40022,
-				"resolver_zone_resolver-stream_responses_refused":                             165639,
-				"resolver_zone_resolver-stream_responses_servfail":                            0,
-				"resolver_zone_resolver-stream_responses_timedout":                            0,
-				"resolver_zone_resolver-stream_responses_unknown":                             0,
-				"ssl_handshake_timeout":                                                       4,
-				"ssl_handshakes":                                                              15804607,
-				"ssl_handshakes_failed":                                                       37862,
-				"ssl_no_common_cipher":                                                        24,
-				"ssl_no_common_protocol":                                                      16648,
-				"ssl_peer_rejected_cert":                                                      0,
-				"ssl_session_reuses":                                                          13096060,
-				"ssl_verify_failures_expired_cert":                                            0,
-				"ssl_verify_failures_hostname_mismatch":                                       0,
-				"ssl_verify_failures_other":                                                   0,
-				"ssl_verify_failures_no_cert":                                                 0,
-				"ssl_verify_failures_revoked_cert":                                            0,
-			},
-		},
-		"fail on invalid data response": {
-			prepare:         caseInvalidDataResponse,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on connection refused": {
-			prepare:         caseConnectionRefused,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
+	c, api := newTestCollector(t)
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	assert.Equal(t, 1, api.calls("/api/"))
+	assert.Equal(t, 1, api.calls("/api/8"))
+	assert.Equal(t, 2, api.calls("/api/8/stream/upstreams"))
+
+	got := readings(c)
+	for key, want := range map[string][]float64{
+		"nginx_uptime":                         {18},
+		"connections_accepted":                 {6079},
+		"connections_active":                   {1},
+		"connections_idle":                     {8},
+		"ssl_handshakes":                       {15804607},
+		"ssl_handshakes_failed":                {37862},
+		"ssl_session_reuses":                   {13096060},
+		"ssl_no_common_protocol":               {16648},
+		"ssl_no_common_cipher":                 {24},
+		"ssl_handshake_timeout":                {4},
+		"http_requests_total":                  {8363},
+		"http_requests_current":                {1},
+		"http_server_zone_requests_processing": {1},
+		"http_server_zone_requests":            {8962},
+		"http_server_zone_responses_2xx":       {8960},
+		"http_server_zone_responses_4xx":       {1},
+		"http_server_zone_bytes_received":      {1773834},
+		"http_server_zone_bytes_sent":          {4585734},
+		"http_location_zone_requests":          {0, 9188},
+		"http_location_zone_bytes_sent":        {0, 4668778},
+		"http_location_zone_responses_2xx":     {0, 9187},
+		"http_upstream_peers":                  {2},
+		"http_upstream_server_requests":        {26, 102},
+		"http_upstream_server_responses_2xx":   {0, 102},
+		"http_upstream_server_response_time":   {0, 1},
+		"http_upstream_server_header_time":     {0, 1},
+		"http_upstream_server_downtime":        {0, 1020},
+		"http_upstream_server_bytes_sent":      {0, 9180},
+		"http_upstream_server_state_unavail":   {0, 1},
+		"http_cache_state_warm":                {1},
+		"http_cache_bypassed_responses":        {109},
+		"http_cache_bypassed_bytes":            {67035},
+		"stream_server_zone_connections":       {0},
+		"stream_upstream_peers":                {2},
+		"stream_upstream_server_state_up":      {1, 1},
+		"resolver_zone_requests_name":          {0, 638797},
+		"resolver_zone_requests_srv":           {0, 2939408},
+		"resolver_zone_responses_nxdomain":     {40022, 2939404},
+		"resolver_zone_responses_timedout":     {0, 4},
+	} {
+		assert.Equal(t, want, got[key], key)
 	}
 
-	for name, test := range tests {
+	var streamGroup bool
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			if a.Labels["stream_upstream_name"] == "stream_backend" && a.Labels["stream_upstream_server_address"] == "" {
+				streamGroup = true
+				assert.Equal(t, map[string]string{
+					"stream_upstream_name": "stream_backend",
+					"stream_upstream_zone": "tcp_servers",
+				}, a.Labels)
+			}
+		case chartengine.UpdateChartAction:
+			for _, v := range a.Values {
+				assert.False(t, v.IsEmpty, "%s/%s", a.ChartID, v.Name)
+			}
+		}
+	}
+	assert.True(t, streamGroup)
+}
+
+func TestCollector_PartialResponses(t *testing.T) {
+	for name, tt := range map[string]struct {
+		updates map[string]string
+		want    map[string][]float64
+		missing string
+		gap     string
+	}{
+		"only nginx and resolvers": {
+			updates: map[string]string{"/api/8": `["nginx","resolvers"]`},
+			want:    map[string][]float64{"nginx_uptime": {18}, "resolver_zone_requests_srv": {0, 2939408}},
+			gap:     "connections_active",
+		},
+		"no stream data": {
+			updates: map[string]string{"/api/8/stream/server_zones": "", "/api/8/stream/upstreams": ""},
+			want:    map[string][]float64{"http_requests_total": {8363}, "http_upstream_peers": {2}},
+			missing: "stream_upstream_peers",
+		},
+		"partially decoded map": {
+			updates: map[string]string{"/api/8/http/caches": `{"first":{"size":9},"bad":{"size":"invalid"}}`},
+			want:    map[string][]float64{"connections_idle": {8}},
+			missing: "http_cache_size",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-			if len(test.wantMetrics) > 0 {
-				assert.Equalf(t, test.wantNumOfCharts, len(*collr.Charts()), "number of charts")
-				collecttest.TestMetricsHasAllChartsDimsSkip(t, collr.Charts(), mx, func(chart *collectorapi.Chart, _ *collectorapi.Dim) bool {
-					return chart.ID == uptimeChart.ID
-				})
+			c, api := newTestCollector(t)
+			for path, body := range tt.updates {
+				api.set(path, body)
+			}
+			require.NoError(t, c.Check(t.Context()))
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			got := readings(c)
+			for key, want := range tt.want {
+				assert.Equal(t, want, got[key], key)
+			}
+			if tt.gap != "" {
+				require.Len(t, got[tt.gap], 1)
+				assert.True(t, math.IsNaN(got[tt.gap][0]))
+			}
+			if tt.missing != "" {
+				assert.NotContains(t, got, tt.missing)
+			}
+			for path, body := range tt.updates {
+				if body == "" {
+					assert.Equal(t, 1, api.calls(path), "404 suppresses requests until rediscovery")
+				}
 			}
 		})
 	}
 }
 
-func caseAPI8AllRequestsOK(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathAPIVersions:
-				_, _ = w.Write(dataAPI8APIVersions)
-			case fmt.Sprintf(urlPathAPIEndpointsRoot, 8):
-				_, _ = w.Write(dataAPI8EndpointsRoot)
-			case fmt.Sprintf(urlPathAPIEndpointsHTTP, 8):
-				_, _ = w.Write(dataAPI8EndpointsHTTP)
-			case fmt.Sprintf(urlPathAPIEndpointsStream, 8):
-				_, _ = w.Write(dataAPI8EndpointsStream)
-			case fmt.Sprintf(urlPathAPIConnections, 8):
-				_, _ = w.Write(dataAPI8Connections)
-			case fmt.Sprintf(urlPathAPISSL, 8):
-				_, _ = w.Write(dataAPI8SSL)
-			case fmt.Sprintf(urlPathAPIHTTPRequests, 8):
-				_, _ = w.Write(dataAPI8HTTPRequests)
-			case fmt.Sprintf(urlPathAPIHTTPServerZones, 8):
-				_, _ = w.Write(dataAPI8HTTPServerZones)
-			case fmt.Sprintf(urlPathAPIHTTPLocationZones, 8):
-				_, _ = w.Write(dataAPI8HTTPLocationZones)
-			case fmt.Sprintf(urlPathAPIHTTPUpstreams, 8):
-				_, _ = w.Write(dataAPI8HTTPUpstreams)
-			case fmt.Sprintf(urlPathAPIHTTPCaches, 8):
-				_, _ = w.Write(dataAPI8HTTPCaches)
-			case fmt.Sprintf(urlPathAPIStreamServerZones, 8):
-				_, _ = w.Write(dataAPI8StreamServerZones)
-			case fmt.Sprintf(urlPathAPIStreamUpstreams, 8):
-				_, _ = w.Write(dataAPI8StreamUpstreams)
-			case fmt.Sprintf(urlPathAPIResolvers, 8):
-				_, _ = w.Write(dataAPI8Resolvers)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write(data404)
+func TestCollector_CacheTotals(t *testing.T) {
+	c, api := newTestCollector(t)
+	api.set("/api/8/http/caches", `{"data":{"cold":true,"size":20,
+        "hit":{"responses":1,"bytes":10},"stale":{"responses":2,"bytes":20},
+        "updating":{"responses":3,"bytes":30},"revalidated":{"responses":4,"bytes":40},
+        "miss":{"responses":5,"bytes":50,"responses_written":1,"bytes_written":10},
+        "expired":{"responses":6,"bytes":60,"responses_written":2,"bytes_written":20},
+        "bypass":{"responses":7,"bytes":70,"responses_written":3,"bytes_written":30}}}`)
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	got := readings(c)
+	for key, want := range map[string]float64{
+		"state_cold": 1, "state_warm": 0, "size": 20,
+		"served_responses": 10, "written_responses": 6, "bypassed_responses": 18,
+		"served_bytes": 100, "written_bytes": 60, "bypassed_bytes": 180,
+	} {
+		assert.Equal(t, []float64{want}, got["http_cache_"+key], key)
+	}
+}
 
+func TestCollector_PeerStates(t *testing.T) {
+	c, api := newTestCollector(t)
+	api.set("/api/8", `["http","stream"]`)
+	api.set("/api/8/http", `["upstreams"]`)
+	api.set("/api/8/stream", `["upstreams"]`)
+	engine := collecttest.NewChartEngine(t, c)
+	for _, state := range []string{"up", "down", "draining", "unavail", "checking", "unhealthy", "unknown"} {
+		body := fmt.Sprintf(`{"app":{"zone":"shared","peers":[
+			{"server":"localhost:80","name":"app","state":%q,"downtime":2345}]}}`, state)
+		api.set("/api/8/http/upstreams", body)
+		api.set("/api/8/stream/upstreams", body)
+		collecttest.CollectPlan(t, c, engine)
+		got := readings(c)
+		for _, prefix := range []string{"http_upstream_server_", "stream_upstream_server_"} {
+			assert.Equal(t, []float64{2}, got[prefix+"downtime"])
+			var active []string
+			for key, vals := range got {
+				member, ok := strings.CutPrefix(key, prefix+"state_")
+				if !ok {
+					continue
+				}
+				require.Len(t, vals, 1)
+				if vals[0] == 1 {
+					active = append(active, member)
+				} else {
+					assert.Zero(t, vals[0])
+				}
 			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func caseAPI8AllRequestsExceptStreamOK(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathAPIVersions:
-				_, _ = w.Write(dataAPI8APIVersions)
-			case fmt.Sprintf(urlPathAPIEndpointsRoot, 8):
-				_, _ = w.Write(dataAPI8EndpointsRoot)
-			case fmt.Sprintf(urlPathAPIEndpointsHTTP, 8):
-				_, _ = w.Write(dataAPI8EndpointsHTTP)
-			case fmt.Sprintf(urlPathAPIEndpointsStream, 8):
-				_, _ = w.Write(dataAPI8EndpointsStream)
-			case fmt.Sprintf(urlPathAPIConnections, 8):
-				_, _ = w.Write(dataAPI8Connections)
-			case fmt.Sprintf(urlPathAPISSL, 8):
-				_, _ = w.Write(dataAPI8SSL)
-			case fmt.Sprintf(urlPathAPIHTTPRequests, 8):
-				_, _ = w.Write(dataAPI8HTTPRequests)
-			case fmt.Sprintf(urlPathAPIHTTPServerZones, 8):
-				_, _ = w.Write(dataAPI8HTTPServerZones)
-			case fmt.Sprintf(urlPathAPIHTTPLocationZones, 8):
-				_, _ = w.Write(dataAPI8HTTPLocationZones)
-			case fmt.Sprintf(urlPathAPIHTTPUpstreams, 8):
-				_, _ = w.Write(dataAPI8HTTPUpstreams)
-			case fmt.Sprintf(urlPathAPIHTTPCaches, 8):
-				_, _ = w.Write(dataAPI8HTTPCaches)
-			case fmt.Sprintf(urlPathAPIResolvers, 8):
-				_, _ = w.Write(dataAPI8Resolvers)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write(data404)
-
+			if state == "unknown" || (state == "draining" && strings.HasPrefix(prefix, "stream")) {
+				assert.Empty(t, active)
+			} else {
+				assert.Equal(t, []string{state}, active)
 			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+		}
+	}
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_PeerLifecycle(t *testing.T) {
+	c, api := newTestCollector(t)
+	api.set("/api/8", `["connections","http"]`)
+	api.set("/api/8/http", `["upstreams"]`)
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+	poll := func() chartengine.Plan { return collecttest.CollectPlan(t, c, engine) }
 
-	return collr, srv.Close
+	upstreams := string(readFile(t, "testdata/api-8/http_upstreams.json"))
+	// Both peers were detected. A missing first sample must be a gap, even for state flags.
+	api.set("/api/8/http/upstreams", "{}")
+	first := poll()
+	peerCharts := make(map[string]bool)
+	for _, action := range first.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["http_upstream_server_address"] != "" {
+			peerCharts[a.ChartID] = true
+		}
+	}
+	require.NotEmpty(t, peerCharts)
+	checkPeers := func(plan chartengine.Plan, gap bool) {
+		t.Helper()
+		seen := make(map[string]bool)
+		for _, action := range plan.Actions {
+			if a, ok := action.(chartengine.UpdateChartAction); ok && peerCharts[a.ChartID] {
+				seen[a.ChartID] = true
+				for _, v := range a.Values {
+					assert.Equal(t, gap, v.IsEmpty, "%s/%s", a.ChartID, v.Name)
+				}
+			}
+		}
+		assert.Equal(t, peerCharts, seen)
+	}
+	checkPeers(first, true)
+	api.set("/api/8/http/upstreams", upstreams)
+	checkPeers(poll(), false)
+
+	api.set("/api/8/http/upstreams", "{}")
+	checkPeers(poll(), true)
+	api.set("/api/8/connections", "bad JSON")
+	require.Error(t, failedCycle(t, c, t.Context()))
+	api.set("/api/8/connections", `{"accepted":20}`)
+	checkPeers(poll(), true)
+	removed := make(map[string]bool)
+	for _, action := range poll().Actions {
+		if a, ok := action.(chartengine.RemoveChartAction); ok && peerCharts[a.ChartID] {
+			removed[a.ChartID] = true
+		}
+	}
+	assert.Equal(t, peerCharts, removed)
+
+	// Stay absent beyond metric-store retention, then recreate the same instances.
+	for range 12 {
+		poll()
+	}
+	assert.NotContains(t, readings(c, metrix.ReadRaw()), "http_upstream_server_requests")
+	api.set("/api/8/http/upstreams", upstreams)
+	back := poll()
+	recreated := make(map[string]bool)
+	for _, action := range back.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && peerCharts[a.ChartID] {
+			recreated[a.ChartID] = true
+		}
+	}
+	assert.Equal(t, peerCharts, recreated)
+	checkPeers(back, false)
 }
 
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_AbortAndRecover(t *testing.T) {
+	c, api := newTestCollector(t)
+	api.set("/api/8", `["connections"]`)
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+	before := c.MetricStore().Read().CollectMeta()
+	api.set("/api/8/connections", "invalid")
+	require.ErrorContains(t, failedCycle(t, c, t.Context()), "no metrics")
+	after := c.MetricStore().Read().CollectMeta()
+	assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+	assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
+	assert.Empty(t, readings(c))
+	assert.Equal(t, []float64{6079}, readings(c, metrix.ReadRaw())["connections_accepted"])
 
-	return collr, func() {}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, failedCycle(t, c, ctx), context.Canceled)
+	api.set("/api/8/connections", `{"accepted":6080}`)
+	collecttest.CollectPlan(t, c, engine)
+	assert.Equal(t, []float64{6080}, readings(c)["connections_accepted"])
+}
+
+func failedCycle(t *testing.T, c *Collector, ctx context.Context) error {
+	t.Helper()
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cc := managed.CycleController()
+	cc.BeginCycle()
+	defer cc.AbortCycle()
+	return c.Collect(ctx)
+}
+
+func readings(c *Collector, opts ...metrix.ReadOption) map[string][]float64 {
+	out := make(map[string][]float64)
+	c.MetricStore().Read(append(opts, metrix.ReadFlatten())...).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
+		out[name] = append(out[name], v)
+	})
+	for _, v := range out {
+		slices.Sort(v)
+	}
+	return out
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, b)
+	return b
+}
+
+type testAPI struct {
+	server    *httptest.Server
+	mu        sync.Mutex
+	responses map[string]string
+	requests  map[string]int
+}
+
+func newTestCollector(t *testing.T) (*Collector, *testAPI) {
+	t.Helper()
+	api := &testAPI{
+		responses: make(map[string]string),
+		requests:  make(map[string]int),
+	}
+	for path, file := range map[string]string{
+		"/api/":                      "api_versions",
+		"/api/8":                     "endpoints_root",
+		"/api/8/http":                "endpoints_http",
+		"/api/8/stream":              "endpoints_stream",
+		"/api/8/nginx":               "nginx",
+		"/api/8/ssl":                 "ssl",
+		"/api/8/connections":         "connections",
+		"/api/8/resolvers":           "resolvers",
+		"/api/8/http/requests":       "http_requests",
+		"/api/8/http/caches":         "http_caches",
+		"/api/8/http/server_zones":   "http_server_zones",
+		"/api/8/http/location_zones": "http_location_zones",
+		"/api/8/http/upstreams":      "http_upstreams",
+		"/api/8/stream/server_zones": "stream_server_zones",
+		"/api/8/stream/upstreams":    "stream_upstreams",
+	} {
+		api.responses[path] = string(readFile(t, "testdata/api-8/"+file+".json"))
+	}
+	notFound := readFile(t, "testdata/404.json")
+	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.mu.Lock()
+		api.requests[r.URL.Path]++
+		body := api.responses[r.URL.Path]
+		api.mu.Unlock()
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write(notFound)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(api.server.Close)
+	c := New()
+	c.URL = api.server.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, api
+}
+
+func (a *testAPI) set(path, body string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.responses[path] = body
+}
+
+func (a *testAPI) calls(path string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.requests[path]
 }

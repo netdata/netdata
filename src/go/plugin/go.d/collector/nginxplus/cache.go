@@ -2,171 +2,65 @@
 
 package nginxplus
 
-func newCache() *cache {
-	return &cache{
-		httpCaches:            make(map[string]*cacheHTTPCacheEntry),
-		httpServerZones:       make(map[string]*cacheZoneEntry),
-		httpLocationZones:     make(map[string]*cacheZoneEntry),
-		httpUpstreams:         make(map[string]*cacheUpstreamEntry),
-		httpUpstreamServers:   make(map[string]*cacheUpstreamServerEntry),
-		streamServerZones:     make(map[string]*cacheZoneEntry),
-		streamUpstreams:       make(map[string]*cacheUpstreamEntry),
-		streamUpstreamServers: make(map[string]*cacheUpstreamServerEntry),
-		resolvers:             make(map[string]*cacheResolverEntry),
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+
+// Keep just the labels needed to publish gaps for recently seen entities.
+// Each group owns its own keys. A peer's display name is not its identity.
+type entityGroup struct {
+	metricSet
+	meter   metrix.SnapshotMeter
+	members map[entityID]*entity
+}
+
+type entityID struct {
+	name, zone, address string
+}
+
+type entity struct {
+	labels metrix.LabelSet
+	seen   bool
+	misses int
+}
+
+func newEntityGroup(meter metrix.SnapshotMeter, name string, fields ...string) entityGroup {
+	return entityGroup{
+		metricSet: newMetricSet(meter, name, fields...),
+		meter:     meter,
+		members:   make(map[entityID]*entity),
 	}
 }
 
-type (
-	cache struct {
-		httpCaches            map[string]*cacheHTTPCacheEntry
-		httpServerZones       map[string]*cacheZoneEntry
-		httpLocationZones     map[string]*cacheZoneEntry
-		httpUpstreams         map[string]*cacheUpstreamEntry
-		httpUpstreamServers   map[string]*cacheUpstreamServerEntry
-		streamServerZones     map[string]*cacheZoneEntry
-		streamUpstreams       map[string]*cacheUpstreamEntry
-		streamUpstreamServers map[string]*cacheUpstreamServerEntry
-		resolvers             map[string]*cacheResolverEntry
+func (g *entityGroup) track(id entityID, labels ...metrix.Label) metrix.LabelSet {
+	e := g.members[id]
+	if e == nil {
+		e = &entity{labels: g.meter.LabelSet(labels...)}
+		g.members[id] = e
 	}
-	cacheEntry struct {
-		hasCharts    bool
-		updated      bool
-		notSeenTimes int
-	}
-	cacheHTTPCacheEntry struct {
-		name string
-		cacheEntry
-	}
-	cacheResolverEntry struct {
-		zone string
-		cacheEntry
-	}
-	cacheZoneEntry struct {
-		zone string
-		cacheEntry
-	}
-	cacheUpstreamEntry struct {
-		name string
-		zone string
-		cacheEntry
-	}
-	cacheUpstreamServerEntry struct {
-		name       string
-		zone       string
-		serverAddr string
-		serverName string
-		cacheEntry
-	}
-)
-
-func (c *cache) resetUpdated() {
-	for _, v := range c.httpCaches {
-		v.updated = false
-	}
-	for _, v := range c.httpServerZones {
-		v.updated = false
-	}
-	for _, v := range c.httpLocationZones {
-		v.updated = false
-	}
-	for _, v := range c.httpUpstreams {
-		v.updated = false
-	}
-	for _, v := range c.httpUpstreamServers {
-		v.updated = false
-	}
-	for _, v := range c.streamServerZones {
-		v.updated = false
-	}
-	for _, v := range c.streamUpstreams {
-		v.updated = false
-	}
-	for _, v := range c.streamUpstreamServers {
-		v.updated = false
-	}
-	for _, v := range c.resolvers {
-		v.updated = false
-	}
+	e.seen = true
+	return e.labels
 }
 
-func (c *cache) putHTTPCache(cache string) {
-	v, ok := c.httpCaches[cache]
-	if !ok {
-		v = &cacheHTTPCacheEntry{name: cache}
-		c.httpCaches[cache] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
+func (g *entityGroup) named(key, name string) metrix.LabelSet {
+	return g.track(entityID{name: name}, metrix.Label{Key: key, Value: name})
 }
 
-func (c *cache) putHTTPServerZone(zone string) {
-	v, ok := c.httpServerZones[zone]
-	if !ok {
-		v = &cacheZoneEntry{zone: zone}
-		c.httpServerZones[zone] = v
+// On the third consecutive miss, omit the series so chartengine retires
+// the instance. Failed polls never reach this step.
+func (g *entityGroup) finishPoll(probe bool) {
+	for id, e := range g.members {
+		if e.seen {
+			e.seen = false
+			e.misses = 0
+			continue
+		}
+		if probe {
+			continue
+		}
+		e.misses++
+		if e.misses >= 3 {
+			delete(g.members, id)
+			continue
+		}
+		g.ObservePoint(g.gap, e.labels)
 	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putHTTPLocationZone(zone string) {
-	v, ok := c.httpLocationZones[zone]
-	if !ok {
-		v = &cacheZoneEntry{zone: zone}
-		c.httpLocationZones[zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putHTTPUpstream(name, zone string) {
-	v, ok := c.httpUpstreams[name+"_"+zone]
-	if !ok {
-		v = &cacheUpstreamEntry{name: name, zone: zone}
-		c.httpUpstreams[name+"_"+zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putHTTPUpstreamServer(name, serverAddr, serverName, zone string) {
-	v, ok := c.httpUpstreamServers[name+"_"+serverAddr+"_"+zone]
-	if !ok {
-		v = &cacheUpstreamServerEntry{name: name, zone: zone, serverAddr: serverAddr, serverName: serverName}
-		c.httpUpstreamServers[name+"_"+serverAddr+"_"+zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putStreamServerZone(zone string) {
-	v, ok := c.streamServerZones[zone]
-	if !ok {
-		v = &cacheZoneEntry{zone: zone}
-		c.streamServerZones[zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-
-}
-
-func (c *cache) putStreamUpstream(name, zone string) {
-	v, ok := c.streamUpstreams[name+"_"+zone]
-	if !ok {
-		v = &cacheUpstreamEntry{name: name, zone: zone}
-		c.streamUpstreams[name+"_"+zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putStreamUpstreamServer(name, serverAddr, serverName, zone string) {
-	v, ok := c.streamUpstreamServers[name+"_"+serverAddr+"_"+zone]
-	if !ok {
-		v = &cacheUpstreamServerEntry{name: name, zone: zone, serverAddr: serverAddr, serverName: serverName}
-		c.streamUpstreamServers[name+"_"+serverAddr+"_"+zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
-}
-
-func (c *cache) putResolver(zone string) {
-	v, ok := c.resolvers[zone]
-	if !ok {
-		v = &cacheResolverEntry{zone: zone}
-		c.resolvers[zone] = v
-	}
-	v.updated, v.notSeenTimes = true, 0
 }

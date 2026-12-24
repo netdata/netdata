@@ -38,7 +38,10 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            Netdata builds chart IDs from cache, zone, upstream, and server names or addresses.
+            Names such as `app.one` and `app_one` can produce the same ID because Netdata replaces dots with underscores.
+            If two instances share a chart ID, their values can appear together on one chart.
         performance_impact:
           description: ""
     setup:
@@ -263,7 +266,7 @@ modules:
                 - name: hostname_mismatch
                 - name: other
             - name: nginxplus.ssl_session_reuses_rate
-              description: Session reuses during SSL handshak
+              description: Session reuses during SSL handshake
               unit: reuses/s
               chart_type: line
               dimensions:
@@ -472,23 +475,23 @@ modules:
                 - name: warm
                 - name: cold
             - name: nginxplus.http_cache_iops
-              description: HTTP Cache size
+              description: HTTP Cache IOPS
               unit: responses/s
               chart_type: line
               dimensions:
                 - name: served
                 - name: written
-                - name: bypass
+                - name: bypassed
             - name: nginxplus.http_cache_io
-              description: HTTP Cache IOPS
+              description: HTTP Cache IO
               unit: bytes/s
               chart_type: line
               dimensions:
                 - name: served
                 - name: written
-                - name: bypass
+                - name: bypassed
             - name: nginxplus.http_cache_size
-              description: HTTP Cache IO
+              description: HTTP Cache size
               unit: bytes
               chart_type: line
               dimensions:
