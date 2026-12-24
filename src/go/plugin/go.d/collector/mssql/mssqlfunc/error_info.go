@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"strconv"
@@ -40,13 +39,6 @@ type mssqlErrorRow struct {
 	Query       string
 	QueryHash   string
 	Source      string
-}
-
-type mssqlPlanOps struct {
-	HashMatch   int64
-	MergeJoin   int64
-	NestedLoops int64
-	Sorts       int64
 }
 
 // errorInfoColumn defines a column for the error-info function.
@@ -257,124 +249,6 @@ func (r *router) errorInfoPermissionMessage() string {
 	return fmt.Sprintf("error-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }
 
-func mssqlErrorAttributionColumns() []queryColumn {
-	return []queryColumn{
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "errorAttribution",
-				Tooltip:   "Source of error data (enabled, not_enabled, no_data)",
-				Type:      funcapi.FieldTypeString,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNone,
-				Sort:      funcapi.FieldSortAscending,
-				Summary:   funcapi.FieldSummaryCount,
-				Filter:    funcapi.FieldFilterMultiselect,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "errorNumber",
-				Tooltip:   "Error Number",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummaryMax,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "errorState",
-				Tooltip:   "Error State",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   false,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummaryMax,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "errorMessage",
-				Tooltip:   "Error Message",
-				Type:      funcapi.FieldTypeString,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNone,
-				Sort:      funcapi.FieldSortAscending,
-				Summary:   funcapi.FieldSummaryCount,
-				Filter:    funcapi.FieldFilterMultiselect,
-				FullWidth: true,
-			},
-		},
-	}
-}
-
-func mssqlPlanAttributionColumns() []queryColumn {
-	return []queryColumn{
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "hashMatch",
-				Tooltip:   "Hash Match Joins",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummarySum,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "mergeJoin",
-				Tooltip:   "Merge Joins",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummarySum,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "nestedLoops",
-				Tooltip:   "Nested Loops",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummarySum,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-		{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "sorts",
-				Tooltip:   "Sorts",
-				Type:      funcapi.FieldTypeInteger,
-				Visible:   true,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Summary:   funcapi.FieldSummarySum,
-				Filter:    funcapi.FieldFilterRange,
-			},
-		},
-	}
-}
-
-func normalizeSQLText(text string) string {
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	fields := strings.Fields(text)
-	normalized := strings.Join(fields, " ")
-	normalized = strings.TrimSpace(normalized)
-	normalized = strings.TrimRight(normalized, ";")
-	return strings.TrimSpace(normalized)
-}
-
 func rowString(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -386,175 +260,6 @@ func rowString(value any) string {
 	default:
 		return fmt.Sprint(v)
 	}
-}
-
-func nullableString(value string) any {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	return value
-}
-
-// The router shares error data access between error-info and top-query attribution.
-func (r *router) collectMSSQLErrorDetails(ctx context.Context) (string, map[string]mssqlErrorRow) {
-	status, _, rows, err := r.fetchMSSQLErrorRows(ctx, r.cfg.errorInfoSessionName(), r.cfg.topQueriesLimit())
-	if err != nil {
-		if status == mssqlErrorAttrNotEnabled {
-			return mssqlErrorAttrNotEnabled, nil
-		}
-		mapped := classifyMSSQLErrorAttrError(err)
-		r.log.Debugf("error attribution query failed: %v (status=%s)", err, mapped)
-		return mapped, nil
-	}
-
-	if len(rows) == 0 {
-		return mssqlErrorAttrNoData, nil
-	}
-
-	out := make(map[string]mssqlErrorRow, len(rows)*2)
-	for _, row := range rows {
-		if row.QueryHash != "" {
-			if _, ok := out[row.QueryHash]; !ok {
-				out[row.QueryHash] = row
-			}
-		}
-		key := normalizeSQLText(row.Query)
-		if key != "" {
-			if _, ok := out[key]; !ok {
-				out[key] = row
-			}
-		}
-	}
-	return mssqlErrorAttrEnabled, out
-}
-
-func classifyMSSQLErrorAttrError(err error) string {
-	if err == nil {
-		return mssqlErrorAttrNotEnabled
-	}
-	if isPermissionError(err) {
-		return mssqlErrorAttrNotEnabled
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "permission") || strings.Contains(msg, "denied") {
-		return mssqlErrorAttrNotEnabled
-	}
-	if strings.Contains(msg, "invalid column") ||
-		strings.Contains(msg, "invalid object") ||
-		strings.Contains(msg, "could not find") {
-		return mssqlErrorAttrNotSupported
-	}
-	return mssqlErrorAttrNotEnabled
-}
-
-func (r *router) collectMSSQLPlanOps(ctx context.Context, data [][]any, cols []queryColumn) map[string]map[string]mssqlPlanOps {
-	dbIdx := -1
-	hashIdx := -1
-	for i, col := range cols {
-		switch col.Name {
-		case "database":
-			dbIdx = i
-		case "queryHash":
-			hashIdx = i
-		}
-	}
-	if dbIdx < 0 || hashIdx < 0 {
-		return map[string]map[string]mssqlPlanOps{}
-	}
-
-	hashesByDB := make(map[string][]string)
-	seen := make(map[string]map[string]bool)
-	for _, row := range data {
-		if dbIdx >= len(row) || hashIdx >= len(row) {
-			continue
-		}
-		dbName := rowString(row[dbIdx])
-		queryHash := rowString(row[hashIdx])
-		if dbName == "" || queryHash == "" {
-			continue
-		}
-		if seen[dbName] == nil {
-			seen[dbName] = make(map[string]bool)
-		}
-		if seen[dbName][queryHash] {
-			continue
-		}
-		seen[dbName][queryHash] = true
-		hashesByDB[dbName] = append(hashesByDB[dbName], queryHash)
-	}
-
-	out := make(map[string]map[string]mssqlPlanOps)
-	for dbName, hashes := range hashesByDB {
-		ops, err := r.fetchMSSQLPlanOpsForDB(ctx, dbName, hashes)
-		if err != nil {
-			r.log.Debugf("plan attribution query failed for %s: %v", dbName, err)
-			continue
-		}
-		out[dbName] = ops
-	}
-	return out
-}
-
-func (r *router) fetchMSSQLPlanOpsForDB(ctx context.Context, dbName string, hashes []string) (map[string]mssqlPlanOps, error) {
-	if len(hashes) == 0 {
-		return map[string]mssqlPlanOps{}, nil
-	}
-
-	validHashes := make([]string, 0, len(hashes))
-	for _, hash := range hashes {
-		if strings.HasPrefix(hash, "0x") {
-			validHashes = append(validHashes, hash)
-		}
-	}
-	if len(validHashes) == 0 {
-		return map[string]mssqlPlanOps{}, nil
-	}
-
-	queryView := "sys.query_store_query"
-	planView := "sys.query_store_plan"
-	if !r.deps.ServerInfo().AzureSQLDatabase {
-		escapedDB := strings.ReplaceAll(dbName, "]", "]]")
-		queryView = fmt.Sprintf("[%s].sys.query_store_query", escapedDB)
-		planView = fmt.Sprintf("[%s].sys.query_store_plan", escapedDB)
-	}
-	query := fmt.Sprintf(`
-SELECT
-  CONVERT(VARCHAR(64), q.query_hash, 1) AS query_hash,
-  CAST(p.query_plan AS NVARCHAR(MAX)) AS query_plan
-FROM %s q
-INNER JOIN %s p ON q.query_id = p.query_id
-WHERE q.query_hash IN (%s);
-`, queryView, planView, strings.Join(validHashes, ","))
-
-	rows, err := r.deps.DB().QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]mssqlPlanOps)
-	for rows.Next() {
-		var hash sql.NullString
-		var plan sql.NullString
-		if err := rows.Scan(&hash, &plan); err != nil {
-			return nil, err
-		}
-		if !hash.Valid || !plan.Valid {
-			continue
-		}
-		ops := countPlanOperators(plan.String)
-		current := out[hash.String]
-		current.HashMatch += ops.HashMatch
-		current.MergeJoin += ops.MergeJoin
-		current.NestedLoops += ops.NestedLoops
-		current.Sorts += ops.Sorts
-		out[hash.String] = current
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return out, nil
 }
 
 func (r *router) fetchMSSQLErrorRows(ctx context.Context, sessionName string, limit int) (string, string, []mssqlErrorRow, error) {
@@ -670,8 +375,8 @@ func (r *router) fetchMSSQLErrorRowsFromTarget(ctx context.Context, target mssql
 }
 
 // mssqlQueryHashToHex converts the unsigned-64-bit decimal rendering that Extended Events
-// uses for query_hash into the 0x-prefixed form Query Store comparisons use, so error
-// attribution can join top-queries rows. Returns "" when the value is not a uint64.
+// uses for query_hash into the 0x-prefixed form Query Store comparisons use, so that a
+// row of Error Info can be matched with a query. Returns "" when the value is not a uint64.
 func mssqlQueryHashToHex(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -685,39 +390,4 @@ func mssqlQueryHashToHex(raw string) string {
 		return ""
 	}
 	return fmt.Sprintf("0x%016X", v)
-}
-
-func countPlanOperators(planXML string) mssqlPlanOps {
-	var ops mssqlPlanOps
-	if strings.TrimSpace(planXML) == "" {
-		return ops
-	}
-	decoder := xml.NewDecoder(strings.NewReader(planXML))
-	for {
-		tok, err := decoder.Token()
-		if err != nil {
-			break
-		}
-		start, ok := tok.(xml.StartElement)
-		if !ok || start.Name.Local != "RelOp" {
-			continue
-		}
-		for _, attr := range start.Attr {
-			if attr.Name.Local != "PhysicalOp" {
-				continue
-			}
-			switch strings.ToLower(strings.TrimSpace(attr.Value)) {
-			case "hash match":
-				ops.HashMatch++
-			case "merge join":
-				ops.MergeJoin++
-			case "nested loops":
-				ops.NestedLoops++
-			case "sort":
-				ops.Sorts++
-			}
-			break
-		}
-	}
-	return ops
 }

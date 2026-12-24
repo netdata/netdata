@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -186,111 +187,20 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		}
 	}
 
-	errorStatus, errorDetails := f.router.collectMSSQLErrorDetails(ctx)
-	// Plan attribution reads Query Store plan XML, so it has nothing to answer with when
-	// the plan cache is the source. Its columns stay empty, as they already do whenever
-	// the attribution query fails.
-	var planOpsByDB map[string]map[string]mssqlPlanOps
-	if source == statsSourceQueryStore {
-		planOpsByDB = f.router.collectMSSQLPlanOps(ctx, data, cols)
-	}
-	if response := timeout.contextError(ctx, ctx.Err()); response != nil {
-		return response
-	}
-	extraCols := []queryColumn{statsSourceColumn(source)}
-	extraCols = append(extraCols, mssqlErrorAttributionColumns()...)
-	extraCols = append(extraCols, mssqlPlanAttributionColumns()...)
-
-	queryIdx := -1
-	queryHashIdx := -1
-	dbIdx := -1
-	statementIdx := -1
-	for i, col := range cols {
-		switch col.Name {
-		case "query":
-			queryIdx = i
-		case "queryHash":
-			queryHashIdx = i
-		case "database":
-			dbIdx = i
-		case statementIDColumn:
-			statementIdx = i
-		}
-	}
-
 	for i := range data {
-		status := errorStatus
-		var errRow mssqlErrorRow
-		if errorStatus == mssqlErrorAttrEnabled {
-			found := false
-			if queryHashIdx >= 0 && queryHashIdx < len(data[i]) {
-				queryHash := rowString(data[i][queryHashIdx])
-				if queryHash != "" {
-					if row, ok := errorDetails[queryHash]; ok {
-						status = mssqlErrorAttrEnabled
-						errRow = row
-						found = true
-					}
-				}
-			}
-			if !found && queryIdx >= 0 && queryIdx < len(data[i]) {
-				queryText := normalizeSQLText(rowString(data[i][queryIdx]))
-				if queryText != "" {
-					if row, ok := errorDetails[queryText]; ok {
-						status = mssqlErrorAttrEnabled
-						errRow = row
-						found = true
-					}
-				}
-			}
-			if !found {
-				status = mssqlErrorAttrNoData
-			}
-		}
-
-		var hashMatch, mergeJoin, nestedLoops, sorts any
-		if dbIdx >= 0 && dbIdx < len(data[i]) && queryHashIdx >= 0 && queryHashIdx < len(data[i]) {
-			dbName := rowString(data[i][dbIdx])
-			queryHash := rowString(data[i][queryHashIdx])
-			if dbName != "" && queryHash != "" {
-				if opsByHash, ok := planOpsByDB[dbName]; ok {
-					if ops, ok := opsByHash[queryHash]; ok {
-						hashMatch = ops.HashMatch
-						mergeJoin = ops.MergeJoin
-						nestedLoops = ops.NestedLoops
-						sorts = ops.Sorts
-					}
-				}
-			}
-		}
-
-		var errNo any
-		if errRow.ErrorNumber != nil {
-			errNo = *errRow.ErrorNumber
-		}
-		var errState any
-		if errRow.ErrorState != nil {
-			errState = *errRow.ErrorState
-		}
-		data[i] = append(data[i],
-			string(source),
-			status,
-			errNo,
-			errState,
-			nullableString(rowString(errRow.Message)),
-			hashMatch,
-			mergeJoin,
-			nestedLoops,
-			sorts,
-		)
+		data[i] = append(data[i], string(source))
 	}
-	cols = append(cols, extraCols...)
+	cols = append(cols, statsSourceColumn(source))
 
 	sortParam := funcapi.BuildSortParam(cols)
 	cs := queryColumnSet(decorateQueryColumns(cols))
 	columns := cs.BuildColumns()
 	var links []funcapi.RowLink
-	if statementIdx >= 0 {
+	if source == statsSourceQueryStore {
+		index := func(name string) int {
+			return slices.IndexFunc(cols, func(col queryColumn) bool { return col.Name == name })
+		}
+		dbIdx, statementIdx := index("database"), index(statementIDColumn)
 		for _, row := range data {
 			statement := queryStoreStatement{
 				database: rowString(row[dbIdx]),
@@ -431,7 +341,6 @@ func (f *funcTopQueries) buildPlanCacheSelectExpressions(cols []queryColumn) []s
 		case col.IsIdentity:
 			switch col.Name {
 			case "queryHash":
-				// Same hex rendering as the Query Store path, so error attribution keeps matching.
 				expr = fmt.Sprintf("CONVERT(VARCHAR(64), qs.query_hash, 1) AS [%s]", col.Name)
 			case "query":
 				expr = fmt.Sprintf("MIN(qs.query_sql_text) AS [%s]", col.Name)

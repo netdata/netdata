@@ -1029,10 +1029,9 @@ modules:
             | [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The last `functions.top_queries.time_window_days` days. Survives restarts. |
             | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same window. Lost on restart, recompilation and memory pressure. |
 
-            The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
-            empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-            UTF-8 bytes. Query Store skips databases that are offline, held in single-user mode, or on an Always On
-            secondary that the login cannot read.
+            The plan cache has no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
+            version. System databases are left out, and query text is cut at 4096 UTF-8 bytes. Query Store skips databases
+            that are offline, held in single-user mode, or on an Always On secondary that the login cannot read.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
             the plan cache do not have it, because Query Plan reads Query Store.
@@ -1080,39 +1079,6 @@ modules:
                 type: string
                 unit: ""
                 description: "Database the query ran in. On the plan cache, one of the databases that ran it, or empty."
-              - name: Error Attribution
-                type: string
-                unit: ""
-                description: "Whether a recent error was matched to the query: enabled (matched), no_data (none found), not_enabled (the error session cannot be read), or not_supported (its events cannot be read on this server)."
-              - name: Error Number
-                type: integer
-                unit: ""
-                description: "Number of the most recent error matched to the query."
-              - name: Error State
-                type: integer
-                unit: ""
-                visibility: hidden
-                description: "State of the most recent error matched to the query."
-              - name: Error Message
-                type: string
-                unit: ""
-                description: "Text of the most recent error matched to the query."
-              - name: Hash Match Joins
-                type: integer
-                unit: ""
-                description: "Hash Match operators in all stored plans of the query. Query Store only."
-              - name: Merge Joins
-                type: integer
-                unit: ""
-                description: "Merge Join operators in all stored plans of the query. Query Store only."
-              - name: Nested Loops
-                type: integer
-                unit: ""
-                description: "Nested Loops operators in all stored plans of the query. Query Store only."
-              - name: Sorts
-                type: integer
-                unit: ""
-                description: "Sort operators in all stored plans of the query. Query Store only."
               - name: Avg Time
                 type: duration
                 unit: "milliseconds"
@@ -1378,7 +1344,7 @@ modules:
                 visibility: hidden
                 description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
-            One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`.
+            One query per request over all user databases with Query Store on, or over the plan cache. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Limited by `functions.top_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
@@ -3156,7 +3122,7 @@ modules:
           name: Error Info
           description: |
             Lists the most recent SQL errors with their number, message and the query that raised them. Use it to find
-            which query fails and why; [Top Queries](#top-queries) shows the same errors next to the query they belong to.
+            which query fails and why.
 
             It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
             Until then it falls back to the built-in `system_health` session, which records only some errors. The `Source`
@@ -3200,7 +3166,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Hash of the query, which links the error to its row in Top Queries."
+                description: "Hash of the query pattern, the same as in Top Queries."
           performance: |
             One read of the session's events per request. All retained event files are scanned before the newest rows are returned: about 24 MB with the session from the prerequisites, up to about 1 GB with `system_health` on Standard and Enterprise editions. Limited by `functions.error_info.timeout`.
           security: |
