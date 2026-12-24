@@ -47,6 +47,14 @@ impl Labels {
         Self(bytes.into())
     }
 
+    /// None when the series does not have the label.
+    pub fn get(&self, name: impl AsRef<[u8]>) -> Option<&[u8]> {
+        let name = name.as_ref();
+        self.iter()
+            .find(|label| label.0 == name)
+            .map(|label| label.1)
+    }
+
     /// The names and the values.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         let mut rest = &*self.0;
@@ -149,6 +157,8 @@ pub struct Point<T> {
 pub struct AnswerSeries {
     pub labels: Labels,
     pub floats: Vec<Point<f64>>,
+    // Hidden, as in `storage`: no data source can give the engine a histogram yet.
+    #[doc(hidden)]
     pub histograms: Vec<Point<Histogram>>,
 }
 
@@ -157,7 +167,7 @@ pub struct AnswerSeries {
 pub enum Value {
     Scalar(Point<f64>),
     String(Point<Vec<u8>>),
-    /// Each series has one point, a float or a histogram. The order says something only for functions such as `sort`.
+    /// Each series has one point. The order says something only for functions such as `sort`.
     Vector(Vec<AnswerSeries>),
     /// In the order of the labels.
     Matrix(Vec<AnswerSeries>),

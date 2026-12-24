@@ -21,6 +21,7 @@ use crate::{
     storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
 };
 use std::{
+    fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Duration,
 };
@@ -188,6 +189,13 @@ pub struct CompiledQuery {
     options: EngineOptions,
 }
 
+impl fmt::Debug for CompiledQuery {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source = String::from_utf8_lossy(&self.expression.source);
+        out.debug_tuple("CompiledQuery").field(&source).finish()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EvaluationScope<'a> {
     prepared: &'a Prepared<'a>,
@@ -200,7 +208,6 @@ impl CompiledQuery {
         options: EngineOptions,
         account: &QueryAccounting,
     ) -> Result<CompiledQuery, CompileError> {
-        let _compilation = account.compilation();
         catch_unwind(AssertUnwindSafe(|| {
             options.validate().map_err(CompileError::InvalidOption)?;
             let output = parser::parse_in(source, options.parser, Some(account));
@@ -398,7 +405,6 @@ impl CompiledQuery {
         account: &QueryAccounting,
         annotations: &mut Annotations,
     ) -> Result<QueryObservations, ExecutionError> {
-        let observation = account.execution();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let execution_phase = account.phase(crate::base::statistics::Phase::Execution);
             let evaluation_phase = account.phase(crate::base::statistics::Phase::Evaluation);
@@ -451,8 +457,7 @@ impl CompiledQuery {
                 sink.chunk(OutputChunk::Annotations(annotations))?;
             }
             drop(execution_phase);
-            let mut observations = account.snapshot();
-            observations.elapsed = observations.elapsed.saturating_add(observation.elapsed());
+            let observations = account.snapshot();
             control.check()?;
             sink.commit(&observations)
         }))
@@ -472,7 +477,6 @@ impl CompiledQuery {
             }
             error => error,
         });
-        drop(observation);
         outcome.map(|()| account.snapshot())
     }
 

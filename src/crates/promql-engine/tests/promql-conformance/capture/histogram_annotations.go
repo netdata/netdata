@@ -46,7 +46,7 @@ type note struct {
 	Raw         string `json:"raw"`
 	Message     string `json:"message"`
 	Severity    string `json:"severity"`
-	Span        *span  `json:"span"`
+	Span        span   `json:"span"`
 	Occurrences int64  `json:"occurrences"`
 }
 

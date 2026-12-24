@@ -312,11 +312,8 @@ fn query(
             failure
         }
     })?;
-    if range && !matches!(compiled.value_type(), ValueType::Scalar | ValueType::Vector) {
-        let found = match compiled.value_type() {
-            ValueType::Matrix => "range vector",
-            _ => "string",
-        };
+    let found = compiled.value_type();
+    if range && !matches!(found, ValueType::Scalar | ValueType::Vector) {
         let mut message = String::new();
         let _ = write!(
             message,

@@ -149,7 +149,7 @@ impl<'a> SeriesSelection for Selection<'a> {
                 let label = series.labels.iter().find(|label| label.0 == name);
                 label.map_or(&b""[..], |label| &label.1)
             };
-            let matches = |matcher: &Matcher| matcher.matches(value(&matcher.name));
+            let matches = |matcher: &Matcher| matcher.matches(value(matcher.name()));
             if self.matchers.iter().all(matches) {
                 memory.series_opened.update(|count| count + 1);
                 return Ok(Some(Handle {

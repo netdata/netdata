@@ -40,7 +40,7 @@ impl QueryProvider for &Memory {
         let matches = |series: &&Series| {
             request.matchers().all(|matcher| {
                 let mut labels = series.labels.iter();
-                let label = labels.find(|label| label.0.as_bytes() == matcher.name);
+                let label = labels.find(|label| label.0.as_bytes() == matcher.name());
                 matcher.matches(label.map_or(b"", |label| label.1.as_bytes()))
             })
         };
@@ -166,11 +166,17 @@ fn main() -> Result<(), Error> {
     // Compiled once.
     let source = "rate(disk_reads[1m]) > 0.1";
     let query = CompiledQuery::new(source, EngineOptions::default())?;
-    let time = |seconds| Timestamp::from_unix_parts(seconds, 0);
+    let time = |seconds: i64| Timestamp::from_unix_milliseconds(seconds * 1000);
 
     println!("{source} at one time:");
     let instant = QueryTime::Instant(time(600));
-    print(&query.evaluate(&memory, instant, &Control::default())?);
+    let answer = query.evaluate(&memory, instant, &Control::default())?;
+    print(&answer);
+    if let Value::Vector(busy) = &answer.value {
+        for disk in busy.iter().filter_map(|series| series.labels.get("disk")) {
+            println!("  busy: {}", String::from_utf8_lossy(disk));
+        }
+    }
 
     println!("{source} over a range:");
     let range = QueryTime::Range {
@@ -181,7 +187,7 @@ fn main() -> Result<(), Error> {
     print(&query.evaluate(&memory, range, &Control::default())?);
 
     let wrong = CompiledQuery::new("sum(disk_reads)\n  by disk", EngineOptions::default());
-    let error = wrong.err().expect("`by` needs parentheses");
+    let error = wrong.expect_err("`by` needs parentheses");
     let place = error.position().expect("an error of the expression");
     println!("line {}, column {}: {error}", place.line, place.column);
 

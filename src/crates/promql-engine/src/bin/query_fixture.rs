@@ -8,6 +8,7 @@ use std::{
 
 use netdata_promql_engine::testing::{
     collected::CollectedResult,
+    helper_api::type_name,
     samples::{Sample, SampleValue},
 };
 use netdata_promql_engine::{
@@ -316,8 +317,8 @@ impl QueryProvider for FixtureQuery<'_> {
         // Overscan metadata only; the engine authoritatively applies matchers and time bounds.
         let selector = request
             .matchers()
-            .find(|matcher| matcher.name == b"__name__" && matcher.kind == MatchType::Equal)
-            .map_or(b"selector".as_slice(), |matcher| matcher.value.as_ref());
+            .find(|matcher| matcher.name() == b"__name__" && matcher.kind() == MatchType::Equal)
+            .map_or(b"selector".as_slice(), |matcher| matcher.value());
         let selector = self
             .0
             .faults
@@ -548,7 +549,7 @@ fn result_rows(result: &CollectedResult) -> Vec<Value> {
 
 fn observations(observed: &QueryObservations) -> Value {
     let samples = observed.statistics.samples;
-    json!({"statistics": {"total_queryable_samples": samples.total_queryable_samples, "samples_read": samples.samples_read, "peak_samples": samples.peak_samples}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
+    json!({"statistics": {"total_queryable_samples": samples.total_queryable_samples, "samples_read": samples.samples_read, "peak_samples": samples.peak_samples}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "counter_overflowed": observed.counter_overflowed})
 }
 
 fn failure(phase: &str, kind: &str, message: &[u8]) -> Value {
@@ -704,7 +705,7 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
             "*errors.errorString",
             format!(
                 "invalid expression type \"{}\" for range query, must be Scalar or instant Vector",
-                query.value_type().diagnostic_name()
+                query.value_type()
             )
             .as_bytes(),
         );
@@ -720,7 +721,7 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
     let mut unsupported = None;
     match report.result {
         Ok(output) => {
-            result["kind"] = json!(output.header.value_type.name());
+            result["kind"] = json!(type_name(output.header.value_type));
             result["rows"] = json!(result_rows(&output));
         }
         Err(ExecutionError::Evaluation(EvaluationError::Unsupported(reason))) => {

@@ -26,6 +26,13 @@ impl Timestamp {
         }
     }
 
+    pub fn from_unix_milliseconds(time_ms: i64) -> Self {
+        Self::from_unix_parts(
+            time_ms.div_euclid(1000),
+            time_ms.rem_euclid(1000) * 1_000_000,
+        )
+    }
+
     /// In milliseconds since 1970, rounded down.
     pub fn unix_milliseconds(self) -> i64 {
         self.unix_seconds
@@ -107,7 +114,8 @@ impl From<SystemTime> for Timestamp {
     }
 }
 
-/// When a query is evaluated.
+/// When a query is evaluated. The engine calculates as Prometheus does, with nanoseconds in 64 bits: an evaluation after
+/// the year 2262 or before 1677 gets a wrong time.
 #[derive(Clone, Copy, Debug)]
 pub enum QueryTime {
     /// Once.
@@ -116,7 +124,7 @@ pub enum QueryTime {
     Range {
         start: Timestamp,
         end: Timestamp,
-        /// At least a millisecond.
+        /// At least a millisecond. The engine counts whole ones, and an expression fails with a shorter step.
         step: Duration,
     },
 }

@@ -8,7 +8,7 @@ use super::{
     parameters::{MAX_TIME, MIN_TIME},
 };
 use crate::{
-    EngineOptions, Error, ParserOptions, Selector,
+    EngineOptions, Error, ErrorKind, ParserOptions, Selector,
     storage::{Control, LabelsRef, TimeBounds},
     visit_series,
 };
@@ -112,7 +112,13 @@ pub(super) fn labels(
     };
     let provider = store.provider(reading);
     let visit_series = |visit: &mut dyn FnMut(LabelsRef<'_>) -> ControlFlow<()>| {
-        visit_series(&provider, &selectors, bounds, control, visit)
+        visit_series(&provider, &selectors, bounds, control, visit).map_err(|error| {
+            // Not the status that it has in a query.
+            match error.kind() {
+                ErrorKind::Select => Failure::new(500, "internal", error.message()),
+                _ => error.into(),
+            }
+        })
     };
 
     if endpoint == Endpoint::Series {

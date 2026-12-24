@@ -4,15 +4,14 @@
 //! A query opens the [`Provider`] once. Each selector of the expression then asks the [`QueryProvider`] for a
 //! [`SeriesSelection`], and the samples of a [`Series`] come from a [`VectorCursor`]. Each of these values can hold what it
 //! needs, and releases it when it is dropped. All calls of a query come from the thread that evaluates it.
+//!
+//! The types are known when the program is compiled. A program that chooses between sources while it runs has an enum of
+//! them, with these traits.
 pub(crate) mod bounded;
 
 pub use crate::{
-    frontend::{
-        Span,
-        ast::{MatchType, Matcher},
-    },
+    frontend::ast::{MatchType, Matcher},
     model::{
-        annotations::Severity,
         point::Row,
         value::{SampleRef, SampleValueRef},
     },
@@ -21,6 +20,7 @@ pub use crate::{
 use crate::base::accounting::QueryAccounting;
 use std::{
     cell::Cell,
+    fmt,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -96,7 +96,7 @@ impl Cancellation {
         self.flag().store(true, Ordering::Release);
     }
 
-    pub fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.flag().load(Ordering::Acquire)
     }
 
@@ -122,6 +122,17 @@ pub enum Interrupted {
     Cancelled,
     Deadline,
 }
+
+impl fmt::Display for Interrupted {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Cancelled => "query cancelled",
+            Self::Deadline => "query deadline exceeded",
+        })
+    }
+}
+
+impl std::error::Error for Interrupted {}
 
 /// Steps of a long loop between two checks of the control.
 pub(crate) const CONTROL_STRIDE: u32 = 1024;
@@ -348,8 +359,9 @@ pub enum CursorNext<'a> {
 ///
 /// A cursor has two positions. `next` goes forward and never back. `window` and `window_next` read again what `next` has
 /// returned, for the windows of functions such as `max_over_time`. The time of `release` only grows, and no later call
-/// asks for a sample before it, so a cursor can free those. All times are in the bounds with which the cursor was opened,
-/// except that a release of everything is at one millisecond after them.
+/// needs a sample before it, so a cursor can free those. The `until_ms` of a later `next` can still be smaller than that
+/// time, and smaller than the one before: then there is no such sample. All times are in the bounds with which the cursor
+/// was opened, except that a release of everything is at one millisecond after them.
 ///
 /// `row` belongs to the engine. A cursor needs nothing of it, but it can ask [`Row::is_releasing`].
 pub trait VectorCursor {

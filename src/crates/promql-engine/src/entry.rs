@@ -40,7 +40,8 @@ impl http::Store for Store<'_> {
 /// The caller must follow the rules of `netdata_promql_respond`.
 pub(crate) unsafe fn respond(request: &c::Request, response: &c::Response) -> u32 {
     contain(|| {
-        // SAFETY: the flag of a request is valid for the call, and changes only atomically. No value below outlives it.
+        // SAFETY: the flag of a request is valid for the call, and changes only atomically. No value below outlives it: what
+        // gets the control only borrows it, and MUST NOT keep a clone of its cancellation.
         let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(request.stop.cast_mut()) };
         let deadline = (request.timeout_us != u64::MAX)
             .then(|| Instant::now().checked_add(Duration::from_micros(request.timeout_us)))

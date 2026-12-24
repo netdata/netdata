@@ -24,7 +24,7 @@ fn each_reason_to_fail_has_its_kind() {
         ..EngineOptions::default()
     };
     assert_eq!(
-        CompiledQuery::new("1", zero).err().unwrap().kind(),
+        CompiledQuery::new("1", zero).unwrap_err().kind(),
         ErrorKind::Options
     );
 
@@ -108,9 +108,7 @@ fn a_wrong_expression_has_a_place() {
             "unknown position: parse error: no expression found in input",
         ),
     ] {
-        let error = CompiledQuery::new(source, EngineOptions::default())
-            .err()
-            .unwrap();
+        let error = CompiledQuery::new(source, EngineOptions::default()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Expression);
         let found = error.position().map(|place| (place.line, place.column));
         assert_eq!((found, &*error.to_string()), (place, message));
@@ -156,10 +154,10 @@ fn a_matrix_has_the_order_of_its_labels() {
     };
     let instances: Vec<_> = series
         .iter()
-        .map(|series| series.labels.iter().nth(1).unwrap())
+        .map(|series| series.labels.get("instance").unwrap())
         .collect();
-    let expected: [&[u8]; 3] = [b"0", b"1", b"2"];
-    assert_eq!(instances, expected.map(|value| (&b"instance"[..], value)));
+    assert_eq!(instances, [b"0", b"1", b"2"]);
+    assert_eq!(series[0].labels.get("nosuch"), None);
     assert_eq!(
         series[0].labels.to_string(),
         r#"{__name__="counter_total", instance="0", job="worker"}"#
@@ -190,6 +188,44 @@ fn a_selector_visits_the_series_that_it_matches() {
     assert_eq!(count(&[]), 3);
     assert_eq!(count(&[one.clone()]), 1);
     assert_eq!(count(&[one.clone(), one, two]), 4);
+}
+
+struct Away;
+
+impl Provider for Away {
+    type Query<'a> = <FixtureProvider as Provider>::Query<'a>;
+
+    fn open(&self, _: TimeBounds, _: &Control) -> Result<Self::Query<'_>, StorageError> {
+        Err(StorageError::Provider(b"away".to_vec()))
+    }
+}
+
+#[test]
+fn a_search_fails_like_a_query() {
+    let bounds = TimeBounds {
+        start_ms: 0,
+        end_ms: 4000,
+    };
+    let control = Control::default();
+    let away = |_: LabelsRef<'_>| ControlFlow::Continue(());
+    let error = visit_series(&Away, &[], bounds, &control, away).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::Select, &b"away"[..])
+    );
+
+    let panics = |_: LabelsRef<'_>| panic!("the visitor");
+    let error = visit_series(&data(1), &[], bounds, &control, panics).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Internal);
+}
+
+#[test]
+fn a_time_in_milliseconds_is_exact() {
+    for time_ms in [0, 1, 1999, -1, -2001, i64::MAX, i64::MIN] {
+        let time = Timestamp::from_unix_milliseconds(time_ms);
+        assert!(time.nanoseconds < 1_000_000_000);
+        assert_eq!(time.unix_milliseconds(), time_ms);
+    }
 }
 
 #[test]

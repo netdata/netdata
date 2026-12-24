@@ -55,10 +55,12 @@ impl<'a> Row<'a> {
     }
 
     /// A cursor that freed samples by itself tells the time of the last one, which is positive. Then the engine does not
-    /// release them again.
+    /// release them again. Means nothing when [`is_releasing`](Self::is_releasing) is false.
     #[inline]
     pub fn set_released(&self, time_ms: i64) {
-        self.released.set(time_ms);
+        if self.is_releasing() {
+            self.released.set(time_ms);
+        }
     }
 
     pub(crate) fn released_through(&self, time_ms: i64) -> bool {

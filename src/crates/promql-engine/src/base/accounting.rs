@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 fn add(value: &mut u64, amount: u64, overflowed: &mut bool) {
@@ -54,8 +54,6 @@ pub struct QueryObservations {
     /// Steps of the engine: labels compared, bytes copied, samples added. Only good for a comparison of two queries.
     pub work: u64,
     pub output_samples: u64,
-    /// The time of the evaluation.
-    pub elapsed: Duration,
     /// A figure reached its maximum and stopped there.
     pub counter_overflowed: bool,
 }
@@ -69,7 +67,6 @@ struct QueryCounters {
     provider_calls: u64,
     samples_fetched: u64,
     output_samples: u64,
-    elapsed: Duration,
     counter_overflowed: bool,
 }
 
@@ -114,7 +111,6 @@ impl QueryAccounting {
             samples_fetched: counters.samples_fetched,
             work: self.0.work.load(Ordering::Relaxed),
             output_samples: counters.output_samples,
-            elapsed: counters.elapsed,
             counter_overflowed: counters.counter_overflowed,
         }
     }
@@ -182,20 +178,6 @@ impl QueryAccounting {
         self.0.current_samples.load(Ordering::Relaxed)
     }
 
-    pub fn execution(&self) -> ExecutionObservation {
-        ExecutionObservation {
-            query: self.clone(),
-            start: Instant::now(),
-        }
-    }
-
-    pub(crate) fn compilation(&self) -> CompilationObservation {
-        CompilationObservation {
-            query: self.clone(),
-            start: Instant::now(),
-        }
-    }
-
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
@@ -244,12 +226,6 @@ impl QueryAccounting {
     }
 }
 
-#[derive(Debug)]
-pub struct ExecutionObservation {
-    query: QueryAccounting,
-    start: Instant,
-}
-
 pub(crate) struct PhaseObservation {
     query: QueryAccounting,
     phase: Phase,
@@ -269,33 +245,6 @@ impl Drop for PhaseObservation {
         lock(&self.query.0.counters)
             .timings
             .add(self.phase, elapsed);
-    }
-}
-
-pub(crate) struct CompilationObservation {
-    query: QueryAccounting,
-    start: Instant,
-}
-
-impl Drop for CompilationObservation {
-    fn drop(&mut self) {
-        let elapsed = self.start.elapsed();
-        let mut query = lock(&self.query.0.counters);
-        query.elapsed = query.elapsed.saturating_add(elapsed);
-    }
-}
-
-impl ExecutionObservation {
-    pub fn elapsed(&self) -> Duration {
-        self.start.elapsed()
-    }
-}
-
-impl Drop for ExecutionObservation {
-    fn drop(&mut self) {
-        let elapsed = self.start.elapsed();
-        let mut query = lock(&self.query.0.counters);
-        query.elapsed = query.elapsed.saturating_add(elapsed);
     }
 }
 

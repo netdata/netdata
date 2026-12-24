@@ -8,7 +8,7 @@ use crate::{
     eval::execution::{CompileError, CompiledQuery, EngineOptions},
     frontend::{
         Span,
-        ast::{Matcher, ParserOptions},
+        ast::{Matcher, ParserOptions, ValueType},
         parser::{ParseOutput, parse_in, parse_metric_selector_in},
         token::TokenKind,
     },
@@ -26,6 +26,11 @@ use crate::{
     storage::{Control, LabelsRef, matches_checked},
 };
 use go_std::math::sqrt;
+
+/// As in `resultType` of the Prometheus HTTP API.
+pub fn type_name(kind: ValueType) -> &'static str {
+    kind.name()
+}
 
 impl TokenKind {
     /// The Go lexer's item name, for the frontend helper's token dump.

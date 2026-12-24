@@ -52,7 +52,7 @@ impl SampleValueRef<'_> {
     }
 
     #[inline]
-    pub fn is_stale(self) -> bool {
+    pub(crate) fn is_stale(self) -> bool {
         match self {
             Self::Float(value) => value.to_bits() == STALE_NAN_BITS,
             Self::IntegerHistogram(value) => value.sum.to_bits() == STALE_NAN_BITS,

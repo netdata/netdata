@@ -82,11 +82,12 @@ pub mod testing;
 mod tests;
 
 pub use api::{
-    Answer, AnswerSeries, Bucket, CompiledQuery, EngineOptions, Error, ErrorKind, Histogram,
-    Labels, ParserOptions, Point, Position, QueryObservations, QueryTime, Report, Samples,
-    Selector, Statistics, Timestamp, Timings, Value, ValueType, parse_duration, visit_samples,
-    visit_series,
+    Answer, AnswerSeries, CompiledQuery, EngineOptions, Error, ErrorKind, Labels, ParserOptions,
+    Point, Position, QueryObservations, QueryTime, Report, Samples, Selector, Statistics,
+    Timestamp, Timings, Value, ValueType, parse_duration, visit_series,
 };
+#[doc(hidden)]
+pub use api::{Bucket, Histogram};
 
 #[cfg(feature = "fixtures")]
 pub use functions::aggregate::topk::ratio_sampler_fixture;

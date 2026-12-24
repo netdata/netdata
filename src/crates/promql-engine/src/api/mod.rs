@@ -30,14 +30,17 @@ use crate::{
         parser::parse_metric_selector_in,
         work::Work,
     },
-    model::point::Row,
     plan::time::Request,
     storage::{
-        Control, CursorNext, LabelsRef, Provider, SampleRef, SelectionRequest, Series,
-        SeriesSelection, StorageError, TimeBounds, VectorCursor, bounded, matches_checked,
+        Control, LabelsRef, Provider, SelectionRequest, SeriesSelection, StorageError, TimeBounds,
+        bounded, matches_checked,
     },
 };
-use std::{ops::ControlFlow, time::Duration};
+use std::{
+    ops::ControlFlow,
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 
 /// The answer of a query, and what the query used, also when it failed.
 #[derive(Debug)]
@@ -155,8 +158,23 @@ pub fn visit_series(
     selectors: &[Selector],
     bounds: TimeBounds,
     control: &Control,
-    mut visit: impl FnMut(LabelsRef<'_>) -> ControlFlow<()>,
+    visit: impl FnMut(LabelsRef<'_>) -> ControlFlow<()>,
 ) -> Result<(), Error> {
+    let search = || search(provider, selectors, bounds, control, visit);
+    match catch_unwind(AssertUnwindSafe(search)) {
+        Ok(Err(StorageError::Provider(message))) => Err(Error::new(ErrorKind::Select, message)),
+        Ok(result) => Ok(result?),
+        Err(_) => Err(ExecutionError::Internal.into()),
+    }
+}
+
+fn search(
+    provider: &impl Provider,
+    selectors: &[Selector],
+    bounds: TimeBounds,
+    control: &Control,
+    mut visit: impl FnMut(LabelsRef<'_>) -> ControlFlow<()>,
+) -> Result<(), StorageError> {
     let account = QueryAccounting::default();
     let query = provider.open(bounds, control)?;
     let all = [Selector {
@@ -175,22 +193,6 @@ pub fn visit_series(
                 return Ok(());
             }
         }
-    }
-    Ok(())
-}
-
-/// Visits the samples of one series that a data source opened, as a query reads them.
-pub fn visit_samples(
-    series: &impl Series,
-    bounds: TimeBounds,
-    control: &Control,
-    mut visit: impl FnMut(SampleRef<'_>),
-) -> Result<(), StorageError> {
-    let account = QueryAccounting::default();
-    let mut row = Row::new(control, &account);
-    let mut cursor = series.vector_cursor(bounds, control)?;
-    while let CursorNext::Point(sample) = cursor.next(bounds.end_ms, &mut row)? {
-        visit(sample);
     }
     Ok(())
 }

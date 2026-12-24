@@ -111,10 +111,11 @@ impl Error {
 
 impl From<Interrupted> for Error {
     fn from(why: Interrupted) -> Self {
-        match why {
-            Interrupted::Cancelled => Self::new(ErrorKind::Cancelled, "query cancelled"),
-            Interrupted::Deadline => Self::new(ErrorKind::TimedOut, "query deadline exceeded"),
-        }
+        let kind = match why {
+            Interrupted::Cancelled => ErrorKind::Cancelled,
+            Interrupted::Deadline => ErrorKind::TimedOut,
+        };
+        Self::new(kind, why.to_string())
     }
 }
 

@@ -2,12 +2,11 @@
 //! What the C tests run inside the Agent: the shared cases of the crate `netdata-agent`, and a search during which C
 //! changes the data. No request can show the second one, because nothing calls C in the middle of it.
 use crate::{
-    ParserOptions, Selector,
+    CompiledQuery, EngineOptions, Error, QueryTime, Timestamp, Value,
     storage::{
-        Control, Provider, QueryProvider, SampleValueRef, Series, SeriesSelection, StorageError,
+        Control, Provider, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
         TimeBounds,
     },
-    visit_samples,
 };
 use crate::{
     agent::{Reading, Store},
@@ -18,7 +17,7 @@ use netdata_agent::{
     Agent,
     cases::{Outcome, names, run},
 };
-use std::ffi::c_void;
+use std::{cell::RefCell, ffi::c_void};
 
 /// Runs each case, and gives its name and its result to `report`. Returns false when a panic ended the run.
 ///
@@ -40,9 +39,9 @@ pub unsafe extern "C" fn netdata_promql_agent_cases(
     .is_some()
 }
 
-/// Searches the series of one selector in one query, and gives the labels of each to `found`, as `"name":"value",` for
-/// each label, before it searches the next one. Then it reads all of them. Returns the number of values, or -1 when
-/// something failed.
+/// Evaluates one selector over a time, and gives the labels of each series that the query finds to `found`, as
+/// `"name":"value",` for each label, before it searches the next one. The query reads the samples after that. Returns the
+/// number of values, or -1 when something failed.
 ///
 /// # Safety
 /// The caller follows the rules of `Agent::attach`, `selector` is valid for the call, and `found` returns normally.
@@ -62,7 +61,7 @@ pub unsafe extern "C" fn netdata_promql_agent_search(
             // SAFETY: the labels are valid for the call, and the caller gives `data` for it.
             unsafe { found(data, Bytes::of(labels)) }
         })
-        .unwrap()
+        .unwrap() as i64
     })
     .unwrap_or(-1)
 }
@@ -71,32 +70,84 @@ fn search(
     agent: Agent,
     selector: &[u8],
     bounds: TimeBounds,
-    mut found: impl FnMut(&[u8]),
-) -> Result<i64, StorageError> {
-    let selector = Selector::new(selector, ParserOptions::default()).unwrap();
-    let control = Control::default();
+    found: impl FnMut(&[u8]),
+) -> Result<usize, Error> {
     let store = Store::new(agent, b"", true);
-    let provider = store.provider(Reading::default());
-    let query = provider.open(bounds, &control)?;
-    let mut selection = query.select(selector.request(bounds), &control)?;
-    let mut all = Vec::new();
-    while let Some(series) = selection.next(&control)? {
-        let mut labels = Vec::new();
-        for index in 0..series.label_count() {
-            let label = series.label(index);
-            labels.extend([b"\"", label.name, b"\":\"", label.value, b"\","].concat());
-        }
-        found(&labels);
-        all.push(series);
-    }
+    let source = Watched {
+        inner: store.provider(Reading::default()),
+        found: &RefCell::new(found),
+    };
+    // A window does not have its first millisecond.
+    let window = format!("[{}ms]", bounds.end_ms - bounds.start_ms + 1);
+    let query = CompiledQuery::new(
+        [selector, window.as_bytes()].concat(),
+        EngineOptions::default(),
+    )?;
+    let time = QueryTime::Instant(Timestamp::from_unix_milliseconds(bounds.end_ms));
+    let answer = query.evaluate(&source, time, &Control::default())?;
+    let Value::Matrix(all) = answer.value else {
+        unreachable!("a selector with a window");
+    };
+    let values = all.iter().flat_map(|series| &series.floats);
+    // A gap is a NAN.
+    Ok(values.filter(|point| !point.value.is_nan()).count())
+}
 
-    let mut values = 0;
-    for series in &all {
-        visit_samples(series, bounds, &control, |sample| {
-            // A gap is a NAN.
-            let is_number = matches!(sample.value, SampleValueRef::Float(value) if !value.is_nan());
-            values += i64::from(is_number);
-        })?;
+/// A data source that tells which series a query finds in `inner`.
+struct Watched<'a, T, F> {
+    inner: T,
+    found: &'a RefCell<F>,
+}
+
+impl<T: Provider, F: FnMut(&[u8])> Provider for Watched<'_, T, F> {
+    type Query<'a>
+        = Watched<'a, T::Query<'a>, F>
+    where
+        Self: 'a;
+
+    fn open<'a>(
+        &'a self,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Self::Query<'a>, StorageError> {
+        Ok(Watched {
+            inner: self.inner.open(bounds, control)?,
+            found: self.found,
+        })
     }
-    Ok(values)
+}
+
+impl<T: QueryProvider, F: FnMut(&[u8])> QueryProvider for Watched<'_, T, F> {
+    type Selection<'a>
+        = Watched<'a, T::Selection<'a>, F>
+    where
+        Self: 'a;
+
+    fn select(
+        &self,
+        request: SelectionRequest<'_>,
+        control: &Control,
+    ) -> Result<Self::Selection<'_>, StorageError> {
+        Ok(Watched {
+            inner: self.inner.select(request, control)?,
+            found: self.found,
+        })
+    }
+}
+
+impl<T: SeriesSelection, F: FnMut(&[u8])> SeriesSelection for Watched<'_, T, F> {
+    type Series = T::Series;
+
+    fn next(&mut self, control: &Control) -> Result<Option<T::Series>, StorageError> {
+        let next = self.inner.next(control)?;
+        if let Some(series) = &next {
+            let mut labels = Vec::new();
+            for index in 0..series.label_count() {
+                let label = series.label(index);
+                labels.extend([b"\"", label.name, b"\":\"", label.value, b"\","].concat());
+            }
+            (self.found.borrow_mut())(&labels);
+        }
+        Ok(next)
+    }
 }

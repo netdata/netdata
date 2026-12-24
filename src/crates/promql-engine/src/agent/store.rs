@@ -160,8 +160,8 @@ impl storage::QueryProvider for Query<'_> {
     ) -> Result<Selection<'_>, StorageError> {
         errors::check(&self.stop)?;
         let mut matchers = request.matchers();
-        let names_only =
-            self.reading.names_only && matchers.all(|matcher| matcher.name == super::labels::NAME);
+        let names_only = self.reading.names_only
+            && matchers.all(|matcher| matcher.name() == super::labels::NAME);
         let matching = Matching::new(request, self.usage());
         Ok(Selection::new(self, matching, names_only))
     }

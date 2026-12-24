@@ -3,7 +3,7 @@
 use super::{Span, functions::Function, token as token_types};
 use crate::base::accounting::QueryAccounting;
 use go_regex::Selector;
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 use token_types::TokenKind;
 
 /// The type of the value of an expression.
@@ -22,8 +22,8 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    /// As in `resultType` of the Prometheus HTTP API.
-    pub const fn name(self) -> &'static str {
+    /// As in the documentation of the functions.
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Scalar => "scalar",
             Self::Vector => "vector",
@@ -34,7 +34,7 @@ impl ValueType {
     }
 
     /// As in the messages of Prometheus.
-    pub const fn diagnostic_name(self) -> &'static str {
+    pub(crate) const fn diagnostic_name(self) -> &'static str {
         match self {
             Self::Scalar => "scalar",
             Self::Vector => "instant vector",
@@ -42,6 +42,13 @@ impl ValueType {
             Self::String => "string",
             Self::Invalid => "none",
         }
+    }
+}
+
+/// Such as `instant vector`, as in the messages of the engine.
+impl fmt::Display for ValueType {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.diagnostic_name())
     }
 }
 
@@ -65,15 +72,27 @@ pub enum MatchType {
 /// What a selector wants of one label. The name of a metric is the label `__name__`.
 #[derive(Clone, Debug)]
 pub struct Matcher {
-    pub kind: MatchType,
-    /// The name of the label.
-    pub name: Vec<u8>,
-    /// The text or the regular expression.
-    pub value: Vec<u8>,
+    pub(crate) kind: MatchType,
+    pub(crate) name: Vec<u8>,
+    pub(crate) value: Vec<u8>,
     pub(crate) compiled: Option<Arc<Selector>>,
 }
 
 impl Matcher {
+    pub fn kind(&self) -> MatchType {
+        self.kind
+    }
+
+    /// The name of the label.
+    pub fn name(&self) -> &[u8] {
+        &self.name
+    }
+
+    /// The text or the regular expression.
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+
     /// Whether the label may have this value. A series without the label has the empty value.
     pub fn matches(&self, value: &[u8]) -> bool {
         self.matches_with(value, None)

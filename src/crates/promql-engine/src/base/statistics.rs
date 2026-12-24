@@ -14,8 +14,6 @@ pub struct Timings {
     pub result_sort_time: Duration,
     pub query_preparation_time: Duration,
     pub inner_eval_time: Duration,
-    /// Always 0: the engine has no queue.
-    pub exec_queue_time: Duration,
     /// With the sort of the result.
     pub exec_total_time: Duration,
 }
@@ -481,7 +479,6 @@ mod tests {
                 } else {
                     assert!(stats.samples.samples_read > 0);
                 }
-                assert_eq!(stats.timings.exec_queue_time, Duration::ZERO);
                 assert!(stats.timings.exec_total_time >= stats.timings.eval_total_time);
                 assert!(stats.timings.eval_total_time >= stats.timings.inner_eval_time);
                 assert!(stats.timings.eval_total_time >= stats.timings.query_preparation_time);

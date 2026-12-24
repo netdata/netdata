@@ -48,7 +48,7 @@ fn selector(request: &Value, result: &mut Value) -> Result<Vec<Value>, Error> {
     let values: Vec<_> = matchers
         .iter()
         .flatten()
-        .map(|matcher| json!({"kind": matcher.kind as u32, "name": encoded_bytes(&matcher.name), "value": encoded_bytes(&matcher.value)}))
+        .map(|matcher| json!({"kind": matcher.kind() as u32, "name": encoded_bytes(matcher.name()), "value": encoded_bytes(matcher.value())}))
         .collect();
     result["matchers"] = json!(values);
     result["nonempty"] = json!(!matches(&[], &matchers));

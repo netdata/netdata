@@ -193,7 +193,8 @@ fn statistics(text: &mut Vec<u8>, observations: &QueryObservations) {
         ("resultSortTime", times.result_sort_time),
         ("queryPreparationTime", times.query_preparation_time),
         ("innerEvalTime", times.inner_eval_time),
-        ("execQueueTime", times.exec_queue_time),
+        // The engine has no queue.
+        ("execQueueTime", std::time::Duration::ZERO),
         ("execTotalTime", times.exec_total_time),
     ]
     .into_iter()

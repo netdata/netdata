@@ -38,7 +38,7 @@ impl<'a> Matching<'a> {
             dimension_name: Vec::new(),
         };
         for matcher in request.matchers() {
-            matching.count(matcher.name.len() + matcher.value.len());
+            matching.count(matcher.name().len() + matcher.value().len());
             matching.add(matcher.clone());
         }
         matching
@@ -52,15 +52,15 @@ impl<'a> Matching<'a> {
 
     /// Whether the value matches. Counts the bytes that this looks at.
     fn matches(&self, matcher: &Matcher, value: &[u8]) -> bool {
-        self.count(match matcher.kind {
-            MatchType::Equal | MatchType::NotEqual if matcher.value.len() != value.len() => 0,
+        self.count(match matcher.kind() {
+            MatchType::Equal | MatchType::NotEqual if matcher.value().len() != value.len() => 0,
             _ => value.len(),
         });
         matcher.matches(value)
     }
 
     fn add(&mut self, matcher: Matcher) {
-        match matcher.name.as_slice() {
+        match matcher.name() {
             labels::NAME => self.name.push(matcher),
             labels::CONTEXT => self.context.push(matcher),
             labels::HOST_ID => self.host_id.push(matcher),
@@ -94,11 +94,11 @@ impl<'a> Matching<'a> {
     /// The only context that can match, when a matcher names it. `a_b` as a metric name can mean `a_b` and `a.b`, and
     /// only an exact name can have a dot.
     pub(super) fn only_context(&self) -> Option<&[u8]> {
-        let equal = |matcher: &&Matcher| matcher.kind == MatchType::Equal;
-        let exact = |matcher: &&Matcher| equal(matcher) && matcher.value.contains(&b'.');
+        let equal = |matcher: &&Matcher| matcher.kind() == MatchType::Equal;
+        let exact = |matcher: &&Matcher| equal(matcher) && matcher.value().contains(&b'.');
         let context = self.context.iter().find(equal);
         let matcher = context.or_else(|| self.name.iter().find(exact))?;
-        Some(&matcher.value)
+        Some(matcher.value())
     }
 
     /// `value` is asked only when the GUID matches.
@@ -118,7 +118,7 @@ impl<'a> Matching<'a> {
     /// False when the series of the context with this id cannot match under their alias.
     pub(super) fn can_accept_alias(&self, exact: &[u8]) -> bool {
         let mut names = self.name.iter();
-        names.all(|name| name.kind != MatchType::Equal || can_be_alias(&name.value, exact))
+        names.all(|name| name.kind() != MatchType::Equal || can_be_alias(name.value(), exact))
     }
 
     pub(super) fn chart_id(&self, id: &[u8]) -> bool {

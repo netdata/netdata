@@ -7,7 +7,7 @@ use netdata_promql_engine::frontend::{
     ast::{Arena, Expr, MatchType, NodeId, SelectorModifiers},
     parser::ParseOutput,
 };
-use netdata_promql_engine::testing::helper_api::is_compiled;
+use netdata_promql_engine::testing::helper_api::{is_compiled, type_name};
 use serde_json::{Value, json};
 
 pub fn bytes(input: &[u8]) -> String {
@@ -133,8 +133,8 @@ pub fn result(id: &str, parsed: ParseOutput) -> Value {
             Expr::Selector(selector) => {
                 let matchers: Vec<_> = selector.matchers.iter().map(|matcher| {
                     let Some(matcher) = matcher else { return Value::Null; };
-                    if matches!(matcher.kind, MatchType::Regex | MatchType::NotRegex) && !is_compiled(matcher) { Value::Null }
-                    else { json!({"Type": matcher.kind as u8, "Name": bytes(&matcher.name), "Value": bytes(&matcher.value)}) }
+                    if matches!(matcher.kind(), MatchType::Regex | MatchType::NotRegex) && !is_compiled(matcher) { Value::Null }
+                    else { json!({"Type": matcher.kind() as u8, "Name": bytes(matcher.name()), "Value": bytes(matcher.value())}) }
                 }).collect();
                 (
                     "VectorSelector",
@@ -182,8 +182,8 @@ pub fn result(id: &str, parsed: ParseOutput) -> Value {
                 arguments,
             } => {
                 let function = function.map_or(Value::Null, |function| json!({
-                    "Name": bytes(function.name.as_bytes()), "ArgTypes": function.arguments.iter().map(|ty| bytes(ty.name().as_bytes())).collect::<Vec<_>>(),
-                    "Variadic": function.variadic, "ReturnType": bytes(function.return_type.name().as_bytes()),
+                    "Name": bytes(function.name.as_bytes()), "ArgTypes": function.arguments.iter().map(|ty| bytes(type_name(*ty).as_bytes())).collect::<Vec<_>>(),
+                    "Variadic": function.variadic, "ReturnType": bytes(type_name(function.return_type).as_bytes()),
                     "Experimental": function.experimental,
                 }));
                 (
