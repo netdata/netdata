@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -51,35 +52,39 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 				},
 			} {
 				t.Run(name, func(t *testing.T) {
-					db, mock, err := sqlmock.New()
-					require.NoError(t, err)
-					defer db.Close()
-					c := New()
-					c.functionDB = db
-					c.sessionDB = db
-					c.Timeout = confopt.Duration(time.Millisecond)
-					c.Functions.TopQueries.Timeout = confopt.Duration(tc.functionTimeout)
-					c.Functions.QueryHistory.Timeout = confopt.Duration(tc.functionTimeout)
-					c.Functions.PlanHistory.Timeout = confopt.Duration(tc.functionTimeout)
-					c.Functions.RunningQueries.Timeout = confopt.Duration(tc.functionTimeout)
-					c.Functions.DeadlockInfo.Timeout = confopt.Duration(tc.functionTimeout)
-					c.Functions.ErrorInfo.Timeout = confopt.Duration(tc.functionTimeout)
-					ctx, cancel := context.WithCancel(context.Background())
-					defer cancel()
-					if tc.cancelRequest {
-						cancel()
-					} else {
-						mock.ExpectQuery("SERVERPROPERTY").WillDelayFor(20 * time.Millisecond).
-							WillReturnError(errors.New("probe completed"))
-					}
-					handler := mssqlfunc.NewRouter(functionDeps{
-						collector: c,
-					}, c.Logger, c.Functions)
-					response := callFunction(ctx, handler, method)
-					assert.Equal(t, tc.wantStatus, response.Status, response.Message)
-					assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
-					assert.Zero(t, db.Stats().InUse)
-					require.NoError(t, mock.ExpectationsWereMet())
+					// The fake clock moves only while the query waits, so on any machine the query starts
+					// and the 1ms timeout comes before the 20ms reply.
+					synctest.Test(t, func(t *testing.T) {
+						db, mock, err := sqlmock.New()
+						require.NoError(t, err)
+						defer db.Close()
+						c := New()
+						c.functionDB = db
+						c.sessionDB = db
+						c.Timeout = confopt.Duration(time.Millisecond)
+						c.Functions.TopQueries.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.QueryHistory.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.PlanHistory.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.RunningQueries.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.DeadlockInfo.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.ErrorInfo.Timeout = confopt.Duration(tc.functionTimeout)
+						ctx, cancel := context.WithCancel(context.Background())
+						defer cancel()
+						if tc.cancelRequest {
+							cancel()
+						} else {
+							mock.ExpectQuery("SERVERPROPERTY").WillDelayFor(20 * time.Millisecond).
+								WillReturnError(errors.New("probe completed"))
+						}
+						handler := mssqlfunc.NewRouter(functionDeps{
+							collector: c,
+						}, c.Logger, c.Functions)
+						response := callFunction(ctx, handler, method)
+						assert.Equal(t, tc.wantStatus, response.Status, response.Message)
+						assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
+						assert.Zero(t, db.Stats().InUse)
+						require.NoError(t, mock.ExpectationsWereMet())
+					})
 				})
 			}
 		})
