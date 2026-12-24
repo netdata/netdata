@@ -4,14 +4,16 @@ package maxscale
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-// writeThreads writes the totals of all threads.
+// writeThreads writes the totals of all threads. Values that MaxScale does not report get no chart.
 func (m *collectorMetrics) writeThreads(threads []thread) {
 	var total threadStats
 	states := make(map[string]int)
 	for i := range threads {
 		stats := &threads[i].Attributes.Stats
 		total.add(stats)
-		states[stats.State]++
+		if stats.State != "" {
+			states[stats.State]++
+		}
 	}
 
 	m.threadReads.ObserveTotal(float64(total.Reads))
@@ -19,13 +21,19 @@ func (m *collectorMetrics) writeThreads(threads []thread) {
 	m.threadAccepts.ObserveTotal(float64(total.Accepts))
 	m.threadErrors.ObserveTotal(float64(total.Errors))
 	m.threadHangups.ObserveTotal(float64(total.Hangups))
-	m.threadSessions.Observe(float64(total.Sessions))
-	m.threadZombies.Observe(float64(total.Zombies))
 	m.threadFDs.Observe(float64(total.CurrentDescriptors))
+	if total.Sessions != nil {
+		m.threadSessions.Observe(float64(*total.Sessions))
+	}
+	if total.Zombies != nil {
+		m.threadZombies.Observe(float64(*total.Zombies))
+	}
 
-	m.threadsActive.Observe(float64(states["Active"]))
-	m.threadsDraining.Observe(float64(states["Draining"]))
-	m.threadsDormant.Observe(float64(states["Dormant"]))
+	if len(states) > 0 {
+		m.threadsActive.Observe(float64(states["Active"]))
+		m.threadsDraining.Observe(float64(states["Draining"]))
+		m.threadsDormant.Observe(float64(states["Dormant"]))
+	}
 
 	m.qcCacheHits.ObserveTotal(float64(total.QCCache.Hits))
 	m.qcCacheMisses.ObserveTotal(float64(total.QCCache.Misses))
@@ -52,8 +60,8 @@ func (m *collectorMetrics) writeServer(srv *server) {
 
 // add adds the numbers of another thread.
 func (s *threadStats) add(other *threadStats) {
-	s.Sessions += other.Sessions
-	s.Zombies += other.Zombies
+	s.Sessions = addReported(s.Sessions, other.Sessions)
+	s.Zombies = addReported(s.Zombies, other.Zombies)
 	s.Reads += other.Reads
 	s.Writes += other.Writes
 	s.Accepts += other.Accepts
@@ -64,4 +72,16 @@ func (s *threadStats) add(other *threadStats) {
 	s.QCCache.Misses += other.QCCache.Misses
 	s.QCCache.Inserts += other.QCCache.Inserts
 	s.QCCache.Evictions += other.QCCache.Evictions
+}
+
+// addReported adds two values that can be nil, which means not reported. The sum is nil only if both are.
+func addReported(a, b *int64) *int64 {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	sum := *a + *b
+	return &sum
 }

@@ -20,9 +20,9 @@ type (
 		} `json:"attributes"`
 	}
 	threadStats struct {
-		State              string `json:"state"`    // since MaxScale 23.02
-		Sessions           int64  `json:"sessions"` // since MaxScale 22.08
-		Zombies            int64  `json:"zombies"`  // since MaxScale 22.08
+		State              string `json:"state"`    // empty before MaxScale 23.02
+		Sessions           *int64 `json:"sessions"` // nil before MaxScale 22.08
+		Zombies            *int64 `json:"zombies"`  // nil before MaxScale 22.08
 		Reads              int64  `json:"reads"`
 		Writes             int64  `json:"writes"`
 		Accepts            int64  `json:"accepts"`

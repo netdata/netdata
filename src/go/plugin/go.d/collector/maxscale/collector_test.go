@@ -144,6 +144,55 @@ func TestCollector_ThreadTotals(t *testing.T) {
 	}, got)
 }
 
+// Every case has the fields that MaxScale of this version reports.
+func TestCollector_ThreadsOfOldVersions(t *testing.T) {
+	tests := map[string]struct {
+		stats string
+		want  map[string]float64
+	}{
+		"before 22.08": {
+			stats: `{"reads":5}`,
+			want:  map[string]float64{},
+		},
+		"22.08": {
+			stats: `{"reads":5,"sessions":2,"zombies":0}`,
+			want:  map[string]float64{"threads_sessions": 4, "threads_zombies": 0},
+		},
+		"23.02": {
+			stats: `{"reads":5,"sessions":2,"zombies":0,"state":"Active"}`,
+			want: map[string]float64{
+				"threads_sessions": 4,
+				"threads_zombies":  0,
+				"threads_active":   2,
+				"threads_draining": 0,
+				"threads_dormant":  0,
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, srv := newTestCollector(t)
+			thread := `{"attributes":{"stats":` + test.stats + `}}`
+			srv.threads = `{"data":[` + thread + `,` + thread + `]}`
+
+			series, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, 10.0, series["threads_reads"])
+
+			got := make(map[string]float64)
+			for _, name := range []string{
+				"threads_sessions", "threads_zombies", "threads_active", "threads_draining", "threads_dormant",
+			} {
+				if value, ok := series[name]; ok {
+					got[name] = value
+				}
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 func TestCollector_Errors(t *testing.T) {
 	const (
 		denied   = "MaxScale denied access; check the username and password, and the addresses that its REST API allows"

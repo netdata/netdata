@@ -58,7 +58,7 @@ modules:
             The job uses the login that a new MaxScale has: the user `admin` with the password `mariadb`. If you changed this password or removed the user, the job fails. Then create a job with the same name in `go.d/maxscale.conf`, with `url`, `username`, and `password`. It replaces the discovered job. Add a job also if the REST API uses another port or HTTPS, or if MaxScale runs on another host.
         limits:
           description: |
-            - MaxScale before version 22.08 does not report sessions and zombie connections, and MaxScale before version 23.02 does not report the state of its threads. With these versions, the charts for them always show 0.
+            - The charts Current Sessions and Current Zombie Connections need MaxScale 22.08 or later. The chart Threads Count by State needs MaxScale 23.02 or later. Older versions do not report these values, so Netdata does not show the charts.
             - The Server State chart does not show the states `Auth Error` and `Need DNS lookup`. For example, a server that rejects the login of the MaxScale monitor is only `down` in the chart.
             - The names of two servers must differ in more than dots, backslashes, underscores, and single quotes. With `db.one` and `db_one`, Netdata shows only one of the servers, and logs a warning.
         performance_impact:
