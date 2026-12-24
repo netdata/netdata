@@ -1,6 +1,8 @@
 ### Understand the alert
 
-The `zfs_pool_health_state_crit` alert indicates that your ZFS pool is faulted or unavailable, which can cause access and data loss problems. It is important to identify the current state of the pool and take corrective actions to remedy the situation.
+The `zfs_pool_health_state_crit` alert indicates that your ZFS pool is faulted, unavailable or suspended, which can cause access and data loss problems. It is important to identify the current state of the pool and take corrective actions to remedy the situation.
+
+ZFS suspends a pool when it can no longer reach enough of its devices, for example after a cable, controller or power failure. By default, access to a suspended pool then blocks until you resume it, and programs that use the pool hang. The devices of a suspended pool can still show the `ONLINE` state.
 
 ### Troubleshoot the alert
 
@@ -21,6 +23,12 @@ The `zfs_pool_health_state_crit` alert indicates that your ZFS pool is faulted o
 3. **Repair the pool**
 
    Depending on the root cause of the problem, you may need to take different actions:
+
+   - Resume a SUSPENDED pool. First restore the connection to its devices, then run the `zpool clear` command. If the pool stays suspended, ZFS still cannot access the devices.
+
+      ```
+      zpool clear [pool_name]
+      ```
 
    - Repair file system errors using the `zpool scrub` command. This will initiate a scrub, which attempts to fix any errors in the pool.
    
