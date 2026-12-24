@@ -24,7 +24,7 @@ ZFS suspends a pool when it can no longer reach enough of its devices, for examp
 
    Depending on the root cause of the problem, you may need to take different actions:
 
-   - Resume a SUSPENDED pool. First restore the connection to its devices, then run the `zpool clear` command. If the pool stays suspended, ZFS still cannot access the devices.
+   - Resume a SUSPENDED pool. First restore the connection to its devices, then run the `zpool clear` command. If the pool stays suspended, ZFS still cannot access the devices. ZFS can also refuse to resume a pool that has the `multihost` property enabled, because another host may have imported it. In that case, first check which host uses the pool.
 
       ```
       zpool clear [pool_name]
