@@ -10,6 +10,7 @@ import (
 // collectTempdb leaves a gap when the space cannot be read.
 func (c *Collector) collectTempdb(ctx context.Context) {
 	if err := c.collectTempdbSpace(ctx); err != nil && ctx.Err() == nil {
+		c.metrics.instance.tempdbSpace.gap()
 		c.Limit("mssql:tempdb", 1, time.Hour).Warningf("%v", err)
 	}
 }
@@ -22,11 +23,7 @@ func (c *Collector) collectTempdbSpace(ctx context.Context) error {
 		return err
 	}
 
-	m := &c.metrics.instance
-	m.tempdbUserObjects.Observe(float64(userObjects))
-	m.tempdbInternalObjects.Observe(float64(internalObjects))
-	m.tempdbVersionStore.Observe(float64(versionStore))
-	m.tempdbOther.Observe(float64(mixedExtents))
-	m.tempdbFree.Observe(float64(free))
+	c.metrics.instance.tempdbSpace.observe(float64(userObjects), float64(internalObjects),
+		float64(versionStore), float64(mixedExtents), float64(free))
 	return nil
 }

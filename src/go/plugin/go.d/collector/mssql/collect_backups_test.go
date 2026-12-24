@@ -6,12 +6,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,11 +44,16 @@ func timesWithoutBackup(t *testing.T, c *Collector) map[string]time.Duration {
 	}))
 
 	got := make(map[string]time.Duration)
-	c.MetricStore().Read().ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
-		database, _ := labels.Get("database")
-		kind := strings.TrimPrefix(metric, "database_time_without_backup_")
-		got[database+" "+kind] = time.Duration(value) * time.Second
-	})
+	c.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
+			if math.IsNaN(value) {
+				return
+			}
+			database, _ := labels.Get("database")
+			kind := strings.TrimPrefix(metric, "database_time_without_backup_")
+			got[database+" "+kind] = time.Duration(value) * time.Second
+		})
 	return got
 }
 
@@ -206,6 +214,42 @@ func TestCollector_BackupHistoryFailureLeavesGap(t *testing.T) {
 	assert.Empty(t, timesWithoutBackup(t, c))
 	expectBackups(m, 0, appHistory(901, backupNowUTC.Add(-time.Hour)))
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
+}
+
+func TestCollector_BackupChartGaps(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+	for i, mode := range []string{"open", "closed", "open", "locked", "open", "closed", "closed", "open"} {
+		expectRequired(m)
+		if mode == "open" {
+			expectOptional(m)
+		} else {
+			expectLoad(m)
+			expectTempdb(m)
+			if mode == "closed" {
+				m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
+			} else {
+				m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))
+			}
+		}
+		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectReplication(m)
+		plan := collecttest.CollectPlan(t, c, engine)
+		seen := false
+		for _, action := range plan.Actions {
+			update, ok := action.(chartengine.UpdateChartAction)
+			if !ok || !strings.Contains(update.ChartID, "database_time_without_backup") {
+				continue
+			}
+			seen = true
+			require.Len(t, update.Values, 3)
+			for _, v := range update.Values {
+				assert.Equal(t, mode != "open", v.IsEmpty, "sample %d, dimension %s", i, v.Name)
+			}
+		}
+		assert.True(t, seen, "backup update at sample %d (%s)", i, mode)
+	}
 }
 
 func TestCollector_BackupSupport(t *testing.T) {

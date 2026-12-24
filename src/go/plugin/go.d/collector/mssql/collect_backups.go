@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -20,7 +21,9 @@ const (
 // The cursor covers only the databases visible during a successful read. READPAST,
 // permissions or AUTO_CLOSE can hide a database for longer than the overlap.
 type backupHistory struct {
-	byID    map[int64]databaseBackups
+	byID map[int64]databaseBackups
+	// Previously charted names, marked true by the current database inventory.
+	charts  map[string]bool
 	lastID  int64
 	retryAt time.Time
 }
@@ -48,11 +51,14 @@ func (c *Collector) collectBackups(ctx context.Context) {
 	info := c.currentServerInfo()
 	// Managed Instance doesn't expose a complete history. replica_id requires 2012.
 	if info.engineEdition == engineEditionAzureSQLManagedInstance ||
-		(info.majorVersion != 0 && info.majorVersion < majorVersion2012) ||
-		time.Now().Before(c.backups.retryAt) {
+		(info.majorVersion != 0 && info.majorVersion < majorVersion2012) {
 		return
 	}
 
+	if time.Now().Before(c.backups.retryAt) {
+		c.writeBackupGaps(nil)
+		return
+	}
 	after := max(0, c.backups.lastID-backupHistoryOverlap)
 	dbs, err := c.queryBackupsAfter(ctx, after)
 	if err == nil && after > 0 && c.backups.needsRescan(dbs, after) {
@@ -65,18 +71,41 @@ func (c *Collector) collectBackups(ctx context.Context) {
 				c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
 			}
 			c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
+			c.writeBackupGaps(nil)
 		}
 		return
 	}
 
 	if c.backups.byID == nil {
 		c.backups.byID = make(map[int64]databaseBackups)
+		c.backups.charts = make(map[string]bool)
 	}
+	c.writeBackupGaps(dbs)
 	for i := range dbs {
 		db := &dbs[i]
 		c.backups.lastID = db.backups.through
 		c.backups.byID[db.id] = db.backups
+		c.backups.charts[db.backups.identity.name] = false
 		c.writeTimeWithoutBackup(db)
+	}
+}
+
+// The Agent can interpolate across a missing update. Send an explicit gap while a
+// charted database is in the catalog and once more when it disappears.
+func (c *Collector) writeBackupGaps(dbs []backupDatabase) {
+	charts := c.backups.charts
+	for i := range dbs {
+		delete(charts, dbs[i].backups.identity.name)
+	}
+	for name, present := range charts {
+		c.metrics.database.withoutBackup.full.ObservePoint(metrix.MeasureSetPoint{
+			Values: []float64{math.NaN()},
+		}, c.metrics.databaseLabels(name))
+		if present {
+			charts[name] = false
+		} else {
+			delete(charts, name)
+		}
 	}
 }
 
@@ -130,18 +159,20 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backu
 func (c *Collector) writeTimeWithoutBackup(db *backupDatabase) {
 	m := &c.metrics.database.withoutBackup
 	labels := c.metrics.databaseLabels(db.backups.identity.name)
-	observe := func(metric metrix.SnapshotGauge, finished time.Time) {
+	seconds := func(finished time.Time) float64 {
 		age := db.nowUTC.Sub(finished)
 		if finished.IsZero() {
 			age = db.nowLocal.Sub(db.backups.identity.created)
 		}
-		metric.Observe(max(0, age.Truncate(time.Second).Seconds()), labels)
+		return max(0, age.Truncate(time.Second).Seconds())
 	}
-	observe(m.full, db.backups.full)
+	m.full.ObservePoint(metrix.MeasureSetPoint{
+		Values: []float64{seconds(db.backups.full)},
+	}, labels)
 	if !db.backups.differential.IsZero() {
-		observe(m.differential, db.backups.differential)
+		m.differential.Observe(seconds(db.backups.differential), labels)
 	}
 	if db.hasLogBackups {
-		observe(m.log, db.backups.log)
+		m.log.Observe(seconds(db.backups.log), labels)
 	}
 }

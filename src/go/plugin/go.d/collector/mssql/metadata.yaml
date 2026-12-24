@@ -112,7 +112,8 @@ modules:
               still exists; if the history is purged before collection, it is reported as `ok`.
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
             - The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
-              happened between two collections.
+              happened between two collections. If a query for these charts or tempdb space fails, its charts show
+              a gap. CPU usage is calculated from counters and can span a missed sample.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -137,8 +138,10 @@ modules:
               recovery model. Copy-only and snapshot backups count as full backups. The chart does not tell whether a
               backup can be restored or still exists.
             - A new name for a database counts as its creation, so the time without a backup starts again from 0 although
-              no backup was taken. After a restart of the job, only backups that are still in the history count. Keep the
-              history longer than the longest pause between two backups.
+              no backup was taken. SQL Server records creation times in backup history to the second. If a database
+              gets the same name twice within that second, the two names can share a backup history.
+              After a restart of the job, only backups that are still in the history count. Keep the history longer
+              than the longest pause between two backups.
             - SQL Server records the UTC offset at the start of a backup. A backup spanning a clock change can have
               an age off by the size of that change. The same applies to the time since creation when there is no
               matching backup, because SQL Server records the creation time without an offset.

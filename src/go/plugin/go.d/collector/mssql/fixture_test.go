@@ -179,14 +179,18 @@ func expectWaits(mock sqlmock.Sqlmock) {
 // expectOptional covers the areas that every instance has, and that leave gaps when they fail.
 func expectOptional(mock sqlmock.Sqlmock) {
 	expectLoad(mock)
-	mock.ExpectQuery(queryTempdbSpace).
-		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
-			AddRow(8192, 16384, 24576, 32768, 40960))
+	expectTempdb(mock)
 	now := serverStart.Add(100 * time.Hour)
 
 	mock.ExpectQuery(queryBackups).WillReturnRows(backupRows().
 		AddRow(5, "AppDB", "app", serverStart, true, now, now, 7,
 			now.Add(-70*time.Second), now.Add(-50*time.Second), now.Add(-30*time.Second)))
+}
+
+func expectTempdb(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(queryTempdbSpace).
+		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
+			AddRow(8192, 16384, 24576, 32768, 40960))
 }
 
 func backupRows() *sqlmock.Rows {

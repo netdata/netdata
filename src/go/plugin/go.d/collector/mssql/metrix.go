@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"math"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -22,6 +23,40 @@ type metrics struct {
 	job         jobMetrics
 	replication replicationMetrics
 	ag          agMetrics
+}
+
+// A failed optional read should leave a gap in an existing chart, without
+// creating charts for sources the login has never been able to read.
+type optionalGauges struct {
+	gauge metrix.SnapshotMeasureSetGauge
+	empty metrix.MeasureSetPoint
+	seen  bool
+}
+
+func newOptionalGauges(meter metrix.SnapshotMeter, name string, fields ...metrix.MeasureFieldSpec) optionalGauges {
+	empty := make([]float64, len(fields))
+	for i := range empty {
+		empty[i] = math.NaN()
+	}
+	return optionalGauges{
+		gauge: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(fields...)),
+		empty: metrix.MeasureSetPoint{
+			Values: empty,
+		},
+	}
+}
+
+func (m *optionalGauges) observe(values ...float64) {
+	m.gauge.ObservePoint(metrix.MeasureSetPoint{
+		Values: values,
+	})
+	m.seen = true
+}
+
+func (m *optionalGauges) gap() {
+	if m.seen {
+		m.gauge.ObservePoint(m.empty)
+	}
 }
 
 type instanceMetrics struct {
@@ -44,20 +79,12 @@ type instanceMetrics struct {
 	osPagefileUsed       metrix.SnapshotGauge
 	osPagefileAvailable  metrix.SnapshotGauge
 
-	activeSessions     [activityNone]metrix.SnapshotGauge
-	cpuUser            metrix.SnapshotCounter
-	cpuSystem          metrix.SnapshotCounter
-	tasksWaitingCPU    metrix.SnapshotGauge
-	tasksWaitingWorker metrix.SnapshotGauge
-	workersActive      metrix.SnapshotGauge
-	workersLimit       metrix.SnapshotGauge
-	workerUtilization  metrix.SnapshotGauge
-
-	tempdbUserObjects     metrix.SnapshotGauge
-	tempdbInternalObjects metrix.SnapshotGauge
-	tempdbVersionStore    metrix.SnapshotGauge
-	tempdbOther           metrix.SnapshotGauge
-	tempdbFree            metrix.SnapshotGauge
+	activeSessions optionalGauges
+	cpuUser        metrix.SnapshotCounter
+	cpuSystem      metrix.SnapshotCounter
+	tasksWaiting   optionalGauges
+	workers        optionalGauges
+	tempdbSpace    optionalGauges
 
 	bufferCacheHitRatio      metrix.SnapshotGauge
 	bufferPageLifeExpectancy metrix.SnapshotGauge
@@ -92,7 +119,10 @@ type databaseMetrics struct {
 	ioOperations metrix.SnapshotMeasureSetGauge
 	ioLatency    metrix.SnapshotMeasureSetGauge
 
-	withoutBackup struct{ full, differential, log metrix.SnapshotGauge }
+	withoutBackup struct {
+		full              metrix.SnapshotMeasureSetGauge
+		differential, log metrix.SnapshotGauge
+	}
 
 	logFlushes     metrix.SnapshotCounter
 	logFlushed     metrix.SnapshotCounter
@@ -182,9 +212,11 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 }
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
-	var activeSessions [activityNone]metrix.SnapshotGauge
+	var activeSessions [activityNone]metrix.MeasureFieldSpec
 	for i, name := range activityNames {
-		activeSessions[i] = meter.Gauge("active_sessions_" + name)
+		activeSessions[i] = metrix.MeasureFieldSpec{
+			Name: name,
+		}
 	}
 	return instanceMetrics{
 		userConnections:      meter.Gauge("user_connections"),
@@ -206,20 +238,43 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
 		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
 
-		activeSessions:     activeSessions,
-		cpuUser:            meter.Counter("cpu_user_ms"),
-		cpuSystem:          meter.Counter("cpu_system_ms"),
-		tasksWaitingCPU:    meter.Gauge("tasks_waiting_cpu"),
-		tasksWaitingWorker: meter.Gauge("tasks_waiting_worker_thread"),
-		workersActive:      meter.Gauge("worker_threads_active"),
-		workersLimit:       meter.Gauge("worker_threads_limit"),
-		workerUtilization:  meter.Gauge("worker_thread_utilization", metrix.WithFloat(true)),
-
-		tempdbUserObjects:     meter.Gauge("tempdb_space_user_objects"),
-		tempdbInternalObjects: meter.Gauge("tempdb_space_internal_objects"),
-		tempdbVersionStore:    meter.Gauge("tempdb_space_version_store"),
-		tempdbOther:           meter.Gauge("tempdb_space_other"),
-		tempdbFree:            meter.Gauge("tempdb_space_free"),
+		activeSessions: newOptionalGauges(meter, "active_sessions", activeSessions[:]...),
+		cpuUser:        meter.Counter("cpu_user_ms"),
+		cpuSystem:      meter.Counter("cpu_system_ms"),
+		tasksWaiting: newOptionalGauges(meter, "tasks_waiting",
+			metrix.MeasureFieldSpec{
+				Name: "cpu",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "worker_thread",
+			}),
+		workers: newOptionalGauges(meter, "worker_threads",
+			metrix.MeasureFieldSpec{
+				Name: "active",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "limit",
+			},
+			metrix.MeasureFieldSpec{
+				Name:  "utilization",
+				Float: true,
+			}),
+		tempdbSpace: newOptionalGauges(meter, "tempdb_space",
+			metrix.MeasureFieldSpec{
+				Name: "user_objects",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "internal_objects",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "version_store",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "other",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "free",
+			}),
 
 		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
 		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),
@@ -283,7 +338,12 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 	)
 	m.ioOperations = meter.MeasureSetGauge("database_io_operations", fields)
 	m.ioLatency = meter.MeasureSetGauge("database_io_latency", fields)
-	m.withoutBackup.full = meter.Gauge("database_time_without_backup_full")
+	// Only full is always present. An empty full value updates the chart without
+	// introducing log or differential dimensions on databases that never had them.
+	m.withoutBackup.full = meter.MeasureSetGauge("database_time_without_backup",
+		metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{
+			Name: "full",
+		}))
 	m.withoutBackup.differential = meter.Gauge("database_time_without_backup_differential")
 	m.withoutBackup.log = meter.Gauge("database_time_without_backup_log")
 	return m

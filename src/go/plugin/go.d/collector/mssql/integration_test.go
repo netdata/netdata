@@ -44,8 +44,6 @@ func TestIntegration_FullCollection(t *testing.T) {
 		for _, metric := range []string{
 			"batch_requests", "sql_compilations", "sql_recompilations",
 			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
-			// One of each optional read. A failure of these reads leaves a gap and no error.
-			"active_sessions_cpu", "worker_threads_limit", "worker_thread_utilization", "tempdb_space_free",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
@@ -61,6 +59,15 @@ func TestIntegration_FullCollection(t *testing.T) {
 		}
 		if life, ok := reader.Value("buffer_page_life_expectancy", nil); ok {
 			assert.GreaterOrEqual(t, life, 0.0)
+		}
+		// An optional read can fail without failing the cycle. Check actual samples.
+		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
+			values, ok := reader.MeasureSet(name, nil)
+			require.True(t, ok, name)
+			require.NotEmpty(t, values.Values, name)
+			for _, v := range values.Values {
+				assert.GreaterOrEqual(t, v, 0.0, name)
+			}
 		}
 		for _, name := range []string{"master", "tempdb", "msdb", "model"} {
 			_, ok := reader.StateSet("database_state", metrix.Labels{

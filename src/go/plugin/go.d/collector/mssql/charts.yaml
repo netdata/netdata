@@ -51,7 +51,7 @@ groups:
       - tasks_waiting_worker_thread
       - worker_threads_active
       - worker_threads_limit
-      - worker_thread_utilization
+      - worker_threads_utilization
     charts:
       - context: active_sessions
         title: Active sessions by what they do
@@ -132,7 +132,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: worker_thread_utilization
+          - selector: worker_threads_utilization
             name: used
 
   - family: processes

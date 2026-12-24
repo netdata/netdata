@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"math"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
@@ -84,9 +85,12 @@ func activityOf(waitType string) activity {
 // charts and does not fail the cycle.
 func (c *Collector) collectLoad(ctx context.Context) {
 	if err := c.collectActiveSessions(ctx); err != nil && ctx.Err() == nil {
+		c.metrics.instance.activeSessions.gap()
 		c.Limit("mssql:active-sessions", 1, time.Hour).Warningf("%v", err)
 	}
 	if err := c.collectSchedulers(ctx); err != nil && ctx.Err() == nil {
+		c.metrics.instance.tasksWaiting.gap()
+		c.metrics.instance.workers.gap()
 		c.Limit("mssql:schedulers", 1, time.Hour).Warningf("%v", err)
 	}
 }
@@ -118,15 +122,13 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 		return err
 	}
 
-	var counts [activityNone]int
+	var counts [activityNone]float64
 	for _, s := range sessions {
 		if s.user && s.activity != activityNone {
 			counts[s.activity]++
 		}
 	}
-	for i, count := range counts {
-		c.metrics.instance.activeSessions[i].Observe(float64(count))
-	}
+	c.metrics.instance.activeSessions.observe(counts[:]...)
 	return nil
 }
 
@@ -148,13 +150,12 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 		m.cpuUser.ObserveTotal(float64(userMS.Int64))
 		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64))
 	}
-	m.tasksWaitingCPU.Observe(float64(runnable))
-	m.tasksWaitingWorker.Observe(float64(queued))
-	m.workersActive.Observe(float64(workers))
-	m.workersLimit.Observe(float64(maxWorkers))
+	m.tasksWaiting.observe(float64(runnable), float64(queued))
 	// The limit can change online. The alert needs the percentage at each sample.
+	used := math.NaN()
 	if maxWorkers > 0 {
-		m.workerUtilization.Observe(100 * float64(workers) / float64(maxWorkers))
+		used = 100 * float64(workers) / float64(maxWorkers)
 	}
+	m.workers.observe(float64(workers), float64(maxWorkers), used)
 	return nil
 }

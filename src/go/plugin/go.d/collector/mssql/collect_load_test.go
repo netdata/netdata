@@ -9,6 +9,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,12 +97,14 @@ func TestCollector_ActiveSessions(t *testing.T) {
 
 			got := make(map[string]float64)
 			dimensions := 0
-			c.MetricStore().Read().ForEachSeries(func(metric string, _ metrix.LabelView, value float64) {
-				dimensions++
-				if value != 0 {
-					got[strings.TrimPrefix(metric, "active_sessions_")] = value
-				}
-			})
+			c.MetricStore().
+				Read(metrix.ReadFlatten()).
+				ForEachSeries(func(metric string, _ metrix.LabelView, value float64) {
+					dimensions++
+					if value != 0 {
+						got[strings.TrimPrefix(metric, "active_sessions_")] = value
+					}
+				})
 			assert.Equal(t, test.want, got)
 			assert.Equal(t, len(activityNames), dimensions, "every dimension has a value")
 		})
@@ -121,12 +125,55 @@ func TestCollector_OptionalFailureLeavesGap(t *testing.T) {
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
 	reader := c.MetricStore().Read()
-	for _, name := range []string{"active_sessions_cpu", "cpu_user_ms", "tasks_waiting_cpu", "tempdb_space_free"} {
-		_, ok := reader.Value(name, nil)
+	for _, name := range []string{"active_sessions", "worker_threads", "tasks_waiting", "tempdb_space"} {
+		_, ok := reader.MeasureSet(name, nil)
 		assert.False(t, ok, name)
 	}
+	_, hasCPU := reader.Value("cpu_user_ms", nil)
+	assert.False(t, hasCPU)
 	_, ok := reader.Value("user_connections", nil)
 	assert.True(t, ok)
+}
+
+func TestCollector_OptionalGaugeGaps(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+	for i, available := range []bool{false, true, false, false, true} {
+		expectRequired(m)
+		if available {
+			expectOptional(m)
+		} else {
+			for _, q := range []string{queryActiveSessions, querySchedulers, queryTempdbSpace, queryBackups} {
+				m.ExpectQuery(q).WillReturnError(errors.New("permission denied"))
+			}
+		}
+		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectReplication(m)
+		plan := collecttest.CollectPlan(t, c, engine)
+		for _, chart := range []string{"active_sessions", "tasks_waiting", "worker_threads", "worker_thread_utilization", "tempdb_space"} {
+			seen := false
+			for _, action := range plan.Actions {
+				update, ok := action.(chartengine.UpdateChartAction)
+				if !ok || !strings.Contains(update.ChartID, chart) {
+					continue
+				}
+				seen = true
+				require.NotEmpty(t, update.Values)
+				if available && chart == "worker_thread_utilization" {
+					require.Len(t, update.Values, 1)
+					used := update.Values[0]
+					assert.Equal(t, "used", used.Name)
+					assert.True(t, used.IsFloat)
+					assert.Equal(t, 100.0*95/576, used.Float64)
+				}
+				for _, v := range update.Values {
+					assert.Equal(t, !available, v.IsEmpty, "sample %d, chart %s dimension %s", i, chart, v.Name)
+				}
+			}
+			assert.Equal(t, i > 0, seen, "sample %d, chart %s", i, chart)
+		}
+	}
 }
 
 func TestCollector_WorkerUtilization(t *testing.T) {
@@ -145,7 +192,11 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"user", "kernel", "runnable", "queued", "active", "limit"}).
 				AddRow(100, 200, 1, 2, sample.active, sample.limit))
 		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
-		got, ok := c.MetricStore().Read().Value("worker_thread_utilization", nil)
+		got, ok := c.MetricStore().
+			Read(metrix.ReadFlatten()).
+			Value("worker_threads_utilization", metrix.Labels{
+				metrix.MeasureSetFieldLabel: "utilization",
+			})
 		require.True(t, ok)
 		assert.Equal(t, sample.want, got)
 	}
@@ -166,10 +217,10 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 		reader := c.MetricStore().Read()
 		_, ok := reader.Value("cpu_user_ms", nil)
 		assert.Equal(t, cpu, ok, version)
-		for name, want := range map[string]float64{"tasks_waiting_cpu": 4, "tasks_waiting_worker_thread": 5, "worker_threads_active": 6, "worker_threads_limit": 8, "worker_thread_utilization": 75} {
-			got, ok := reader.Value(name, nil)
+		for name, want := range map[string][]float64{"tasks_waiting": {4, 5}, "worker_threads": {6, 8, 75}} {
+			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
-			assert.Equal(t, want, got, name)
+			assert.Equal(t, want, got.Values, name)
 		}
 	}
 }

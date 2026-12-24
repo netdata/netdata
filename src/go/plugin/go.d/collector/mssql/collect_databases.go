@@ -77,6 +77,9 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 			return nil
 		}
 
+		if _, charted := c.backups.charts[database]; charted {
+			c.backups.charts[database] = true
+		}
 		accessMode := "read_write"
 		if readOnly {
 			accessMode = "read_only"
