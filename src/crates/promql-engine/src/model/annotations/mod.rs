@@ -362,8 +362,26 @@ impl Annotations {
 
 pub(crate) struct AnnotationBuilder {
     entries: Vec<Annotation>,
+    /// Made for the first entry: a long query has a builder for each of its parts, and most stay empty.
+    lookup: Option<Box<Lookup>>,
+}
+
+struct Lookup {
     /// The entries by the hash of their text.
     index: PositionIndex,
+    /// What `add` got last, with `last_metric`, if nothing has changed since: the same again changes nothing.
+    last: Option<(AnnotationKind, Span)>,
+    last_metric: Vec<u8>,
+}
+
+impl Lookup {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            index: PositionIndex::new(),
+            last: None,
+            last_metric: Vec::new(),
+        })
+    }
 }
 
 // The non-matrix call closure and rangeEval can retain the same special error object.
@@ -455,13 +473,13 @@ impl AnnotationBuilder {
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
-            index: PositionIndex::new(),
+            lookup: None,
         }
     }
 
     /// The entry with the text of `other`.
     fn position(&self, other: &Annotation, account: &QueryAccounting) -> Option<usize> {
-        self.index.find(
+        self.lookup.as_ref()?.index.find(
             other.hash,
             |position| {
                 let entry = &self.entries[position];
@@ -484,6 +502,13 @@ impl AnnotationBuilder {
         query: &[u8],
         account: &QueryAccounting,
     ) {
+        // A function raises the same for a series at each step, and its text is long.
+        if let Some(lookup) = &self.lookup
+            && lookup.last == Some((kind, span))
+            && lookup.last_metric == metric
+        {
+            return;
+        }
         let mut raw_message = Vec::new();
         append(&mut raw_message, kind.prefix().as_bytes(), account);
         if let AnnotationKind::IncompatibleBinaryTypes {
@@ -526,7 +551,13 @@ impl AnnotationBuilder {
         ) {
             crate::model::label_sets::quoted(&mut raw_message, metric, account);
         }
-        self.add_generated(kind, raw_message, span, query, account, None)
+        self.add_generated(kind, raw_message, span, query, account, None);
+        if !kind.counts_occurrences()
+            && let Some(lookup) = &mut self.lookup
+        {
+            lookup.last = Some((kind, span));
+            metric.clone_into(&mut lookup.last_metric);
+        }
     }
 
     pub(crate) fn add_invalid_quantile(
@@ -687,6 +718,8 @@ impl AnnotationBuilder {
         account: &QueryAccounting,
         one_graph: bool,
     ) {
+        let lookup = self.lookup.get_or_insert_with(Lookup::new);
+        lookup.last = None;
         if let Some(index) = found {
             if incoming.kind == self.entries[index].kind && incoming.kind.counts_occurrences() {
                 // Special merges retain the previous object's first position.
@@ -706,7 +739,8 @@ impl AnnotationBuilder {
         } else {
             let entries = &self.entries;
             let hash_of = |prior: usize| entries[prior].hash;
-            self.index
+            lookup
+                .index
                 .insert_new(incoming.hash, entries.len(), hash_of, account);
             self.entries.push(incoming);
         }
@@ -974,6 +1008,53 @@ mod tests {
         add(&mut builder);
         assert_eq!(builder.entries.len(), 1);
         assert_eq!(builder.entries[0].kind, kind);
+    }
+
+    #[test]
+    fn the_same_annotation_again_costs_no_work() {
+        let account = QueryAccounting::default();
+        let mut builder = AnnotationBuilder::new();
+        let mut add = |kind, metric: &[u8]| {
+            let before = account.snapshot().work;
+            builder.add(kind, metric, Span { start: 0, end: 1 }, b"m", &account);
+            account.snapshot().work - before
+        };
+        let kind = AnnotationKind::PossibleNonCounter;
+        assert!(add(kind, b"metric") > 100);
+        assert_eq!(add(kind, b"metric"), 0);
+        assert!(add(kind, b"gauge1") > 100);
+        assert!(add(AnnotationKind::NativeHistogramNotCounter, b"gauge1") > 100);
+        assert!(add(kind, b"gauge1") > 100);
+        assert_eq!(add(kind, b"gauge1"), 0);
+        // Each of these counts.
+        assert!(add(AnnotationKind::StartTimeOverlap, b"gauge1") > 100);
+        assert!(add(AnnotationKind::StartTimeOverlap, b"gauge1") > 100);
+        assert_eq!(builder.entries.len(), 4);
+        assert_eq!(builder.entries[3].occurrences, 2);
+        // A part of the query without notes keeps nothing for them.
+        assert!(AnnotationBuilder::new().lookup.is_none());
+        assert_eq!(size_of::<AnnotationBuilder>(), 4 * size_of::<usize>());
+    }
+
+    #[test]
+    fn the_last_place_of_a_text_stays_also_when_an_earlier_one_comes_again() {
+        let account = QueryAccounting::default();
+        let query = b"a+b";
+        let kind = AnnotationKind::PossibleNonCounter;
+        let (left, right) = (Span { start: 0, end: 1 }, Span { start: 2, end: 3 });
+        let mut builder = AnnotationBuilder::new();
+        for span in [left, left, right, right, left, right, left] {
+            builder.add(kind, b"m", span, query, &account);
+            assert_eq!(builder.entries[0].span, Some(span));
+        }
+        let mut other = AnnotationBuilder::new();
+        other.add(kind, b"m", right, query, &account);
+        builder.merge(other, query, &account);
+        assert_eq!(builder.entries[0].span, Some(right));
+        builder.add(kind, b"m", left, query, &account);
+        assert_eq!(builder.entries[0].span, Some(left));
+        assert!(builder.entries[0].message.ends_with(b" (1:1)"));
+        assert_eq!(builder.entries.len(), 1);
     }
 
     #[test]
