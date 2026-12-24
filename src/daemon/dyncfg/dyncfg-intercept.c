@@ -437,9 +437,12 @@ static const char *dyncfg_check_registration(DYNCFG *df, DYNCFG *route, const ch
     if(!dyncfg_mutation(cmd))
         return NULL;
 
+    // A correction may be running even when persisting it failed. Let
+    // Disable stop it, but never overwrite the damaged record with flags.
+    bool stop_live = cmd == DYNCFG_CMD_DISABLE && r->phase == DYNCFG_ADOPTED;
     if(dyncfg_file_unsafe(id) || (child && dyncfg_file_unsafe(child)) ||
        (parent && dyncfg_file_unsafe(string2str(df->template))) ||
-       (df->dyncfg.invalid_payload && cmd != DYNCFG_CMD_REMOVE && cmd != DYNCFG_CMD_UPDATE))
+       (df->dyncfg.invalid_payload && !stop_live && cmd != DYNCFG_CMD_REMOVE && cmd != DYNCFG_CMD_UPDATE))
         return "repair the saved configuration before changing this job";
     if(dyncfg_registration_busy(df)) {
         if(cmd == DYNCFG_CMD_DISABLE && !r->edit_deadline && r->phase != DYNCFG_ADDING) {

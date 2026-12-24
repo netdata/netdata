@@ -81,9 +81,10 @@ removable job. GET can return an inactive reference if one exists. It never retu
 saved bytes. If files are ambiguous or unreadable, correct the affected local files and restart
 the Agent to reload them. Restarting only the plugin uses the same in-memory inventory.
 
-If saving an Add fails, the new binding stays passive. Correct the storage problem and restart
-the plugin before retrying the Add. A failed write after a live Update can leave the plugin
-using different settings from the last successful save. Check the error and retry the Update.
+If saving an Add fails, the new binding stays passive. Correct the storage problem and check
+for an incomplete file before retrying. Restart the plugin to release an unsaved reservation.
+If the write left a damaged file, repair it and restart the Agent. After a failed save, a live
+Update or Disable may have taken effect only in the plugin. Check the error and retry the edit.
 
 Both sides must support this extension for ordered startup. Existing plugins that do not opt in,
 including non-collector configurations, use the original protocol below. With an older Agent the

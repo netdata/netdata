@@ -1258,7 +1258,9 @@ static void dyncfg_restore_policy_retry_unittest(void) {
     dyncfg_file_unittest_remove(id);
 }
 
-static void dyncfg_restore_crossing_repair_unittest(bool policy_first) {
+enum repair_outcome { REPAIR_FIRST, POLICY_FIRST, REPAIR_SAVE_FAILED };
+
+static void dyncfg_restore_crossing_repair_unittest(enum repair_outcome order) {
     struct restore_test_plugin plugin = {0};
     const char *id = "unittest:repair";
     const char *child = "unittest:repair:job";
@@ -1280,14 +1282,31 @@ static void dyncfg_restore_crossing_repair_unittest(bool policy_first) {
     dyncfg_add_low_level(&job);
     restore_test_answer(&plugin.calls[0], 422);
     restore_test_call("config unittest:repair:job update", edit, payload);
+    if(order == REPAIR_SAVE_FAILED) {
+        const char *path = dyncfg_globals.dir;
+        char missing[PATH_MAX];
+        snprintfz(missing, sizeof(missing), "%s/missing", path);
+        dyncfg_globals.dir = missing;
+        restore_test_answer(&plugin.calls[1], 202);
+        dyncfg_globals.dir = path;
+        restore_test_call("config unittest:repair:job disable", wb, NULL);
+        dyncfg_status_unittest_check(plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 "),
+                                     child, "Disable reaches a live correction after a failed save");
+        if(plugin.count == 3)
+            restore_test_answer(&plugin.calls[2], 200);
+        dyncfg_status_unittest_check(df->dyncfg.invalid_payload && !df->dyncfg.user_disabled && !df->dyncfg.saves &&
+                                     strstr(buffer_tostring(wb), "could not save"), child,
+                                     "failed flag persistence is reported without replacing damaged settings");
+        goto cleanup;
+    }
     // The correction committed, but its result has not reached the daemon.
     restore_test_call("config unittest:repair disable", wb, NULL);
     bool wrapped = plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 ");
     dyncfg_status_unittest_check(wrapped, child, "template Disable reaches an already corrected binding");
-    if(policy_first)
+    if(order == POLICY_FIRST)
         restore_test_answer(&plugin.calls[2], wrapped ? 200 : 503);
     restore_test_answer(&plugin.calls[1], 202);
-    if(!policy_first)
+    if(order == REPAIR_FIRST)
         restore_test_answer(&plugin.calls[2], wrapped ? 200 : 503);
     if(plugin.count == 4) {
         dyncfg_status_unittest_check(strstr(plugin.calls[3].command, " disable restore-v1 ") != NULL,
@@ -1297,6 +1316,7 @@ static void dyncfg_restore_crossing_repair_unittest(bool policy_first) {
     dyncfg_status_unittest_check(df->registration.phase == DYNCFG_ADOPTED && !dyncfg_registration_busy(df) &&
                                  !df->dyncfg.invalid_payload && df->dyncfg.saves == 1, child,
                                  "late replies leave a saved correction under template policy");
+cleanup:
     dyncfg_plugin_delete(localhost, child, NULL, generation);
     dyncfg_plugin_delete(localhost, id, NULL, "t1");
     dyncfg_file_unittest_remove(child);
@@ -1338,6 +1358,46 @@ static void dyncfg_restore_hidden_add_unittest(void) {
     dyncfg_add_low_level(&parent);
     dyncfg_status_unittest_check(!dyncfg_lookup(child), child, "legacy template releases obsolete hidden job");
     dyncfg_del_low_level(localhost, id);
+}
+
+static void dyncfg_restore_hidden_discovery_unittest(bool accepted) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:stock_race";
+    const char *child = "unittest:stock_race:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    job.source_type = DYNCFG_SOURCE_TYPE_STOCK;
+    dyncfg_add_low_level(&parent);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_plugin_unlist(child, NULL, "g1b");
+    restore_test_call("config unittest:stock_race add job", wb, payload);
+    char added[DYNCFG_GENERATION_SIZE];
+    snprintfz(added, sizeof(added), "a%" PRIu64, dyncfg_lookup(child)->registration.stock_add);
+    job.source_type = DYNCFG_SOURCE_TYPE_USER;
+    job.generation = "g2b";
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 2, child, "crossing discovery waits for the stock Add");
+    restore_test_answer(&plugin.calls[1], accepted ? 202 : 422);
+    if(accepted) {
+        job.generation = added;
+        job.restore_role = "added";
+        job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+    }
+    // On rejection Go restates the passive registration.
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 3 &&
+                                 strstr(plugin.calls[2].command, accepted ? " enabled current" : " enabled file") &&
+                                 dyncfg_file_present(child) == accepted, child, "one decision for the winner");
+    if(plugin.count >= 3)
+        restore_test_answer(&plugin.calls[2], 202);
+    dyncfg_plugin_delete(localhost, child, NULL, job.generation);
+    dyncfg_plugin_delete(localhost, id, NULL, "t1");
+    dyncfg_file_unittest_remove(child);
 }
 
 static void dyncfg_restore_failed_add_unittest(void) {
@@ -1726,9 +1786,12 @@ int dyncfg_unittest(void) {
     dyncfg_restore_single_unittest();
     dyncfg_restore_policy_unittest();
     dyncfg_restore_policy_retry_unittest();
-    dyncfg_restore_crossing_repair_unittest(false);
-    dyncfg_restore_crossing_repair_unittest(true);
+    dyncfg_restore_crossing_repair_unittest(REPAIR_FIRST);
+    dyncfg_restore_crossing_repair_unittest(POLICY_FIRST);
+    dyncfg_restore_crossing_repair_unittest(REPAIR_SAVE_FAILED);
     dyncfg_restore_hidden_add_unittest();
+    dyncfg_restore_hidden_discovery_unittest(true);
+    dyncfg_restore_hidden_discovery_unittest(false);
     dyncfg_restore_failed_add_unittest();
     dyncfg_restore_hidden_unittest();
     dyncfg_restore_named_unittest();

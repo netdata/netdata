@@ -116,7 +116,8 @@ bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old) {
 
     // A named override is restored through the template, even when a file
     // arrives first. Never overwrite its reserved generation or saved source.
-    if(s->type == DYNCFG_TYPE_JOB && old && (has_replacement(old) || (r && r->phase == DYNCFG_ADDING)))
+    bool adding = r && (r->phase == DYNCFG_ADDING || r->stock_add);
+    if(s->type == DYNCFG_TYPE_JOB && old && (has_replacement(old) || adding))
         return false;
     return !same || old->transport != s->transport;
 }
