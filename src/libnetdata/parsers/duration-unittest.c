@@ -22,7 +22,20 @@ static const duration_test_case_t test_cases[] = {
     { "7d", NULL, "s", 604800, true, "7d", "7 days to seconds" },
     { "1w", NULL, "d", 7, true, "7d", "1 week to days" },
     { "30s", NULL, "s", 30, true, "30s", "30 seconds to seconds" },
-    
+
+    // Case-sensitive units: an exact match wins, other spellings match case-insensitively
+    { "1M", NULL, "d", 30, true, "1mo", "M is months, not minutes" },
+    { "6M", "d", "s", 15552000, true, "6mo", "6 months to seconds with default days" },
+    { "1m", NULL, "s", 60, true, "1m", "m is minutes" },
+    { "1M1m", NULL, "s", 2592060, true, "1mo1m", "months and minutes together" },
+    { "1M ago", NULL, "s", -2592000, true, "-1mo", "M with ago is months" },
+    { "6", "M", "s", 15552000, true, "6mo", "plain 6 with default unit M is months" },
+    { "1Mo", NULL, "d", 30, true, "1mo", "mixed-case Mo is months" },
+    { "5Min", NULL, "s", 300, true, "5m", "mixed-case Min is minutes" },
+    { "100MS", NULL, "ms", 100, true, "100ms", "upper-case MS is milliseconds" },
+    { "1Y", NULL, "d", 365, true, "1y", "Y is years" },
+    { "1y", NULL, "d", 365, true, "1y", "y is years" },
+
     // Full unit names (lowercase)
     { "7 days", NULL, "s", 604800, true, "7d", "7 days (full) to seconds" },
     { "2 hours", NULL, "s", 7200, true, "2h", "2 hours (full) to seconds" },

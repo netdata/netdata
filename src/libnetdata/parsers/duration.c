@@ -97,6 +97,14 @@ static inline const struct duration_unit *duration_find_unit(const char *unit) {
     if(!unit || !*unit)
         unit = "ns";
 
+    // exact match first, so that case-sensitive units keep their meaning (M = months, m = minutes)
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+        const struct duration_unit *du = &units[i];
+        if (strcmp(unit, du->unit) == 0)
+            return du;
+    }
+
+    // then any other spelling, case-insensitively (e.g. Min, MS, Days)
     for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
         const struct duration_unit *du = &units[i];
         if (strcasecmp(unit, du->unit) == 0)
