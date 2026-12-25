@@ -8,15 +8,24 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 )
 
-// markStatement starts query with the marker that tells Netdata's own statements apart in the statistics views.
+// markStatement puts the marker that tells Netdata's own statements apart in the statistics views after the first word
+// of query, which must be a keyword. PostgreSQL 18 and later do not record a comment before the first word, and
+// pg_stat_activity cuts the end of a long text.
 func markStatement(query string) string {
-	return pgfunc.StatementMarker + " " + query
+	query = strings.TrimSpace(query)
+	end := strings.IndexFunc(query, func(r rune) bool { return !unicode.IsLetter(r) })
+	if end < 0 {
+		end = len(query) // a single word, such as COMMIT
+	}
+	return query[:end] + " " + pgfunc.StatementMarker + query[end:]
 }
 
 // markingConnector gives every session of a pool the marker: markedConn.
@@ -30,9 +39,9 @@ func (c markingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return markedConn{conn}, nil
 }
 
-// markedConn is a driver session that starts every statement it sends with the marker. database/sql would let the
-// driver send its own BEGIN, COMMIT and ROLLBACK, so markedConn sends them as statements. The optional driver
-// interfaces pass through; where the session lacks one, markedConn answers as database/sql does without it.
+// markedConn is a driver session that marks every statement it sends (markStatement). database/sql would let the driver
+// send its own BEGIN, COMMIT and ROLLBACK, so markedConn sends them as statements. The optional driver interfaces pass
+// through; where the session lacks one, markedConn answers as database/sql does without it.
 type markedConn struct{ driver.Conn }
 
 func (c markedConn) Prepare(query string) (driver.Stmt, error) {

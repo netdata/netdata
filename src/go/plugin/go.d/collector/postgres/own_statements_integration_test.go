@@ -74,8 +74,37 @@ ORDER BY query`, o.login)
 	return own, other
 }
 
-// Every statement the collector and its Functions send, over the pools and the plan connections, starts with the
-// marker; the application's statement under the same role does not.
+// OwnStatementSQL accepts the marker after the first word, and at the start as earlier versions sent it, and nowhere
+// else.
+func TestOwnStatementSQLPostgreSQL(t *testing.T) {
+	tests := map[string]struct {
+		text any
+		want sql.NullBool
+	}{
+		"after the first word":           {text: markStatement("SELECT 1"), want: sql.NullBool{Bool: true, Valid: true}},
+		"after the only word":            {text: markStatement("COMMIT"), want: sql.NullBool{Bool: true, Valid: true}},
+		"at the start":                   {text: "/* netdata */ SELECT 1", want: sql.NullBool{Bool: true, Valid: true}},
+		"at the start, before a newline": {text: "/* netdata */ \nSELECT 1", want: sql.NullBool{Bool: true, Valid: true}},
+		"none":                           {text: "SELECT 1", want: sql.NullBool{Valid: true}},
+		"none in a single word":          {text: "COMMIT", want: sql.NullBool{Valid: true}},
+		"in a constant":                  {text: "SELECT '/* netdata */'", want: sql.NullBool{Valid: true}},
+		"later in the text":              {text: "SELECT 1 /* netdata */", want: sql.NullBool{Valid: true}},
+		"empty text":                     {text: "", want: sql.NullBool{Valid: true}},
+		"hidden text":                    {},
+	}
+	db := openTestDB(t, testDSN(t, testDSNEnv), "")
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var own sql.NullBool
+			require.NoError(t, db.QueryRowContext(context.Background(),
+				"SELECT "+pgfunc.OwnStatementSQL("$1::text"), test.text).Scan(&own))
+			assert.Equal(t, test.want, own)
+		})
+	}
+}
+
+// Every statement the collector and its Functions send, over the pools and the plan connections, is recorded with the
+// marker; the application's statement under the same role is not.
 func TestOwnStatementMarkerPostgreSQL(t *testing.T) {
 	// No constant for pg_stat_statements to replace, and a plan to show.
 	const appStatement = "SELECT current_user AS application"
@@ -119,7 +148,7 @@ func TestOwnStatementsLeftOutPostgreSQL(t *testing.T) {
 
 	// Between the baseline and the ranking: the application's statement, and one with the marker and more time.
 	o.runApp(t, "SELECT pg_sleep(0.05)")
-	o.runApp(t, pgfunc.StatementMarker+" SELECT pg_sleep(0.1), 1")
+	o.runApp(t, markStatement("SELECT pg_sleep(0.1), 1"))
 	now = now.Add(10 * time.Second)
 	require.NoError(t, collectCycle(t, c)) // the ranking snapshot
 
@@ -139,7 +168,7 @@ WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND query = 'SELECT
 
 	var listed int
 	for _, row := range functionRows(t, callTopQueries(t, c, "totalTime")) {
-		if text, _ := row["query"].(string); row["user"] == o.login && strings.HasPrefix(text, pgfunc.StatementMarker) {
+		if text, _ := row["query"].(string); row["user"] == o.login && strings.Contains(text, pgfunc.StatementMarker) {
 			listed++
 		}
 	}

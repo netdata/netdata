@@ -284,8 +284,8 @@ func (c *Collector) readStatementEntries(src *statementSource, facts statementFa
 	return entries, nil
 }
 
-// queryOwnStatements selects the top-level entries of Netdata's own statements: their recorded text starts with the
-// marker. Reading texts loads the query-text file, so this runs only when the statements are ranked.
+// queryOwnStatements selects the top-level entries of Netdata's own statements by the marker in their recorded text.
+// Reading texts loads the query-text file, so this runs only when the statements are ranked.
 func queryOwnStatements(src *statementSource) string {
 	toplevel := ""
 	if src.toplevel {
