@@ -682,19 +682,19 @@ int ws_client_process_rx_ws(ws_client *client)
         case WS_PAYLOAD_DATA:
             // TODO not pretty?
             while (client->rx.payload_processed < client->rx.payload_length) {
-                size_t remaining = client->rx.payload_length - client->rx.payload_processed;
+                uint64_t remaining = client->rx.payload_length - client->rx.payload_processed;
                 if (!rbuf_bytes_available(client->buf_read))
                     return WS_CLIENT_NEED_MORE_BYTES;
                 char *insert = rbuf_get_linear_insert_range(client->buf_to_mqtt, &size);
                 if (!insert) {
                     nd_log(NDLS_DAEMON, NDLP_ERR,
-                           "ACLK: inbound WebSocket MQTT buffer full! Cannot process payload of %zu bytes "
+                           "ACLK: inbound WebSocket MQTT buffer full! Cannot process payload of %"PRIu64" bytes "
                            "(processed %"PRIu64"/%"PRIu64"). Buffer capacity: %zu bytes, max capacity: %zu bytes",
                            remaining, client->rx.payload_processed, client->rx.payload_length,
                            rbuf_get_capacity(client->buf_to_mqtt), rbuf_get_max_capacity(client->buf_to_mqtt));
                     return WS_CLIENT_BUFFER_FULL;
                 }
-                size = (size > remaining) ? remaining : size;
+                size = (size_t)MIN((uint64_t)size, remaining);
                 size = rbuf_pop(client->buf_read, insert, size);
                 rbuf_bump_head(client->buf_to_mqtt, size);
                 client->rx.payload_processed += size;

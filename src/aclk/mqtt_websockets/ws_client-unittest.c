@@ -705,6 +705,24 @@ static int ws_client_unittest_skip_large_frame(void)
     return errors;
 }
 
+// the length of a frame has 64 bits also where size_t has 32
+static int ws_client_unittest_64bit_payload_length(void)
+{
+    int errors = 0;
+    ws_client *client = ws_client_unittest_established(1024);
+
+    // 4 GiB: the low 32 bits of the length are zero
+    const char frame[] = { (char)(0x80 | WS_OP_BINARY_FRAME), 127, 0, 0, 0, 1, 0, 0, 0, 0, 'a', 'b' };
+    rbuf_push(client->buf_read, frame, sizeof(frame));
+
+    WS_TEST(ws_client_unittest_run(client) == WS_CLIENT_NEED_MORE_BYTES, "a 4 GiB frame waits for more data");
+    WS_TEST(client->rx.payload_length == (uint64_t)1 << 32, "the 64-bit payload length is kept");
+    WS_TEST(rbuf_bytes_available(client->buf_to_mqtt) == 2, "the payload received so far is delivered");
+
+    ws_client_destroy(client);
+    return errors;
+}
+
 // a reset leaves nothing of a CLOSE frame behind for a PING on the next connection
 static int ws_client_unittest_ping_after_close_and_reset(void)
 {
@@ -785,6 +803,7 @@ int ws_client_unittest(void)
     errors += ws_client_unittest_frame_header();
     errors += ws_client_unittest_control_frame_length();
     errors += ws_client_unittest_skip_large_frame();
+    errors += ws_client_unittest_64bit_payload_length();
     errors += ws_client_unittest_ping_after_close_and_reset();
     errors += ws_client_unittest_long_host();
     errors += ws_client_unittest_too_many_headers();
