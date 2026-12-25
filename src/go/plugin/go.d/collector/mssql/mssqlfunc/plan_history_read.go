@@ -238,9 +238,10 @@ func (r *planHistoryReader) addQueryTexts(
 ) ([]planChange, error) {
 	byQuery := make(map[int64][]*planChange)
 	var ids []int64
+	needText := false
 	for i := range changes {
 		c := &changes[i]
-		if c.database != db.name || c.hash != "" {
+		if c.database != db.name {
 			continue
 		}
 		if byQuery[c.queryID] == nil {
@@ -248,8 +249,13 @@ func (r *planHistoryReader) addQueryTexts(
 				continue
 			}
 			ids = append(ids, c.queryID)
+			needText = needText || c.hash == ""
 		}
 		byQuery[c.queryID] = append(byQuery[c.queryID], c)
+	}
+	// If cleanup exposed a replacement, group it with the surviving choices.
+	if !needText {
+		return changes, nil
 	}
 	for batch := range slices.Chunk(ids, queryStoreIDBatch) {
 		if err := r.readQueryTexts(ctx, conn, db, batch, byQuery); err != nil {
@@ -269,8 +275,12 @@ func (r *planHistoryReader) readQueryTexts(
 	changes map[int64][]*planChange,
 ) error {
 	params, args := queryStoreIDParams(batch)
-	// Group the full texts using the same collation as queryStoreStatementSQL. Limit comparisons to
-	// hashes of shortlisted queries, but include their peers so identity is stable across lookup batches.
+	// Compare only the shortlisted texts. When they span multiple batches,
+	// include hash peers to give equal statements the same ID in every batch.
+	scope := "q.query_id IN (" + params + ")"
+	if len(changes) > len(batch) && r.query.statement == nil {
+		scope = "q.query_hash IN (SELECT query_hash FROM " + db.prefix + "sys.query_store_query WHERE query_id IN (" + params + "))"
+	}
 	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`
 SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), LEFT(q.query_sql_text, %[2]d),
   COALESCE(s.name + N'.' + o.name, N''), q.statement_id
@@ -279,13 +289,13 @@ FROM (
          MIN(q.query_id) OVER (PARTITION BY q.query_hash, t.query_sql_text) AS statement_id
   FROM %[1]ssys.query_store_query q
   JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
-  WHERE q.query_hash IN (SELECT query_hash FROM %[1]ssys.query_store_query WHERE query_id IN (%[4]s))
+  WHERE %[5]s
 ) AS q%[3]s
 WHERE q.query_id IN (%[4]s);`,
 		db.prefix,
 		maxQueryTextLength+1,
 		fmt.Sprintf(queryStoreProcedures, db.prefix),
-		params,
+		params, scope,
 	), args...)
 	if err != nil {
 		return err

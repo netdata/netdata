@@ -35,18 +35,19 @@ func missingDatabaseAccess(login, function string) missingReason {
 	}
 }
 
-// closedOnReplica is for a login that may not connect to every database. It covers two causes, because SQL Server does
-// not tell them apart before a read, and it would record that read as an error.
-func closedOnReplica(login string) missingReason {
-	return missingReason{
-		text: fmt.Sprintf(
-			"No data from databases on an availability replica: %s. "+
-				"Either the replica does not allow reads, or the login %s has no access. "+
-				"To give it access, run as an administrator: GRANT CONNECT ANY DATABASE TO %s;",
-			namesMark, login, quoteName(login),
-		),
-		refused: true,
+// Membership in an availability group does not say whether the replica
+// accepts reads. Even on a primary a database denial overrides the server grant.
+func closedOnReplica(login string, connectsToAny bool) missingReason {
+	reason := missingReason{text: fmt.Sprintf(
+		"No data from databases on an availability replica: %s. "+
+			"Check whether the replica allows reads and whether the login %s has a DENY CONNECT.",
+		namesMark, login,
+	)}
+	if !connectsToAny {
+		reason.refused = true
+		reason.text += " If the login needs access, run as an administrator: GRANT CONNECT ANY DATABASE TO " + quoteName(login) + ";"
 	}
+	return reason
 }
 
 func restrictedConnect(login string) missingReason {

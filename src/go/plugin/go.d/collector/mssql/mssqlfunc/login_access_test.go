@@ -44,7 +44,7 @@ func TestQueryStoreAccess(t *testing.T) {
 				{name: "Shop", lacks: "VIEW DATABASE STATE", noServerPermission: true},
 			},
 			wantStatus: 403,
-			want:       noServerPermission,
+			want:       "No data from the databases Billing and Shop. " + noServerPermission,
 		},
 		"no right at all": {
 			databases: []databaseRow{
@@ -53,7 +53,7 @@ func TestQueryStoreAccess(t *testing.T) {
 			},
 			wantStatus: 403,
 			want: "The login monitoring has no access to the database Billing. " + noDatabaseAccess + " " +
-				noServerPermission,
+				"No data from the database Shop. " + noServerPermission,
 		},
 		"denied in a database": {
 			databases:  []databaseRow{{name: "Shop", lacks: "VIEW DATABASE STATE"}},
@@ -80,13 +80,13 @@ func TestQueryStoreAccess(t *testing.T) {
 			databases:  []databaseRow{{name: "Billing", closed: true, onReplica: true}, {name: "Shop", closed: true, onReplica: true}},
 			wantStatus: 403,
 			want: "No data from databases on an availability replica: Billing and Shop. " +
-				"Either the replica does not allow reads, or the login monitoring has no access. " +
-				"To give it access, run as an administrator: GRANT CONNECT ANY DATABASE TO [monitoring];",
+				"Check whether the replica allows reads and whether the login monitoring has a DENY CONNECT. " +
+				"If the login needs access, run as an administrator: GRANT CONNECT ANY DATABASE TO [monitoring];",
 		},
 		"an availability replica refuses a login that may connect to every database": {
 			databases:  []databaseRow{{name: "Shop", closed: true, onReplica: true, connectsToAny: true}},
 			wantStatus: 503,
-			want:       "No data from databases on an availability replica that does not allow reads: Shop.",
+			want:       "No data from databases on an availability replica: Shop. Check whether the replica allows reads and whether the login monitoring has a DENY CONNECT.",
 		},
 		// A grant does not open it.
 		"restricted-user mode": {

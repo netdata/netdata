@@ -224,6 +224,14 @@ FROM (VALUES (21), (22)) AS queries (query_id) CROSS JOIN (VALUES (1), (2)) AS n
 	assert.ElementsMatch(t, []int64{20, 21}, queries)
 	assert.Len(t, planHistoryOptions(changes), 2, "All queries and one choice for the identical statements")
 
+	// A single shortlist compares only its own texts, even if many other statements share their hash.
+	shortlist, err := reader.addQueryTexts(t.Context(), madeUpQueryStore{admin}, reader.databases[0], []planChange{
+		{database: database, queryID: 21},
+	})
+	require.NoError(t, err)
+	require.Len(t, shortlist, 1)
+	assert.EqualValues(t, 21, shortlist[0].statementID)
+
 	// A shared display prefix cannot stand in for the full text in the selector.
 	exec(`
 UPDATE dbo.query_store_query_text

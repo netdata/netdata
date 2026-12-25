@@ -62,7 +62,7 @@ func (u *planUse) add(other planUse) {
 type planChange struct {
 	database    string
 	queryID     int64
-	statementID int64 // lowest query ID with the same hash and full SQL text
+	statementID int64 // group of queries with the same hash and full SQL text
 	hash        string
 	query       planQueryText
 	procedure   string

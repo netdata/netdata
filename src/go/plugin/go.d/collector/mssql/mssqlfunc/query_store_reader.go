@@ -183,14 +183,15 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 			r.missing.add(missingNotOnline, d.name)
 		case d.closed && d.reserved:
 			r.missing.add(missingReserved, d.name)
-		case d.closed && d.onReplica && d.connectsToAny:
-			r.missing.add(missingReplica, d.name)
 		case d.closed && d.onReplica:
-			r.missing.add(closedOnReplica(d.login), d.name)
+			r.missing.add(closedOnReplica(d.login, d.connectsToAny), d.name)
 		case d.closed:
 			r.missing.add(r.noAccess, d.name)
 		case d.lacks.Valid && !d.hasServerPermission:
-			r.missing.add(missingReason{text: missingServerPermission(d.login, serverPermission), refused: true}, d.name)
+			r.missing.add(missingReason{
+				text:    "No data from " + databasesMark + ". " + missingServerPermission(d.login, serverPermission),
+				refused: true,
+			}, d.name)
 		case d.lacks.Valid:
 			// A selected plan must not wait for permission probes on other databases.
 			if selected != nil && selected.database != d.name {
@@ -380,7 +381,7 @@ func (e *unreadableError) Error() string {
 			text.WriteString(" ")
 		}
 		text.WriteString(reason)
-		if !strings.HasSuffix(reason, ";") {
+		if !strings.HasSuffix(reason, ";") && !strings.HasSuffix(reason, ".") {
 			text.WriteString(".")
 		}
 	}

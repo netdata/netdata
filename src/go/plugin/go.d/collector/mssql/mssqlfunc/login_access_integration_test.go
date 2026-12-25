@@ -49,13 +49,34 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		for _, method := range methods {
 			code, message := status(t, login, method)
 			assert.Equal(t, 403, code, method)
-			assert.Equal(t, want, message, method)
+			switch method {
+			case queryHistoryMethodID, queryPlanMethodID, planHistoryMethodID:
+				assert.Contains(t, message, lab.shop, method)
+				assert.Contains(t, message, lab.hidden, method)
+				assert.Contains(t, message, want, method)
+			default:
+				assert.Equal(t, want, message, method)
+			}
 		}
 		lab.exec(t, "USE master; "+command(t, reAdministratorCommand, want))
 		for _, method := range methods {
 			code, message := status(t, login, method)
 			assert.Equal(t, 200, code, "%s: %s", method, message)
 		}
+	})
+
+	t.Run("a missing server grant only affects some databases", func(t *testing.T) {
+		login := lab.newLogin(t)
+		lab.exec(t, fmt.Sprintf("USE master; GRANT CONNECT ANY DATABASE TO [%s]", login.name))
+		lab.run(t, fmt.Sprintf("CREATE USER [%[1]s] FOR LOGIN [%[1]s]; GRANT VIEW DATABASE STATE TO [%[1]s]", login.name))
+		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
+			if text, _ := row["Query"].(string); row["Database"] == nil && strings.Contains(text, "GRANT "+serverState) {
+				assert.Contains(t, text, lab.hidden)
+				assert.NotContains(t, text, lab.shop)
+				return
+			}
+		}
+		t.Fatal("missing server permission notice")
 	})
 
 	for name, run := range map[string]func(t *testing.T, message string){
@@ -121,5 +142,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		require.Contains(t, grant, "TO [metrics]]reader{names}]")
 		lab.run(t, grant)
 		assert.Empty(t, deniedNotice())
+		lab.run(t, "SELECT COUNT(*) AS grant_verified FROM dbo.orders")
+		assert.Equal(t, lab.shop, lab.find(t, login.db, queryHistoryMethodID, "grant_verified")["Database"])
 	})
 }

@@ -655,7 +655,8 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 				// in both orders. The earlier pairs must be discarded first.
 				expectPlanRuns(mock, "shop", many, changedPlan(2, 5450, 1, 81), changedPlan(3, 3500, 1, 3))
 				expectChangedQueries(mock, "shop", text).WithArgs(1, 2)
-				expectChangedQueries(mock, "shop", []driver.Value{3, "0xAC", "next query", ""}).WithArgs(3)
+				// Group the replacement with the surviving winner, even if they have different text IDs.
+				expectChangedQueries(mock, "shop", text, []driver.Value{3, "0xAC", "next query", ""}).WithArgs(2, 3)
 			},
 			want: []string{"replacement", "next query"},
 		},

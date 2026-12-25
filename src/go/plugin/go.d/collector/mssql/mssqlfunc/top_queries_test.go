@@ -68,9 +68,9 @@ func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			"lastPlan", "lastQuery", "capturesWaits",
 		}
 		week := []any{
-			sql.Named("after", time.Now().AddDate(0, 0, -7)),
-			sql.Named("before", time.Now()),
-			sql.Named("startedBefore", time.Now().Add(-time.Minute)),
+			sql.Named("after", time.Now().UTC().Add(-7*24*time.Hour)),
+			sql.Named("before", time.Now().UTC()),
+			sql.Named("startedBefore", time.Now().UTC().Add(-time.Minute)),
 		}
 		mock.ExpectQuery(`SELECT TOP 2 .+ FROM \[sales\].+ ORDER BY \[totalLockWait\] DESC`).
 			WithArgs(week[0], week[1], week[2]).
@@ -132,6 +132,14 @@ func TestTopQueries_NamesItsPeriod(t *testing.T) {
 			wantHelp: "The queries that cost the most in the last 7 days, from Query Store. " +
 				"The time picker does not change this period. Use Query History for another period. " + queryTextWarning,
 		},
+		// In zones with summer time this crosses a UTC offset change from synctest's January start.
+		"180 elapsed days": {
+			cfg:       FunctionsConfig{TopQueries: TopQueriesConfig{TimeWindowDays: 180}},
+			wantAfter: 180 * 24 * time.Hour,
+			wantSort:  "Total Time, last 180 days",
+			wantHelp: "The queries that cost the most in the last 180 days, from Query Store. " +
+				"The time picker does not change this period. Use Query History for another period. " + queryTextWarning,
+		},
 		"one day, without Query History": {
 			cfg: FunctionsConfig{
 				TopQueries: TopQueriesConfig{
@@ -163,15 +171,15 @@ func TestTopQueries_NamesItsPeriod(t *testing.T) {
 				require.NoError(t, err)
 				defer db.Close()
 
-				after := time.Unix(0, 0)
+				after := time.Unix(0, 0).UTC()
 				if tc.wantAfter > 0 {
-					after = time.Now().Add(-tc.wantAfter)
+					after = time.Now().UTC().Add(-tc.wantAfter)
 				}
 				expectTopQueriesHistory(mock, databaseRow{
 					name: "shop",
 				})
 				mock.ExpectQuery("SELECT TOP 500").
-					WithArgs(sql.Named("after", after), sql.Named("before", time.Now()), sqlmock.AnyArg()).
+					WithArgs(sql.Named("after", after), sql.Named("before", time.Now().UTC()), sqlmock.AnyArg()).
 					WillReturnRows(sqlmock.NewRows([]string{"calls"}))
 
 				response := callTopQueries(t.Context(), db, ServerInfo{}, tc.cfg, "")

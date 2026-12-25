@@ -853,6 +853,8 @@ modules:
             fix: |
               Check whether the mapped user or a role has a `DENY CONNECT` in the database. A server grant cannot
               override it. If the login already has `CONNECT ANY DATABASE`, check the denial and database availability.
+              In an availability group, also check whether the replica accepts reads. SQL Server can report the same
+              lack of access in either case, even with a server grant.
 
               For a login without a database user or an explicit denial, choose the intended scope.
 

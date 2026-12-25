@@ -198,10 +198,11 @@ func (f *funcTopQueries) read(
 		return response, nil
 	}
 
-	now := time.Now()
+	// Keep days at 24 hours across changes to the Agent's local UTC offset.
+	now := time.Now().UTC()
 	query := queryHistoryQuery{
 		sort:   sort,
-		after:  time.Unix(0, 0),
+		after:  time.Unix(0, 0).UTC(),
 		before: now,
 	}
 	if days > 0 {
