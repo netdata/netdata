@@ -23,7 +23,7 @@ func errorInfoFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             errorInfoMethodID,
 		Name:           "Error Info",
-		UpdateEvery:    10,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           errorInfoHelp,
 		RequireCloud:   true,
 		RawRequest:     true,

@@ -101,7 +101,7 @@ func queryHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryHistoryMethodID,
 		Name:           queryHistoryName,
-		UpdateEvery:    10,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           queryHistoryHelp,
 		RequireCloud:   true,
 		RawRequest:     true,

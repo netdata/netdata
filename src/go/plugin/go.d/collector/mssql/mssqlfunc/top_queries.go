@@ -29,7 +29,7 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             topQueriesMethodID,
 		Name:           topQueriesName,
-		UpdateEvery:    10,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           topQueriesInfoHelp,
 		RequireCloud:   true,
 		RawRequest:     true,
