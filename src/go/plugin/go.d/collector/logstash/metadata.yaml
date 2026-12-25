@@ -407,7 +407,7 @@ modules:
             fix: |
               To see the full message, copy the job to `go.d/logstash.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-              If the copy fails only with HTTP status code 401, Netdata reaches Logstash, and Logstash rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. If the copy fails only with this error, Netdata reaches Logstash, but you do not know yet why the original job fails. Run the second `curl` command from Prerequisites with the option `-i`, the real password, and the address in `url`. If Logstash answers with its statistics, check the value of the secret.
     metrics:
       folding:
         title: Metrics
@@ -509,7 +509,7 @@ modules:
           description: One pipeline of the Logstash instance. A pipeline that Logstash cannot start has charts that stay at zero.
           labels:
             - name: pipeline
-              description: ID of the pipeline, from `pipeline.id` in `pipelines.yml`.
+              description: ID of the pipeline, its `pipeline.id` in `pipelines.yml` or `logstash.yml`. The default is `main`.
           metrics:
             - name: logstash.pipeline_event
               description: Pipeline Events
