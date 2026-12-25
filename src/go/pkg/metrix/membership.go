@@ -71,6 +71,7 @@ func (g *Rows[K]) Add(key K, fields map[string]SampleValue, labels ...Label) {
 	if g.ready {
 		panic("metrix: rows already finished")
 	}
+	// A NaN, even inside a composite key, prevents lookup and deletion during rollback.
 	if key != key {
 		panic("metrix: row key must equal itself")
 	}

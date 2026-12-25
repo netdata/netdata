@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,6 +70,31 @@ func TestAbortUnfinished(t *testing.T) {
 	g.EndListing(true)
 	require.NoError(t, cy.CommitCycleSuccess())
 	require.False(t, g.Known("ghost"))
+}
+
+func TestRowsRejectNaNKeys(t *testing.T) {
+	for name, key := range map[string]any{
+		"NaN":             math.NaN(),
+		"struct with NaN": struct{ ID float64 }{ID: math.NaN()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := NewCollectorStore()
+			cy := cycleController(t, st)
+			rows := NewRows[any](st.Write().SnapshotMeter(""), "load", "reading")
+
+			cy.BeginCycle()
+			assert.PanicsWithValue(t, "metrix: row key must equal itself", func() {
+				rows.Add(key, map[string]SampleValue{"reading": 7})
+			})
+			cy.AbortCycle()
+
+			cy.BeginCycle()
+			rows.EndListing(true)
+			require.NoError(t, cy.CommitCycleSuccess())
+			_, published := st.Read().MeasureSet("load", nil)
+			assert.False(t, published, "an empty listing must not publish the aborted reading")
+		})
+	}
 }
 
 func TestFailedCommitRollsBackMembership(t *testing.T) {
