@@ -1244,7 +1244,7 @@ To verify, open Top Queries: no row says that the numbers come from the plan cac
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices name the period, and follow the statistics source and the SQL Server version. | yes | totalTime |  |
+| Sort By | select | The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices name the period, and follow the statistics source and the SQL Server version. | yes | totalTime |  |
 
 #### Returns
 
@@ -1392,7 +1392,7 @@ sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version. | yes | totalTime |  |
+| Sort By | select | The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version. | yes | totalTime |  |
 | After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 1 hour before the end |  |
 | Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
 
@@ -1604,7 +1604,7 @@ required: Plan History reads nothing but Query Store. History starts when Query 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`. | yes | Extra CPU | Extra CPU (default), Last Change, Extra Time, Extra Reads |
+| Sort By | select | The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`. | yes | Extra CPU | Extra CPU (default), Last Change, Extra Time, Extra Reads |
 | Query | select | The query whose plan changes to show, or `all`. The list has the queries of the table. A query opened from a row of Query History is accepted even when it is not listed. | yes | all | All queries (default) |
 | After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 24 hours before the end |  |
 | Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
@@ -1702,7 +1702,7 @@ even with the server grant.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The order of the rows, highest first. Rows with equal values come longest first. | yes | blockedSessions | Sessions that block the most others (default), Longest duration, Longest wait, Most CPU time, Most logical reads |
+| Sort By | select | The order of the rows, highest first. Rows with equal values come longest first. | yes | blockedSessions | Sessions that block the most others (default), Longest duration, Longest wait, Most CPU time, Most logical reads |
 
 #### Returns
 

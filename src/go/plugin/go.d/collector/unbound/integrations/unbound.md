@@ -217,7 +217,7 @@ Netdata reads the file when the job starts, together with the files that it incl
 | `control-key-file` | `tls_key` |
 | `statistics-cumulative` | `cumulative_stats` |
 
-With `control-enable: no` in the file, the job does not start.
+If the file has several `control-interface` lines, Netdata uses the first IP address or network interface, or the first Unix socket if there are only sockets. With `control-enable: no` in the file, the job does not start.
 
 An address is on this host if it is a Unix socket, `localhost`, a loopback address, `0.0.0.0`, `::`, a port without a host such as `:8953`, or the IP address of a network interface of this host. With any other address, Netdata does not read the file. This includes all other host names, even the name of this host.
 
@@ -655,11 +655,11 @@ Copy `unbound_control.pem` and `unbound_control.key` from the host of this Unbou
 
 **Cause**
 
-The job uses TLS, but Unbound does not, because it has `control-use-cert: no`.
+The job uses TLS, but Unbound does not, because it has `control-use-cert: no`, or because the first `control-interface` in `unbound.conf` is a Unix socket. Unbound 1.26.3 and older then uses no TLS on its other interfaces either.
 
 **Fix**
 
-Set `use_tls` to `no`.
+Set `use_tls` to `no`. If `unbound.conf` on this host has `control-use-cert: yes`, change it to `no`, because it replaces `use_tls`.
 
 #### read the Unbound statistics: read tcp `local address`->`host:port`: read: connection reset by peer
 

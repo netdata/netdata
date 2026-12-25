@@ -754,7 +754,7 @@ Start `url` with `http://` or `https://`: `http://localhost:8080`.
 
 **Cause**
 
-The job failed or logged a problem, and it uses a secret reference such as `${env:TOMCAT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+The job failed or logged a problem, and it uses a secret reference such as `${env:TOMCAT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a rejected login, denied access, a missing Tomcat Manager, a status without connectors, and two connectors with the same chart ID.
 
 
 **Fix**
