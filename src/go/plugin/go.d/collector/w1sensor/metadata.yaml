@@ -61,7 +61,7 @@ modules:
             - A DS18B20 needs up to 0.75 seconds for one reading, and Netdata reads one sensor after another. The default interval of 10 seconds is enough for 10 sensors. If you have more, set `update_every` to at least 1 second for each sensor. Otherwise, Netdata skips collections.
             - If one sensor cannot be read, that collection leaves a gap in the charts of all sensors. If this happens when the job starts, the job does not start, unless `autodetection_retry` is set.
             - A sensor that is disconnected keeps its chart, with gaps, until the job restarts.
-            - Netdata shows the values as the kernel reports them. A sensor with too little power can report 85 °C, its value after power-on, instead of the temperature. Older kernels, such as 5.4, also report a value when a reading fails, and only mark it with `NO` in the `w1_slave` file.
+            - Netdata shows the values as the kernel reports them. A sensor with too little power can report 85 °C, its value after power-on, instead of the temperature.
             - In a custom `sensors_path`, sensors whose names differ only in dots, spaces and underscores, such as `28-lab.1` and `28-lab_1`, share a chart.
         performance_impact:
           description: ""
@@ -182,11 +182,11 @@ modules:
               - If your sensor is there, load the module that reads it: `sudo modprobe w1_therm`.
 
               If the sensors appear after Netdata starts, also set `autodetection_retry`.
-          - error: "read sensor '`sensor`': no temperature in w1_slave"
+          - error: "read sensor '`sensor`': no temperature in w1_slave, or failed reading in w1_slave"
             cause: |
-              The kernel could not get a reading from the sensor, so the file is empty. The sensor has a bad connection or too little power, or it was just disconnected. No sensor gets a value in that collection, and a job that is starting does not start.
+              The kernel could not get a reading from the sensor. The file is empty or, with kernels before 5.8, its first line ends with `NO`. The sensor has a bad connection or too little power, or it was just disconnected. No sensor gets a value in that collection, and a job that is starting does not start.
             fix: |
-              Read the sensor a few times. Output with no lines means that the reading failed:
+              Read the sensor a few times. No output, or a first line that ends with `NO`, means that the reading failed:
 
               ```bash
               cat /sys/bus/w1/devices/28-01204e9d2fa0/w1_slave

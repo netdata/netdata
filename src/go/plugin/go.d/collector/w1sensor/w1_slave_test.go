@@ -35,6 +35,10 @@ func TestParseTemperature(t *testing.T) {
 			content: "crc YES\nvalue t=-62\n",
 			want:    0,
 		},
+		"sensor does not answer, kernel before 5.8": {
+			content: "00 00 00 00 00 00 00 00 00 : crc=00 NO\n17 01 4b 46 7f ff 0c 10 71 t=0\n",
+			wantErr: "failed reading in w1_slave",
+		},
 		"empty file": {
 			wantErr: "no temperature in w1_slave",
 		},

@@ -49,13 +49,20 @@ func readTemperature(path string) (int64, error) {
 //	c7 00 4b 46 7f ff 0c 10 71 : crc=71 YES
 //	c7 00 4b 46 7f ff 0c 10 71 t=12437
 //
+// Kernels before 5.8 end the first line of a failed reading with NO and still write a value, which is t=0 if the sensor
+// does not answer. Later kernels leave the file empty.
+//
 // Errors do not include the content of the file.
 func parseTemperature(r io.Reader) (int64, error) {
 	sc := bufio.NewScanner(r)
 	sc.Scan()
+	failed := strings.HasSuffix(strings.TrimSpace(sc.Text()), "NO")
 	sc.Scan()
 	if err := sc.Err(); err != nil {
 		return 0, err
+	}
+	if failed {
+		return 0, errors.New("failed reading in w1_slave")
 	}
 
 	_, value, ok := strings.Cut(strings.TrimSpace(sc.Text()), "t=")
