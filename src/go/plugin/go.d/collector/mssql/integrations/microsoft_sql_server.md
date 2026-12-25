@@ -33,7 +33,7 @@ so the job cannot start. Charts appear only for what the instance actually has a
 
 | Area | Charts appear |
 |:-----|:--------------|
-| Instance: connections, active sessions and what they wait for, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+| Instance: connections, active sessions and what they wait for, tasks that wait for a CPU or a worker thread, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
 | Instance: CPU usage | SQL Server 2008 R2 and later |
 | Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
 | Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
@@ -134,8 +134,8 @@ This integration doesn't support auto-detection.
   When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
   across a restart or server switch is discarded.
 - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
-  the collector sends empty values when that query fails and other queries still succeed. A measured zero
-  remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
+  the collector sends empty values when that query fails and other queries still succeed. When readings
+  resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
 - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
   ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
   is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -145,8 +145,13 @@ This integration doesn't support auto-detection.
   On a secondary replica that only accepts read-intent connections, set `database` to a readable database
   and `applicationintent=ReadOnly` in the DSN so SQL Server exposes the requests.
 - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
-  (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
+  (`worker_thread`). Tasks that wait for a CPU have everything else they need. Both counts can include internal
+  work of SQL Server. On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
   own query. A query without a worker thread is not in `mssql.active_sessions`.
+- `mssql.tasks_waiting_busiest_scheduler` shows the longest queue for a single CPU. SQL Server has one
+  scheduler per CPU, and a query can wait on its scheduler while another CPU is idle. Compare the value with
+  `cpu` in `mssql.tasks_waiting`, divided by the number of CPUs that SQL Server uses. If both are similar and
+  stay above zero, SQL Server is short of CPU. If the busiest scheduler is far above, the load is uneven.
 - `mssql.database_io_latency` and `mssql.database_io_operations` cover the interval between successful
   collections. An idle interval shows zero operations and a gap in latency. Both charts need two readings
   of the same files, so they have a gap after a restart, a database replacement or a file change.
@@ -191,9 +196,11 @@ This integration doesn't support auto-detection.
 - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
   their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
   a command timeout of 5 seconds.
-- When blocked requests use all SQL Server worker threads, the collector can miss samples. During the gap,
-  the blocking alert can still raise or clear based on the last stored samples. Once those samples are too
-  old for evaluation, the alert keeps its last state until collection resumes.
+- When blocked requests use all SQL Server worker threads, the queries of the collector wait too, and all
+  charts can have a gap until threads are free again. `mssql.tasks_waiting` therefore shows the queue for
+  worker threads mostly while it grows or shrinks. During the gap, the blocking alert can still raise or
+  clear based on the last stored samples. Once those samples are too old for evaluation, the alert keeps
+  its last state until collection resumes.
 - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
   startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
@@ -862,7 +869,8 @@ Metrics:
 | mssql.active_sessions | Active sessions by what they do | cpu, lock, buffer_io, tran_log_io, other_disk_io, network_io, latch, buffer_latch, memory, preemptive, replication, other, parallelism | sessions |
 | mssql.cpu_usage | CPU usage of SQL Server (100% = 1 core) | user, system | percentage |
 | mssql.tasks_waiting | Tasks waiting to run | cpu, worker_thread | tasks |
-| mssql.worker_threads | Worker threads | active, limit | threads |
+| mssql.tasks_waiting_busiest_scheduler | Tasks waiting for a CPU on the busiest scheduler | waiting | tasks |
+| mssql.worker_threads | Worker threads | active | threads |
 | mssql.worker_thread_utilization | SQL Server worker thread utilization | used | percentage |
 | mssql.tempdb_space | Space in the tempdb data files | user_objects, internal_objects, version_store, other, free | bytes |
 | mssql.blocked_processes | Blocked processes | blocked | processes |
