@@ -417,7 +417,17 @@ modules:
             fix: |
               To see the full message, copy the job to `go.d/squid.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-              A made-up password makes the copy fail with HTTP 401 or 407, which is expected. If the copy fails only with one of these, Netdata reaches Squid: check the value of the secret with the `curl` command from Prerequisites.
+              A made-up password makes the copy fail with HTTP 401 or 407, which is expected. If the copy fails only with one of these, Netdata reaches Squid, and the original job fails for another reason: Netdata never hides the message about a wrong password. Request the counters with the address and the real login of the job to see what Squid answers:
+
+              ```bash
+              # Password of the cache manager (HTTP 401), curl asks for it
+              curl -i -u netdata http://127.0.0.1:3128/squid-internal-mgr/counters
+
+              # Proxy login (HTTP 407)
+              curl -i -H "Proxy-Authorization: Basic $(printf '%s' 'netdata:YOUR_PASSWORD' | base64 | tr -d '\n')" http://127.0.0.1:3128/squid-internal-mgr/counters
+              ```
+
+              If the job sets `proxy_url`, add `-x` with its value, and use `-U netdata` for the proxy login instead of the header.
     metrics:
       folding:
         title: Metrics
