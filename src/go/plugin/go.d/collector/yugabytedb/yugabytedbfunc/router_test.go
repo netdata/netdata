@@ -23,8 +23,8 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 	router, mock, _ := newTestRouter(t, FunctionsConfig{})
 	mock.MatchExpectationsInOrder(false)
 	expectTimeColumn(mock, "total_exec_time")
-	mock.ExpectQuery("FROM pg_stat_statements").WillReturnRows(sqlmock.NewRows(nil))
-	mock.ExpectQuery("FROM pg_stat_activity").WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery(`FROM "pg_catalog"\."pg_stat_statements"`).WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery("FROM pg_catalog.pg_stat_activity").WillReturnRows(sqlmock.NewRows(nil))
 
 	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
 		Module:        "yugabytedb",
@@ -47,8 +47,8 @@ func TestRouter_FunctionsShareOnePool(t *testing.T) {
 	router, mock, deps := newTestRouter(t, FunctionsConfig{})
 	for range 2 {
 		expectTimeColumn(mock, "total_exec_time")
-		mock.ExpectQuery("FROM pg_stat_statements").WillReturnRows(sqlmock.NewRows(nil))
-		mock.ExpectQuery("FROM pg_stat_activity").WillReturnRows(sqlmock.NewRows(nil))
+		mock.ExpectQuery(`FROM "pg_catalog"\."pg_stat_statements"`).WillReturnRows(sqlmock.NewRows(nil))
+		mock.ExpectQuery("FROM pg_catalog.pg_stat_activity").WillReturnRows(sqlmock.NewRows(nil))
 	}
 	mock.ExpectClose()
 
@@ -101,13 +101,15 @@ func newTestRouterWithTimeout(
 	return NewRouter(deps, cfg, timeout), mock, deps
 }
 
+const statementsViewQuery = `FROM pg_catalog\.pg_extension`
+
 // expectTimeColumn answers which name the total time has in pg_stat_statements, on a server that does not tell when the
 // statistics were last reset.
 func expectTimeColumn(mock sqlmock.Sqlmock, name string) {
-	expectStatementsView(mock, name, false)
+	expectStatementsView(mock, "pg_catalog", name, false)
 }
 
-func expectStatementsView(mock sqlmock.Sqlmock, timeColumn string, hasInfo bool) {
-	mock.ExpectQuery(`to_regclass\('pg_catalog\.pg_stat_statements_info'\) IS NOT NULL FROM pg_attribute WHERE attrelid = to_regclass\('pg_stat_statements'\)`).
-		WillReturnRows(sqlmock.NewRows([]string{"attname", "info"}).AddRow(timeColumn, hasInfo))
+func expectStatementsView(mock sqlmock.Sqlmock, schema, timeColumn string, hasInfo bool) {
+	mock.ExpectQuery(statementsViewQuery).
+		WillReturnRows(sqlmock.NewRows([]string{"nspname", "attname", "info"}).AddRow(schema, timeColumn, hasInfo))
 }

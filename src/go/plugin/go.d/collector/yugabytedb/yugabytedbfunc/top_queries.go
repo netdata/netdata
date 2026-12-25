@@ -10,31 +10,47 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 const topQueriesMethodID = "top-queries"
 
+// The queries name every function, operator, type and relation with its schema. Without it, the search_path decides what
+// a name means, and the owner of the database could run their own code with the rights of the monitoring user.
 const topQueriesSQL = `
 SELECT %s
-FROM pg_stat_statements s
-JOIN pg_database d ON d.oid = s.dbid
-JOIN pg_user u ON u.usesysid = s.userid
+FROM pg_catalog.pg_stat_statements s
+JOIN pg_catalog.pg_database d ON d.oid OPERATOR(pg_catalog.=) s.dbid
+JOIN pg_catalog.pg_user u ON u.usesysid OPERATOR(pg_catalog.=) s.userid
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
-// statementsViewSQL finds the column with the total time in the pg_stat_statements view that topQueriesSQL reads, and
-// whether the server has the view with the time of the last reset. YugabyteDB creates the extension in pg_catalog. In
-// other schemas a view with that name can come from another user, and reading it would run that user's functions.
+// statementsView is the view that topQueriesSQL reads, in its default schema.
+const statementsView = "pg_catalog.pg_stat_statements"
+
+// statementsViewSQL finds the schema of the pg_stat_statements view, its column with the total time, and whether the
+// server has the view with the time of the last reset. The first view must belong to the extension, because another user
+// can create one with that name. The second one counts only in pg_catalog, where other users cannot create a view.
 const statementsViewSQL = `
-SELECT attname, to_regclass('pg_catalog.pg_stat_statements_info') IS NOT NULL
-FROM pg_attribute
-WHERE attrelid = to_regclass('pg_stat_statements') AND attname IN ('total_exec_time', 'total_time')`
+SELECT n.nspname, a.attname, pg_catalog.to_regclass('pg_catalog.pg_stat_statements_info'::pg_catalog.text) IS NOT NULL
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
+JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.objid
+JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
+WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements'
+  AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+  AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+  AND d.deptype OPERATOR(pg_catalog.=) 'e'
+  AND c.relname OPERATOR(pg_catalog.=) 'pg_stat_statements'
+  AND a.attname OPERATOR(pg_catalog.=) ANY (ARRAY['total_exec_time', 'total_time']::pg_catalog.name[])`
 
 const lastResetSQL = `SELECT stats_reset FROM pg_catalog.pg_stat_statements_info`
 
 var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
-	"(run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user")
+	"(run 'CREATE EXTENSION pg_stat_statements')")
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -85,13 +101,13 @@ func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *quer
 	}
 }
 
-// adaptTopQueries makes the table fit the server. PostgreSQL 13 renamed the time columns, such as total_time to
-// total_exec_time, and PostgreSQL 14 added the time of the last reset. YugabyteDB versions that are based on
-// PostgreSQL 11 have the old names and no such time.
+// adaptTopQueries makes the table fit the server. The view can be in another schema than pg_catalog. PostgreSQL 13
+// renamed the time columns, such as total_time to total_exec_time, and PostgreSQL 14 added the time of the last reset.
+// YugabyteDB versions that are based on PostgreSQL 11 have the old names and no such time.
 func adaptTopQueries(ctx context.Context, db *sql.DB, view tableView) (tableView, error) {
-	var column string
+	var schema, column string
 	var hasInfo bool
-	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&column, &hasInfo)
+	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&schema, &column, &hasInfo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tableView{}, errNoStatementStatistics
 	}
@@ -101,6 +117,7 @@ func adaptTopQueries(ctx context.Context, db *sql.DB, view tableView) (tableView
 	if column == "total_time" {
 		view.query = strings.ReplaceAll(view.query, "_exec_time", "_time")
 	}
+	view.query = strings.Replace(view.query, statementsView, pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(), 1)
 	if hasInfo {
 		view.describe = describeLastReset
 	}
@@ -132,7 +149,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		sqlExpr: "s.queryid::text",
+		sqlExpr: "s.queryid::pg_catalog.text",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{

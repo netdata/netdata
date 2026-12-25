@@ -47,9 +47,19 @@ func TestTopQueries_TimeColumnsOfTheServerVersion(t *testing.T) {
 	}
 }
 
+func TestTopQueries_ExtensionInAnotherSchema(t *testing.T) {
+	router, mock, _ := newTestRouter(t, FunctionsConfig{})
+	expectStatementsView(mock, `my "schema"`, "total_exec_time", false)
+	mock.ExpectQuery(`FROM "my ""schema"""."pg_stat_statements" s JOIN`).WillReturnRows(sqlmock.NewRows(nil))
+
+	resp := router.Handle(t.Context(), topQueriesMethodID, nil)
+
+	assert.Equal(t, 200, resp.Status, resp.Message)
+}
+
 func TestTopQueries_ExtensionIsNotInstalled(t *testing.T) {
 	router, mock, _ := newTestRouter(t, FunctionsConfig{})
-	mock.ExpectQuery("FROM pg_attribute").WillReturnRows(sqlmock.NewRows([]string{"attname", "info"}))
+	mock.ExpectQuery(statementsViewQuery).WillReturnRows(sqlmock.NewRows([]string{"nspname", "attname", "info"}))
 
 	resp := router.Handle(t.Context(), topQueriesMethodID, nil)
 
@@ -114,9 +124,9 @@ func TestTopQueries_NamesThePeriod(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				router, mock, _ := newTestRouter(t, FunctionsConfig{})
-				expectStatementsView(mock, test.timeColumn, test.hasInfo)
+				expectStatementsView(mock, "pg_catalog", test.timeColumn, test.hasInfo)
 				// The time is optional, so its read follows the rows and cannot take their time.
-				mock.ExpectQuery("FROM pg_stat_statements s").WillReturnRows(sqlmock.NewRows(nil))
+				mock.ExpectQuery(`FROM "pg_catalog"\."pg_stat_statements" s`).WillReturnRows(sqlmock.NewRows(nil))
 				test.mock(mock)
 
 				start := time.Now()

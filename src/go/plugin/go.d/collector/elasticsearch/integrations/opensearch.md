@@ -524,7 +524,7 @@ The user of the job needs the cluster privilege `monitor` in Elasticsearch, or t
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the collection job to query. | no | First available job |  |
-| Filter By | select | The column that ranks the tasks. Up to `functions.top_queries.limit` tasks are returned. | yes | runningTime | Top queries by Task ID, Top queries by Start Time, Top queries by Running Time (default) |
+| Sort By | select | The column that ranks the tasks. Up to `functions.top_queries.limit` tasks are returned. | yes | runningTime | Top queries by Task ID, Top queries by Start Time, Top queries by Running Time (default) |
 
 #### Returns
 

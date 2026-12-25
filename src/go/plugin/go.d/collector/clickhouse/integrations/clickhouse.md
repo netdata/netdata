@@ -536,7 +536,7 @@ SELECT count() FROM system.query_log;
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the ClickHouse collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. | yes | totalTime | Top queries by Number of Calls, Top queries by Total Execution Time (default), Top queries by Average Execution Time, Top queries by Rows Read |
+| Sort By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. | yes | totalTime | Top queries by Number of Calls, Top queries by Total Execution Time (default), Top queries by Average Execution Time, Top queries by Rows Read |
 
 #### Returns
 
