@@ -49,6 +49,7 @@ groups:
       - cpu_system_ms
       - tasks_waiting_cpu
       - tasks_waiting_worker_thread
+      - tasks_waiting_busiest_scheduler
       - worker_threads_active
       - worker_threads_limit
       - worker_threads_utilization
@@ -111,6 +112,14 @@ groups:
             name: cpu
           - selector: tasks_waiting_worker_thread
             name: worker_thread
+      - context: tasks_waiting_busiest_scheduler
+        title: Tasks waiting for a CPU on the busiest scheduler
+        units: tasks
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: tasks_waiting_busiest_scheduler
+            name: waiting
       - context: worker_threads
         title: Worker threads
         units: threads

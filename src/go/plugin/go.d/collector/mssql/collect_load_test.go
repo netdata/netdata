@@ -228,7 +228,7 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 		{0, 256, 0},
 	} {
 		m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().
-			AddRow(100, 200, 1, 2, sample.active, sample.limit, serverStart))
+			AddRow(100, 200, 1, 1, 2, sample.active, sample.limit, serverStart))
 		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
 		got, ok := c.MetricStore().
 			Read(metrix.ReadFlatten()).
@@ -268,7 +268,7 @@ func TestCollector_CPUAcrossServerRuns(t *testing.T) {
 			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("connection reset"))
 		} else {
 			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().
-				AddRow(sample.user, sample.kernel, 1, 2, 3, 4, sample.started))
+				AddRow(sample.user, sample.kernel, 1, 1, 2, 3, 4, sample.started))
 		}
 		expectTempdb(m)
 		m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
@@ -308,9 +308,9 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 		cpu := version == "10.50.6000" || version == "16.0"
 		rows := schedulerRows()
 		if cpu {
-			m.ExpectQuery(querySchedulers).WillReturnRows(rows.AddRow(2, 3, 4, 5, 6, 8, serverStart))
+			m.ExpectQuery(querySchedulers).WillReturnRows(rows.AddRow(2, 3, 4, 3, 5, 6, 8, serverStart))
 		} else {
-			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 5, 6, 8, serverStart))
+			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 3, 5, 6, 8, serverStart))
 		}
 		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
 		reader := c.MetricStore().Read()
@@ -318,7 +318,7 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 			_, ok := reader.Value(name, nil)
 			assert.Equal(t, cpu, ok, "%s on %s", name, version)
 		}
-		for name, want := range map[string][]float64{"tasks_waiting": {4, 5}, "worker_threads": {6, 8, 75}} {
+		for name, want := range map[string][]float64{"tasks_waiting": {4, 5, 3}, "worker_threads": {6, 8, 75}} {
 			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			assert.Equal(t, want, got.Values, name)

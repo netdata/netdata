@@ -55,7 +55,7 @@ func TestCollector_Collect(t *testing.T) {
 	assert.Equal(t, []float64{70}, full.Values)
 	for name, want := range map[string][]float64{
 		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-		"tasks_waiting":   {6, 11},
+		"tasks_waiting":   {6, 11, 4},
 		"worker_threads":  {95, 576, 100.0 * 95 / 576},
 		"tempdb_space":    {8192, 16384, 24576, 32768, 40960},
 	} {

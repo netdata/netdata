@@ -92,7 +92,7 @@ func TestCollector_WorkerCountsAdmitUnavailableUtilization(t *testing.T) {
 		if limit < 0 {
 			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("scheduler unavailable"))
 		} else {
-			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(100, 200, 1, 2, 95, limit, serverStart))
+			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(100, 200, 1, 1, 2, 95, limit, serverStart))
 		}
 		require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
 			c.metrics.instance.userConnections.Observe(5)
