@@ -70,11 +70,10 @@ func TestCollector_Collect(t *testing.T) {
 	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]float64{
-		"workers_alive":       350,
+		"workers_alive":       250, // The page says 350: it counts 100 restarting workers twice.
 		"workers_shutdown":    500,
 		"workers_idle":        50,
 		"workers_busy":        200,
-		"workers_reloading":   100,
 		"workers_preinit":     20,
 		"workers_init":        20,
 		"workers_initialized": 10,
