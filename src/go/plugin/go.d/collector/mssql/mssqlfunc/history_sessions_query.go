@@ -261,5 +261,8 @@ func (q sessionQuery) checkSeries(raw map[string]any, committed map[string]bool)
 }
 
 func chartLimitError() *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(400, "The histogram exceeds 1,000 series. Select a shorter timeframe or filter the results.")
+	return funcapi.ErrorResponse(
+		400,
+		"The histogram exceeds 1,000 series. Select a shorter timeframe or filter the results.",
+	)
 }

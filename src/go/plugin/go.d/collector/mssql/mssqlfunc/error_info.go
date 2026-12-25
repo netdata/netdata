@@ -166,8 +166,10 @@ func (h *errorHistory) notices() []historyNotice {
 	var notices []historyNotice
 	if h.health {
 		notices = append(notices, historyNotice{
-			text: strings.TrimSpace(h.fallback + " This result comes from system_health, which records only errors of " +
-				"severity 20 and higher and a few others."),
+			text: strings.TrimSpace(
+				h.fallback + " This result comes from system_health, which records only errors of " +
+					"severity 20 and higher and a few others.",
+			),
 		})
 	}
 	if len(h.missing) > 0 {

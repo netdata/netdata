@@ -141,7 +141,9 @@ func (f *reportReader) readReports(
 	gaps []ReportGap,
 ) (*gapReports, error) {
 	query, args := gapReportsQuery(target, gaps)
-	read := &gapReports{damaged: make(map[string]bool)}
+	read := &gapReports{
+		damaged: make(map[string]bool),
+	}
 	parser := reportParser{
 		texts: make(map[string]string),
 	}

@@ -137,7 +137,12 @@ type queryStoreReader struct {
 }
 
 // newQueryStoreReader returns a reader for a Function with this name in the dashboard.
-func newQueryStoreReader(ctx context.Context, store *queryStore, function string, selected *queryStoreStatement) (*queryStoreReader, error) {
+func newQueryStoreReader(
+	ctx context.Context,
+	store *queryStore,
+	function string,
+	selected *queryStoreStatement,
+) (*queryStoreReader, error) {
 	supported, err := store.supported(ctx)
 	if err != nil {
 		return nil, err
@@ -232,7 +237,10 @@ func (r *queryStoreReader) classifyDatabases(
 			}
 			r.missing.add(reason, d.name)
 		default:
-			r.databases = append(r.databases, queryStoreDatabase{name: d.name, prefix: databasePrefix(d.name)})
+			r.databases = append(r.databases, queryStoreDatabase{
+				name:   d.name,
+				prefix: databasePrefix(d.name),
+			})
 		}
 	}
 	return nil

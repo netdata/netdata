@@ -187,7 +187,11 @@ func (r *queryHistoryReader) readDatabase(
 
 // ranQueriesSince reports whether Query Store has an execution that ended at after or later. Without one, queryHistorySQL
 // finds nothing. An unreadable Query Store is an error, as it is for the ranking.
-func (r *queryHistoryReader) ranQueriesSince(ctx context.Context, db queryStoreDatabase, after time.Time) (bool, error) {
+func (r *queryHistoryReader) ranQueriesSince(
+	ctx context.Context,
+	db queryStoreDatabase,
+	after time.Time,
+) (bool, error) {
 	query := fmt.Sprintf(`
 SELECT CASE WHEN EXISTS (
   SELECT 1 FROM %ssys.query_store_runtime_stats WHERE last_execution_time >= @after
@@ -341,7 +345,9 @@ func queryHistoryDeviation(column string) string {
 	stdev, avg := "rs."+column, "rs.avg_"+strings.TrimPrefix(column, "stdev_")
 	return fmt.Sprintf(
 		"SQRT(ABS(SUM((%[1]s * %[1]s + %[2]s * %[2]s) * rs.count_executions) / %[3]s - SQUARE(SUM(%[2]s * rs.count_executions) / %[3]s)))",
-		stdev, avg, calls,
+		stdev,
+		avg,
+		calls,
 	)
 }
 

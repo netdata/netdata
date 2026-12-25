@@ -151,8 +151,11 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 ), []runningQueriesColumn{
 	{
-		ColumnMeta: keyColumnMeta("Row ID", "Session and request ID, or only the session ID when no request was sampled"),
-		value:      func(r *sessionRow) any { return runningQueryRowID(r) },
+		ColumnMeta: keyColumnMeta(
+			"Row ID",
+			"Session and request ID, or only the session ID when no request was sampled",
+		),
+		value: func(r *sessionRow) any { return runningQueryRowID(r) },
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{

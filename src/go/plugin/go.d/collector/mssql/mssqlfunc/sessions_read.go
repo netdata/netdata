@@ -49,7 +49,12 @@ func buildSessionQueries(declareZone, format string) sessionQueries {
 	return sessionQueries{
 		requests:     declareZone + fmt.Sprintf(querySessionRequests, timestamp("r.start_time")),
 		transactions: declareZone + fmt.Sprintf(querySessionTransactions, timestamp("MIN(a.transaction_begin_time)")),
-		info:         declareZone + fmt.Sprintf(querySessionInfo, timestamp("s.login_time"), timestamp(lastActivity), sessionIDSlots),
+		info: declareZone + fmt.Sprintf(
+			querySessionInfo,
+			timestamp("s.login_time"),
+			timestamp(lastActivity),
+			sessionIDSlots,
+		),
 		eventSession: declareZone + fmt.Sprintf(
 			queryEventSession,
 			timestamp("i.sqlserver_start_time"),
@@ -268,8 +273,11 @@ func (r sessionReader) readRequests(ctx context.Context) ([]*requestSample, erro
 			}
 		}
 		row.reported = observedBlocker{
-			sessionBlocker: sessionBlocker{sessionID: int(blockedBy.Int64), wait: row.wait},
-			loginLocal:     blockingLogin,
+			sessionBlocker: sessionBlocker{
+				sessionID: int(blockedBy.Int64),
+				wait:      row.wait,
+			},
+			loginLocal: blockingLogin,
 		}
 		row.cpuTime = milliseconds(cpuMs.Int64)
 		row.isolationLevel = int(isolation.Int64)
@@ -474,7 +482,10 @@ type sessionConnection struct {
 
 // readConnections returns the client address of each session and the last text it ran. A session
 // with multiple active result sets has several connections; the last used one with a value counts.
-func (r sessionReader) readConnections(ctx context.Context, sessions map[int]*sessionInfo) (map[int]sessionConnection, error) {
+func (r sessionReader) readConnections(
+	ctx context.Context,
+	sessions map[int]*sessionInfo,
+) (map[int]sessionConnection, error) {
 	connections := make(map[int]sessionConnection)
 	err := r.queryByID(ctx, func(rows *sql.Rows) error {
 		var id int

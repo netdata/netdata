@@ -168,7 +168,8 @@ func reportRoundID(prefix string, reports []blockedProcessReport) string {
 		h.Write(timestamp[:])
 		h.Write(reports[i].digest[:])
 	}
-	return prefix + strconv.FormatInt(reports[0].at.UnixMicro(), 36) + "." + hex.EncodeToString(h.Sum(nil)[:reportRoundDigestSize])
+	first := strconv.FormatInt(reports[0].at.UnixMicro(), 36)
+	return prefix + first + "." + hex.EncodeToString(h.Sum(nil)[:reportRoundDigestSize])
 }
 
 // storedReportRound reads the round start and strips the optional retry suffix.

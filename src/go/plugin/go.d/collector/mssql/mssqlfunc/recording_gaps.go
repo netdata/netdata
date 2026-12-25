@@ -80,7 +80,10 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	}
 
 	failed := func(err error) ([]GapFill, error) {
-		return fills, &GapReadError{Gaps: readable, Err: err}
+		return fills, &GapReadError{
+			Gaps: readable,
+			Err:  err,
+		}
 	}
 	notFilled := func(reason string) []GapFill {
 		for _, gap := range readable {

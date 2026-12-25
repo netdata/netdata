@@ -23,7 +23,9 @@ type blockingNode struct {
 // linkBlockingTree sets parents and counts distinct sessions below each row. Rows are in
 // session and request order, which also decides which row becomes the root of a cycle.
 func linkBlockingTree(ctx context.Context, rows []*sessionRow) (blockingTree, error) {
-	tree := blockingTree{bySession: make(map[int]*blockingNode, len(rows))}
+	tree := blockingTree{
+		bySession: make(map[int]*blockingNode, len(rows)),
+	}
 	nodes := make([]blockingNode, len(rows))
 	for i, row := range rows {
 		if err := ctx.Err(); err != nil {

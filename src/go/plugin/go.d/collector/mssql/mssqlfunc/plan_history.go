@@ -316,7 +316,10 @@ func planHistoryOptions(changes []planChange) []funcapi.ParamOption {
 		planHistoryAllOption(true),
 	}
 	for _, c := range changes {
-		key := queryStoreStatement{database: c.database, queryID: c.statementID}
+		key := queryStoreStatement{
+			database: c.database,
+			queryID:  c.statementID,
+		}
 		if !seen[key] {
 			seen[key] = true
 			options = append(options, planHistoryOption(c.statement(), c.query))

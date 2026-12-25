@@ -13,7 +13,9 @@ import (
 
 // errQueryStoreNotEnabled marks a configuration state, not a failure: the server supports
 // Query Store but no user database has it turned on.
-var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user database that the monitoring login can read")
+var errQueryStoreNotEnabled = errors.New(
+	"Query Store is not enabled on any user database that the monitoring login can read",
+)
 
 // sqlUnixEpoch has no quotes, so it also fits into the statement that is built as a string.
 const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"

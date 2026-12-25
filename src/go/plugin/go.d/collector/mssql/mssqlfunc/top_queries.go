@@ -82,7 +82,11 @@ func (f *funcTopQueries) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 			return f.errorResponse(queryCtx, timeout, err)
 		}
 		if req.Info {
-			return &funcapi.FunctionResponse{Status: 200, RequiredParams: []funcapi.ParamConfig{source.sortParam()}, Help: source.help}
+			return &funcapi.FunctionResponse{
+				Status:         200,
+				RequiredParams: []funcapi.ParamConfig{source.sortParam()},
+				Help:           source.help,
+			}
 		}
 		response, err := f.read(queryCtx, source, sort)
 		// With cached columns, only the read may discover that every database became unreadable.

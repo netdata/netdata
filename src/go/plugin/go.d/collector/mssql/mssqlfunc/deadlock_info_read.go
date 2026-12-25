@@ -74,7 +74,9 @@ type deadlockHistory struct {
 }
 
 func newDeadlockHistory(view string) *deadlockHistory {
-	h := &deadlockHistory{seen: make(map[[sha256.Size]byte]bool)}
+	h := &deadlockHistory{
+		seen: make(map[[sha256.Size]byte]bool),
+	}
 	if view == deadlockViewPatterns {
 		h.patterns = make(map[string]*deadlockPattern)
 	} else {
@@ -123,8 +125,11 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 		if healthErr != nil {
 			switch {
 			case cannotOpenEventFiles(ctx, healthErr):
-				history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
-					healthSessionName, sqlErrorNumber(healthErr))
+				history.addProblem(
+					"SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
+					healthSessionName,
+					sqlErrorNumber(healthErr),
+				)
 			case health == nil || eventReadAborted(ctx, healthErr) || isPermissionError(healthErr):
 				return nil, healthErr
 			default:
@@ -385,12 +390,22 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 		if pattern.ID != "" {
 			h.repeats[pattern.ID]++
 		}
-		position := deadlockPosition{at: when, id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1)}
+		position := deadlockPosition{
+			at: when,
+			id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1),
+		}
 		// A smaller group from the next source cannot fill space left by a newer omitted group.
 		if h.firstOmitted.id != "" && position.compare(h.firstOmitted) >= 0 {
 			continue
 		}
-		h.deadlocks = append(h.deadlocks, recordedDeadlock{Deadlock: d, deadlockPosition: position, patternID: pattern.ID})
+		h.deadlocks = append(
+			h.deadlocks,
+			recordedDeadlock{
+				Deadlock:         d,
+				deadlockPosition: position,
+				patternID:        pattern.ID,
+			},
+		)
 		h.rows += 1 + len(d.Sessions)
 		if h.rows > 2*h.limit {
 			h.trim()
@@ -405,7 +420,11 @@ func (h *deadlockHistory) addPattern(p deadlock.Pattern, d deadlock.Deadlock, at
 	}
 	pattern := h.patterns[p.ID]
 	if pattern == nil {
-		pattern = &deadlockPattern{Pattern: p, first: at, last: at}
+		pattern = &deadlockPattern{
+			Pattern: p,
+			first:   at,
+			last:    at,
+		}
 		h.patterns[p.ID] = pattern
 	}
 	pattern.deadlocks++
