@@ -98,23 +98,22 @@ struct pipe_header {
     };
 };
 
+_Static_assert(sizeof(struct pipe_header) == 8, "websocket command header layout changed");
+
 static void websocket_thread_close_command_pipe(WEBSOCKET_THREAD *wth) {
     if(wth->cmd.pipe[PIPE_READ] != -1) {
-        close(wth->cmd.pipe[PIPE_READ]);
-        wth->cmd.pipe[PIPE_READ] = -1;
+        if(wth->ndpl && !nd_poll_del(wth->ndpl, wth->cmd.pipe[PIPE_READ]))
+            netdata_log_error("WEBSOCKET[%zu]: Failed to remove command socket from poll", wth->id);
+
+        nd_wakeup_close(&wth->cmd.pipe[PIPE_READ]);
     }
 
-    if(wth->cmd.pipe[PIPE_WRITE] != -1) {
-        close(wth->cmd.pipe[PIPE_WRITE]);
-        wth->cmd.pipe[PIPE_WRITE] = -1;
-    }
+    nd_wakeup_close(&wth->cmd.pipe[PIPE_WRITE]);
+    wth->cmd.partial_header_bytes = 0;
 }
 
 static void websocket_thread_close_command_pipe_write(WEBSOCKET_THREAD *wth) {
-    if(wth->cmd.pipe[PIPE_WRITE] != -1) {
-        close(wth->cmd.pipe[PIPE_WRITE]);
-        wth->cmd.pipe[PIPE_WRITE] = -1;
-    }
+    nd_wakeup_close(&wth->cmd.pipe[PIPE_WRITE]);
 }
 
 static ssize_t write_pipe_block(int fd, const void *buffer, size_t size) {
@@ -122,7 +121,7 @@ static ssize_t write_pipe_block(int fd, const void *buffer, size_t size) {
     ssize_t total_written = 0;
 
     while (total_written < (ssize_t) size) {
-        ssize_t bytes = write(fd, buf + total_written, size - total_written);
+        ssize_t bytes = nd_wakeup_write(fd, buf + total_written, size - total_written);
 
         if (bytes < 0) {
             if (errno == EINTR)
@@ -231,7 +230,7 @@ static ssize_t read_pipe_block(int fd, void *buffer, size_t size) {
     ssize_t total_read = 0;
 
     while (total_read < (ssize_t) size) {
-        ssize_t bytes = read(fd, buf + total_read, size - total_read);
+        ssize_t bytes = nd_wakeup_read(fd, buf + total_read, size - total_read);
 
         if (bytes < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -254,7 +253,7 @@ static ssize_t read_pipe_block(int fd, void *buffer, size_t size) {
 
 static ssize_t read_pipe_available(int fd, void *buffer, size_t size) {
     for(;;) {
-        ssize_t bytes = read(fd, buffer, size);
+        ssize_t bytes = nd_wakeup_read(fd, buffer, size);
         if(bytes < 0 && errno == EINTR)
             continue;
 
@@ -364,18 +363,32 @@ static void websocket_thread_process_commands(WEBSOCKET_THREAD *wth) {
 
         worker_is_busy(WORKERS_WEBSOCKET_CMD_READ);
 
-        ssize_t bytes = read_pipe_block(wth->cmd.pipe[PIPE_READ], &header, sizeof(header));
-        if(bytes <= 0) {
-            if(bytes < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        ssize_t bytes = read_pipe_available(
+            wth->cmd.pipe[PIPE_READ],
+            wth->cmd.partial_header + wth->cmd.partial_header_bytes,
+            sizeof(header) - wth->cmd.partial_header_bytes);
+        if(bytes < 0) {
+            if(errno != EAGAIN && errno != EWOULDBLOCK) {
                 netdata_log_error("WEBSOCKET[%zu]: Failed to read command header from pipe", wth->id);
             }
             break;
         }
 
-        if(bytes != sizeof(header)) {
-            netdata_log_error("WEBSOCKET[%zu]: Read partial command header (%zd/%zu bytes)", wth->id, bytes, sizeof(header));
+        if(bytes == 0) {
+            if(wth->cmd.partial_header_bytes) {
+                netdata_log_error("WEBSOCKET[%zu]: Command pipe closed during a partial header (%zu/%zu bytes)",
+                                  wth->id, wth->cmd.partial_header_bytes, sizeof(header));
+                websocket_thread_close_command_pipe(wth);
+            }
             break;
         }
+
+        wth->cmd.partial_header_bytes += (size_t)bytes;
+        if(wth->cmd.partial_header_bytes != sizeof(header))
+            break;
+
+        memcpy(&header, wth->cmd.partial_header, sizeof(header));
+        wth->cmd.partial_header_bytes = 0;
 
         // Process command
         switch(header.cmd) {
@@ -425,7 +438,8 @@ static void websocket_thread_process_commands(WEBSOCKET_THREAD *wth) {
                 uint32_t message_len = header.len - sizeof(WEBSOCKET_OPCODE);
                 if(message_len > WS_MAX_OUTGOING_FRAME_SIZE) {
                     netdata_log_error("WEBSOCKET[%zu]: Broadcast message too large: %u bytes", wth->id, message_len);
-                    websocket_thread_drain_command_payload(wth, header.len);
+                    if(!websocket_thread_drain_command_payload(wth, header.len))
+                        return;
                     continue;
                 }
                 if(header.len + 1 > wth->cmd.buffer_size) {

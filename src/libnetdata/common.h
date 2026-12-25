@@ -30,6 +30,19 @@ extern "C" {
 
 // --------------------------------------------------------------------------------------------------------------------
 
+// rand_s() is a UCRT extension that requires _CRT_RAND_S before stdlib.h is processed.
+// CMake's feature-check defines it in the test code but not in the build; define it here.
+// sigset_t must be defined before <pthread.h> so MinGW's pthread_sigmask() prototype compiles.
+#ifdef OS_WINDOWS
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S
+#endif
+#ifndef _SIGSET_T
+#define _SIGSET_T
+typedef unsigned long sigset_t;
+#endif
+#endif
+
 #include <pthread.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -290,6 +303,10 @@ typedef uint32_t uid_t;
 // --------------------------------------------------------------------------------------------------------------------
 
 #if defined(OS_WINDOWS)
+// winsock2.h must come before windows.h to avoid conflicts with the older
+// winsock.h that windows.h pulls in, and to get WSAPoll / ws2tcpip types.
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <wctype.h>
 #include <wchar.h>
@@ -299,11 +316,11 @@ typedef uint32_t uid_t;
 #include <fcntl.h>
 #include <process.h>
 #include <tlhelp32.h>
-#include <sys/cygwin.h>
 #include <winevt.h>
 #include <evntprov.h>
 #include <wbemidl.h>
 #include <sddl.h>
+#include <aclapi.h>
 // #include <winternl.h> // conflicts on STRING,
 
 // wincrypt.h (included via windows.h) defines macros that conflict with OpenSSL
@@ -322,12 +339,49 @@ typedef uint32_t uid_t;
 #ifdef OCSP_RESPONSE
 #undef OCSP_RESPONSE
 #endif
+
+#include "os/os-ucrt64-compat.h"
+
+#endif // OS_WINDOWS
+
+// Return entry type portably; UCRT64 has no dirent::d_type member.
+static inline unsigned char nd_dirent_type(const char *directory, const struct dirent *entry) {
+#if !defined(OS_WINDOWS)
+    (void)directory;
+    return entry ? entry->d_type : DT_UNKNOWN;
+#else
+    if (!directory || !entry)
+        return DT_UNKNOWN;
+
+    char path[FILENAME_MAX + 1];
+    int n = snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+    if (n < 0 || (size_t)n >= sizeof(path)) { // NOSONAR (cpp:S6004) - this shared header must compile as C too.
+        return DT_UNKNOWN;
+    }
+
+    // readdir() receives MSYS-style paths; Win32 APIs require native paths.
+    wchar_t *native_path = os_translate_msys_to_windows_pathW(path);
+    DWORD attrs = native_path ? GetFileAttributesW(native_path) : INVALID_FILE_ATTRIBUTES;
+    freez(native_path);
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+        return DT_UNKNOWN;
+    // Do not recurse through reparse points (symlinks and junctions).
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        return DT_LNK;
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY)
+        return DT_DIR;
+    return DT_REG;
 #endif
+}
 
 // --------------------------------------------------------------------------------------------------------------------
 
 /* Define a portable way to access st_mtim across Unix variants */
-#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L
+#if defined(OS_WINDOWS)
+/* UCRT64 struct stat has only st_mtime (time_t); no st_mtim timespec member */
+#define STAT_GET_MTIME_SEC(st)  ((st).st_mtime)
+#define STAT_GET_MTIME_NSEC(st) (0)
+#elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L
 /* POSIX.1-2008 compliant systems have st_mtim */
 #define STAT_GET_MTIME_SEC(st)  ((st).st_mtim.tv_sec)
 #define STAT_GET_MTIME_NSEC(st) ((st).st_mtim.tv_nsec)

@@ -10,7 +10,8 @@ The Agent uses a notification script defined in `netdata.conf` under the `[healt
 script to execute on alarm = /usr/libexec/netdata/plugins.d/alarm-notify.sh
 ```
 
-The default script is `alarm-notify.sh`.
+The default script is `alarm-notify.sh`. On Windows the Agent does not run local notification commands, so this setting
+is ignored there; use [Netdata Cloud notifications](/docs/alerts-and-notifications/notifications/centralized-cloud-notifications/manage-notification-methods.md) instead.
 
 This script handles:
 

@@ -25,19 +25,39 @@ const char *database_context_cleanup[] = {
 };
 
 sqlite3 *db_context_meta = NULL;
+
+// "<cache dir>/<filename>" in native form (UCRT64 SQLite uses Win32 CreateFile), or ":memory:"
+static char *context_database_path(const char *filename, int memory) {
+    if (memory)
+        return strdupz(":memory:");
+
+    size_t size = strlen(netdata_configured_cache_dir) + 1 + strlen(filename) + 1;
+    char *path = mallocz(size);
+    snprintfz(path, size - 1, "%s/%s", netdata_configured_cache_dir, filename);
+
+#if defined(OS_WINDOWS)
+    char *native = os_translate_msys_to_windows_path(path);
+    freez(path);
+    path = native;
+#endif
+
+    return path;
+}
+
 /*
  * Initialize the SQLite database
  * Return 0 on success
  */
 int sql_init_context_database(int memory)
 {
-    char sqlite_database[FILENAME_MAX + 1];
     int rc;
 
-    if (likely(!memory))
-        snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/context-meta.db", netdata_configured_cache_dir);
-    else
-        strcpy(sqlite_database, ":memory:");
+    if (likely(!memory) && (!netdata_configured_cache_dir || !*netdata_configured_cache_dir)) {
+        error_report("SQLite context database requires a configured cache directory");
+        return 1;
+    }
+
+    CLEAN_CHAR_P *sqlite_database = context_database_path("context-meta.db", memory);
 
     rc = sqlite3_open(sqlite_database, &db_context_meta);
     if (rc != SQLITE_OK) {
@@ -50,9 +70,6 @@ int sql_init_context_database(int memory)
     errno_clear();
     netdata_log_info("SQLite database %s initialization", sqlite_database);
 
-    char buf[1024 + 1] = "";
-    const char *list[2] = { buf, NULL };
-
     int target_version = DB_CONTEXT_METADATA_VERSION;
     if (likely(!memory))
         target_version = perform_context_database_migration(db_context_meta, DB_CONTEXT_METADATA_VERSION);
@@ -60,12 +77,21 @@ int sql_init_context_database(int memory)
     if (configure_sqlite_database(db_context_meta, target_version, "context_config"))
         return 1;
 
-    if (likely(!memory))
-        snprintfz(buf, sizeof(buf) - 1, "ATTACH DATABASE \"%s/netdata-meta.db\" as meta", netdata_configured_cache_dir);
-    else
-        snprintfz(buf, sizeof(buf) - 1, "ATTACH DATABASE ':memory:' as meta");
+    CLEAN_CHAR_P *attach_database = context_database_path("netdata-meta.db", memory);
 
-    if(init_database_batch(db_context_meta, list, "context")) return 1;
+    // Quote the path through SQLite and build the statement dynamically so long
+    // cache directories are neither truncated nor interpreted as SQL.
+    char *attach_sql = sqlite3_mprintf("ATTACH DATABASE %Q as meta", attach_database);
+    if (!attach_sql) {
+        error_report("Failed to build SQLite context database attach statement");
+        return 1;
+    }
+    const char *attach_statements[] = { attach_sql, NULL };
+    int attach_rc = init_database_batch(db_context_meta, attach_statements, "context");
+    sqlite3_free(attach_sql);
+
+    if (attach_rc)
+        return 1;
 
     if (init_database_batch(db_context_meta, &database_context_config[0], "context_init"))
         return 1;

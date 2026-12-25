@@ -117,8 +117,10 @@ Agent's own collection plugins.
 
 2. On every member, edit `ha/group.conf` with `sudo ./edit-config ha/group.conf` in the
    [Linux config directory](/docs/netdata-agent/configuration/README.md#locate-your-config-directory).
-   On Windows, open the [bundled MSYS2 shell](/packaging/windows/WINDOWS_INSTALLER.md#editing-configuration-files)
-   as administrator and run `cd /etc/netdata`, then `./edit-config ha/group.conf` without `sudo`.
+   On Windows, run
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\Netdata\usr\libexec\netdata\edit-config.ps1" ha/group.conf`;
+   it asks for administrator approval and copies the stock file the first time. See
+   [Working with Netdata on Windows](/packaging/windows/WINDOWS_INSTALLER.md#working-with-netdata-on-windows).
 
    Add the same group on every member. Use the local path to the key file in each member's `key` reference.
 

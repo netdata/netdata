@@ -29,7 +29,12 @@ typedef struct {
     volatile sig_atomic_t depth;          // Current nesting depth (0 = no active protection)
 } protected_access_t;
 
-extern __thread protected_access_t protected_access_state;
+// Thread-local aggregates shared across source files are reached through an
+// accessor: GCC 16 on MinGW (UCRT64) can address an extern __thread array or
+// struct through its .refptr stub, i.e. the TLS template instead of the calling
+// thread's copy. The Windows build check rejects any such reference.
+protected_access_t *protected_access_state_get(void) __attribute__((const));
+#define protected_access_state (*protected_access_state_get())
 
 #define PROTECTED_ACCESS_START(start, size, resource, op) ({                        \
     bool _rc = false;                                                               \

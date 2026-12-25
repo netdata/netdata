@@ -18,6 +18,16 @@
 #define POLLFD_SOCKET  0
 #define POLLFD_PIPE    1
 
+#if defined(OS_WINDOWS)
+static ERROR_LIMIT mqtt_wss_wakeup_error_erl = {
+    .spinlock = SPINLOCK_INITIALIZER,
+    .log_every = 60,
+    .last_logged = -60, // Make the first failure visible immediately.
+};
+#endif
+
+typedef int mqtt_wss_wakeup_fd_t;
+
 #define PING_TIMEOUT    (60)  //Expect a ping response within this time (seconds)
 
 // If mqtt_wss_service() keeps being entered with poll() reporting readiness but makes no forward
@@ -181,7 +191,7 @@ struct mqtt_wss_client_struct {
 
 // nonblock IO related
     int sockfd;
-    int write_notif_pipe[2];
+    mqtt_wss_wakeup_fd_t write_notif_pipe[2];
     struct pollfd poll_fds[2];
 
 // monotonic time of the last forward progress (plaintext moved, a clean poll() timeout, or -
@@ -240,7 +250,7 @@ struct mqtt_wss_client_struct {
 static void mqtt_wss_close_sockfd(mqtt_wss_client client)
 {
     if (client->sockfd >= 0)
-        close(client->sockfd);
+        sock_close(client->sockfd);
 
     client->sockfd = -1;
     client->poll_fds[POLLFD_SOCKET].fd = -1;
@@ -300,11 +310,9 @@ mqtt_wss_client mqtt_wss_new(
         goto fail_1;
     }
 
-#ifdef __APPLE__
-    if (pipe(client->write_notif_pipe)) {
-#else
-    if (pipe2(client->write_notif_pipe, O_CLOEXEC /*| O_DIRECT*/)) {
-#endif
+    // on Windows both ends are non-blocking: a full channel already holds a pending wake-up
+    if (!nd_wakeup_create(client->write_notif_pipe,
+                          ND_WAKEUP_NONBLOCK_ON_WINDOWS, ND_WAKEUP_NONBLOCK_ON_WINDOWS, true)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create pipe");
         goto fail_2;
     }
@@ -342,8 +350,8 @@ void mqtt_wss_destroy(mqtt_wss_client client)
 {
     mqtt_ng_destroy(client->mqtt);
 
-    close(client->write_notif_pipe[PIPE_WRITE_END]);
-    close(client->write_notif_pipe[PIPE_READ_END]);
+    nd_wakeup_close(&client->write_notif_pipe[PIPE_WRITE_END]);
+    nd_wakeup_close(&client->write_notif_pipe[PIPE_READ_END]);
 
     ws_client_destroy(client->ws_client);
 
@@ -585,7 +593,19 @@ int mqtt_wss_connect(
     }
 
     if (!(client->ssl_flags & MQTT_WSS_SSL_DONT_CHECK_CERTS)) {
-        SSL_CTX_set_default_verify_paths(client->ssl_ctx);
+        // OpenSSL's default verify paths are best effort here, as they have always been; Windows has
+        // no usable default paths, so there a certificate store that cannot be loaded is fatal
+        bool ca_loaded = netdata_ssl_load_default_ca_certs(client->ssl_ctx);
+#if defined(OS_WINDOWS)
+        if (!ca_loaded) {
+            nd_log(NDLS_DAEMON, NDLP_ERR,
+                   "ACLK: failed to load CA certs from Windows Certificate Store");
+            mqtt_wss_close_sockfd(client);
+            return -1;
+        }
+#else
+        (void)ca_loaded;
+#endif
         SSL_CTX_set_verify(client->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, cert_verify_callback);
     } else
         nd_log(NDLS_DAEMON, NDLP_ERR, "SSL Certificate checking completely disabled!!!");
@@ -885,14 +905,27 @@ void mqtt_wss_disconnect(mqtt_wss_client client, int timeout_ms)
 
 static void mqtt_wss_wakeup(mqtt_wss_client client)
 {
-    if(write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) <= 0) { ; }
+    if (nd_wakeup_write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) == 1 || errno == EAGAIN)
+        return;
+
+#if defined(OS_WINDOWS)
+    // other errors mean the service loop may not observe newly queued work promptly
+    nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
+                 "ACLK: wakeup socket send failed: %s", strerror(errno));
+#endif
 }
 
 #define THROWAWAY_BUF_SIZE 32
 char throwaway[THROWAWAY_BUF_SIZE];
-static void util_clear_pipe(int fd)
+static void util_clear_pipe(mqtt_wss_wakeup_fd_t fd)
 {
-    if(read(fd, throwaway, THROWAWAY_BUF_SIZE) <= 0)  { ; }
+    if (nd_wakeup_read(fd, throwaway, THROWAWAY_BUF_SIZE) > 0 || errno == EAGAIN)
+        return;
+
+#if defined(OS_WINDOWS)
+    nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
+                 "ACLK: wakeup socket receive failed: %s", strerror(errno));
+#endif
 }
 
 // Did either wire counter move? Split out so the comparison is unit-testable.

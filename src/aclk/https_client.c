@@ -1013,7 +1013,7 @@ https_client_resp_t https_request(https_req_t *request, https_req_response_t *re
         goto exit_sock;
     }
 
-    if (!SSL_CTX_set_default_verify_paths(ctx->ssl_ctx)) {
+    if (!netdata_ssl_load_default_ca_certs(ctx->ssl_ctx)) {
         rc = HTTPS_CLIENT_RESP_NO_SSL_VERIFY_PATHS;
         netdata_log_error("ACLK: error setting default verify paths");
         goto exit_CTX;
@@ -1128,7 +1128,7 @@ exit_SSL:
 exit_CTX:
     SSL_CTX_free(ctx->ssl_ctx);
 exit_sock:
-    close(ctx->sock);
+    sock_close(ctx->sock);
 exit_buf_rx:
     rbuf_free(ctx->buf_rx);
 exit_req_ctx:

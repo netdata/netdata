@@ -249,9 +249,9 @@ static void query_dbengine_chart(void *arg)
 
     do {
         // pick a chart and dimension
-        i = random() % DSET_CHARTS;
+        i = (int)os_random(DSET_CHARTS);
         st = thread_info->chart_threads[i]->st;
-        j = random() % DSET_DIMS;
+        j = (int)os_random(DSET_DIMS);
         rd = thread_info->chart_threads[i]->rd[j];
 
         time_min = thread_info->time_present - thread_info->history_seconds + 1;
@@ -266,8 +266,8 @@ static void query_dbengine_chart(void *arg)
         if (!time_max) {
             time_before = time_after = time_min;
         } else {
-            time_after = time_min + random() % (MAX(time_max - time_min, 1));
-            duration = random() % 3600;
+            time_after = time_min + (time_t)os_random(MAX(time_max - time_min, 1));
+            duration = (time_t)os_random(3600);
             time_before = MIN(time_after + duration, time_max); /* up to 1 hour queries */
         }
 

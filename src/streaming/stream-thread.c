@@ -67,8 +67,14 @@ static void stream_thread_send_pipe_signal(struct stream_thread *sth) {
         // we will process all the events shortly
         return;
 
-    if(sth->pipe.fds[PIPE_WRITE] != -1 &&
-        write(sth->pipe.fds[PIPE_WRITE], " ", 1) != 1) {
+    if (sth->pipe.fds[PIPE_WRITE] == -1)
+        return;
+
+    // a full channel already holds a pending wake-up
+    if (nd_wakeup_write(sth->pipe.fds[PIPE_WRITE], " ", 1) == 1 || errno == EAGAIN)
+        return;
+
+    {
         nd_log_limit_static_global_var(erl, 1, 1 * USEC_PER_MS);
         nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR,
                      "STREAM THREAD[%zu]: cannot write to signal pipe", sth->id);
@@ -271,7 +277,7 @@ bool stream_thread_process_opcodes(struct stream_thread *sth, struct pollfd_meta
 static void stream_thread_read_pipe_messages(struct stream_thread *sth) {
     internal_fatal(sth->tid != gettid_cached(), "Function %s() should only be used by the dispatcher thread", __FUNCTION__ );
 
-    if(read(sth->pipe.fds[PIPE_READ], sth->pipe.buffer, sth->pipe.size * sizeof(*sth->pipe.buffer)) <= 0)
+    if(nd_wakeup_read(sth->pipe.fds[PIPE_READ], sth->pipe.buffer, sth->pipe.size * sizeof(*sth->pipe.buffer)) <= 0)
         nd_log(NDLS_DAEMON, NDLP_ERR, "STREAM THREAD[%zu]: signal pipe read error", sth->id);
 
     stream_thread_process_opcodes(sth, NULL);
@@ -375,6 +381,15 @@ static bool stream_thread_process_poll_slot(struct stream_thread *sth, nd_poll_r
     return false;
 }
 
+static void stream_thread_startup_failed(struct stream_thread *sth) {
+    // The creator stores the thread handle while holding this lock. Clearing it
+    // under the same lock lets a later opcode retry the slot after startup fails.
+    spinlock_lock(&stream_thread_globals.assign.spinlock);
+    sth->thread = NULL;
+    sth->tid = 0;
+    spinlock_unlock(&stream_thread_globals.assign.spinlock);
+}
+
 void stream_thread(void *ptr) {
     struct stream_thread *sth = ptr;
 
@@ -472,16 +487,20 @@ void stream_thread(void *ptr) {
                                       WORKER_METRIC_INCREMENTAL_TOTAL);
 
 
-    if(pipe(sth->pipe.fds) != 0) {
+    // On Windows both ends are non-blocking: stream_thread_send_pipe_signal() treats EAGAIN as delivered
+    if (!nd_wakeup_create(sth->pipe.fds, ND_WAKEUP_NONBLOCK_ON_WINDOWS, ND_WAKEUP_NONBLOCK_ON_WINDOWS, false)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "STREAM THREAD[%zu]: cannot create required pipe.", sth->id);
-        sth->pipe.fds[PIPE_READ] = -1;
-        sth->pipe.fds[PIPE_WRITE] = -1;
+        stream_thread_startup_failed(sth);
         return;
     }
 
     sth->tid = gettid_cached();
 
+#if defined(OS_WINDOWS)
+    sth->pipe.size = 65536;
+#else
     sth->pipe.size = set_pipe_size(sth->pipe.fds[PIPE_READ], 65536 * sizeof(*sth->pipe.buffer)) / sizeof(*sth->pipe.buffer);
+#endif
     sth->pipe.buffer = mallocz(sth->pipe.size * sizeof(*sth->pipe.buffer));
 
     usec_t last_check_replication_ut, last_check_all_nodes_ut, last_dequeue_ut;
@@ -632,10 +651,8 @@ void stream_thread(void *ptr) {
     nd_poll_destroy(sth->run.ndpl);
     sth->run.ndpl = NULL;
 
-    close(sth->pipe.fds[PIPE_READ]);
-    close(sth->pipe.fds[PIPE_WRITE]);
-    sth->pipe.fds[PIPE_READ] = -1;
-    sth->pipe.fds[PIPE_WRITE] = -1;
+    nd_wakeup_close(&sth->pipe.fds[PIPE_READ]);
+    nd_wakeup_close(&sth->pipe.fds[PIPE_WRITE]);
 
     sth->thread = NULL;
     sth->tid = 0;
