@@ -54,6 +54,7 @@ type Collector struct {
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
+	// First: the file can change the connection settings and the statistics mode.
 	if err := c.useUnboundConf(); err != nil {
 		return err
 	}

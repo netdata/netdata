@@ -49,6 +49,7 @@ SD_AUTO_DETECTION_BACKLOG = frozenset({
     'supervisord',
     'tengine',
     'traefik',
+    'unbound',
     'vernemq',
 })
 

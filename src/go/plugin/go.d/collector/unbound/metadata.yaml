@@ -37,9 +37,9 @@ modules:
         method_description: |
           On every data collection, Netdata connects to the remote control interface of Unbound, over TCP or a Unix socket, and sends the `stats` command, like [`unbound-control stats`](https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound-control.html) does.
 
-          The command returns the statistics and resets the counters of Unbound, so every chart shows the count since the previous data collection. If another tool reads the counters too, each of them sees only a part of the queries. In that case, set `cumulative_stats: yes`: Netdata then sends `stats_noreset`, which resets nothing, and the charts show rates per second.
+          The command returns the statistics and resets the counters of Unbound, so the charts of counts show the events since the previous data collection. If another tool reads the counters too, each of them sees only a part of the queries. In that case, set `cumulative_stats: yes`: Netdata then sends `stats_noreset`, which resets nothing, and the charts show rates per second. The `unbound.conf` of the host can override this option, as its description shows.
 
-          Netdata changes nothing else in Unbound. The first data collection also counts the queries from before the job started.
+          Netdata changes nothing else in Unbound.
       supported_platforms:
         include: []
         exclude: []
@@ -68,7 +68,7 @@ modules:
         limits:
           description: |
             - Memory, cache size, query types, classes, opcodes, flags, and response codes have charts only if Unbound has `extended-statistics: yes`. Prerequisites shows how to turn it on.
-            - Unbound omits the types, classes, opcodes, and response codes that have no queries, unless it has `statistics-inhibit-zero: no`. With that setting, the charts by type and by class have 257 dimensions each.
+            - Unbound omits the types, classes, opcodes, and rare response codes that have no queries, unless it has `statistics-inhibit-zero: no`. With that setting, the charts by type and by class have 257 dimensions each.
             - Replies from the expired cache are in `unbound.expired`, or in `unbound.zero_ttl_replies` if Unbound is older than 1.10.0. A server has only one of these charts.
             - The DNSCrypt charts exist only if Unbound is built with DNSCrypt support.
         performance_impact:
@@ -128,7 +128,7 @@ modules:
               To monitor Unbound on another host, copy both files from that host to the Netdata host, and set `tls_cert` and `tls_key` to the copies. By default, Unbound accepts remote control only from its own host: set `control-interface` in its `unbound.conf` to an address that the Netdata host can reach.
           - title: Turn on extended statistics
             description: |
-              Optional. The charts of memory, cache size, query types, classes, opcodes, flags, and response codes need it.
+              Optional. The charts of memory, cache size, query types, classes, opcodes, flags, and response codes need it. Keeping these statistics is extra work for Unbound.
 
               1. Add this to `unbound.conf`:
 
@@ -241,7 +241,12 @@ modules:
                 - Other tools read the counters too, for example a script that runs `unbound-control stats_noreset`.
                 - Unbound has `statistics-cumulative: yes`, and Netdata does not read its `unbound.conf`, for example because Unbound is on another host. Unbound then never resets the counters, and without this option the charts of counts only grow.
 
-                The units of the charts change with it, for example from `queries` to `queries/s`. The thresholds of the alerts then apply to rates too.
+                If `unbound.conf` on this host has `statistics-cumulative: no`, as in the packages of Red Hat Enterprise Linux and its derivatives, it replaces this option. Remove that line, or set `conf_path` to an empty string and set the address and the TLS options in the job.
+
+                Other effects of this option:
+
+                - The units of the charts change, for example from `queries` to `queries/s`. The thresholds of the alerts then apply to rates too.
+                - The recursion time and the average of the request list are over the whole time since Unbound started, so a slowdown barely moves them. The maximum of the request list never goes down.
 
             - name: vnode
               description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
@@ -361,7 +366,7 @@ modules:
         - Replies That Needed Recursive Processing: replies that were not in the cache. There can be fewer of them than cache misses, because some queries time out without a reply.
         - Request List Usage: queries that wait for an answer from other DNS servers.
         - Request List Jostle List Events: queries that were lost because the request list was full. Unbound replaced the `overwritten` ones with newer queries, and did not accept the `dropped` ones. Both should be zero.
-        - TCP Handler Buffers: TCP connections from clients at the moment. `incoming-num-tcp` in `unbound.conf` limits them.
+        - TCP Handler Buffers: TCP connections from clients at the moment. `incoming-num-tcp` in `unbound.conf` limits them for each thread.
         - Cache Items Count: `infra` is information about other DNS servers, such as their response times, and `key` is DNSSEC keys.
       availability: []
       scopes:

@@ -206,7 +206,7 @@
       "ui:help": "Set a retry if Unbound can start later than Netdata."
     },
     "cumulative_stats": {
-      "ui:help": "By default, every read resets the counters, like `unbound-control stats` does. Turn this on if other tools read them too, or if `unbound.conf` has `statistics-cumulative: yes`."
+      "ui:help": "By default, every read resets the counters, like `unbound-control stats` does. Turn this on if other tools read them too, or if `unbound.conf` has `statistics-cumulative: yes`. If `unbound.conf` on this host has `statistics-cumulative: no`, it replaces this option."
     },
     "vnode": {
       "ui:placeholder": "unbound-server",

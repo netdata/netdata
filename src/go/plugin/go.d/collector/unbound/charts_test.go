@@ -5,10 +5,12 @@ package unbound
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
@@ -121,6 +123,36 @@ func TestCollector_ChartAlgorithms(t *testing.T) {
 	}
 }
 
+// The statistics mode of unbound.conf applies to the command and to the charts.
+func TestCollector_CumulativeUnboundConf(t *testing.T) {
+	server := newFakeUnbound(t, "total.num.queries=7\n")
+	c := New()
+	c.Address = server.listener.Addr().String()
+	c.ConfPath = writeUnboundConf(t, "statistics-cumulative: yes\ncontrol-use-cert: no")
+	c.Timeout = confopt.Duration(30 * time.Second) // for slow machines
+	require.NoError(t, c.Init(t.Context()))
+
+	charts := createdCharts(newPoller(t, c)())
+	require.Len(t, charts, 1)
+	assert.Equal(t, "queries/s", charts[0].Meta.Units)
+	assert.Equal(t, []string{"UBCT1 stats_noreset"}, server.received())
+}
+
+// Unbound can restart without extended statistics.
+func TestCollector_ChartsStay(t *testing.T) {
+	server := newFakeUnbound(t, string(readFile(t, "testdata/stats/extended.txt")))
+	c := newTestCollector(t, server, false)
+	poll := newPoller(t, c)
+	require.NotEmpty(t, createdCharts(poll()))
+
+	server.setReply("total.num.queries=7\n")
+	for range 25 {
+		for _, action := range poll().Actions {
+			require.IsType(t, chartengine.UpdateChartAction{}, action)
+		}
+	}
+}
+
 func TestCollector_ThreadCharts(t *testing.T) {
 	const (
 		oneThread  = "thread0.num.queries=7\ntotal.num.queries=7\n"
@@ -134,14 +166,23 @@ func TestCollector_ThreadCharts(t *testing.T) {
 	server.setReply(twoThreads)
 	plan := poll()
 	assert.Equal(t, map[string]int64{"queries": 44, "thread0_queries": 28, "thread1_queries": 16}, updatedCharts(plan))
-	titles := make(map[string]string) // by chart ID
-	for _, chart := range createdCharts(plan) {
-		titles[chart.ChartID] = chart.Meta.Family + ": " + chart.Meta.Title
+	type meta struct {
+		title    string
+		family   string
+		priority int
 	}
-	assert.Equal(t, map[string]string{
-		"thread0_queries": "thread0_stats: Thread0 Received Queries",
-		"thread1_queries": "thread1_stats: Thread1 Received Queries",
-	}, titles)
+	created := make(map[string]meta) // by chart ID
+	for _, chart := range createdCharts(plan) {
+		created[chart.ChartID] = meta{
+			title:    chart.Meta.Title,
+			family:   chart.Meta.Family,
+			priority: chart.Meta.Priority,
+		}
+	}
+	assert.Equal(t, map[string]meta{
+		"thread0_queries": {title: "Thread0 Received Queries", family: "thread0_stats", priority: 70024},
+		"thread1_queries": {title: "Thread1 Received Queries", family: "thread1_stats", priority: 70024},
+	}, created)
 	templates := c.ChartTemplateSet()
 
 	// After a restart of Unbound with one thread, both threads keep their charts, for longer than the store keeps the
