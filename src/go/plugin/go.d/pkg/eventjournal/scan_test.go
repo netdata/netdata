@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,6 +218,15 @@ func TestScan_FilesBeforeFromUsec(t *testing.T) {
 			from:    func(header journalHeader) uint64 { return header.tailRealtime + 1 },
 			wantErr: true,
 		},
+		"an active file with entries is not empty": {
+			change: func(t *testing.T, path string, _ journalHeader) {
+				overwriteFile(t, path, stateOffset, []byte{stateOnline})
+				overwriteFile(t, path, headRealtimeOffset, uint64Bytes(0))
+				damage(t, path)
+			},
+			from:    func(header journalHeader) uint64 { return header.tailRealtime + 1 },
+			wantErr: true,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -292,6 +302,81 @@ func scanTestStream(t *testing.T) (dir string, files []string) {
 	}
 	slices.SortFunc(files, func(a, b string) int { return cmp.Compare(heads[a], heads[b]) })
 	return dir, files
+}
+
+// Another goroutine can add the first entry of the active file at any time during a scan.
+func TestScan_FirstEntryDuringScan(t *testing.T) {
+	want := map[bool][][]string{
+		false: {{"a", "b"}, {"a", "b", "c"}},
+		true:  {{"b", "a"}, {"c", "b", "a"}},
+	}
+	for _, newest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newest first %v", newest), func(t *testing.T) {
+			written := true
+			for step := 1; written; step++ { // each step of the scan that checks the context
+				dir := t.TempDir()
+				open := func() *Writer[*testEvent] {
+					policy := testPolicy
+					policy.MaxDuration = 24 * time.Hour
+					writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+						Dir:                 dir,
+						Source:              testSource,
+						Policy:              policy,
+						UniqueOwnerRealtime: true,
+						Host:                newTestHost(),
+						Encoder:             inventoryTestEncoder{},
+					})
+					require.NoError(t, err)
+					require.NoError(t, writer.Start())
+					return writer
+				}
+				start := time.Now().Add(-time.Hour).UnixMicro()
+				writer := open()
+				require.NoError(t, writer.Write(&testEvent{message: "a", kind: "red", realtime: start}))
+				require.NoError(t, writer.Write(&testEvent{message: "b", kind: "red", realtime: start + 1}))
+				require.NoError(t, writer.Close())
+				writer = open()
+
+				written = false
+				ctx := &stepContext{Context: t.Context(), step: step, do: func() {
+					written = true
+					require.NoError(t, writer.Write(&testEvent{message: "c", kind: "red", realtime: start + 2}))
+					require.NoError(t, writer.Flush())
+				}}
+				var got []string
+				for entry, err := range Scan(ctx, ScanConfig{
+					Dir:         dir,
+					Matches:     []FieldMatch{{"EVENT_KIND", "red"}},
+					FromUsec:    uint64(start),
+					NewestFirst: newest,
+				}) {
+					require.NoError(t, err, "step %d", step)
+					require.NoError(t, entry.Fields(func(name, value []byte) error {
+						if string(name) == "MESSAGE" {
+							got = append(got, string(value))
+						}
+						return nil
+					}))
+				}
+				require.NoError(t, writer.Close())
+				assert.Contains(t, want[newest], got, "step %d", step)
+			}
+		})
+	}
+}
+
+// stepContext calls do when its error is checked for the given time.
+type stepContext struct {
+	context.Context
+	step int
+	do   func()
+}
+
+func (c *stepContext) Err() error {
+	if c.step--; c.step == 0 {
+		c.do()
+	}
+	return c.Context.Err()
 }
 
 func TestScan_TruncatedTail(t *testing.T) {

@@ -257,7 +257,13 @@ const (
 type journalHeader struct {
 	chainPosition
 	state        byte
+	entries      uint64
 	tailRealtime uint64
+}
+
+// empty reports whether the writer of the file has not added an entry yet.
+func (h journalHeader) empty() bool {
+	return h.state == stateOnline && h.entries == 0 && h.headRealtime == 0
 }
 
 // endsBefore reports whether every entry of the file has a journal time before usec, in a stream whose journal times
@@ -275,6 +281,7 @@ func readJournalHeader(path string, need headerRequirement) (journalHeader, erro
 		stateOffset        = 16
 		seqnumIDOffset     = 72
 		tailObjectOffset   = 136
+		entriesOffset      = 152
 		tailSeqnumOffset   = 160
 		headRealtimeOffset = 184
 		tailRealtimeOffset = 192
@@ -300,7 +307,10 @@ func readJournalHeader(path string, need headerRequirement) (journalHeader, erro
 	if n < tailSeqnumOffset+8 || string(raw[:len(signature)]) != signature {
 		return journalHeader{}, nil
 	}
-	header := journalHeader{state: raw[stateOffset]}
+	header := journalHeader{
+		state:   raw[stateOffset],
+		entries: binary.LittleEndian.Uint64(raw[entriesOffset:]),
+	}
 	copy(header.id[:], raw[seqnumIDOffset:])
 	header.seqnum = binary.LittleEndian.Uint64(raw[tailSeqnumOffset:])
 	if n >= tailRealtimeOffset+8 {

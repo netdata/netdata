@@ -53,9 +53,9 @@ func (e ScanEntry) Fields(visit func(name, value []byte) error) error {
 	})
 }
 
-// Scan reads entries in journal time order. Flush first to include all accepted
-// writes. A scan that fails to open or read a file ends with an error. Damage in
-// a file that ends before FromUsec cannot change the result and is not an error.
+// Scan reads entries in journal time order. Flush first to include all accepted writes. Entries that are written during
+// a scan can be missing from it. A scan that fails to open or read a file ends with an error. Damage in a file that ends
+// before FromUsec cannot change the result and is not an error.
 func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 	return func(yield func(ScanEntry, error) bool) {
 		if err := scan(ctx, cfg, func(entry ScanEntry) bool { return yield(entry, nil) }); err != nil {
@@ -87,6 +87,10 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 		header, err := readJournalHeader(path, chainHeader)
 		if err != nil {
 			return fmt.Errorf("read journal header %s: %w", path, err)
+		}
+		// An empty file has no journal time to order it by. An entry that it gets now is written after the scan began.
+		if header.empty() {
+			continue
 		}
 		// Opening a file reads the header of each of its entries.
 		if !header.endsBefore(cfg.FromUsec) {
