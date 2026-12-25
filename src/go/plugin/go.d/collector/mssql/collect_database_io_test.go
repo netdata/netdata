@@ -97,7 +97,7 @@ func TestCollector_DatabaseIOFailedCycle(t *testing.T) {
 	expectInstance(m, "16.0")
 	expectDatabases(m)
 	m.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(11000, 200, 1100, 0, 0, 0, 0, 0, 0))
-	m.ExpectQuery(queryLockStats).WillReturnError(context.DeadlineExceeded)
+	m.ExpectQuery(queryLocksByResource).WillReturnError(context.DeadlineExceeded)
 	require.ErrorIs(t, collectCycle(t, c, t.Context()), context.DeadlineExceeded)
 	expectIOCycle(m, appIORows(21000, 201, 1200, 0, 0, 0, 0, 0, 0))
 	require.NoError(t, collectCycle(t, c, t.Context()))

@@ -86,6 +86,8 @@ type Collector struct {
 
 	// onlineDatabases are the user databases that the current cycle found online.
 	onlineDatabases []string
+	// userDatabases are the names in sys.databases with an ID above 4, as the current cycle found them.
+	userDatabases map[string]bool
 
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob

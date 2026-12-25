@@ -221,6 +221,11 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 62.5, value)
 
+	expectInstanceViews(m, "16.0", serverStart)
+	m.ExpectQuery(queryPerformanceCounters).
+		WillReturnRows(sqlmock.NewRows([]string{"object", "counter", "instance", "value"}))
+	require.ErrorContains(t, collectCycle(t, c, t.Context()), "'SQL Statistics:Batch Requests/sec' not found")
+
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 }

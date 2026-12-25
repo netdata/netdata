@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -146,12 +145,12 @@ func backupSamples(t *testing.T, limit int) func(backupPoll) map[string]string {
 		if p.statusFailed {
 			m.ExpectQuery(queryDatabaseStatus).WillReturnError(errors.New("status unavailable"))
 		} else {
-			status := sqlmock.NewRows([]string{"name", "state", "is_read_only"})
-			for _, name := range p.online {
-				status.AddRow(name, 0, false)
+			status := databaseStatusRows()
+			for i, name := range p.online {
+				status.AddRow(5+i, name, 0, false)
 			}
-			for _, name := range p.offline {
-				status.AddRow(name, 6, false)
+			for i, name := range p.offline {
+				status.AddRow(5+len(p.online)+i, name, 6, false)
 			}
 			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(status)
 			switch {
