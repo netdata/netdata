@@ -164,6 +164,15 @@ type ProcessAttemptPlan struct {
 	// authority or wait for a worker, I/O, or external cleanup. Panics are
 	// recovered and reported through ErrProcessAttemptFencePanic.
 	OnContainment func(error)
+
+	// StopGrace is how long Work may keep running after a cut before the attempt counts as stuck. Zero never
+	// reports a stuck attempt.
+	StopGrace time.Duration
+
+	// OnStuck runs once, when Work is still running StopGrace after the cut. It follows the rules of OnContainment
+	// and requires StopGrace. It returns false when the owner is blocked already, so that only the first of its stuck
+	// attempts is logged as an error.
+	OnStuck func() bool
 }
 
 // ProcessAttemptAdmission is the only attempt control available to its worker.

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
@@ -321,6 +323,128 @@ func TestAuthorityContainsContainmentFencePanics(t *testing.T) {
 	require.Equal(t, Census{Quarantined: 1}, authority.Census())
 	require.Contains(t, diagnostics.String(), jobmgr.ErrProcessAttemptFencePanic.Error())
 	require.NotContains(t, diagnostics.String(), "provider-sensitive-fence-panic")
+}
+
+func TestAuthorityReportsAttemptStuckAfterStopGrace(t *testing.T) {
+	const grace = 10 * time.Second
+	type event struct {
+		Name  string
+		Level jobmgr.DiagnosticLevel
+	}
+	contained := func(level jobmgr.DiagnosticLevel) event { return event{"job manager attempt contained", level} }
+	stuck := event{"job manager contained attempt is stuck", jobmgr.DiagnosticError}
+	released := event{"job manager contained attempt released", jobmgr.DiagnosticInfo}
+
+	for name, test := range map[string]struct {
+		grace   time.Duration
+		cause   error
+		stops   time.Duration
+		blocked bool
+		stuck   int
+		events  []event
+	}{
+		"caller cancels, worker stops in time": {
+			grace: grace, cause: context.Canceled, stops: grace - time.Second,
+			events: []event{contained(jobmgr.DiagnosticInfo), released},
+		},
+		"caller times out, worker stops in time": {
+			grace: grace, cause: context.DeadlineExceeded, stops: grace - time.Second,
+			events: []event{contained(jobmgr.DiagnosticInfo), released},
+		},
+		"caller cancels, worker stops late": {
+			grace: grace, cause: context.Canceled, stops: 10 * grace, stuck: 1,
+			events: []event{contained(jobmgr.DiagnosticInfo), stuck, released},
+		},
+		"worker stops late, owner is blocked already": {
+			grace: grace, cause: context.Canceled, stops: 10 * grace, blocked: true, stuck: 1,
+			events: []event{
+				contained(jobmgr.DiagnosticInfo),
+				{"job manager contained attempt is stuck", jobmgr.DiagnosticInfo},
+				released,
+			},
+		},
+		"fuse expires, worker stops in time": {
+			grace: grace, cause: jobmgr.ErrProcessAttemptDeadline, stops: grace - time.Second,
+			events: []event{contained(jobmgr.DiagnosticError), released},
+		},
+		"no grace": {
+			cause: context.Canceled, stops: 10 * grace,
+			events: []event{contained(jobmgr.DiagnosticError), released},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				diagnostics := &recordingAttemptDiagnostics{}
+				authority := newTestAuthority(t, time.Hour, time.Second, diagnostics)
+				var calls atomic.Int32
+				plan := jobmgr.ProcessAttemptPlan{
+					Identity:  testIdentity(jobmgr.ProcessAttemptFunctionInvocation, "module/job", "module/job"),
+					StopGrace: test.grace,
+					Work: func(ctx context.Context, _ jobmgr.ProcessAttemptAdmission) error {
+						<-ctx.Done()
+						time.Sleep(test.stops)
+						return nil
+					},
+				}
+				if test.grace != 0 {
+					plan.OnStuck = func() bool {
+						calls.Add(1)
+						return !test.blocked
+					}
+				}
+				attempt, err := authority.start(t.Context(), plan)
+				require.NoError(t, err)
+				require.True(t, attempt.Cut(test.cause))
+				<-attempt.Released()
+				synctest.Wait()
+
+				require.EqualValues(t, test.stuck, calls.Load())
+				var events []event
+				for _, e := range diagnostics.Snapshot() {
+					events = append(events, event{e.Name, e.Level})
+				}
+				require.Equal(t, test.events, events)
+				require.Equal(t, Census{}, authority.Census())
+			})
+		})
+	}
+}
+
+func TestAuthorityContainsStuckCallbackPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		diagnostics := &recordingAttemptDiagnostics{}
+		authority := newTestAuthority(t, time.Hour, time.Second, diagnostics)
+		release := make(chan struct{})
+		attempt, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
+			Identity:  testIdentity(jobmgr.ProcessAttemptFunctionInvocation, "module/job", "module/job"),
+			StopGrace: time.Second,
+			OnStuck:   func() bool { panic("provider-sensitive-stuck-panic") },
+			Work: func(context.Context, jobmgr.ProcessAttemptAdmission) error {
+				<-release
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, attempt.Cut(context.Canceled))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Contains(t, diagnostics.String(), jobmgr.ErrProcessAttemptFencePanic.Error())
+		require.NotContains(t, diagnostics.String(), "provider-sensitive-stuck-panic")
+
+		close(release)
+		<-attempt.Released()
+		require.Equal(t, Census{Quarantined: 1}, authority.Census())
+	})
+}
+
+func TestAuthorityRejectsStuckCallbackWithoutStopGrace(t *testing.T) {
+	authority := newTestAuthority(t, time.Second, time.Second, nil)
+	_, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
+		Identity: testIdentity(jobmgr.ProcessAttemptFunctionInvocation, "module/job", "module/job"),
+		OnStuck:  func() bool { return true },
+		Work:     func(context.Context, jobmgr.ProcessAttemptAdmission) error { return nil },
+	})
+	require.ErrorContains(t, err, "invalid attempt plan")
 }
 
 func TestAuthorityContainmentFenceReceivesRawCause(t *testing.T) {
