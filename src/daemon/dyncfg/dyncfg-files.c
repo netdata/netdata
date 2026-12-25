@@ -168,6 +168,12 @@ bool dyncfg_file_delete(const char *id) {
     return true;
 }
 
+// Call it right after the failure: it logs errno. A failed save logs its first error only.
+static bool save_error(const char *action, const char *filename) {
+    nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot %s '%s'", action, filename);
+    return false;
+}
+
 // Keeps the owner, the group and the permission bits. ACLs are not copied.
 static bool copy_access(int fd, const struct stat *old) {
     struct stat st;
@@ -179,8 +185,8 @@ static bool copy_access(int fd, const struct stat *old) {
 }
 
 // Always closes fp. Success means the complete record reached the storage.
-static bool write_record(FILE *fp, const char *id, const DYNCFG *df, const struct dyncfg_saved_state *state,
-                         const struct stat *old) {
+static bool write_record(FILE *fp, const char *filename, const char *id, const DYNCFG *df,
+                         const struct dyncfg_saved_state *state, const struct stat *old) {
     fprintf(fp, "version=%zu\n", DYNCFG_VERSION);
     fprintf(fp, "id=%s\n", id);
 
@@ -214,19 +220,22 @@ static bool write_record(FILE *fp, const char *id, const DYNCFG *df, const struc
         fwrite(buffer_tostring(state->payload), 1, buffer_strlen(state->payload), fp);
     }
 
-    bool ok = fflush(fp) == 0 && !ferror(fp) && (!old || copy_access(fileno(fp), old)) && fsync(fileno(fp)) == 0;
-    int saved_errno = errno;
-    if(fclose(fp) != 0)
-        return false;
-    errno = saved_errno;
+    bool ok = true;
+    if(ferror(fp) || fflush(fp) != 0)
+        ok = save_error("write", filename);
+    else if(old && !copy_access(fileno(fp), old))
+        ok = save_error("keep the owner, the group and the permissions of", filename);
+    else if(fsync(fileno(fp)) != 0)
+        ok = save_error("write", filename);
+
+    if(fclose(fp) != 0 && ok)
+        ok = save_error("write", filename);
     return ok;
 }
 
 static void remove_partial(const char *filename) {
-    int saved_errno = errno;
     if(unlink(filename) != 0)
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove incomplete file '%s'", filename);
-    errno = saved_errno;
 }
 
 // Exclusive creation never overwrites a record the inventory does not know.
@@ -234,8 +243,8 @@ static bool create_record(const char *filename, const char *id, const DYNCFG *df
                           const struct dyncfg_saved_state *state) {
     FILE *fp = fopen(filename, "wbx");
     if(!fp)
-        return false;
-    if(write_record(fp, id, df, state, NULL))
+        return save_error("create", filename);
+    if(write_record(fp, filename, id, df, state, NULL))
         return true;
     remove_partial(filename);
     return false;
@@ -243,20 +252,18 @@ static bool create_record(const char *filename, const char *id, const DYNCFG *df
 
 // Resolves symlinks, so that the link survives and its target is replaced.
 // rename() needs access only to the directory: keep refusing a record that
-// the Agent cannot write.
+// the Agent cannot write. On failure, errno tells if the record is missing.
 static bool find_record(const char *filename, char target[PATH_MAX], struct stat *st) {
     if(!realpath(filename, target))
         return false;
     int fd = open(target, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if(fd == -1)
         return false;
-    bool ok = fstat(fd, st) == 0;
-    if(ok && !S_ISREG(st->st_mode)) {
-        errno = EINVAL;
-        ok = false;
-    }
+    bool regular = fstat(fd, st) == 0 && S_ISREG(st->st_mode);
     close(fd);
-    return ok;
+    if(!regular)
+        errno = EINVAL;
+    return regular;
 }
 
 // The old record stays intact until the new one is complete.
@@ -268,18 +275,23 @@ static bool replace_record(const char *target, const struct stat *old, const cha
     int len = snprintf(tmp, sizeof(tmp), "%.*s/.dyncfg-XXXXXX", (int)(strrchr(target, '/') - target), target);
     if(len < 0 || (size_t)len >= sizeof(tmp)) {
         errno = ENAMETOOLONG;
-        return false;
+        return save_error("create a temporary file for", target);
     }
 
     int fd = mkstemp(tmp);
     if(fd == -1)
-        return false;
+        return save_error("create a temporary file for", target);
 
     FILE *fp = fdopen(fd, "wb");
-    if(!fp)
+    if(!fp) {
+        save_error("create a temporary file for", target);
         close(fd);
-    if(fp && write_record(fp, id, df, state, old) && os_rename(tmp, target) == 0)
-        return true;
+    }
+    else if(write_record(fp, target, id, df, state, old)) {
+        if(os_rename(tmp, target) == 0)
+            return true;
+        save_error("rename the new file over", target);
+    }
     remove_partial(tmp);
     return false;
 }
@@ -309,9 +321,8 @@ bool dyncfg_file_save(const char *id, DYNCFG *df) {
             saved = replace_record(target, &old, id, df, &state);
         else if(claimed || errno == ENOENT) // new, or removed by hand since the last save
             saved = create_record(filename, id, df, &state);
-
-        if(!saved)
-            nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot save file '%s'", filename);
+        else
+            save_error("open for writing", filename);
     }
 
     if(saved)
