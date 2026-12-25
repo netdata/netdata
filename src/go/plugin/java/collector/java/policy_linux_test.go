@@ -15,6 +15,7 @@ import (
 func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	p := h.processes[0]
+	writeProcessStat(t, runtime, p, "S")
 	first, stop := startFixture(t, runtime, h)
 	require.Eventually(t, func() bool {
 		rows := first.Applications()
