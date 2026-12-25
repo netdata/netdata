@@ -394,7 +394,10 @@ Admission belongs to the handle, including its bound labels and scope. A new han
 reuse a handle for a label tuple. Ordinary `ObservePoint` and `ObserveFields` calls do not change admission.
 The first admission is visible to further calls on that handle in the same transaction. An abort or failed commit
 rolls it back. A rejected chart plan after store commit leaves admission intact, so the first delivered update
-can be blank. Output limits count unavailable series too. The Agent may interpolate even across empty updates.
+can be blank. Output limits count unavailable series too.
+
+For an `absolute` dimension, an empty reading breaks interpolation even between storage boundaries.
+If the job skips the entire chart, the Agent can still interpolate between valid readings.
 
 ### Rows with changing membership
 

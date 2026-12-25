@@ -121,8 +121,9 @@ do not all collect at the same second.
   deadlines, even if broadcasts bunch up after a scheduler pause. When a run finishes, the job drops ticks whose
   deadline the run overlapped and checks later ticks with the updated retry cadence. Only a collection that starts can
   produce a sample timestamp.
-- Agent storage: the Agent stores samples in `update_every`-aligned slots whatever the phase (counters are
-  interpolated, gauges keep the newest value), so the phase changes when a value is read, not where it is stored.
+- The phase determines when the job reads a value. The Agent stores points on `update_every` boundaries
+  and can interpolate between valid readings. For an `absolute` dimension, an empty or omitted `SET` in
+  an accepted chart update breaks interpolation even if the update falls between boundaries.
 
 ## Chart Sample Times
 

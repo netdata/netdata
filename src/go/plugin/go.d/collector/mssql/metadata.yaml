@@ -117,8 +117,8 @@ modules:
               When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
               across a restart or server switch is discarded.
             - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
-              the collector sends empty values when that query fails and other queries still succeed. A measured zero
-              remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
+              the collector sends empty values when that query fails and other queries still succeed. When readings
+              resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
             - `mssql.locks_by_resource` has a gap when its query fails or takes longer than 1 second, which can happen from
               about 400,000 locks on. After a query that took too long, the collector tries again a minute later. All
               other charts continue.
