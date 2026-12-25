@@ -24,13 +24,12 @@ func (f fakeAADTokenCredential) GetToken(ctx context.Context, opts policy.TokenR
 	return f.getToken(ctx, opts)
 }
 
-func TestCollector_azureADConnector_NoTokenProvider(t *testing.T) {
+func TestCollector_azureADBeforeConnect_NoTokenProvider(t *testing.T) {
 	c := New()
 	cfg, err := pgx.ParseConfig("postgres://netdata@127.0.0.1:5432/postgres")
 	require.NoError(t, err)
 
-	connector, err := c.azureADConnector(cfg, "Postgres database")
-	assert.Nil(t, connector)
+	err = c.azureADBeforeConnect(context.Background(), cfg)
 	assert.ErrorContains(t, err, "cloud auth token provider is not initialized")
 }
 
