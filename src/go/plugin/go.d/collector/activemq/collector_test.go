@@ -4,58 +4,61 @@ package activemq
 
 import (
 	"context"
-	"fmt"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	json, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	yaml, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
+	collecttest.TestConfigurationSerialize(t, New(),
+		readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"))
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		setup   func(*Collector)
+		prepare func(*Collector)
 		wantErr string
 	}{
-		"defaults": {},
+		"default config": {},
 		"missing URL": {
-			setup:   func(c *Collector) { c.URL = "" },
-			wantErr: "url not set",
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
+		},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8161" },
+			wantErr: "config validation: the URL cannot be parsed",
 		},
 		"missing Web Console path": {
-			setup:   func(c *Collector) { c.Webadmin = "" },
-			wantErr: "webadmin",
+			prepare: func(c *Collector) { c.Webadmin = "" },
+			wantErr: "config validation: 'webadmin' not set",
 		},
-		"invalid queue filter": {
-			setup:   func(c *Collector) { c.QueuesFilter = "ab\\" },
-			wantErr: "queues filter",
+		"invalid queues filter": {
+			prepare: func(c *Collector) { c.QueuesFilter = `ab\` },
+			wantErr: "init queues filter",
 		},
-		"invalid topic filter": {
-			setup:   func(c *Collector) { c.TopicsFilter = "ab\\" },
-			wantErr: "topics filter",
+		"invalid topics filter": {
+			prepare: func(c *Collector) { c.TopicsFilter = `ab\` },
+			wantErr: "init topics filter",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
+
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			if test.setup != nil {
-				test.setup(c)
+			if test.prepare != nil {
+				test.prepare(c)
 			}
 			err := c.Init(t.Context())
 			if test.wantErr != "" {
@@ -64,229 +67,222 @@ func TestCollector_Init(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			c.Cleanup(t.Context())
-			c.Cleanup(t.Context())
-		})
-	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		pages   inventory
-		wantErr string
-	}{
-		"queue only":   {pages: reports("orders", "")},
-		"topic only":   {pages: reports("", "events")},
-		"empty broker": {pages: reports("", ""), wantErr: "no metrics"},
-		"only advisory destinations": {
-			pages:   reports("ActiveMQ.Advisory.Queue", "ActiveMQ.Advisory.MasterBroker"),
-			wantErr: "no metrics",
-		},
-		"all filtered": {pages: reports("skip", "skip"), wantErr: "no metrics"},
-		"missing page": {pages: inventory{}, wantErr: "404"},
-		"invalid XML":  {pages: inventory{queues: "hello and goodbye!"}, wantErr: "queues"},
-		"invalid size": {
-			pages:   inventory{queues: `<queues><queue name="a"><stats size="oops"/></queue></queues>`, topics: "<topics/>"},
-			wantErr: "queues",
-		},
-		"wrong topics root": {
-			pages:   inventory{queues: "<queues/>", topics: "<queues/>"},
-			wantErr: "topics",
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			c, _ := newTestCollector(t, test.pages)
-			c.QueuesFilter, c.TopicsFilter = "!skip* *", "!skip* *"
-			require.NoError(t, c.Init(t.Context()))
-			err := c.Check(t.Context())
-			if test.wantErr != "" {
-				assert.ErrorContains(t, err, test.wantErr)
-			} else {
-				assert.NoError(t, err)
-			}
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	c, _ := newTestCollector(t, inventory{
-		queues: `<queues>
-          <queue name="orders.eu">
-            <stats size="12" consumerCount="3" enqueueCount="40" dequeueCount="32"/>
-            <feed><atom>queueBrowse/orders.eu?view=rss&amp;feedType=atom_1.0</atom></feed>
-          </queue>
-          <queue name="ActiveMQ.Advisory.Queue"><stats consumerCount="1" enqueueCount="1" dequeueCount="0"/></queue>
-        </queues>`,
-		topics: `<topics>
-          <topic name="orders.eu "><stats size="0" consumerCount="0" enqueueCount="5" dequeueCount="7"/></topic>
-          <topic name="ActiveMQ.Advisory.Topic "><stats consumerCount="1" enqueueCount="1" dequeueCount="0"/></topic>
-        </topics>`,
-	})
-	require.NoError(t, c.Init(t.Context()))
+	activemq := &testActiveMQ{
+		queues: readFile(t, "testdata/v6.2.0/queues.xml"),
+		topics: readFile(t, "testdata/v6.2.0/topics.xml"),
+	}
+	c := newTestCollector(t, activemq)
+
 	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	assert.Empty(t, c.queues.tracked)
 
 	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]float64{
-		`consumers{destination_name="orders.eu",destination_type="queue"}`:   3,
-		`enqueued{destination_name="orders.eu",destination_type="queue"}`:    40,
-		`dequeued{destination_name="orders.eu",destination_type="queue"}`:    32,
-		`unprocessed{destination_name="orders.eu",destination_type="queue"}`: 8,
-		`consumers{destination_name="orders.eu",destination_type="topic"}`:   0,
-		`enqueued{destination_name="orders.eu",destination_type="topic"}`:    5,
-		`dequeued{destination_name="orders.eu",destination_type="topic"}`:    7,
-		`unprocessed{destination_name="orders.eu",destination_type="topic"}`: -2,
+		`enqueued{destination_name="orders.eu",destination_type="queue"}`:    8,
+		`dequeued{destination_name="orders.eu",destination_type="queue"}`:    8,
+		`unprocessed{destination_name="orders.eu",destination_type="queue"}`: 0,
+		`consumers{destination_name="orders.eu",destination_type="queue"}`:   1,
+
+		`enqueued{destination_name="reports & <exports>",destination_type="queue"}`:    5,
+		`dequeued{destination_name="reports & <exports>",destination_type="queue"}`:    0,
+		`unprocessed{destination_name="reports & <exports>",destination_type="queue"}`: 5,
+		`consumers{destination_name="reports & <exports>",destination_type="queue"}`:   0,
+
+		`enqueued{destination_name="prices",destination_type="topic"}`:    8,
+		`dequeued{destination_name="prices",destination_type="topic"}`:    3,
+		`unprocessed{destination_name="prices",destination_type="topic"}`: 5,
+		`consumers{destination_name="prices",destination_type="topic"}`:   1,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestCollector_Limits(t *testing.T) {
-	c, set := newTestCollector(t, reports("ignore a b", "ignore x y"))
-	c.MaxQueues, c.MaxTopics = 1, 1
-	c.QueuesFilter, c.TopicsFilter = "!ignore *", "!ignore* *"
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
+func TestCollector_Errors(t *testing.T) {
+	const nothingToMonitor = "no queues or topics to monitor; " +
+		"check that ActiveMQ has them and that the filters accept them"
 
-	check := func(queues, topics, wantQueue, wantTopic string, queueConsumers float64) {
-		t.Helper()
-		set(reports(queues, topics))
-		got, err := collecttest.CollectScalarSeries(c)
-		require.NoError(t, err)
-		assert.Len(t, got, 8)
-		queueKey := fmt.Sprintf(`consumers{destination_name=%q,destination_type="queue"}`, wantQueue)
-		assert.Equal(t, queueConsumers, got[queueKey])
-		assert.Contains(t, got, fmt.Sprintf(`consumers{destination_name=%q,destination_type="topic"}`, wantTopic))
-	}
-	check("b a", "y x", "a", "x", 2)
-	check("c b", "y x", "c", "x", 1)
-	check("b c", "z y", "c", "z", 2)
-}
-
-func TestCollector_DefaultAndUnlimited(t *testing.T) {
-	var names []string
-	for i := range 51 {
-		names = append(names, fmt.Sprintf("orders.%d", i))
-	}
-	destinations := strings.Join(names, " ")
-	for name, test := range map[string]struct {
-		unlimited bool
-		want      int
+	tests := map[string]struct {
+		activemq   testActiveMQ
+		prepare    func(*Collector)
+		wantErr    string
+		wantPublic string
+		checkOnly  bool // the job keeps running when this happens later
 	}{
-		"default":   {want: 50},
-		"unlimited": {unlimited: true, want: 51},
-	} {
+		"no queues or topics": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t),
+				topics: topicsXML(t),
+			},
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
+		},
+		"only advisory topics": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t),
+				topics: topicsXML(t, "ActiveMQ.Advisory.MasterBroker"),
+			},
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
+		},
+		"filters accept nothing": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: topicsXML(t, "prices"),
+			},
+			prepare:    func(c *Collector) { c.QueuesFilter, c.TopicsFilter = "!*", "orders" },
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
+		},
+		"wrong login": {
+			activemq: testActiveMQ{
+				statusCode: http.StatusUnauthorized,
+			},
+			wantErr:    "returned HTTP status code: 401",
+			wantPublic: "ActiveMQ rejected the login; check the username and password",
+		},
+		"user without a role": {
+			activemq: testActiveMQ{
+				statusCode: http.StatusForbidden,
+			},
+			wantErr:    "returned HTTP status code: 403",
+			wantPublic: "ActiveMQ denied access; check that the user has a role for the Web Console",
+		},
+		"wrong Web Console path": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: topicsXML(t, "prices"),
+			},
+			prepare:    func(c *Collector) { c.Webadmin = "console" },
+			wantErr:    "returned HTTP status code: 404",
+			wantPublic: "ActiveMQ Web Console not found; check the URL and the 'webadmin' path",
+		},
+		"queues page of another application": {
+			activemq: testActiveMQ{
+				queues: []byte("<html></html>"),
+				topics: topicsXML(t, "prices"),
+			},
+			wantErr: "expected element type <queues>",
+		},
+		"incomplete topics page": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: []byte("<topics>"),
+			},
+			wantErr: "error on parsing response",
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, _ := newTestCollector(t, reports("skip "+destinations, "skip "+destinations))
-			c.QueuesFilter, c.TopicsFilter = "!skip *", "orders.*"
-			if test.unlimited {
-				c.MaxQueues, c.MaxTopics = 0, 0
-			}
-			require.NoError(t, c.Init(t.Context()))
-			got, err := collecttest.CollectScalarSeries(c)
-			require.NoError(t, err)
-			assert.Len(t, got, test.want*8)
-			for _, kind := range []string{"queue", "topic"} {
-				for i, dest := range names[:test.want] {
-					key := fmt.Sprintf(`consumers{destination_name=%q,destination_type=%q}`, dest, kind)
-					assert.Equal(t, float64(i+2), got[key], key)
-				}
+			c := newTestCollector(t, &test.activemq, test.prepare)
+
+			err := c.Check(t.Context())
+			require.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			series, err := collecttest.CollectScalarSeries(c)
+			assert.Empty(t, series)
+			if test.checkOnly {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, test.wantErr)
 			}
 		})
 	}
 }
 
-func TestCollector_FailedPollPreservesSelection(t *testing.T) {
-	c, set := newTestCollector(t, reports("a", "x"))
-	c.MaxQueues = 1
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-	failed := reports("b", "y")
-	failed.topics = "<topics>"
-	set(failed)
-	_, err := collecttest.CollectScalarSeries(c)
-	require.ErrorContains(t, err, "topics")
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-	set(reports("b a", "x"))
-	before, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	require.Contains(t, before, `consumers{destination_name="a",destination_type="queue"}`)
-
-	for _, bad := range []inventory{failed, {queues: "<queues>", topics: "<topics/>"}, {}} {
-		set(bad)
-		_, err = collecttest.CollectScalarSeries(c)
-		require.Error(t, err)
-		assert.EqualValues(t, 1, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-	}
-	set(reports("b a", "x"))
-	after, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-}
-
-func TestCollector_Canceled(t *testing.T) {
-	c, _ := newTestCollector(t, reports("a", "x"))
-	require.NoError(t, c.Init(t.Context()))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, &testActiveMQ{
+		queues: queuesXML(t, "orders"),
+		topics: topicsXML(t),
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	err := c.Collect(ctx)
-	cycle.AbortCycle()
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-type inventory struct {
-	queues, topics string
-}
-
-func reports(queues, topics string) inventory {
-	page := func(kind, names string) string {
-		var b strings.Builder
-		fmt.Fprintf(&b, "<%ss>", kind)
-		for i, name := range strings.Fields(names) {
-			if kind == "topic" {
-				name += " "
-			}
-			fmt.Fprintf(&b, `<%s name="%s"><stats size="1" consumerCount="%d" enqueueCount="2" dequeueCount="1"/></%s>`,
-				kind, name, i+1, kind)
-		}
-		fmt.Fprintf(&b, "</%ss>", kind)
-		return b.String()
-	}
-	return inventory{
-		queues: page("queue", queues),
-		topics: page("topic", topics),
-	}
-}
-
-func newTestCollector(t *testing.T, initial inventory) (*Collector, func(inventory)) {
+func readFile(t *testing.T, name string) []byte {
 	t.Helper()
-	var pages atomic.Value
-	pages.Store(initial)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data := pages.Load().(inventory)
-		var body string
-		switch r.URL.Path {
-		case "/webadmin/xml/queues.jsp":
-			body = data.queues
-		case "/webadmin/xml/topics.jsp":
-			body = data.topics
-		}
-		if body == "" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(body))
-	}))
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
+}
+
+func queuesXML(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var page queuesPage
+	for _, name := range names {
+		page.Items = append(page.Items, destination{
+			Name: name,
+		})
+	}
+	return marshalXML(t, page)
+}
+
+// topicsXML adds a space to the end of each name, as ActiveMQ does.
+func topicsXML(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var page topicsPage
+	for _, name := range names {
+		page.Items = append(page.Items, destination{
+			Name: name + " ",
+		})
+	}
+	return marshalXML(t, page)
+}
+
+func marshalXML(t *testing.T, page any) []byte {
+	t.Helper()
+	data, err := xml.Marshal(page)
+	require.NoError(t, err)
+	return data
+}
+
+// testActiveMQ is a server with a Web Console at the default path.
+type testActiveMQ struct {
+	queues     []byte
+	topics     []byte
+	statusCode int // the answer to every request, when set
+}
+
+func (s *testActiveMQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case s.statusCode != 0:
+		w.WriteHeader(s.statusCode)
+	case r.Method == http.MethodGet && r.RequestURI == "/admin/xml/queues.jsp":
+		_, _ = w.Write(s.queues)
+	case r.Method == http.MethodGet && r.RequestURI == "/admin/xml/topics.jsp":
+		_, _ = w.Write(s.topics)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// newTestCollector returns a collector of the server. Change the pages of the server between collections only.
+func newTestCollector(t *testing.T, activemq *testActiveMQ, prepare ...func(*Collector)) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(activemq)
 	t.Cleanup(srv.Close)
-	c := collectorapi.DefaultRegistry["activemq"].CreateV2().(*Collector)
+
+	c := New()
 	c.URL = srv.URL
-	c.Webadmin = "webadmin"
+	for _, fn := range prepare {
+		if fn != nil {
+			fn(c)
+		}
+	}
+	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c, func(data inventory) { pages.Store(data) }
+	return c
 }

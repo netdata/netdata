@@ -2,19 +2,15 @@ plugin_name: go.d.plugin
 modules:
   - meta:
       id: collector-go.d.plugin-activemq
-      module_name: activemq
       plugin_name: go.d.plugin
+      module_name: activemq
       monitored_instance:
+        name: ActiveMQ
+        description: "Monitor the message rates, unprocessed messages, and consumers of Apache ActiveMQ Classic queues and topics."
+        link: https://activemq.apache.org/
         categories:
           - data-collection.databases
         icon_filename: activemq.png
-        name: ActiveMQ
-        link: https://activemq.apache.org/
-      alternative_monitored_instances: []
-      keywords:
-        - message broker
-      info_provided_to_referring_integrations:
-        description: ""
       related_resources:
         integrations:
           list:
@@ -22,39 +18,106 @@ modules:
               module_name: httpcheck
             - plugin_name: apps.plugin
               module_name: apps
+      alternative_monitored_instances: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - activemq
+        - apache
+        - message broker
+        - messaging
+        - queue
+        - topic
+        - jms
     overview:
       data_collection:
-        metrics_description: Monitor message rates, unprocessed messages, and consumers for each ActiveMQ queue and topic.
-        method_description: |
-          Netdata reads the queue and topic statistics from the ActiveMQ Classic Web Console over HTTP.
-          It calculates unprocessed messages by subtracting the dequeue count from the enqueue count.
-      additional_permissions:
-        description: ""
-      default_behavior:
-        auto_detection:
-          description: |
-            The `net_listeners` discoverer creates a local job when a process named `activemq` listens on port 8161.
-            The rule is in `go.d/sd/net_listeners.conf`. If the broker runs under another process name or on a different
-            port, add a job to `go.d/activemq.conf`.
-        limits:
-          description: |
-            By default, Netdata monitors up to 50 queues and 50 topics. It skips names containing `Advisory`.
-            Use `queues_filter` and `topics_filter` to choose which destinations to monitor.
+        metrics_description: |
+          Monitor the queues and topics of an Apache ActiveMQ Classic broker.
 
-            When more destinations match than the limit allows, Netdata keeps monitoring those already selected
-            and fills free slots in the order the Web Console lists them. Set `max_queues` or `max_topics` to
-            `0` to remove that limit.
-        performance_impact:
-          description: |
-            Each poll requests the full list of queues and the full list of topics, even when filters or limits
-            restrict the charts. Increase `update_every` to reduce the request rate.
-      multi_instance: true
+          Each queue and topic has its own charts: how many messages arrive and leave per second, how many are still unprocessed, and how many consumers read from it. Use them to notice when consumers stop or fall behind, and when producers stop sending.
+        method_description: |
+          Every time Netdata collects data, it sends two requests to the [Web Console](https://activemq.apache.org/components/classic/documentation/web-console) of ActiveMQ, usually on port 8161: `GET /admin/xml/queues.jsp` and `GET /admin/xml/topics.jsp`. Netdata only reads these pages and changes nothing in ActiveMQ.
       supported_platforms:
         include: []
         exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | A user of the Web Console, for `username` and `password` | Always, unless you turned off the login of the Web Console. The role `users` (ActiveMQ 6) or `user` (ActiveMQ 5) is enough. |
+          | Access to the port of the Web Console | Netdata runs on another host or in another container. By default, the Web Console accepts only connections from its own host. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+
+          Prerequisites shows how to create the user and open the access.
+      default_behavior:
+        auto_detection:
+          description: |
+            Netdata does not find ActiveMQ by itself, so add a job to `go.d/activemq.conf`. The stock configuration defines no jobs, and the rule for ActiveMQ in `go.d/sd/net_listeners.conf` creates a job only when a process named `activemq` listens on port 8161. ActiveMQ usually runs as a process named `java`.
+        limits:
+          description: |
+            - Netdata supports ActiveMQ Classic. ActiveMQ Artemis does not have these pages.
+            - Netdata monitors up to 50 queues and 50 topics. If ActiveMQ has more, Netdata takes the first ones that the Web Console lists, and keeps them until they are deleted. Choose the important ones with `queues_filter` and `topics_filter`, or change `max_queues` and `max_topics`.
+            - Netdata skips queues and topics with `Advisory` in their name. ActiveMQ uses such topics for its own events.
+            - Two queues, or two topics, need names that differ in more than dots, spaces, backslashes, underscores, and apostrophes. Of `orders.eu` and `orders_eu`, only one gets charts, and Netdata logs a warning.
+            - The Web Console does not report the memory, storage, and connections of the broker, so there are no charts for them.
+        performance_impact:
+          description: |
+            Each page lists all queues or all topics, also when you filter them or lower the limits. A broker with thousands of them needs more CPU time for every answer.
+
+            ActiveMQ also starts a new web session for every request of Netdata, and keeps it for 30 minutes. With the default interval of one second, about 3,600 sessions are open at a time. To reduce both, raise `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a Web Console user for Netdata
+            description: |
+              Any user of the Web Console works, but it is better to give Netdata its own, with the smaller role. The files are in the `conf` directory of ActiveMQ.
+
+              **ActiveMQ 6:** add the user to `users.properties`, and give it the role in `groups.properties`. If that file already has a line for `users`, add the name to it, separated by a comma:
+
+              ```properties
+              # users.properties
+              netdata=a-strong-password
+              ```
+
+              ```properties
+              # groups.properties
+              users=netdata
+              ```
+
+              **ActiveMQ 5:** add one line to `jetty-realm.properties`:
+
+              ```properties
+              netdata: a-strong-password, user
+              ```
+
+              These files often have no line break at the end, so check that the new line does not continue the last one. Then restart ActiveMQ and test the user:
+
+              ```bash
+              curl -u netdata http://127.0.0.1:8161/admin/xml/queues.jsp
+              ```
+
+              The answer must be an XML document with a `<queues>` element.
+
+              :::caution
+
+              This role cannot use the buttons of the Web Console that change something, but it can read messages. With the default configuration, it can also change the broker through the REST API of ActiveMQ (`/api/jolokia`), for example empty a queue. Protect the password like the one of an administrator.
+
+              :::
+          - title: Allow connections from the Netdata host
+            description: |
+              Skip this step if Netdata runs on the same host as ActiveMQ and connects to `127.0.0.1`.
+
+              Since version 5.16, the Web Console listens on `127.0.0.1` only. Change the address in `conf/jetty.xml` and restart ActiveMQ:
+
+              ```xml
+              <bean id="jettyPort" class="org.apache.activemq.web.WebConsolePort" init-method="start">
+                <property name="host" value="0.0.0.0"/>
+                <property name="port" value="8161"/>
+              </bean>
+              ```
+
+              Then limit the access to port 8161 in your firewall to the hosts that need it. The [official Docker image](https://hub.docker.com/r/apache/activemq-classic) already listens on all addresses, so you only need to publish the port.
       configuration:
         file:
           name: go.d/activemq.conf
@@ -65,136 +128,150 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the ActiveMQ Web Console.
               default_value: http://127.0.0.1:8161
               required: true
               group: Target
-            - name: timeout
-              description: HTTP request timeout (seconds).
-              default_value: 1
-              required: false
-              group: Target
+              detailed_description: |
+                The address and port of the Web Console, without its path, which is in `webadmin`. If a reverse proxy serves ActiveMQ under a path, keep that path, for example `https://apps.example.com/activemq`.
             - name: webadmin
-              description: Webadmin root path.
+              description: Path of the Web Console on the server.
               default_value: admin
               required: true
               group: Target
-
-            - name: max_queues
-              description: The maximum number of concurrently collected queues. Set to 0 for no limit.
-              default_value: 50
+              detailed_description: |
+                Change it only if the Web Console was moved from the default path `/admin`, which is the `contextPath` in `conf/jetty.xml`.
+            - name: timeout
+              description: HTTP request timeout, in seconds.
+              default_value: 1
               required: false
-              group: Limits
-            - name: max_topics
-              description: The maximum number of concurrently collected topics. Set to 0 for no limit.
-              default_value: 50
-              required: false
-              group: Limits
+              group: Target
 
             - name: queues_filter
-              description: Queue selector. Uses [simple patterns](/src/libnetdata/simple_pattern/README.md).
+              description: "Queues to monitor, as [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of queue names. Leave empty to monitor all queues."
               default_value: ""
               required: false
               group: Filters
+              detailed_description: |
+                Separate patterns with spaces. The first pattern that matches a name decides, and a `!` at its start excludes the name:
+
+                | Value | Monitors |
+                |---|---|
+                | `orders.* invoices` | The queue `invoices`, and the queues that start with `orders.` |
+                | `!*.test *` | All queues except those that end with `.test` |
+                | `!*` | No queues |
+
+                For a space in a name, use `?` or `*`. The limit in `max_queues` counts only the queues that the filter accepts.
+            - name: max_queues
+              description: Maximum number of queues to monitor. Zero means no limit.
+              default_value: 50
+              required: false
+              group: Filters
+              detailed_description: |
+                Each queue has three charts. When ActiveMQ has more queues than the limit, Netdata keeps the ones that it already monitors. When one of them is deleted, the next queue in the list of the Web Console takes its place.
             - name: topics_filter
-              description: Topic selector. Uses [simple patterns](/src/libnetdata/simple_pattern/README.md).
+              description: "Topics to monitor, as [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of topic names. Leave empty to monitor all topics."
               default_value: ""
               required: false
               group: Filters
+              detailed_description: |
+                Works like `queues_filter`. Netdata never monitors topics with `Advisory` in their name.
+            - name: max_topics
+              description: Maximum number of topics to monitor. Zero means no limit.
+              default_value: 50
+              required: false
+              group: Filters
+              detailed_description: |
+                Works like `max_queues`.
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                A user of the Web Console, see Prerequisites. The Web Console requires a login by default.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                The examples read the password from the environment of the Netdata service. See [secrets](/src/collectors/SECRETS.md) for this and the other ways to refer to a secret.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:ACTIVEMQ_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if ActiveMQ can start later than Netdata, or if it has no queues and topics yet. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -211,65 +288,235 @@ modules:
             enabled: true
           list:
             - name: Basic
+              description: ActiveMQ on the same host, with the user from Prerequisites. The password comes from the environment of the Netdata service.
               folding:
                 enabled: false
-              description: A basic example configuration.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8161
-                    webadmin: admin
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+                    username: netdata
+                    password: ${env:ACTIVEMQ_PASSWORD}
+            - name: ActiveMQ that starts later
+              description: ActiveMQ can start after Netdata, or gets its first queue later. If the job cannot start, Netdata tries again every minute.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8161
-                    webadmin: admin
-                    username: foo
-                    password: bar
-            - name: Filters and limits
-              description: Using filters and limits for queues and topics.
+                    username: netdata
+                    password: ${env:ACTIVEMQ_PASSWORD}
+                    autodetection_retry: 60
+            - name: Selected queues and topics
+              description: Up to 100 queues whose names start with `orders.`, without the test queues, and no topics.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8161
-                    webadmin: admin
+                    username: netdata
+                    password: ${env:ACTIVEMQ_PASSWORD}
+                    queues_filter: "!*.test orders.*"
                     max_queues: 100
-                    max_topics: 100
-                    queues_filter: '!sandr* *'
-                    topics_filter: '!sandr* *'
+                    topics_filter: "!*"
+            - name: HTTPS with a private CA
+              description: The Web Console uses HTTPS on port 8162, with a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: activemq
+                    url: https://activemq.example.com:8162
+                    username: netdata
+                    password: ${env:ACTIVEMQ_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+
+                ActiveMQ on this host and on a remote one.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8161
-                    webadmin: admin
-                
+                    username: netdata
+                    password: ${env:ACTIVEMQ_PASSWORD}
+
                   - name: remote
                     url: http://192.0.2.1:8161
-                    webadmin: admin
+                    username: netdata
+                    password: ${env:ACTIVEMQ_REMOTE_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "ActiveMQ rejected the login; check the username and password: GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 401"
+            cause: |
+              - `username` and `password` are missing or wrong.
+              - The user is new, and ActiveMQ was not restarted since you added it.
+              - The user is in the file of another ActiveMQ version: ActiveMQ 6 reads `users.properties`, ActiveMQ 5 reads `jetty-realm.properties`.
+            fix: |
+              Set `username` and `password` to the user from Prerequisites, and check the login with the `curl` command there.
+          - error: "ActiveMQ denied access; check that the user has a role for the Web Console: GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 403"
+            cause: |
+              The login is correct, but the user has no role that can open the Web Console.
+            fix: |
+              Give the user the role `users` in `groups.properties` (ActiveMQ 6) or `user` in `jetty-realm.properties` (ActiveMQ 5), as Prerequisites shows, and restart ActiveMQ.
+          - error: "ActiveMQ Web Console not found; check the URL and the 'webadmin' path: GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 404"
+            cause: |
+              - `url` ends with `/admin`. Netdata adds the path from `webadmin` itself.
+              - The Web Console has another path than the one in `webadmin`.
+              - `url` points at another web server, or at ActiveMQ Artemis, which Netdata does not support.
+            fix: |
+              Set `url` to the address of the Web Console without its path, for example `http://127.0.0.1:8161`. If you moved the Web Console, set `webadmin` to its path.
+          - error: "no queues or topics to monitor; check that ActiveMQ has them and that the filters accept them"
+            cause: |
+              A job needs at least one queue or topic to start. A new ActiveMQ has none, and many applications create theirs only when they connect. Topics with `Advisory` in their name do not count, and neither do names that `queues_filter` and `topics_filter` exclude.
+            fix: |
+              Open the Queues and Topics pages of the Web Console and compare the names with your filters. To make the job wait for the first queue or topic, set `autodetection_retry`, for example to 60 seconds.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`:
+
+              - ActiveMQ is down, or its Web Console is turned off or on another port.
+              - The Web Console listens on `127.0.0.1` only, which is the default, and Netdata runs on another host.
+              - Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address of the Web Console on the ActiveMQ host, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep 8161
+              ```
+
+              If it shows `127.0.0.1` and Netdata runs elsewhere, allow connections from the Netdata host as Prerequisites shows. If ActiveMQ starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              ActiveMQ did not answer within `timeout`. The message can also end after `context deadline exceeded`, or start with `net/http: request canceled`.
+
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - ActiveMQ has very many queues or topics, or is overloaded, and needs longer to write the page.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -u netdata -o /dev/null -w '%{http_code} %{time_total}\n' http://127.0.0.1:8161/admin/xml/queues.jsp
+              ```
+
+              If it prints status 200 but is slow, raise `timeout` and `update_every`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of ActiveMQ.
+          - error: "GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `https://`, and its host is not in the certificate of the Web Console. ActiveMQ 6 rejects such requests, also with `tls_skip_verify: yes`, and calls them `Invalid SNI`. An IP address in `url` often has this result.
+            fix: |
+              Use a host name from the certificate in `url`, for example `https://activemq.example.com:8162`.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": net/http: HTTP/1.x transport connection broken: malformed HTTP response"
+            cause: |
+              `url` starts with `http://`, but ActiveMQ serves HTTPS on this port.
+            fix: |
+              Start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but ActiveMQ serves plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the port of the connector with TLS, usually 8162.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              ActiveMQ, or the reverse proxy in front of it, uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid: `reason`"
+            cause: |
+              The certificate is out of date. The one that comes with ActiveMQ (`conf/broker.ks`) is an example that expired in 2007.
+            fix: |
+              Give the Web Console its own certificate, in the connector with TLS in `conf/jetty.xml`.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, and the certificate of ActiveMQ contains only host names.
+            fix: |
+              Use a host name from the certificate in `url`, for example `https://activemq.example.com:8162`.
+          - error: "error on HTTP request to '`url`/admin/xml/queues.jsp': Get \"`url`/admin/xml/queues.jsp\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The host name in `url` is not in the certificate of ActiveMQ.
+            fix: |
+              Use one of the names that the message lists.
+          - error: "error on parsing response from '`url`/admin/xml/queues.jsp': expected element type `<queues>` but have `<html>`"
+            cause: |
+              Another web server answered with an HTML page: `url` points at a server other than ActiveMQ, or a proxy between them returned its own page, such as a login page. For some pages, the message starts with `XML syntax error` instead of `expected element type`.
+            fix: |
+              Set `url` to the address of the ActiveMQ Web Console, and check it with the `curl` command from Prerequisites.
+          - error: "skipping queue \"`name`\": its chart ID is taken by \"`other name`\""
+            cause: |
+              The names of two queues differ only in dots, spaces, backslashes, underscores, or apostrophes, for example `orders.eu` and `orders_eu`. Their charts would have the same ID, so Netdata monitors only the second queue that the message names. The same can happen to two topics.
+            fix: |
+              If you need both, rename one of them. To choose the one that Netdata monitors, exclude the other with `queues_filter` or `topics_filter`, for example `!orders_eu *`.
+          - error: "skipping `number` queues: 'max_queues' is 50"
+            cause: |
+              ActiveMQ has more queues than Netdata monitors. This is not a failure: the other queues still have charts. The message for topics names `max_topics`.
+            fix: |
+              Choose the queues with `queues_filter`, or raise `max_queues`.
+          - error: "init queues filter: bad glob pattern"
+            cause: |
+              A pattern in `queues_filter` is not valid, for example because it ends with a backslash or has a `[` without a `]`. The message for topics starts with `init topics filter`.
+            fix: |
+              Correct the pattern. To match one of these characters in a name, write `?` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8161`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8161`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8161`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:8161`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:ACTIVEMQ_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+            fix: |
+              To see the full message, copy the job to `go.d/activemq.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches ActiveMQ: run the `curl` command from Prerequisites with the real password and the address in `url` to see what ActiveMQ answers.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        ActiveMQ counts messages from its start:
+
+        - Messages: how many messages arrived (`enqueued`) and left (`dequeued`) per second. A topic counts a message as dequeued once for each subscriber that received it.
+        - Unprocessed messages: all enqueued messages minus all dequeued ones since the start of ActiveMQ. A growing number means that the consumers of a queue fall behind.
+        - Consumers: how many consumers are connected to the queue or topic now.
+
+        The number of unprocessed messages is not always the number of messages in the queue:
+
+        - It starts at 0 when ActiveMQ restarts, even if the queue still has stored messages. When consumers read these messages, it goes below 0.
+        - For a topic with several subscribers, it also goes below 0. For a topic without subscribers, it grows with every message, although ActiveMQ does not keep these messages.
+
+        The charts of a queue or topic disappear when it is deleted.
       availability: []
       scopes:
         - name: destination
-          description: Each monitored queue or topic has its own charts.
+          description: These metrics refer to one queue or topic.
           labels:
             - name: destination_type
-              description: "The destination type, either `queue` or `topic`."
+              description: "Type of the destination, `queue` or `topic`."
             - name: destination_name
-              description: "The destination name. Letters, digits, dots, and hyphens are preserved. Other bytes use a colon and two hexadecimal digits, such as `:5F` for an underscore. Very long names end in a hash."
+              description: Name of the queue or topic, for example `orders.eu`.
           metrics:
             - name: activemq.messages
               availability: []

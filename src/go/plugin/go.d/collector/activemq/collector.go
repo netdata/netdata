@@ -5,7 +5,6 @@ package activemq
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -31,9 +30,9 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: defaultConfig(),
-		store:  store,
-		meter:  store.Write().SnapshotMeter(""),
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
 
@@ -41,10 +40,13 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store          metrix.CollectorStore
-	meter          metrix.SnapshotMeter
-	httpClient     *http.Client
-	queues, topics destinationGroup
+	store   metrix.CollectorStore
+	metrics collectorMetrics
+
+	httpClient *http.Client
+
+	queues destinationGroup
+	topics destinationGroup
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -53,41 +55,31 @@ func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
+
 	queues, err := newDestinationGroup("queue", c.QueuesFilter, c.MaxQueues)
 	if err != nil {
 		return fmt.Errorf("init queues filter: %w", err)
 	}
+	c.queues = queues
+
 	topics, err := newDestinationGroup("topic", c.TopicsFilter, c.MaxTopics)
 	if err != nil {
 		return fmt.Errorf("init topics filter: %w", err)
 	}
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	c.topics = topics
+
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("create HTTP client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
-	c.queues, c.topics = queues, topics
+	c.httpClient = httpClient
+
 	return nil
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	if err := c.refresh(ctx); err != nil {
-		return err
-	}
-	if len(c.queues.active) == 0 && len(c.topics.active) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
-}
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	if err := c.refresh(ctx); err != nil {
-		return err
-	}
-	c.queues.write()
-	c.topics.write()
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {

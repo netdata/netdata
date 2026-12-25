@@ -38,12 +38,15 @@ func defaultConfig() Config {
 	}
 }
 
-func (c Config) validateConfig() error {
+func (c *Collector) validateConfig() error {
 	if c.URL == "" {
-		return errors.New("url not set")
+		return errors.New("'url' not set")
+	}
+	if _, err := web.ParseURL(c.URL); err != nil {
+		return err
 	}
 	if c.Webadmin == "" {
-		return errors.New("webadmin root path not set")
+		return errors.New("'webadmin' not set")
 	}
 	return nil
 }
