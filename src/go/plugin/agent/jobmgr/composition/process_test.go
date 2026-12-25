@@ -906,7 +906,8 @@ func TestProcessCoreRequestsFreshProcessForQuarantinedModule(t *testing.T) {
 				controls.sendRestart(control)
 			}
 			require.ErrorIs(t, <-control.result, ErrProcessRestartRequired)
-			require.Error(t, <-done)
+			// The host can read the run error first, so it must say the same.
+			require.True(t, ContainsOnlyProcessControlErrors(<-done, ErrProcessRestartRequired))
 		})
 	}
 }
