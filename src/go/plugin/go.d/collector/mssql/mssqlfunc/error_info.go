@@ -143,7 +143,7 @@ func (f *funcErrorInfo) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	}
 	if isPermissionError(err) {
-		return refusedResponse(ctx, db, server, f.router.cfg.errorInfoPermission(server), err)
+		return timeout.refusedResponse(ctx, db, server, f.router.cfg.errorInfoPermission(server), err)
 	}
 	f.router.log.Warningf("error-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "error-info query failed: %v", err)

@@ -22,10 +22,6 @@ const (
 	topQueriesInfoHelp = "The queries that cost the most, from Query Store. " +
 		"The period is 7 days by default, and the time picker does not change it. " +
 		"Use Query History for another period. " + queryTextWarning
-	topQueriesHelpPlanCache = "Top SQL queries from the plan cache (sys.dm_exec_query_stats), used because Query Store is unavailable or disabled on this server. " +
-		"Statistics cover only plans that are cached right now and are lost on restart, recompilation or cache eviction, so they are not query history. " +
-		queryTextWarning
-
 	topQueriesPlanCacheNotice = "These numbers come from the plan cache and are lost when SQL Server restarts."
 )
 
@@ -36,6 +32,8 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		UpdateEvery:    10,
 		Help:           topQueriesInfoHelp,
 		RequireCloud:   true,
+		RawRequest:     true,
+		ManagedInfo:    true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(queryColumns)},
 	}
 }
@@ -54,48 +52,56 @@ func newFuncTopQueries(r *router) *funcTopQueries {
 	}
 }
 
-var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
+var _ funcapi.RawMethodHandler = (*funcTopQueries)(nil)
 
 func (f *funcTopQueries) Cleanup(context.Context) {}
 
-// MethodParams returns the sort choices of the server.
-func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
-	r := f.router
-	if r.deps.DB() == nil {
-		return nil, ErrNotInitialized
-	}
-	if r.cfg.TopQueries.Disabled {
-		return nil, errors.New("top-queries function disabled in configuration")
-	}
-	ctx, cancel := context.WithTimeout(ctx, r.cfg.topQueriesTimeout().value)
-	defer cancel()
-	if err := r.deps.EnsureServerInfo(ctx, r.deps.DB()); err != nil {
-		return nil, nil
-	}
-	source, err := f.openSource(ctx)
-	switch {
-	case err == nil:
-		return []funcapi.ParamConfig{source.sortParam()}, nil
-	case errors.Is(err, errPlanCacheNotUsable):
-		return nil, err
-	default:
-		// An error here is a 503 for the caller. Handle meets the same problem and tells 499, 500 and 504 apart.
-		return nil, nil
-	}
+func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+	return nil, fmt.Errorf("method %s takes raw requests", method)
 }
 
-func (f *funcTopQueries) Handle(
-	ctx context.Context,
-	_ string,
-	params funcapi.ResolvedParams,
-) *funcapi.FunctionResponse {
+func (f *funcTopQueries) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+// Discovery and the read share a single deadline. A saved sort may no longer be
+// available after a source change, so distinguish it from an unknown ID.
+func (f *funcTopQueries) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
 	if r.cfg.TopQueries.Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
+	var sort string
+	if !req.Info {
+		params, err := funcapi.ParseRawParams(req)
+		if err != nil {
+			return funcapi.ErrorResponse(400, "%s", err)
+		}
+		sort, err = params.String(paramSort)
+		if err != nil {
+			return funcapi.ErrorResponse(400, "%s", err)
+		}
+		if _, ok := querySortColumn(sort, queryColumns); !ok {
+			return funcapi.ErrorResponse(400, "cannot sort by %q", sort)
+		}
+	}
 	timeout := r.cfg.topQueriesTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		response, err := f.answer(queryCtx, params.GetOne(paramSort))
+		source, err := f.openSource(queryCtx)
+		if err != nil {
+			return f.errorResponse(queryCtx, timeout, err)
+		}
+		if req.Info {
+			return &funcapi.FunctionResponse{Status: 200, RequiredParams: []funcapi.ParamConfig{source.sortParam()}, Help: source.help}
+		}
+		response, err := f.read(queryCtx, source, sort)
+		// With cached columns, only the read may discover that every database became unreadable.
+		if _, unreadable := errors.AsType[*unreadableError](err); unreadable {
+			source, err = f.openPlanCache(queryCtx, err)
+			if err == nil {
+				response, err = f.read(queryCtx, source, sort)
+			}
+		}
 		if err != nil {
 			return f.errorResponse(queryCtx, timeout, err)
 		}
@@ -103,29 +109,13 @@ func (f *funcTopQueries) Handle(
 	})
 }
 
-// answer reads the plan cache when Query Store cannot be read. An earlier request may have found the columns. Then only
-// the read finds out that no database can be read.
-func (f *funcTopQueries) answer(ctx context.Context, sort string) (*funcapi.FunctionResponse, error) {
-	source, err := f.openSource(ctx)
-	if err != nil {
-		return nil, err
-	}
-	response, err := f.read(ctx, source, sort)
-	if _, ok := errors.AsType[*unreadableError](err); !ok {
-		return response, err
-	}
-	if source, err = f.openPlanCache(ctx, err); err != nil {
-		return nil, err
-	}
-	return f.read(ctx, source, sort)
-}
-
 // topQueriesSource is what answers a request.
 type topQueriesSource struct {
 	cols    []queryColumn
 	history *queryHistoryReader // nil when the plan cache answers
-	period  string              // for the sort choices, empty when the plan cache answers
-	notices []string            // tell why the plan cache answers
+	period  string              // period or last-execution filter shown in the sort choices
+	help    string
+	notices []string // tell why the plan cache answers
 }
 
 // openSource prefers Query Store, because the plan cache loses its statistics. A server without Query Store, before
@@ -136,10 +126,12 @@ func (f *funcTopQueries) openSource(ctx context.Context) (*topQueriesSource, err
 	if err != nil {
 		return f.openPlanCache(ctx, err)
 	}
+	period := topQueriesPeriod(r.cfg.topQueriesTimeWindowDays())
 	return &topQueriesSource{
 		cols:    cols,
 		history: history,
-		period:  topQueriesPeriod(r.cfg.topQueriesTimeWindowDays()),
+		period:  period,
+		help:    r.topQueriesHelp(period),
 	}, nil
 }
 
@@ -163,8 +155,15 @@ func (f *funcTopQueries) openPlanCache(ctx context.Context, err error) (*topQuer
 	if err != nil {
 		return nil, err
 	}
+	period := "all cached plans"
+	if days := f.router.cfg.topQueriesTimeWindowDays(); days > 0 {
+		period = "ran in the " + topQueriesPeriod(days)
+	}
 	return &topQueriesSource{
-		cols:    cols,
+		cols:   cols,
+		period: period,
+		help: "Plan cache (sys.dm_exec_query_stats), " + period + ". Totals cover all executions since each plan was cached. " +
+			"The time picker does not change this filter. Statistics are lost on restart, recompilation or cache eviction. " + queryTextWarning,
 		notices: slices.Insert(notices, 0, why+" "+topQueriesPlanCacheNotice),
 	}, nil
 }
@@ -172,10 +171,8 @@ func (f *funcTopQueries) openPlanCache(ctx context.Context, err error) (*topQuer
 // sortParam names the period in each choice, because the time picker of the dashboard shows another one.
 func (s *topQueriesSource) sortParam() funcapi.ParamConfig {
 	param := funcapi.BuildSortParam(s.cols)
-	if s.period != "" {
-		for i := range param.Options {
-			param.Options[i].Name += ", " + s.period
-		}
+	for i := range param.Options {
+		param.Options[i].Name += ", " + s.period
 	}
 	return param
 }
@@ -197,7 +194,7 @@ func (f *funcTopQueries) read(
 			return nil, err
 		}
 		response := queryTableResponse(source.cols, sort, source.sortParam(), source.notices, rows)
-		response.Help = topQueriesHelpPlanCache
+		response.Help = source.help
 		return response, nil
 	}
 
@@ -216,7 +213,7 @@ func (f *funcTopQueries) read(
 	}
 	notices := source.history.missing.texts()
 	response := queryTableResponse(source.cols, sort, source.sortParam(), notices, queryHistoryTableRows(found))
-	response.Help = r.topQueriesHelp(source.period)
+	response.Help = source.help
 	response.RowLinks = r.queryPlanLink("Query Plan", "Show the plans of this query", "")
 	return response, nil
 }

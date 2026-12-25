@@ -450,9 +450,9 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the
-                window selects the plans that last ran within it. A shorter window makes the query cheaper on a busy
-                server.
+                Query Store adds up statistics for matching intervals. The plan cache selects plans that last ran
+                within the window and includes all executions since each plan was cached. A shorter window can
+                reduce the cost of the query on a busy server.
             - name: functions.query_history.disabled
               description: Turns off the `query-history` Function.
               default_value: false
@@ -841,7 +841,8 @@ modules:
             cause: |
               Functions read the same kind of system views as the metrics, and need the same permission.
             fix: |
-              Run the statement from the message. It has the name of your monitoring login.
+              Run the statement from the message for the monitoring login. If Netdata cannot verify the missing
+              permission, the message reports the original SQL Server refusal instead.
           - error: "`The login netdata_user has no access to the database YourDatabaseName. Query History reads its data inside each database.`"
             when: |
               Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard. The text is in the
@@ -850,13 +851,15 @@ modules:
             cause: |
               A login can only read Query Store in databases that it can connect to.
             fix: |
-              The message ends with two alternatives. Run one of them as an administrator:
+              Check whether the mapped user or a role has a `DENY CONNECT` in the database. A server grant cannot
+              override it. If the login already has `CONNECT ANY DATABASE`, check the denial and database availability.
 
-              - `GRANT CONNECT ANY DATABASE` is one statement for the whole server. It also covers databases that are
-                created later.
-              - `CREATE USER` gives access to one database. Run it in each database that the message names.
+              For a login without a database user or an explicit denial, choose the intended scope.
 
-              Either way the login cannot read your tables, unless they are granted to `public`.
+              - `GRANT CONNECT ANY DATABASE` lets the login connect to every database, including new ones.
+              - `CREATE USER` maps the login in one database. Run it only where a new mapping is needed.
+
+              These commands do not grant table access themselves. Check the permissions inherited from `public`.
           - error: "`The login netdata_user is denied VIEW DATABASE STATE in YourDatabaseName. Run in that database as an administrator: GRANT VIEW DATABASE STATE TO [netdata_user];`"
             when: |
               Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
@@ -865,8 +868,10 @@ modules:
               Someone ran `DENY VIEW DATABASE STATE` in that database, for the login or for a role that it belongs to. A
               `DENY` in a database is stronger than a grant on the server.
             fix: |
-              Run the statement from the message in that database. It replaces a `DENY` for the login itself. A `DENY` for
-              a role stays in force until you revoke it for the role.
+              For a direct denial, the statement names the mapped database user, which can differ from the login.
+              Check the mapping and run the statement in the named database. If Netdata cannot confirm a direct
+              denial, it omits the command. Check the user's permissions and roles. A grant to a user cannot override
+              a denial inherited from a role.
           - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
             when: |
               Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503.
@@ -1016,7 +1021,7 @@ modules:
             Shows the queries that cost the server most, with their calls, time, CPU, lock waits, I/O, parallelism, memory
             and rows. Use it to find the queries worth tuning first.
 
-            The numbers cover the last `functions.top_queries.time_window_days` days, 7 by default. The time picker of the
+            The period is `functions.top_queries.time_window_days` days, 7 by default. The time picker of the
             dashboard does not change this period, and the sort choices name it. Use [Query History](#query-history) for
             another period.
 
@@ -1026,8 +1031,9 @@ modules:
             | Source | One row is | What it covers |
             |:---|:---|:---|
             | [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The whole Query Store intervals, 1 hour by default, that overlap the period. Survives restarts. |
-            | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same period. Lost on restart, recompilation and memory pressure. |
+            | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans still cached that last ran within the period. Totals include all executions since each plan was cached, even before the period. Restart, recompilation or eviction removes those statistics. |
 
+            If a saved sort is unavailable after a source change, Top Queries uses the default sort, normally Total Time.
             The first rows also name any databases whose Query Store could not be read, and explain why. The plan cache has
             no lock waits and no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
             version. An empty cell means that the value is not available. System databases are left out, and query text is
@@ -1357,9 +1363,8 @@ modules:
                 visibility: hidden
                 description: "Unique identifier within this result, including warning rows. Different queries can share a query hash."
           performance: |
-            Reads each database with Query Store enabled in turn, or the plan cache once. SQL Server adds up everything in the
-            period before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. The
-            whole request is limited by `functions.top_queries.timeout`.
+            Reads each database with Query Store enabled in turn, or the plan cache once. SQL Server ranks the matching
+            queries before returning the top rows. Source discovery and the read share `functions.top_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:

@@ -71,7 +71,7 @@ func openQueryHistory(
 	function string,
 	table []queryColumn,
 ) (*queryHistoryReader, []queryColumn, error) {
-	databases, err := newQueryStoreReader(ctx, store, function)
+	databases, err := newQueryStoreReader(ctx, store, function, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -215,9 +215,20 @@ func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, s
 	// The margin avoids adding the next interval for every frequent short query.
 	//
 	// The statistics are sorted by the ID of the query text, because sorting long texts takes ten times as long. Equal
-	// texts can have several IDs, so the first one stands for all. Query Store can have many more queries than those
-	// that ran in the window, and only the texts of those are compared.
-	return fmt.Sprintf(`SELECT TOP %[1]d
+	// texts can have several IDs. Choose a representative only from eligible queries: under a case-insensitive
+	// collation a later execution could otherwise supply a different literal for a historical result.
+	return fmt.Sprintf(`WITH eligible AS (
+  SELECT s.plan_id, s.runtime_stats_interval_id, s.execution_type,
+         MIN(i.start_time) AS start_time, MAX(i.end_time) AS end_time
+  FROM %[5]ssys.query_store_runtime_stats_interval i
+  INNER JOIN %[5]ssys.query_store_runtime_stats s ON s.runtime_stats_interval_id = i.runtime_stats_interval_id
+  WHERE i.end_time > @after
+  GROUP BY s.plan_id, s.execution_type, s.runtime_stats_interval_id
+  HAVING MAX(s.last_execution_time) >= @after
+    AND (MIN(s.first_execution_time) < @before
+      OR DATEDIFF_BIG(MICROSECOND, @startedBefore, MIN(s.first_execution_time)) < MAX(s.max_duration))
+)
+SELECT TOP %[1]d
   %[2]s,
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.plan_id END) AS [lastPlan],
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.query_id END) AS [lastQuery],
@@ -234,17 +245,7 @@ FROM (
              PARTITION BY rs.plan_id, rs.runtime_stats_interval_id, rs.execution_type
              ORDER BY rs.runtime_stats_id
            ) AS fragment
-    FROM (
-      SELECT s.plan_id, s.runtime_stats_interval_id, s.execution_type,
-             MIN(i.start_time) AS start_time, MAX(i.end_time) AS end_time
-      FROM %[5]ssys.query_store_runtime_stats_interval i
-      INNER JOIN %[5]ssys.query_store_runtime_stats s ON s.runtime_stats_interval_id = i.runtime_stats_interval_id
-      WHERE i.end_time > @after
-      GROUP BY s.plan_id, s.execution_type, s.runtime_stats_interval_id
-      HAVING MAX(s.last_execution_time) >= @after
-        AND (MIN(s.first_execution_time) < @before
-          OR DATEDIFF_BIG(MICROSECOND, @startedBefore, MIN(s.first_execution_time)) < MAX(s.max_duration))
-    ) AS eligible
+    FROM eligible
     INNER JOIN %[5]ssys.query_store_runtime_stats rs ON rs.plan_id = eligible.plan_id
       AND rs.execution_type = eligible.execution_type
       AND rs.runtime_stats_interval_id = eligible.runtime_stats_interval_id
@@ -257,10 +258,8 @@ FROM (
     INNER JOIN %[5]ssys.query_store_query_text qt ON qt.query_text_id = q.query_text_id
     WHERE q.query_id IN (
       SELECT p.query_id
-      FROM %[5]ssys.query_store_runtime_stats_interval i
-      INNER JOIN %[5]ssys.query_store_runtime_stats s ON s.runtime_stats_interval_id = i.runtime_stats_interval_id
-      INNER JOIN %[5]ssys.query_store_plan p ON p.plan_id = s.plan_id
-      WHERE i.end_time > @after
+      FROM eligible e
+      INNER JOIN %[5]ssys.query_store_plan p ON p.plan_id = e.plan_id
     )
   ) AS q ON q.query_id = p.query_id%[6]s
 ) AS rs

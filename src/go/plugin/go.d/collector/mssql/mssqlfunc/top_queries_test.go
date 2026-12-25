@@ -13,6 +13,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -263,7 +264,8 @@ func TestTopQueries_PlanCacheAnswersWithoutQueryStore(t *testing.T) {
 			response := callTopQueries(t.Context(), db, tc.server, FunctionsConfig{}, "")
 
 			require.Equal(t, 200, response.Status, response.Message)
-			assert.Equal(t, topQueriesHelpPlanCache, response.Help)
+			assert.Contains(t, response.Help, "last 7 days")
+			assert.Contains(t, response.Help, "since each plan was cached")
 			assertQueryRowKeys(t, response)
 			rows := response.Data.([][]any)
 			require.Len(t, rows, len(tc.wantNotices)+1)
@@ -276,10 +278,83 @@ func TestTopQueries_PlanCacheAnswersWithoutQueryStore(t *testing.T) {
 			}, rows[len(rows)-1])
 			assert.NotContains(t, response.Columns, "Lock Wait", "the plan cache does not know waits")
 			assert.Empty(t, response.RowLinks, "Query Plan reads Query Store only")
-			assert.Equal(t, "Total Time", response.RequiredParams[0].Options[0].Name, "there is no period")
+			assert.Equal(t, "Total Time, ran in the last 7 days", response.RequiredParams[0].Options[0].Name)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestTopQueries_CacheFilter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		days  int
+		label string
+	}{
+		"one day":   {days: 1, label: "ran in the last day"},
+		"custom":    {days: 3, label: "ran in the last 3 days"},
+		"unlimited": {days: -1, label: "all cached plans"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+			mock.ExpectQuery("SELECT TOP 0").WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count", "total_elapsed_time"}))
+			router := newRouter(&testDeps{db: db}, logger.New(), FunctionsConfig{TopQueries: TopQueriesConfig{TimeWindowDays: tc.days}})
+			info := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Info: true})
+			require.Equal(t, 200, info.Status, info.Message)
+			assert.Contains(t, info.Help, tc.label)
+			for _, choice := range info.RequiredParams[0].Options {
+				assert.Contains(t, choice.Name, tc.label)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A saved sort can disappear before a refresh. Exercise the declared dispatch path:
+// structured methods would reject this selection before Handle runs.
+func TestTopQueries_SavedSort(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	require.True(t, topQueriesFunctionConfig().RawRequest)
+	require.True(t, topQueriesFunctionConfig().ManagedInfo)
+	router := newTestRouter(db)
+	expectTopQueriesHistory(mock, databaseRow{name: "shop"})
+	info := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Info: true})
+	require.Equal(t, 200, info.Status)
+	require.Equal(t, queryColumnLockWait, info.RequiredParams[0].Options[1].ID)
+	mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(databaseRow{name: "shop", off: true}))
+	mock.ExpectQuery("SELECT TOP 0").WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count", "total_elapsed_time"}))
+	mock.ExpectQuery(`dm_exec_sql_text.+ORDER BY \[totalTime\] DESC`).WillReturnRows(sqlmock.NewRows([]string{"queryHash"}))
+	response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method: topQueriesMethodID, Payload: []byte(`{"selections":{"__sort":["totalLockWait"]}}`),
+	})
+	require.Equal(t, 200, response.Status, response.Message)
+	assert.Equal(t, "Total Time", response.DefaultSortColumn)
+	assert.NotContains(t, response.Columns, "Lock Wait")
+	assert.Contains(t, planHistoryRows(t, response)[0]["Query"], "plan cache")
+	for _, arg := range []string{"__sort:notASort", "__sort:query"} {
+		invalid := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Args: []string{arg}})
+		assert.Equal(t, 400, invalid.Status)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTopQueries_OneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		mock.ExpectQuery("SELECT COUNT").WillDelayFor(700 * time.Millisecond).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery("SELECT TOP 0").WillDelayFor(700 * time.Millisecond).WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count"}))
+		router := newRouter(&testDeps{db: db}, logger.New(), FunctionsConfig{TopQueries: TopQueriesConfig{Timeout: confopt.Duration(time.Second)}})
+		start := time.Now()
+		response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID})
+		assert.Equal(t, 504, response.Status)
+		assert.Equal(t, time.Second, time.Since(start))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestTopQueries_SourceFollowsQueryStore(t *testing.T) {
@@ -329,14 +404,11 @@ func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime"}).
 			AddRow("0x01", "SELECT 1", 42, 7, nil, 6))
 
-	params := funcapi.ResolveParams(topQueriesFunctionConfig().RequiredParams, map[string][]string{
-		paramSort: {queryColumnLockWait},
-	})
-	response := f.Handle(t.Context(), topQueriesMethodID, params)
+	req := funcapi.RawMethodRequest{Method: topQueriesMethodID, Args: []string{"__sort:" + queryColumnLockWait}}
+	response := f.HandleRaw(t.Context(), req)
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Empty(t, response.Data)
-	response = f.Handle(t.Context(), topQueriesMethodID, params)
-
+	response = f.HandleRaw(t.Context(), req)
 	require.Equal(t, 200, response.Status, response.Message)
 	var texts []any
 	for _, row := range planHistoryRows(t, response) {
@@ -448,12 +520,11 @@ func TestTopQueries_Errors(t *testing.T) {
 	}
 }
 
-// The framework answers 503 for an error of MethodParams, so only Handle can tell 499, 500 and 504 apart.
-func TestTopQueries_MethodParams(t *testing.T) {
+func TestTopQueries_Info(t *testing.T) {
 	for name, tc := range map[string]struct {
-		prepare func(sqlmock.Sqlmock)
-		want    []string
-		wantErr error
+		prepare    func(sqlmock.Sqlmock)
+		want       []string
+		wantStatus int
 	}{
 		"choices of the server": {
 			prepare: func(m sqlmock.Sqlmock) {
@@ -461,9 +532,9 @@ func TestTopQueries_MethodParams(t *testing.T) {
 					name: "shop",
 				})
 			},
-			want: []string{"totalTime", "totalLockWait", "calls", "avgTime"},
+			want: []string{"totalTime", "totalLockWait", "calls", "avgTime"}, wantStatus: 200,
 		},
-		"Handle reports a timeout": {
+		"discovery timeout": {wantStatus: 504,
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery("SELECT COUNT").WillReturnError(context.DeadlineExceeded)
 			},
@@ -473,7 +544,7 @@ func TestTopQueries_MethodParams(t *testing.T) {
 				m.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 				m.ExpectQuery("SELECT TOP 0").WillReturnRows(sqlmock.NewRows([]string{"execution_count"}))
 			},
-			wantErr: errPlanCacheNotUsable,
+			wantStatus: 503,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -482,11 +553,10 @@ func TestTopQueries_MethodParams(t *testing.T) {
 			defer db.Close()
 			tc.prepare(mock)
 
-			params, err := newFuncTopQueries(newTestRouter(db)).MethodParams(t.Context(), topQueriesMethodID)
-
-			require.ErrorIs(t, err, tc.wantErr)
+			response := newTestRouter(db).HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Info: true})
+			require.Equal(t, tc.wantStatus, response.Status, response.Message)
 			var got []string
-			for _, param := range params {
+			for _, param := range response.RequiredParams {
 				for _, option := range param.Options {
 					got = append(got, option.ID)
 				}
@@ -529,12 +599,9 @@ func callTopQueries(
 		db:   db,
 		info: server,
 	}, logger.New(), cfg)
-	var values map[string][]string
+	req := funcapi.RawMethodRequest{Method: topQueriesMethodID}
 	if sort != "" {
-		values = map[string][]string{
-			paramSort: {sort},
-		}
+		req.Args = []string{"__sort:" + sort}
 	}
-	params := funcapi.ResolveParams(topQueriesFunctionConfig().RequiredParams, values)
-	return handler.Handle(ctx, topQueriesMethodID, params)
+	return handler.(funcapi.RawMethodHandler).HandleRaw(ctx, req)
 }

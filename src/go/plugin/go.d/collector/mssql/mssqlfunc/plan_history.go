@@ -318,16 +318,12 @@ func planHistoryAllOption(selected bool) funcapi.ParamOption {
 // planHistoryOptions returns the choices of the query selector. Queries of different procedures can have the same text.
 // A choice stands for all of them, see queryStoreStatement.
 func planHistoryOptions(changes []planChange) []funcapi.ParamOption {
-	type statement struct {
-		database, hash string
-		text           planQueryText
-	}
-	seen := make(map[statement]bool)
+	seen := make(map[queryStoreStatement]bool)
 	options := []funcapi.ParamOption{
 		planHistoryAllOption(true),
 	}
 	for _, c := range changes {
-		key := statement{c.database, c.hash, c.query}
+		key := queryStoreStatement{database: c.database, queryID: c.statementID}
 		if !seen[key] {
 			seen[key] = true
 			options = append(options, planHistoryOption(c.statement(), c.query))
@@ -381,7 +377,7 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 	}
 	timeout := r.cfg.planHistoryTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		store, err := newQueryStoreReader(queryCtx, r.queryStore, planHistoryName)
+		store, err := newQueryStoreReader(queryCtx, r.queryStore, planHistoryName, query.statement)
 		if err != nil {
 			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
@@ -447,13 +443,10 @@ func (f *funcPlanHistory) respond(ctx context.Context, reader *planHistoryReader
 	}
 	response, options := f.response(changes, reader.missing.texts()), planHistoryOptions(changes)
 	if selected := reader.query.statement; selected != nil {
-		var text planQueryText
+		text := reader.selectedText
 		if len(changes) > 0 {
 			text = changes[0].query
 		} else {
-			if text, err = reader.statementText(ctx); err != nil {
-				return nil, err
-			}
 			response.Data = [][]any{planHistoryMessageRow(planHistoryUnchanged, "notice", "unchanged")}
 		}
 		option := planHistoryOption(*selected, text)

@@ -342,7 +342,7 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 			if tc.textsError != nil {
 				texts.WillReturnError(tc.textsError)
 			} else {
-				texts.WillReturnRows(sqlmock.NewRows(make([]string, 4)).AddRow(1, "0xAA", "SELECT 1", ""))
+				texts.WillReturnRows(sqlmock.NewRows(make([]string, 5)).AddRow(1, "0xAA", "SELECT 1", "", 1))
 			}
 
 			resp := callFunction(t.Context(), handler, "plan-history")

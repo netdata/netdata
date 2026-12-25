@@ -22,6 +22,7 @@ import (
 
 // errorServer is what SQL Server answers. Times are relative to the request.
 type errorServer struct {
+	missingPermission              bool
 	directHealth                   bool
 	configured, health             eventSessionState
 	configuredEvents, healthEvents []string // in the files, in the order of the answer
@@ -49,6 +50,9 @@ func errorEvent(at time.Duration, number, severity int, message string, actions 
 }
 
 func (s errorServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	if s.missingPermission {
+		defer expectMissingServerPermission(mock)
+	}
 	if s.directHealth {
 		s.expectSource(mock, healthSessionName, s.health, s.healthEvents, s.healthRing, useRingBuffer)
 		return
@@ -730,7 +734,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 			want:       "functions.error_info.timeout",
 		},
 		"permission": {
-			server: errorServer{
+			server: errorServer{missingPermission: true,
 				health: eventSessionState{
 					err: mssqlDriver.Error{
 						Number:  300,
@@ -739,7 +743,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 				},
 			},
 			wantStatus: 403,
-			want:       "the permission VIEW SERVER PERFORMANCE STATE",
+			want:       missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 	}
 	for name, tc := range tests {

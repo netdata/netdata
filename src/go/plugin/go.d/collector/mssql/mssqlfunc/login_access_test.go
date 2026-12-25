@@ -3,19 +3,23 @@
 package mssqlfunc
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 func TestQueryStoreAccess(t *testing.T) {
-	const noDatabaseAccess = "Query History reads its data inside each database. Run as an administrator: " +
-		"GRANT CONNECT ANY DATABASE TO [monitoring]; or in each database: CREATE USER [monitoring] FOR LOGIN [monitoring];"
+	const noDatabaseAccess = "Query History reads its data inside each database. Check for DENY CONNECT first. If the login needs access, run as an administrator: " +
+		"GRANT CONNECT ANY DATABASE TO [monitoring]; or for a new user in each database: CREATE USER [monitoring] FOR LOGIN [monitoring];"
 	const noServerPermission = "The login monitoring does not have the permission VIEW SERVER STATE. " +
 		"Run as an administrator: GRANT VIEW SERVER STATE TO [monitoring];"
 
@@ -104,6 +108,11 @@ func TestQueryStoreAccess(t *testing.T) {
 			defer db.Close()
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(tc.databases...))
+			for _, d := range tc.databases {
+				if d.lacks != "" && !d.noServerPermission {
+					mock.ExpectQuery("sys.database_principals").WithArgs(d.lacks).WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("monitoring"))
+				}
+			}
 
 			response := callQueryHistory(t.Context(), db, QueryHistoryConfig{}, funcapi.RawMethodRequest{})
 
@@ -112,6 +121,85 @@ func TestQueryStoreAccess(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestDatabaseDenial_NoDirectUserGrant(t *testing.T) {
+	for name, err := range map[string]error{"role or inherited denial": nil, "principal lookup failed": errors.New("connection lost")} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, openErr := sqlmock.New()
+			require.NoError(t, openErr)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(databaseRow{name: "shop", lacks: "VIEW DATABASE STATE"}))
+			lookup := mock.ExpectQuery("sys.database_principals")
+			if err == nil {
+				lookup.WillReturnRows(sqlmock.NewRows([]string{"name"}))
+			} else {
+				lookup.WillReturnError(err)
+			}
+			response := callQueryHistory(t.Context(), db, QueryHistoryConfig{}, funcapi.RawMethodRequest{})
+			require.Equal(t, 403, response.Status, response.Message)
+			assert.Contains(t, response.Message, "VIEW DATABASE STATE in shop")
+			assert.Contains(t, response.Message, "roles")
+			assert.NotContains(t, response.Message, "GRANT")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestSelectedStatement_DatabaseStatus(t *testing.T) {
+	for _, method := range []string{queryPlanMethodID, planHistoryMethodID} {
+		t.Run(method, func(t *testing.T) {
+			for name, want := range map[string]int{"gone": 404, "off": 503, "denied": 403} {
+				t.Run(name, func(t *testing.T) {
+					db, mock, err := sqlmock.New()
+					require.NoError(t, err)
+					defer db.Close()
+					mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+					mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(
+						databaseRow{name: "unrelated", closed: true},
+						databaseRow{name: "other", lacks: "VIEW DATABASE STATE"},
+						databaseRow{name: "off", off: true},
+						databaseRow{name: "denied", closed: true},
+					))
+					response := newTestRouter(db).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+						Method: method, Args: []string{"statement:" + statementID(name, 7)},
+					})
+					assert.Equal(t, want, response.Status, response.Message)
+					assert.NotContains(t, response.Message, "unrelated")
+					require.NoError(t, mock.ExpectationsWereMet())
+				})
+			}
+		})
+	}
+}
+
+func TestPermissionProbe_Context(t *testing.T) {
+	for name, want := range map[string]int{"deadline": 504, "cancellation": 499} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer db.Close()
+				mock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errPermissionDenied)
+				mock.ExpectQuery("ORIGINAL_LOGIN").WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 1))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if want == 499 {
+					time.AfterFunc(time.Millisecond, cancel)
+				}
+				response := callRunningQueries(ctx, &testDeps{db: db}, RunningQueriesConfig{Timeout: confopt.Duration(50 * time.Millisecond)}, "")
+				assert.Equal(t, want, response.Status, response.Message)
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		})
+	}
+}
+
+func expectMissingServerPermission(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery("ORIGINAL_LOGIN").WithArgs("VIEW SERVER PERFORMANCE STATE").
+		WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", false))
 }
 
 func TestRefusedResponse(t *testing.T) {
@@ -158,7 +246,7 @@ func TestRefusedResponse(t *testing.T) {
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery("ORIGINAL_LOGIN").WillReturnError(errors.New("connection reset"))
 			},
-			want: "The monitoring login does not have the permission VIEW SERVER STATE.",
+			want: "SQL Server refused the query: The user does not have permission to perform this action.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -167,7 +255,7 @@ func TestRefusedResponse(t *testing.T) {
 			defer db.Close()
 			tc.prepare(mock)
 
-			response := refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
+			response := (mssqlFunctionTimeout{}).refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
 
 			assert.Equal(t, 403, response.Status)
 			assert.Equal(t, tc.want, response.Message)

@@ -352,11 +352,11 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	assert.NotContains(t, early, hidden)
 	assert.NotContains(t, early, denied)
 	assert.True(t, hasNotice(notices, missingDatabaseAccess(login, queryHistoryName), hidden), "%v", notices)
-	assert.True(t, hasNotice(notices, deniedInDatabase(login, "VIEW DATABASE STATE"), denied), "%v", notices)
+	assert.True(t, hasNotice(notices, deniedInDatabase(login, login, "VIEW DATABASE STATE"), denied), "%v", notices)
 	// Top Queries reads the same databases.
 	databases := make(map[any]bool)
 	var topNotices []string
-	for _, row := range planHistoryRows(t, handler.Handle(ctx, topQueriesMethodID, funcapi.ResolvedParams{})) {
+	for _, row := range planHistoryRows(t, handler.HandleRaw(ctx, funcapi.RawMethodRequest{Method: topQueriesMethodID})) {
 		if row["Database"] == nil {
 			topNotices = append(topNotices, row["Query"].(string))
 		}
@@ -365,7 +365,7 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	assert.True(t, databases[shop])
 	assert.False(t, databases[hidden])
 	assert.True(t, hasNotice(topNotices, missingDatabaseAccess(login, topQueriesName), hidden), "%v", topNotices)
-	assert.True(t, hasNotice(topNotices, deniedInDatabase(login, "VIEW DATABASE STATE"), denied), "%v", topNotices)
+	assert.True(t, hasNotice(topNotices, deniedInDatabase(login, login, "VIEW DATABASE STATE"), denied), "%v", topNotices)
 	if hasWaits {
 		assert.Nil(t, early[noWaits]["blocked_query"]["Total Wait"])
 		assert.Nil(t, early[noWaits]["blocked_query"]["Lock Wait"])
@@ -404,7 +404,7 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 // hasNotice reports whether a notice names the database for this reason. The server can have more databases, which are
 // then in the same notice.
 func hasNotice(notices []string, reason missingReason, database string) bool {
-	beginning, _, _ := strings.Cut(reason.text, "{")
+	beginning, _, _ := strings.Cut(reason.text, "\x00")
 	return slices.ContainsFunc(notices, func(notice string) bool {
 		return strings.HasPrefix(notice, beginning) && strings.Contains(notice, database)
 	})

@@ -106,7 +106,7 @@ func (l *planLab) call(
 		db:   db,
 		info: l.info,
 	}, logger.New(), cfg)
-	if method == topQueriesMethodID || method == runningQueriesMethodID {
+	if method == runningQueriesMethodID {
 		return router.Handle(t.Context(), method, funcapi.ResolvedParams{})
 	}
 	return router.HandleRaw(t.Context(), funcapi.RawMethodRequest{

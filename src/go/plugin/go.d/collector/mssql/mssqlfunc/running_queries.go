@@ -573,7 +573,7 @@ func (f *funcRunningQueries) errorResponse(
 		return response
 	}
 	if isPermissionError(err) {
-		return refusedResponse(ctx, db, server, server.serverStatePermission(), err)
+		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	return funcapi.ErrorResponse(500, "running queries query failed: %v", err)
 }

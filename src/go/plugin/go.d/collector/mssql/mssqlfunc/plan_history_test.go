@@ -87,9 +87,9 @@ func changedPlan(queryID, milliseconds, runs int64, duration float64) planRunsRo
 // expectChangedQueries expects the statement for the texts of the queries. Each row has an ID, a hash, a text and a
 // procedure.
 func expectChangedQueries(mock sqlmock.Sqlmock, database string, queries ...[]driver.Value) *sqlmock.ExpectedQuery {
-	rows := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure"})
+	rows := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure", "statement_id"})
 	for _, q := range queries {
-		rows.AddRow(q...)
+		rows.AddRow(append(q, q[0])...)
 	}
 	return mock.ExpectQuery(`FROM \[` + database + `\].+query_store_query_text`).WillReturnRows(rows)
 }
@@ -145,6 +145,36 @@ func (db *planHistoryDB) QueryContext(ctx context.Context, query string, args ..
 func (db *planHistoryDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	db.reads++
 	return db.DB.QueryRowContext(ctx, query, args...)
+}
+
+// Only the discovery queries may use the pool. The selected query stays on its database connection.
+type planHistoryLease struct {
+	*testDeps
+	conn Queryer
+}
+
+func (d planHistoryLease) WithFunctionConnection(_ context.Context, read func(Queryer, ServerInfo)) error {
+	read(d.conn, d.info)
+	return nil
+}
+
+func TestPlanHistory_UnchangedQueryUsesSameConnection(t *testing.T) {
+	pool, discovery, err := sqlmock.New()
+	require.NoError(t, err)
+	defer pool.Close()
+	conn, reads, err := sqlmock.New()
+	require.NoError(t, err)
+	defer conn.Close()
+	expectQueryHistoryDatabases(discovery, "shop")
+	reads.ExpectQuery("WHERE one.query_id = @query").WillReturnRows(sqlmock.NewRows(make([]string, 13)))
+	expectChangedQueries(reads, "shop", []driver.Value{7, "0xAA", "SELECT 1", ""}).WithArgs(7)
+	router := newRouter(planHistoryLease{testDeps: &testDeps{db: pool}, conn: conn}, logger.New(), FunctionsConfig{})
+	response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method: planHistoryMethodID, Args: []string{"statement:" + statementID("shop", 7)},
+	})
+	assert.Equal(t, planHistoryUnchanged, planHistoryRows(t, response)[0]["Query"])
+	assert.NoError(t, discovery.ExpectationsWereMet())
+	assert.NoError(t, reads.ExpectationsWereMet())
 }
 
 func TestPlanHistory(t *testing.T) {
@@ -689,9 +719,9 @@ func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 	}
 	expectPlanRuns(mock, "shop", queries...)
 	for _, ids := range [][]driver.Value{byRank[:500], byRank[500:limit]} {
-		texts := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure"})
+		texts := sqlmock.NewRows([]string{"query_id", "hash", "text", "procedure", "statement_id"})
 		for _, id := range ids {
-			texts.AddRow(id, "0xAA", fmt.Sprint("query ", id), "")
+			texts.AddRow(id, "0xAA", fmt.Sprint("query ", id), "", id)
 		}
 		mock.ExpectQuery("query_store_query_text").WithArgs(ids...).WillReturnRows(texts)
 	}
@@ -813,9 +843,9 @@ func TestPlanHistory_Errors(t *testing.T) {
 				expectQueryHistoryDatabases(m, "shop")
 				change := time.Now().Add(-time.Minute).UnixMilli()
 				expectPlanRuns(m, "shop", changedPlan(1, change, 5, 2), changedPlan(2, change, 5, 2))
-				m.ExpectQuery("query_store_query_text").WillReturnRows(sqlmock.NewRows(make([]string, 4)).
-					AddRow(1, "0xAA", "SELECT 1", "").
-					AddRow(2, "0xAB", "SELECT 2", "").
+				m.ExpectQuery("query_store_query_text").WillReturnRows(sqlmock.NewRows(make([]string, 5)).
+					AddRow(1, "0xAA", "SELECT 1", "", 1).
+					AddRow(2, "0xAB", "SELECT 2", "", 2).
 					RowError(1, errors.New("connection reset")))
 			},
 			wantStatus:  500,

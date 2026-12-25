@@ -264,10 +264,13 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 The listing endpoint reports them when the collector is enabled.
 
 `mssql:top-queries` ranks queries over a fixed period, 7 days by default, and ignores `after` and `before`. Its `help`
-and sort choices name the period. When its first row says that the numbers come from the plan cache, they cover only
-what is cached now. `mssql:query-history` has the same columns and a few more for a timeframe: it estimates which SQL
-Server queries overlapped `after` to `before` (the last hour by default). Use `__sort` with `totalCpu`, `totalReads` or
-`totalLockWait` in both. Totals cover whole Query Store intervals, 1 hour by default. In Query History, check
+and sort choices name the period. When the first row names the plan cache, the period filters plans by last
+execution. Totals include all executions since each plan was cached. A saved sort unavailable after a source
+change falls back to the default. Check `default_sort_column` in the response.
+
+`mssql:query-history` adds columns and estimates which queries overlapped `after` to `before` (the last hour by
+default). Use `__sort` with `totalCpu` or `totalReads` in both Functions. Use `totalLockWait` when Query Store
+provides wait statistics. Totals cover whole Query Store intervals, 1 hour by default. In Query History, check
 `Interval Start` and `Interval End`. For late finishes, the earliest finish minus the longest duration must precede
 `before` by more than 1% of the window, capped at 1 minute. Skip leading rows with `rowOptions` severity `warning` when
 ranking queries. Their `Query` names affected databases and explains the missing data. Treat `null` as unavailable.

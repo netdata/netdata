@@ -225,7 +225,8 @@ func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args 
 		"sys.query_store_query", "fixture_queries",
 		"sys.query_store_plan", "fixture_plans",
 	).Replace(query)
-	return f.DB.QueryContext(ctx, f.rows+query, args...)
+	// Add the generated CTE to the fixture's WITH clause.
+	return f.DB.QueryContext(ctx, f.rows+", "+strings.TrimPrefix(query, "WITH "), args...)
 }
 
 // Every execution uses 2 ms of CPU and 10 reads. Durations are in microseconds.
@@ -234,6 +235,8 @@ WITH fixture_options AS (
   SELECT 1 AS wait_stats_capture_mode
 ), fixture_text AS (
   SELECT * FROM (VALUES
+    -- Same hash and collation, lower ID, but only executed after the selected window.
+    (0, N'IN THE TIMEFRAME' COLLATE Latin1_General_100_CI_AS),
     (1, N'in the timeframe'),
     (2, N'finished before the timeframe'),
     (3, N'started after the timeframe'),
@@ -268,6 +271,7 @@ WITH fixture_options AS (
          CAST(avg_us AS float) AS avg_duration, CAST(max_us AS bigint) AS max_duration,
          CAST(2000 AS float) AS avg_cpu_time, CAST(10 AS float) AS avg_logical_io_reads
   FROM (VALUES
+    (0, 12, 0, '12:00:01', '12:00:01', 1, 4000, 4000),
     (1, 10, 0, '10:10:00', '10:50:00', 2, 4000, 4000),
     (2, 9, 0, '09:01:00', '09:04:00', 1, 4000, 4000),
     (3, 11, 0, '11:20:00', '11:20:00', 1, 300000000, 300000000),

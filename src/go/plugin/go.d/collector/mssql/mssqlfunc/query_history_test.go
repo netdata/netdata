@@ -192,6 +192,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			databaseRow{name: "shop"},
 			databaseRow{name: "strange"},
 		))
+	mock.ExpectQuery("sys.database_principals").WithArgs("VIEW DATABASE STATE").WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("monitoring"))
 	// The first database that can be read tells the columns. One that cannot be read is not tried again.
 	mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM \[hidden\]`).WillReturnError(errPermissionDenied)
@@ -236,7 +237,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		notice("warning:0", missingNotOnline.of("archive")),
 		notice("warning:1", missingReserved.of("busy")),
 		notice("warning:2", missingDatabaseAccess("monitoring", queryHistoryName).of("closed", "secret")),
-		notice("warning:3", deniedInDatabase("monitoring", "VIEW DATABASE STATE").of("denied")),
+		notice("warning:3", deniedInDatabase("monitoring", "monitoring", "VIEW DATABASE STATE").of("denied")),
 		notice(
 			"warning:4",
 			`No data from databases that failed with "The user does not have permission to perform this action.": hidden`,

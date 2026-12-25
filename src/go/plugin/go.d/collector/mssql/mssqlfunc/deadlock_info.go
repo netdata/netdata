@@ -186,7 +186,7 @@ func (f *funcDeadlockInfo) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	}
 	if isPermissionError(err) {
-		return refusedResponse(ctx, db, server, server.serverStatePermission(), err)
+		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	f.router.log.Warningf("deadlock-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)

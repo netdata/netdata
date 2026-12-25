@@ -55,7 +55,8 @@ func (q planHistoryQuery) rank(changes []planChange) {
 // planHistoryReader answers one request.
 type planHistoryReader struct {
 	*queryStoreReader
-	query planHistoryQuery
+	query        planHistoryQuery
+	selectedText planQueryText // label for a statement with no changes
 }
 
 // read returns the plan changes in all databases, those with the highest values of the sort column first.
@@ -76,6 +77,9 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 		// error in one database can end the connection, so the next database does not depend on it.
 		err := r.store.deps.WithFunctionConnection(ctx, func(conn Queryer, _ ServerInfo) {
 			merged, readErr = r.addDatabase(ctx, conn, db, changes)
+			if readErr == nil && r.query.statement != nil && len(merged) == 0 {
+				r.selectedText, readErr = r.statementText(ctx, conn, db)
+			}
 		})
 		if err != nil {
 			return nil, err
@@ -93,10 +97,10 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 }
 
 // statementText returns the text of the selected query, or errStatementGone.
-func (r *planHistoryReader) statementText(ctx context.Context) (planQueryText, error) {
-	db, id := r.databases[0], r.query.statement.queryID
+func (r *planHistoryReader) statementText(ctx context.Context, conn Queryer, db queryStoreDatabase) (planQueryText, error) {
+	id := r.query.statement.queryID
 	var found planChange
-	err := r.readQueryTexts(ctx, r.store.deps.DB(), db, []int64{id}, map[int64][]*planChange{
+	err := r.readQueryTexts(ctx, conn, db, []int64{id}, map[int64][]*planChange{
 		id: {&found},
 	})
 	if err == nil && found.hash == "" {
@@ -265,11 +269,18 @@ func (r *planHistoryReader) readQueryTexts(
 	changes map[int64][]*planChange,
 ) error {
 	params, args := queryStoreIDParams(batch)
+	// Group the full texts using the same collation as queryStoreStatementSQL. Limit comparisons to
+	// hashes of shortlisted queries, but include their peers so identity is stable across lookup batches.
 	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`
-SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), LEFT(t.query_sql_text, %[2]d),
-  COALESCE(s.name + N'.' + o.name, N'')
-FROM %[1]ssys.query_store_query q
-JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id%[3]s
+SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), LEFT(q.query_sql_text, %[2]d),
+  COALESCE(s.name + N'.' + o.name, N''), q.statement_id
+FROM (
+  SELECT q.query_id, q.query_hash, q.object_id, t.query_sql_text,
+         MIN(q.query_id) OVER (PARTITION BY q.query_hash, t.query_sql_text) AS statement_id
+  FROM %[1]ssys.query_store_query q
+  JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
+  WHERE q.query_hash IN (SELECT query_hash FROM %[1]ssys.query_store_query WHERE query_id IN (%[4]s))
+) AS q%[3]s
 WHERE q.query_id IN (%[4]s);`,
 		db.prefix,
 		maxQueryTextLength+1,
@@ -282,14 +293,15 @@ WHERE q.query_id IN (%[4]s);`,
 	defer rows.Close()
 
 	for rows.Next() {
-		var id int64
+		var id, statementID int64
 		var hash, procedure string
 		var text planQueryText
-		if err := rows.Scan(&id, &hash, &text, &procedure); err != nil {
+		if err := rows.Scan(&id, &hash, &text, &procedure, &statementID); err != nil {
 			return err
 		}
 		for _, c := range changes[id] {
 			c.hash, c.query, c.procedure = hash, text, procedure
+			c.statementID = statementID
 		}
 	}
 	return rows.Err()

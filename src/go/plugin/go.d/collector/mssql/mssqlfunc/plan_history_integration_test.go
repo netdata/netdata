@@ -222,4 +222,28 @@ FROM (VALUES (21), (22)) AS queries (query_id) CROSS JOIN (VALUES (1), (2)) AS n
 		assert.Equal(t, "equal times", c.query.display())
 	}
 	assert.ElementsMatch(t, []int64{20, 21}, queries)
+	assert.Len(t, planHistoryOptions(changes), 2, "All queries and one choice for the identical statements")
+
+	// A shared display prefix cannot stand in for the full text in the selector.
+	exec(`
+UPDATE dbo.query_store_query_text
+SET query_sql_text = REPLICATE(CONVERT(nvarchar(max), N'a'), 4100) + CAST(query_text_id AS nvarchar(10))
+WHERE query_text_id IN (21, 22);`)
+	reader.query.statement = nil
+	changes, err = reader.read(t.Context())
+	require.NoError(t, err)
+	var selected []int64
+	for _, option := range planHistoryOptions(changes)[1:] {
+		id, ok := parseQueryStoreStatement(option.ID)
+		require.True(t, ok)
+		if id.queryID != 21 && id.queryID != 22 {
+			continue
+		}
+		reader.query.statement = &id
+		matches, err := reader.read(t.Context())
+		require.NoError(t, err)
+		require.Len(t, matches, 1)
+		selected = append(selected, matches[0].queryID)
+	}
+	assert.ElementsMatch(t, []int64{21, 22}, selected)
 }

@@ -31,10 +31,11 @@ type missingReason struct {
 	refused bool   // a permission would make the databases readable
 }
 
+// Delimit placeholders so a substituted principal name can contain literal braces.
 const (
-	namesMark     = "{names}"     // "Billing and Shop"
-	databasesMark = "{databases}" // "the databases Billing and Shop"
-	thereMark     = "{there}"     // "each of them"
+	namesMark     = "\x00names\x00"     // "Billing and Shop"
+	databasesMark = "\x00databases\x00" // "the databases Billing and Shop"
+	thereMark     = "\x00there\x00"     // "each of them"
 )
 
 var (
@@ -65,6 +66,13 @@ func (r missingReason) of(names ...string) string {
 		databasesMark, databases+list,
 		thereMark, there,
 	).Replace(r.text)
+}
+
+type databaseState struct {
+	name, login                             string
+	online, reserved, onReplica, on, closed bool
+	lacks                                   sql.NullString
+	hasServerPermission, connectsToAny      bool
 }
 
 // queryStoreDatabaseStates lists the user databases, also those that cannot be read.
@@ -130,7 +138,7 @@ type queryStoreReader struct {
 }
 
 // newQueryStoreReader returns a reader for a Function with this name in the dashboard.
-func newQueryStoreReader(ctx context.Context, store *queryStore, function string) (*queryStoreReader, error) {
+func newQueryStoreReader(ctx context.Context, store *queryStore, function string, selected *queryStoreStatement) (*queryStoreReader, error) {
 	supported, err := store.supported(ctx)
 	if err != nil {
 		return nil, err
@@ -155,54 +163,55 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 	}
 
 	serverPermission := store.deps.ServerInfo().serverStatePermission()
-	rows, err := store.deps.DB().QueryContext(
-		ctx,
-		queryStoreDatabaseStates,
-		sql.Named("serverPermission", serverPermission),
-	)
+	states, err := readDatabaseStates(ctx, store.deps.DB(), serverPermission)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, login string
-		var online, reserved, onReplica, on, closed, hasServerPermission, connectsToAny bool
-		var lacks sql.NullString
-		if err := rows.Scan(
-			&name, &online, &reserved, &onReplica, &on, &closed, &lacks, &login, &hasServerPermission, &connectsToAny,
-		); err != nil {
-			return nil, err
-		}
-		r.noAccess = missingDatabaseAccess(login, function)
-		switch {
-		case !on:
-			r.off = append(r.off, name)
-		case !online:
-			r.missing.add(missingNotOnline, name)
-		case closed && reserved:
-			r.missing.add(missingReserved, name)
-		case closed && onReplica && connectsToAny:
-			r.missing.add(missingReplica, name)
-		case closed && onReplica:
-			r.missing.add(closedOnReplica(login), name)
-		case closed:
-			r.missing.add(r.noAccess, name)
-		case lacks.Valid && !hasServerPermission:
-			r.missing.add(missingReason{
-				text:    missingServerPermission(login, serverPermission),
-				refused: true,
-			}, name)
-		case lacks.Valid:
-			r.missing.add(deniedInDatabase(login, lacks.String), name)
-		default:
-			r.databases = append(r.databases, queryStoreDatabase{
-				name:   name,
-				prefix: databasePrefix(name),
-			})
+	// The monitoring login and its server grants are common to the whole result.
+	if len(states) > 0 {
+		first := states[0]
+		r.noAccess = missingDatabaseAccess(first.login, function)
+		if first.connectsToAny {
+			r.noAccess = restrictedConnect(first.login)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, d := range states {
+		switch {
+		case !d.on:
+			r.off = append(r.off, d.name)
+		case !d.online:
+			r.missing.add(missingNotOnline, d.name)
+		case d.closed && d.reserved:
+			r.missing.add(missingReserved, d.name)
+		case d.closed && d.onReplica && d.connectsToAny:
+			r.missing.add(missingReplica, d.name)
+		case d.closed && d.onReplica:
+			r.missing.add(closedOnReplica(d.login), d.name)
+		case d.closed:
+			r.missing.add(r.noAccess, d.name)
+		case d.lacks.Valid && !d.hasServerPermission:
+			r.missing.add(missingReason{text: missingServerPermission(d.login, serverPermission), refused: true}, d.name)
+		case d.lacks.Valid:
+			// A selected plan must not wait for permission probes on other databases.
+			if selected != nil && selected.database != d.name {
+				r.missing.add(d.missingPermission(), d.name)
+				continue
+			}
+			reason, err := d.denial(ctx, store.deps.DB())
+			if err != nil {
+				return nil, err
+			}
+			r.missing.add(reason, d.name)
+		default:
+			r.databases = append(r.databases, queryStoreDatabase{name: d.name, prefix: databasePrefix(d.name)})
+		}
+	}
+	// A saved link describes one database. Its absence, disabled store or denial
+	// takes precedence over failures in the rest of the catalog.
+	if selected != nil {
+		if _, err := r.database(selected.database); err != nil {
+			return nil, err
+		}
 	}
 	switch {
 	case len(r.databases) > 0:
@@ -214,6 +223,24 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 	default:
 		return nil, errQueryStoreNotEnabled
 	}
+}
+
+// Finish the catalog read before looking up a database user on the single-connection pool.
+func readDatabaseStates(ctx context.Context, db Queryer, serverPermission string) ([]databaseState, error) {
+	rows, err := db.QueryContext(ctx, queryStoreDatabaseStates, sql.Named("serverPermission", serverPermission))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var states []databaseState
+	for rows.Next() {
+		var d databaseState
+		if err := rows.Scan(&d.name, &d.online, &d.reserved, &d.onReplica, &d.on, &d.closed, &d.lacks, &d.login, &d.hasServerPermission, &d.connectsToAny); err != nil {
+			return nil, err
+		}
+		states = append(states, d)
+	}
+	return states, rows.Err()
 }
 
 // offText names the databases whose plans Netdata cannot show because their Query Store is off.
@@ -411,7 +438,7 @@ func (r *router) queryStoreErrorResponse(
 		return funcapi.ErrorResponse(403, "%s", unreadable)
 	case isPermissionError(err):
 		server := r.deps.ServerInfo()
-		return refusedResponse(ctx, r.deps.DB(), server, server.serverStatePermission(), err)
+		return timeout.refusedResponse(ctx, r.deps.DB(), server, server.serverStatePermission(), err)
 	default:
 		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)
 	}

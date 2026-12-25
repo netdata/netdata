@@ -156,7 +156,7 @@ func (f *funcQueryPlan) respond(
 	info bool,
 	request queryPlanRequest,
 ) (*funcapi.FunctionResponse, error) {
-	store, err := newQueryStoreReader(ctx, f.router.queryStore, queryPlanName)
+	store, err := newQueryStoreReader(ctx, f.router.queryStore, queryPlanName, request.statement)
 	if err != nil {
 		return nil, err
 	}

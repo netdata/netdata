@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	reAdministratorCommand = regexp.MustCompile(`Run (?:in that database )?as an administrator: ([^;]+;)`)
-	reDatabaseCommand      = regexp.MustCompile(`or in each database: ([^;]+;)`)
+	reAdministratorCommand = regexp.MustCompile(`[Rr]un (?:in that database )?as an administrator: ([^;]+;)`)
+	reDatabaseCommand      = regexp.MustCompile(`or for a new user in each database: ([^;]+;)`)
 )
 
 // The command in the answer is what an administrator copies, so each one has to make the Function work. Creates its own
@@ -80,6 +80,21 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		})
 	}
 
+	t.Run("a database denial overrides the server grant", func(t *testing.T) {
+		login := lab.newLogin(t)
+		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]; GRANT CONNECT ANY DATABASE TO [%s]", serverState, login.name, login.name))
+		lab.run(t, fmt.Sprintf("CREATE USER [%[1]s] FOR LOGIN [%[1]s]; DENY CONNECT TO [%[1]s]", login.name))
+		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
+			if text, _ := row["Query"].(string); row["Database"] == nil && strings.Contains(text, lab.shop) {
+				assert.Contains(t, text, "DENY CONNECT")
+				assert.NotContains(t, text, "GRANT CONNECT ANY DATABASE")
+				assert.NotContains(t, text, "CREATE USER")
+				return
+			}
+		}
+		t.Fatal("missing connection denial")
+	})
+
 	t.Run("denied in a database", func(t *testing.T) {
 		login := lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf(
@@ -88,7 +103,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 			serverState,
 		))
 		lab.run(t, fmt.Sprintf(
-			"CREATE USER [%[1]s] FOR LOGIN [%[1]s]; DENY VIEW DATABASE STATE TO [%[1]s]",
+			"CREATE USER [metrics]]reader{names}] FOR LOGIN [%[1]s]; CREATE USER [%[1]s] WITHOUT LOGIN; DENY VIEW DATABASE STATE TO [metrics]]reader{names}]",
 			login.name,
 		))
 		deniedNotice := func() string {
@@ -102,7 +117,9 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 
 		notice := deniedNotice()
 		require.Contains(t, notice, lab.shop)
-		lab.run(t, command(t, reAdministratorCommand, notice))
+		grant := command(t, reAdministratorCommand, notice)
+		require.Contains(t, grant, "TO [metrics]]reader{names}]")
+		lab.run(t, grant)
 		assert.Empty(t, deniedNotice())
 	})
 }
