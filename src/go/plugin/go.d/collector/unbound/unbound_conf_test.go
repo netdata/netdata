@@ -5,9 +5,12 @@ package unbound
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,6 +71,18 @@ func TestCollector_UseUnboundConfAddress(t *testing.T) {
 		"port":                 {conf: "control-port: 8954", want: "127.0.0.1:8954"},
 		"Unix socket":          {conf: "control-interface: /run/unbound.ctl", want: "/run/unbound.ctl"},
 		"Unix socket and port": {conf: "control-interface: /run/unbound.ctl\ncontrol-port: 8954", want: "/run/unbound.ctl"},
+		"IPv6 interface":       {conf: "control-interface: 2001:db8::10", want: "[2001:db8::10]:8953"},
+		"all IPv6 interfaces":  {conf: "control-interface: ::0", want: "[::1]:8953"},
+		"port of the interface": {
+			conf: "control-interface: 192.0.2.10@8955\ncontrol-port: 8954",
+			want: "192.0.2.10:8955",
+		},
+		"port of an IPv6 interface": {conf: "control-interface: 2001:db8::10@8955", want: "[2001:db8::10]:8955"},
+		"port of all interfaces":    {conf: "control-interface: 0.0.0.0@8955", want: "127.0.0.1:8955"},
+		"Unix socket with an at sign": {
+			conf: "control-interface: /run/unbound@1.ctl",
+			want: "/run/unbound@1.ctl",
+		},
 		"port with a Unix socket in the job": {
 			conf:    "control-port: 8954",
 			address: "/run/unbound.ctl",
@@ -84,6 +99,34 @@ func TestCollector_UseUnboundConfAddress(t *testing.T) {
 			assert.Equal(t, tc.want, c.Address)
 		})
 	}
+}
+
+func TestCollector_UseUnboundConfInterfaceName(t *testing.T) {
+	interfaces, err := net.Interfaces()
+	require.NoError(t, err)
+	i := slices.IndexFunc(interfaces, func(iface net.Interface) bool {
+		return iface.Flags&(net.FlagLoopback|net.FlagUp) == net.FlagLoopback|net.FlagUp
+	})
+	if i < 0 {
+		t.Skip("no loopback interface")
+	}
+
+	c := New()
+	c.ConfPath = writeUnboundConf(t, fmt.Sprintf("control-interface: '%s@8955'", interfaces[i].Name))
+	require.NoError(t, c.useUnboundConf())
+	address, err := netip.ParseAddrPort(c.Address)
+	require.NoError(t, err)
+	assert.True(t, address.Addr().IsLoopback(), c.Address)
+	assert.EqualValues(t, 8955, address.Port())
+}
+
+func TestCollector_UseUnboundConfUnknownInterface(t *testing.T) {
+	c := New()
+	c.Address = "127.0.0.1:8956"
+	c.ConfPath = writeUnboundConf(t, "control-interface: no-such-interface\ncontrol-port: 8954\ncontrol-use-cert: no")
+	require.NoError(t, c.useUnboundConf())
+	assert.Equal(t, "127.0.0.1:8956", c.Address)
+	assert.False(t, c.UseTLS)
 }
 
 // Only a job with an address on this host reads unbound.conf.
@@ -163,6 +206,7 @@ func TestCollector_UseUnboundConfDiagnostics(t *testing.T) {
 		"malformed line":       "# header\n" + marker,
 		"raw boolean value":    "statistics-cumulative: " + marker,
 		"raw remote control":   "control-enable: " + marker,
+		"unknown interface":    "control-interface: " + marker,
 		"unused configuration": "server:\n  directory: " + marker,
 	} {
 		t.Run(name, func(t *testing.T) {

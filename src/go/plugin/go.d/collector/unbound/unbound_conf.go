@@ -3,6 +3,8 @@
 package unbound
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -53,25 +55,79 @@ func (c *Collector) applyUnboundConf(conf *config.UnboundConfig) {
 	if certFile, ok := conf.ControlCertFile(); ok {
 		c.TLSCert = certFile
 	}
+	port, hasPort := conf.ControlPort()
 	if iface, ok := conf.ControlInterface(); ok {
-		c.Address = controlAddress(iface)
-	}
-	if port, ok := conf.ControlPort(); ok && !socket.IsUnixSocket(c.Address) {
+		address, err := controlAddress(iface, cmp.Or(port, defaultControlPort))
+		if err != nil {
+			c.Warningf("not using 'control-interface' of the Unbound configuration file: %v", err)
+			return
+		}
+		c.Address = address
+	} else if hasPort && !socket.IsUnixSocket(c.Address) {
 		if host, _, err := net.SplitHostPort(c.Address); err == nil {
 			c.Address = net.JoinHostPort(host, port)
 		}
 	}
 }
 
-// controlAddress returns the address to connect to for a control-interface value.
-func controlAddress(iface string) string {
+// controlAddress returns the address to connect to for a control-interface value: the path of a Unix socket, or an IP
+// address or the name of a network interface, both with an optional "@port".
+func controlAddress(iface, port string) (string, error) {
 	if socket.IsUnixSocket(iface) {
-		return iface
+		return iface, nil
 	}
-	if iface == "0.0.0.0" {
-		iface = "127.0.0.1"
+
+	host, ownPort, ok := strings.Cut(iface, "@")
+	if ok {
+		port = ownPort
 	}
-	return net.JoinHostPort(iface, defaultControlPort)
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		if ip, err = interfaceIP(host); err != nil {
+			return "", err
+		}
+	}
+	switch ip {
+	case netip.IPv4Unspecified():
+		ip = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	case netip.IPv6Unspecified():
+		ip = netip.IPv6Loopback()
+	}
+
+	return net.JoinHostPort(ip.String(), port), nil
+}
+
+// interfaceIP returns the first address of a network interface. Unbound listens on all of them.
+func interfaceIP(name string) (netip.Addr, error) {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, addr := range addrs {
+		if ip, ok := addrIP(addr); ok {
+			if ip.IsLinkLocalUnicast() {
+				ip = ip.WithZone(name)
+			}
+			return ip, nil
+		}
+	}
+	return netip.Addr{}, errors.New("the network interface has no IP address")
+}
+
+func addrIP(addr net.Addr) (netip.Addr, bool) {
+	var ip net.IP
+	switch v := addr.(type) {
+	case *net.IPNet:
+		ip = v.IP
+	case *net.IPAddr:
+		ip = v.IP
+	}
+	a, ok := netip.AddrFromSlice(ip)
+	return a.Unmap(), ok
 }
 
 // isLocalAddress reports whether address, as written, names this host: a Unix socket, an empty host, "localhost", a
@@ -109,14 +165,7 @@ func (c *Collector) isInterfaceIP(ip netip.Addr) bool {
 
 	ip = ip.WithZone("").Unmap()
 	for _, addr := range addrs {
-		var ifaceIP net.IP
-		switch v := addr.(type) {
-		case *net.IPNet:
-			ifaceIP = v.IP
-		case *net.IPAddr:
-			ifaceIP = v.IP
-		}
-		if a, ok := netip.AddrFromSlice(ifaceIP); ok && a.Unmap() == ip {
+		if ifaceIP, ok := addrIP(addr); ok && ifaceIP == ip {
 			return true
 		}
 	}
