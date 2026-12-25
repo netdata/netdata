@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -69,6 +68,7 @@ func deadlockInfoFunctionConfig() funcapi.FunctionConfig {
 
 // funcDeadlockInfo shows the deadlocks that SQL Server recorded.
 type funcDeadlockInfo struct {
+	rawFunction
 	router *router
 }
 
@@ -79,17 +79,6 @@ func newFuncDeadlockInfo(r *router) *funcDeadlockInfo {
 }
 
 var _ funcapi.RawMethodHandler = (*funcDeadlockInfo)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcDeadlockInfo) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcDeadlockInfo) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcDeadlockInfo) Cleanup(context.Context) {}
 
 func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
@@ -175,14 +164,8 @@ func (f *funcDeadlockInfo) errorResponse(
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
-	if response := timeout.contextError(ctx, err); response != nil {
+	if response := timeout.eventReadResponse(ctx, db, server, server.serverStatePermission(), err); response != nil {
 		return response
-	}
-	if _, ok := errors.AsType[eventsUnavailable](err); ok {
-		return funcapi.UnavailableResponse(err.Error())
-	}
-	if isPermissionError(err) {
-		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	f.router.log.Warningf("deadlock-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
@@ -238,13 +221,13 @@ func (h *deadlockHistory) notices() []historyNotice {
 	notices := gapNotices(h.gaps)
 	for _, problem := range h.problems {
 		notices = append(notices, historyNotice{
-			name: "May be incomplete",
+			name: noticeIncomplete,
 			text: problem,
 		})
 	}
 	if h.unreadable > 0 {
 		notices = append(notices, historyNotice{
-			name: "May be incomplete",
+			name: noticeIncomplete,
 			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "deadlock record")),
 		})
 	}

@@ -13,7 +13,8 @@ import (
 
 const (
 	runningQueriesMethodID = "running-queries"
-	runningQueriesHelp     = "SQL queries that run now, nested under the session that blocks them. Also lists idle sessions that block others or hold an open transaction. WARNING: Query text may contain unmasked literals (potential PII)."
+	runningQueriesHelp     = "SQL queries that run now, nested under the session that blocks them. " +
+		"Also lists idle sessions that block others or hold an open transaction. " + queryTextWarning
 
 	// runningQueriesLimit is the highest number of rows. Sessions that block a listed one count too.
 	runningQueriesLimit = 500

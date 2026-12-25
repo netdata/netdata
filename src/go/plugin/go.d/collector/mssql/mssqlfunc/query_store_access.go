@@ -9,9 +9,6 @@ import (
 	"fmt"
 )
 
-// SQL Server uses error 297 for both server and database denials.
-// Check effective access before suggesting a grant.
-
 func missingDatabaseAccess(login, function string) missingReason {
 	return missingReason{
 		text: fmt.Sprintf(

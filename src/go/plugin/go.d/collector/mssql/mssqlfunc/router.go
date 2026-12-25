@@ -93,6 +93,19 @@ func (r *router) Cleanup(ctx context.Context) {
 	}
 }
 
+// rawFunction has the methods that a Function with raw requests never uses. Its HandleRaw answers instead.
+type rawFunction struct{}
+
+func (rawFunction) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+	return nil, fmt.Errorf("method %s takes raw requests", method)
+}
+
+func (rawFunction) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+func (rawFunction) Cleanup(context.Context) {}
+
 func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),

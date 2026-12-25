@@ -68,8 +68,8 @@ type SessionHistoryRetentionConfig struct {
 
 const defaultBlockedProcessSessionName = "netdata_blocked_processes"
 
-// DefaultSessionHistoryConfig returns the options of a job that does not set them.
-func DefaultSessionHistoryConfig() SessionHistoryConfig {
+// defaultSessionHistoryConfig returns the options of a job that does not set them.
+func defaultSessionHistoryConfig() SessionHistoryConfig {
 	return SessionHistoryConfig{
 		EventSessionName: defaultBlockedProcessSessionName,
 		Retention: SessionHistoryRetentionConfig{
@@ -125,7 +125,27 @@ type ErrorInfoConfig struct {
 // must not inherit a budget tuned for lightweight metric collection.
 const defaultFunctionTimeout = 30 * time.Second
 
-const defaultQueryLimit = 500
+const (
+	defaultQueryLimit           = 500
+	defaultTopQueriesWindowDays = 7
+)
+
+// DefaultFunctionsConfig returns the values that a new job starts with. The configuration form shows them.
+func DefaultFunctionsConfig() FunctionsConfig {
+	return FunctionsConfig{
+		TopQueries: TopQueriesConfig{
+			Limit:          defaultQueryLimit,
+			TimeWindowDays: defaultTopQueriesWindowDays,
+		},
+		QueryHistory: QueryHistoryConfig{
+			Limit: defaultQueryLimit,
+		},
+		PlanHistory: PlanHistoryConfig{
+			Limit: defaultQueryLimit,
+		},
+		SessionHistory: defaultSessionHistoryConfig(),
+	}
+}
 
 func newFunctionTimeout(option string, configured confopt.Duration) functionTimeout {
 	if configured == 0 {
@@ -156,7 +176,7 @@ func (c FunctionsConfig) topQueriesTimeWindowDays() int {
 		return 0 // -1 means "query all history"
 	}
 	if c.TopQueries.TimeWindowDays <= 0 {
-		return 7
+		return defaultTopQueriesWindowDays
 	}
 	return c.TopQueries.TimeWindowDays
 }

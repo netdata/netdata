@@ -82,7 +82,9 @@ const (
 	queryUserPermission = "SELECT USER_NAME(), HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', @permission);"
 )
 
-// refusedResponse is the answer when SQL Server refused a query, for which the login needs the permission.
+// refusedResponse is the answer when SQL Server refused a query, for which the login needs the permission. It asks
+// whether the login has the permission before it suggests a grant: error 297 stands for a denial of the server and also
+// of a database.
 func (t functionTimeout) refusedResponse(
 	ctx context.Context,
 	db Queryer,
@@ -146,4 +148,12 @@ func sqlErrorNumber(err error) int32 {
 	var sqlErr mssqlDriver.Error
 	errors.As(err, &sqlErr)
 	return sqlErr.Number
+}
+
+// sqlErrorNote returns the number of an error from SQL Server as an addition to a text, or nothing.
+func sqlErrorNote(err error) string {
+	if number := sqlErrorNumber(err); number != 0 {
+		return fmt.Sprintf(" (SQL Server error %d)", number)
+	}
+	return ""
 }

@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -200,7 +199,7 @@ WHERE w.blocking_session_id IS NOT NULL AND w.blocking_session_id <> w.session_i
 
 func (r sessionReader) readBlockedTasks(ctx context.Context) (map[requestKey][]observedBlocker, error) {
 	waits := make(map[requestKey][]observedBlocker)
-	err := r.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var key requestKey
 		var blocker observedBlocker
 		var connection, task []byte
@@ -239,7 +238,7 @@ WHERE r.session_id <> @@SPID;
 
 func (r sessionReader) readRequests(ctx context.Context) ([]*requestSample, error) {
 	var requests []*requestSample
-	err := r.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var row requestSample
 		var requestStart, startLocal, blockingLogin sql.NullTime
 		var connection, task []byte
@@ -347,7 +346,7 @@ GROUP BY s.session_id, owner.login_time;
 // readTransactions returns the oldest open transaction of each session that has one.
 func (r sessionReader) readTransactions(ctx context.Context) (map[int]sessionTransaction, error) {
 	starts := make(map[int]sessionTransaction)
-	err := r.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var id int
 		var txn sessionTransaction
 		if err := rows.Scan(&id, &txn.start, &txn.loginLocal, &txn.id); err != nil {
@@ -456,9 +455,7 @@ FROM sys.databases WITH (READPAST);
 
 func readDatabaseNames(ctx context.Context, db Queryer) (map[int]string, error) {
 	names := make(map[int]string)
-	err := sessionReader{
-		db: db,
-	}.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, db, func(rows *sql.Rows) error {
 		var id int
 		var name string
 		if err := rows.Scan(&id, &name); err != nil {
@@ -588,7 +585,7 @@ func (r sessionReader) readTextBatch(
 			sql.Named("length"+slot, key.length),
 		)
 	}
-	return r.query(ctx, func(result *sql.Rows) error {
+	return forEachRow(ctx, r.db, func(result *sql.Rows) error {
 		var slot int
 		var encrypted sql.NullBool
 		var text sql.NullString
@@ -606,8 +603,7 @@ func (r sessionReader) readTextBatch(
 
 // isLockTimeout reports that a statement gave up waiting for a lock.
 func isLockTimeout(err error) bool {
-	var sqlErr mssqlDriver.Error
-	return errors.As(err, &sqlErr) && sqlErr.Number == 1222
+	return sqlErrorNumber(err) == 1222
 }
 
 // newSessionTextKey names the part of a text to read: the statement between the offsets, which
@@ -631,21 +627,6 @@ func newSessionTextKey(handle []byte, startOffset, endOffset int) sessionTextKey
 	return key
 }
 
-func (r sessionReader) query(ctx context.Context, scan func(*sql.Rows) error, statement string, args ...any) error {
-	rows, err := r.db.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
 // queryByID runs a statement over the sessions in sessionIDSlots until all IDs are read.
 func (r sessionReader) queryByID(ctx context.Context, scan func(*sql.Rows) error, statement string, ids []int) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
@@ -658,7 +639,7 @@ func (r sessionReader) queryByID(ctx context.Context, scan func(*sql.Rows) error
 			}
 			args[i] = sql.Named("id"+strconv.Itoa(i), id)
 		}
-		if err := r.query(ctx, scan, statement, args...); err != nil {
+		if err := forEachRow(ctx, r.db, scan, statement, args...); err != nil {
 			return err
 		}
 	}

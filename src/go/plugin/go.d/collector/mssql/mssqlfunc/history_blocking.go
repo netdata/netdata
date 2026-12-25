@@ -20,7 +20,7 @@ const (
 	blockingHistoryMethodID = "blocking-history"
 	blockingHistoryHelp     = "Root blockers ranked by the total wait that they caused, estimated from retained 10-second samples and SQL Server lock wait reports. " +
 		"Not recorded rows flag gaps or missing blockers. SQL Server reports are best effort and can miss waits. " +
-		"Session History shows the individual requests. WARNING: Query text may contain unmasked literals (potential PII)."
+		"Session History shows the individual requests. " + queryTextWarning
 
 	// blockingHistoryLimit is the highest number of blockers.
 	blockingHistoryLimit = 500
@@ -187,28 +187,17 @@ func unnamedBlocker(head sessionhistory.Head) string {
 	}
 }
 
-func (h *historyHandler) blockingHistory(
-	ctx context.Context,
-	req funcapi.RawMethodRequest,
-) *funcapi.FunctionResponse {
-	params, err := funcapi.ParseRawParams(req)
-	if err != nil {
-		return funcapi.ErrorResponse(400, "%s", err)
-	}
-	stream, selector, failed := h.selectStream(req, params)
-	if failed != nil {
-		return failed
-	}
+func blockingHistory(ctx context.Context, req historyRequest) *funcapi.FunctionResponse {
 	response := &funcapi.FunctionResponse{
 		Status:         200,
 		Help:           blockingHistoryHelp,
-		RequiredParams: []funcapi.ParamConfig{selector},
+		RequiredParams: []funcapi.ParamConfig{req.selector},
 	}
 	if req.Info {
 		return response
 	}
 	now := time.Now()
-	after, before, err := requestedTimeRange(params, now, blockingHistoryDefaultRange)
+	after, before, err := requestedTimeRange(req.params, now, blockingHistoryDefaultRange)
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s", err)
 	}
@@ -218,7 +207,7 @@ func (h *historyHandler) blockingHistory(
 
 	ctx, cancel := context.WithTimeout(ctx, blockingHistoryTimeout)
 	defer cancel()
-	lines, err := readBlockerLines(ctx, stream, after, before)
+	lines, err := readBlockerLines(ctx, req.stream, after, before)
 	switch {
 	case err == nil:
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -233,33 +222,14 @@ func (h *historyHandler) blockingHistory(
 		return funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
 	}
 
-	cols := funcapi.Columns(
-		blockingHistoryColumns,
-		func(c blockingHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta },
-	)
-	response.Columns = cols.BuildColumns()
-	response.Columns["rowOptions"] = funcapi.Column{
-		Index:         len(blockingHistoryColumns),
-		Name:          "rowOptions",
-		Type:          funcapi.FieldTypeNone,
-		Visualization: funcapi.FieldVisualRowOptions,
-		Dummy:         true,
-	}.BuildColumn()
 	// Without a default sort column the dashboard keeps this order. It would put the times without samples, which
 	// have no numbers, below all blockers.
-	data := make([][]any, len(lines))
-	for i, line := range lines {
-		data[i] = make([]any, 0, len(blockingHistoryColumns)+1)
-		for _, col := range blockingHistoryColumns {
-			data[i] = append(data[i], col.value(line))
-		}
-		severity := "normal"
+	response.Columns, response.Data = buildTable(blockingHistoryColumns, lines, func(line *blockerLine) string {
 		if line.note != "" {
-			severity = "warning"
+			return severityWarning
 		}
-		data[i] = append(data[i], map[string]any{"severity": severity})
-	}
-	response.Data = data
+		return severityNormal
+	})
 	return response
 }
 
@@ -362,15 +332,10 @@ func unsampledLines(parts []sessionhistory.Unsampled) []*blockerLine {
 	return lines
 }
 
-type blockingHistoryColumn struct {
-	funcapi.ColumnMeta
-	value func(*blockerLine) any // nil when the value is not known or does not apply
-}
-
 // blockingHistoryColumns are in display order: visible columns first.
-var blockingHistoryColumns = func() []blockingHistoryColumn {
-	column := func(meta funcapi.ColumnMeta, value func(*blockerLine) any) blockingHistoryColumn {
-		return blockingHistoryColumn{
+var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
+	column := func(meta funcapi.ColumnMeta, value func(*blockerLine) any) valueColumn[*blockerLine] {
+		return valueColumn[*blockerLine]{
 			ColumnMeta: meta,
 			value:      value,
 		}
@@ -393,7 +358,7 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 		}
 	}
 
-	visible := []blockingHistoryColumn{
+	visible := []valueColumn[*blockerLine]{
 		column(
 			textColumnMeta(
 				"Blocker",

@@ -18,6 +18,22 @@ type Queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// forEachRow runs a statement and calls scan for each row of its result.
+func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, statement string, args ...any) error {
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // Major versions of SQL Server.
 const (
 	majorVersion2016 = 13

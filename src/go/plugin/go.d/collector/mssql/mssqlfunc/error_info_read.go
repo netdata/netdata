@@ -160,22 +160,13 @@ func (r *errorReader) readFiles(ctx context.Context, session *eventSession) (*er
 	if session.target.filePath == "" {
 		return nil, fmt.Sprintf("The event session %s writes no event file.", name), nil
 	}
-	from, to := "", "~" // before and after all times
-	if !r.after.IsZero() {
-		from = r.after.UTC().Format(eventTimeLayout)
-	}
-	if !r.before.IsZero() {
-		to = r.before.UTC().Format(eventTimeLayout)
-	}
-
-	reader := sessionReader{
-		db: r.db,
-	}
+	from, to := eventTimeBounds(r.after, r.before)
 	files := newEventFileAge(session)
 	history := &errorHistory{}
 	events := 0
-	err := reader.query(
+	err := forEachRow(
 		ctx,
+		r.db,
 		func(rows *sql.Rows) error {
 			var file, event string
 			if err := rows.Scan(&file, &event); err != nil {
@@ -199,7 +190,7 @@ func (r *errorReader) readFiles(ctx context.Context, session *eventSession) (*er
 		}
 		return nil, r.readFailure("files", name, err), nil
 	}
-	if err = files.readOldest(ctx, reader); err != nil {
+	if err = files.readOldest(ctx, r.db); err != nil {
 		if eventReadAborted(ctx, err) || isPermissionError(err) {
 			return nil, "", err
 		}
@@ -239,11 +230,7 @@ func (r *errorReader) readRingBuffer(ctx context.Context, session *eventSession)
 
 func (r *errorReader) readFailure(what, name string, err error) string {
 	r.log.Debugf("error-info: cannot read the %s of the event session %q: %v", what, name, err)
-	reason := ""
-	if number := sqlErrorNumber(err); number != 0 {
-		reason = fmt.Sprintf(" (SQL Server error %d)", number)
-	}
-	return fmt.Sprintf("SQL Server could not read the %s of the event session %s%s.", what, name, reason)
+	return fmt.Sprintf("SQL Server could not read the %s of the event session %s%s.", what, name, sqlErrorNote(err))
 }
 
 const queryErrorEventActions = `
@@ -258,9 +245,7 @@ WHERE ses.name = @sessionName AND e.name = N'error_reported';
 // missingFields returns the columns that stay empty because the event session was created without their actions.
 func (r *errorReader) missingFields(ctx context.Context, name string) ([]string, error) {
 	recorded := make(map[string]bool)
-	err := sessionReader{
-		db: r.db,
-	}.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var action string
 		if err := rows.Scan(&action); err != nil {
 			return err

@@ -154,11 +154,7 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 
 func (r *deadlockReader) noteReadError(history *deadlockHistory, name string, err error) {
 	r.log.Debugf("deadlock-info: cannot read the event session %q: %v", name, err)
-	reason := ""
-	if number := sqlErrorNumber(err); number != 0 {
-		reason = fmt.Sprintf(" (SQL Server error %d)", number)
-	}
-	history.addProblem("Cannot read the event session %q%s.", name, reason)
+	history.addProblem("Cannot read the event session %q%s.", name, sqlErrorNote(err))
 }
 
 func (r *deadlockReader) readHealth(
@@ -243,27 +239,19 @@ func (r *deadlockReader) readFiles(
 	session *eventSession,
 	match bool,
 ) (*recordingSource, error) {
-	reader := sessionReader{
-		db: r.db,
-	}
 	files := newEventFileAge(session)
-	from, to := "", "~" // before and after all times
-	if !r.after.IsZero() {
-		from = r.after.UTC().Format(eventTimeLayout)
-	}
-	if !r.before.IsZero() {
-		to = r.before.UTC().Format(eventTimeLayout)
-	}
+	from, to := eventTimeBounds(r.after, r.before)
 	match = match && (!r.after.IsZero() || !r.before.IsZero())
 	if match && !r.server.supportsLargeHashInputs() {
 		// Before SQL Server 2016, HASHBYTES accepts at most 8,000 bytes.
 		// Read both streams in full and compare their graphs in Go.
 		match = false
-		from, to = "", "~"
+		from, to = eventTimeBounds(time.Time{}, time.Time{})
 	}
 	var readReport bool
-	err := reader.query(
+	err := forEachRow(
 		ctx,
+		r.db,
 		func(rows *sql.Rows) error {
 			var file, at string
 			var event sql.NullString
@@ -285,7 +273,7 @@ func (r *deadlockReader) readFiles(
 	)
 	if err == nil {
 		// SQL Server can delete a file during the scan. Check retention afterwards.
-		err = files.readOldest(ctx, reader)
+		err = files.readOldest(ctx, r.db)
 	}
 	if err != nil {
 		if !readReport {

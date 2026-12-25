@@ -90,9 +90,7 @@ func (f *reportReader) readCoverage(
 	oldest := currentFileFrom
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := sessionReader{
-		db: f.db,
-	}.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, f.db, func(rows *sql.Rows) error {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return err
@@ -146,9 +144,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 	errFull := errors.New("enough")
 	readCtx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := sessionReader{
-		db: f.db,
-	}.query(readCtx, func(rows *sql.Rows) error {
+	err := forEachRow(readCtx, f.db, func(rows *sql.Rows) error {
 		var file, event string
 		var at time.Time
 		if err := rows.Scan(&file, &at, &event); err != nil {

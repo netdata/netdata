@@ -529,29 +529,12 @@ INNER JOIN sys.dm_hadr_availability_replica_states AS ars
   ON ar.replica_id = ars.replica_id;
 `
 
-// queryAGDatabasesPre2016 is queryAGDatabases2016 without secondary_lag_seconds, which
-// SQL Server 2016 added.
-const queryAGDatabasesPre2016 = `
-SELECT
-  ag.name AS ag_name,
-  ar.replica_server_name,
-  DB_NAME(drs.database_id) AS database_name,
-  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
-  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
-  drs.log_send_queue_size * 1024 AS log_send_queue_size,
-  drs.log_send_rate * 1024 AS log_send_rate,
-  drs.redo_queue_size * 1024 AS redo_queue_size,
-  drs.redo_rate * 1024 AS redo_rate,
-  drs.filestream_send_rate * 1024 AS filestream_send_rate,
-  NULL AS secondary_lag_seconds
-FROM sys.dm_hadr_database_replica_states AS drs
-INNER JOIN sys.availability_replicas AS ar
-  ON drs.replica_id = ar.replica_id
-INNER JOIN sys.availability_groups AS ag
-  ON drs.group_id = ag.group_id;
-`
+const (
+	// queryAGDatabasesPre2016 has no secondary_lag_seconds, which SQL Server 2016 added.
+	queryAGDatabasesPre2016 = queryAGDatabasesColumns + "NULL AS secondary_lag_seconds" + queryAGDatabasesTables
+	queryAGDatabases2016    = queryAGDatabasesColumns + "drs.secondary_lag_seconds" + queryAGDatabasesTables
 
-const queryAGDatabases2016 = `
+	queryAGDatabasesColumns = `
 SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
@@ -563,13 +546,15 @@ SELECT
   drs.redo_queue_size * 1024 AS redo_queue_size,
   drs.redo_rate * 1024 AS redo_rate,
   drs.filestream_send_rate * 1024 AS filestream_send_rate,
-  drs.secondary_lag_seconds
+  `
+	queryAGDatabasesTables = `
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id
 INNER JOIN sys.availability_groups AS ag
   ON drs.group_id = ag.group_id;
 `
+)
 
 const queryAGCluster = `
 SELECT

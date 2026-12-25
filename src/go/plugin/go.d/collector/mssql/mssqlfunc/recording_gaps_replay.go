@@ -214,7 +214,7 @@ func (s *reportSource) fill(
 	}
 	from, to := gap.ServerFrom, gap.ServerTo
 	ahead := gap.To.Sub(gap.ServerTo) // the clock of the Agent
-	agentTime := func(t time.Time) time.Time { return earliest(later(t.Add(ahead), gap.From), gap.To) }
+	agentTime := func(t time.Time) time.Time { return earlier(later(t.Add(ahead), gap.From), gap.To) }
 
 	threshold := s.threshold(gap)
 	round := max(reportedRound, threshold)

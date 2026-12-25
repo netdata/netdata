@@ -125,6 +125,9 @@ type historyNotice struct {
 	info bool // nothing is wrong
 }
 
+// noticeIncomplete is the name of a notice when something can be missing, and nobody knows whether it is.
+const noticeIncomplete = "May be incomplete"
+
 func (n *historyNotice) severity() string {
 	if n.info {
 		return severityNormal
@@ -148,7 +151,7 @@ func gapNotices(gaps []recordingGap) []historyNotice {
 			text: gap.text,
 		}
 		if gap.uncertain {
-			notice.name = "May be incomplete"
+			notice.name = noticeIncomplete
 		}
 		if !gap.from.IsZero() {
 			notice.text = fmt.Sprintf("For %s from this time: %s", formatGapDuration(gap.to.Sub(gap.from)), gap.text)

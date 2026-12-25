@@ -31,6 +31,26 @@ type eventsUnavailable string
 
 func (e eventsUnavailable) Error() string { return string(e) }
 
+// eventReadResponse is the answer when a read of events failed, or nil for an error that needs no answer of its own.
+func (t functionTimeout) eventReadResponse(
+	ctx context.Context,
+	db Queryer,
+	server ServerInfo,
+	permission string,
+	err error,
+) *funcapi.FunctionResponse {
+	if response := t.contextError(ctx, err); response != nil {
+		return response
+	}
+	if _, ok := errors.AsType[eventsUnavailable](err); ok {
+		return funcapi.UnavailableResponse(err.Error())
+	}
+	if isPermissionError(err) {
+		return t.refusedResponse(ctx, db, server, permission, err)
+	}
+	return nil
+}
+
 // eventFileTarget identifies the files of an event session.
 type eventFileTarget struct {
 	filePath string // the pattern to read
@@ -182,6 +202,19 @@ func (t eventFileTarget) likePattern() string {
 	return "%/" + escaped + strings.Repeat("[0-9]", 18) + ".xel"
 }
 
+// eventTimeBounds returns the timeframe as texts that compare with the time in the text of an event. A zero time means
+// no limit.
+func eventTimeBounds(after, before time.Time) (from, to string) {
+	from, to = "", "~" // before and after all times
+	if !after.IsZero() {
+		from = after.UTC().Format(eventTimeLayout)
+	}
+	if !before.IsZero() {
+		to = before.UTC().Format(eventTimeLayout)
+	}
+	return from, to
+}
+
 // eventFileAge finds out how far back the files of an event session go.
 type eventFileAge struct {
 	target eventFileTarget
@@ -214,8 +247,8 @@ SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, N
 WHERE ` + eventFileMatches + `;`
 
 // readOldest reads the oldest file name. SQL Server can delete a file during a scan, so call it after that.
-func (a *eventFileAge) readOldest(ctx context.Context, reader sessionReader) error {
-	return reader.query(ctx, func(rows *sql.Rows) error {
+func (a *eventFileAge) readOldest(ctx context.Context, db Queryer) error {
+	return forEachRow(ctx, db, func(rows *sql.Rows) error {
 		var file string
 		if err := rows.Scan(&file); err != nil {
 			return err

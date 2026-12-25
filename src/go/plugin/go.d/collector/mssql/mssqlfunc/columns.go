@@ -18,26 +18,22 @@ type valueColumn[T any] struct {
 func buildTable[T any](columns []valueColumn[T], rows []T, severity func(T) string) (map[string]any, [][]any) {
 	set := funcapi.Columns(columns, func(c valueColumn[T]) funcapi.ColumnMeta { return c.ColumnMeta })
 	built := set.BuildColumns()
-	built["rowOptions"] = funcapi.Column{
-		Index:         len(columns),
-		Name:          "rowOptions",
-		Type:          funcapi.FieldTypeNone,
-		Visualization: funcapi.FieldVisualRowOptions,
-		Dummy:         true,
-	}.BuildColumn()
+	built[rowOptionsColumn] = rowOptionsColumnAt(len(columns))
 	data := make([][]any, len(rows))
 	for i, row := range rows {
 		data[i] = make([]any, 0, len(columns)+1)
 		for _, column := range columns {
 			data[i] = append(data[i], column.value(row))
 		}
-		data[i] = append(data[i], map[string]any{"severity": severity(row)})
+		data[i] = append(data[i], rowSeverity(severity(row)))
 	}
 	return built, data
 }
 
+// Severities that the dashboard has a row color for.
 const (
 	severityNormal  = "normal"
+	severityNotice  = "notice"
 	severityWarning = "warning"
 )
 
@@ -57,15 +53,20 @@ const (
 	rowIDColumn       = "rowId"
 )
 
-// addRowColumns adds the columns for the color and the identity of each row at index and index+1.
-func addRowColumns(columns map[string]any, index int) {
-	columns[rowOptionsColumn] = funcapi.Column{
+// rowOptionsColumnAt describes the column with the color of each row.
+func rowOptionsColumnAt(index int) map[string]any {
+	return funcapi.Column{
 		Index:         index,
 		Name:          rowOptionsColumn,
 		Type:          funcapi.FieldTypeNone,
 		Visualization: funcapi.FieldVisualRowOptions,
 		Dummy:         true,
 	}.BuildColumn()
+}
+
+// addQueryRowColumns adds the columns for the color, the identity, the query and the plan of each row, from index on.
+func addQueryRowColumns(columns map[string]any, index int) {
+	columns[rowOptionsColumn] = rowOptionsColumnAt(index)
 	columns[rowIDColumn] = funcapi.Column{
 		Index:     index + 1,
 		Name:      "Row ID",
@@ -73,6 +74,8 @@ func addRowColumns(columns map[string]any, index int) {
 		UniqueKey: true,
 		Filter:    funcapi.FieldFilterNone,
 	}.BuildColumn()
+	columns[statementIDColumn] = linkColumn(index+2, "Statement ID")
+	columns[planIDColumn] = linkColumn(index+3, "Plan ID")
 }
 
 // linkColumn describes a column that only row links use.

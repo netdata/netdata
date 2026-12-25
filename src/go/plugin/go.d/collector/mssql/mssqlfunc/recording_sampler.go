@@ -11,8 +11,6 @@ import (
 	"slices"
 	"time"
 
-	mssqlDriver "github.com/microsoft/go-mssqldb"
-
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
@@ -163,7 +161,7 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 // readParallelLockWaits returns the parallel queries that wait for a lock, without their blockers.
 func (r sessionReader) readParallelLockWaits(ctx context.Context) (map[requestKey][]observedBlocker, error) {
 	waits := make(map[requestKey][]observedBlocker)
-	err := r.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var key requestKey
 		var connection, task []byte
 		var waitType string
@@ -415,10 +413,7 @@ func countBlockedSessions(rows []*sessionRow) int {
 // ReadFailure tells why a read of the session history failed, without the message of the server, which can hold query
 // text, and with its error number if it sent one.
 func ReadFailure(err error) (reason string, number int) {
-	var sqlErr mssqlDriver.Error
-	if errors.As(err, &sqlErr) {
-		number = int(sqlErr.Number)
-	}
+	number = int(sqlErrorNumber(err))
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "SQL Server did not answer in time", number
