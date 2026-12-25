@@ -732,7 +732,7 @@ Start `url` with `http://` or `https://`: `http://pi.hole:8080`.
 
 **Cause**
 
-The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a missing `password`, a missing or malformed `url`, a login that Pi-hole refuses, and a response that is not from the Pi-hole v6 API.
 
 
 **Fix**

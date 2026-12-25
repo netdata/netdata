@@ -770,7 +770,7 @@ The numbers cover the time since the statistics were last reset, for example wit
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the YugabyteDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Calls, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Max Time, Top queries by Rows Returned |
+| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Calls, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Max Time, Top queries by Rows Returned |
 
 #### Returns
 
@@ -818,7 +818,7 @@ The list also has the statement that Netdata runs to get it, and internal proces
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the YugabyteDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned. | yes | elapsedMs | Running queries by Elapsed Time (default) |
+| Sort By | select | The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned. | yes | elapsedMs | Running queries by Elapsed Time (default) |
 
 #### Returns
 

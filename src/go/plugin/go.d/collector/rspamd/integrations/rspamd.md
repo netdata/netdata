@@ -714,7 +714,7 @@ The message names the file. Correct the path, give the `netdata` user read acces
 
 **Cause**
 
-The job failed or logged a problem, and it uses a secret reference such as `${env:RSPAMD_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected password, stay visible.
+The job failed or logged a problem, and it uses a secret reference such as `${env:RSPAMD_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: denied access, passwords that Rspamd rejects for now because too many were wrong, and a response without Rspamd statistics.
 
 
 **Fix**

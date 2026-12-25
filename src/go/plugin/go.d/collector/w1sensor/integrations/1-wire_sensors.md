@@ -53,15 +53,16 @@ This collector supports collecting metrics from multiple instances of this integ
 
 #### Auto-Detection
 
-The stock configuration, `go.d/w1sensor.conf`, has a job named `w1sensor` that monitors every supported sensor in `/sys/bus/w1/devices`. The job starts if Netdata can read all of them when it starts.
+The stock configuration, `go.d/w1sensor.conf`, has a job named `w1sensor` that monitors every supported sensor in `/sys/bus/w1/devices`. The job starts if Netdata can read at least one of them when it starts.
 
-If the sensors can appear later, for example because the host is still booting, set `autodetection_retry`. It also helps if a sensor sometimes fails to answer. Once the job runs, it finds new sensors on its own.
+If the sensors can appear later, for example because the host is still booting, set `autodetection_retry`. Once the job runs, it finds new sensors on its own.
 
 
 #### Limits
 
 - A DS18B20 needs up to 0.75 seconds for one reading, and Netdata reads one sensor after another. The default interval of 10 seconds is enough for 10 sensors. If you have more, set `update_every` to at least 1 second for each sensor. Otherwise, Netdata skips collections.
-- If one sensor cannot be read, that collection leaves a gap in the charts of all sensors. If this happens when the job starts, the job does not start, unless `autodetection_retry` is set.
+- A sensor that cannot be read has a gap in its chart. A sensor that was never read since the job started has no chart.
+- Kernels before 5.8 try a failing sensor up to 10 times, which can take 7.5 seconds. Add this time to `update_every` if you have such a sensor.
 - A sensor that is disconnected keeps its chart, with gaps, until the job restarts.
 - Netdata shows the values as the kernel reports them. A sensor with too little power can report 85 °C, its value after power-on, instead of the temperature.
 - In a custom `sensors_path`, sensors whose names differ only in dots, spaces and underscores, such as `28-lab.1` and `28-lab_1`, share a chart.
@@ -154,7 +155,7 @@ c7 00 4b 46 7f ff 0c 10 71 t=12437
 <a id="option-collection-autodetection-retry"></a>
 ##### autodetection_retry
 
-Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors, or cannot read one of them, when Netdata starts stays off until you restart Netdata.
+Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that cannot read any sensor when Netdata starts stays off until you restart Netdata.
 
 
 
@@ -388,7 +389,7 @@ If the sensors appear after Netdata starts, also set `autodetection_retry`.
 
 **Cause**
 
-The kernel could not get a reading from the sensor. The file is empty or, with kernels before 5.8, its first line ends with `NO`. The sensor has a bad connection or too little power, or it was just disconnected. No sensor gets a value in that collection, and a job that is starting does not start.
+The kernel could not get a reading from the sensor. The file is empty or, with kernels before 5.8, its first line ends with `NO`. The sensor has a bad connection or too little power, or it was just disconnected. Netdata skips this sensor and still collects the others. It logs a warning with all sensors that it skips, at most once an hour. If it cannot read any sensor, the collection fails, and a job that is starting does not start.
 
 
 **Fix**
@@ -399,7 +400,7 @@ Read the sensor a few times. No output, or a first line that ends with `NO`, mea
 cat /sys/bus/w1/devices/28-01204e9d2fa0/w1_slave
 ```
 
-Check the wiring, the power and the pull-up resistor, and disconnect the sensor if it is broken. If the readings fail only sometimes, set `autodetection_retry`, so that a failed reading does not keep the job from starting. With a custom path, check that the second line of the file has `t=` and the temperature.
+Check the wiring, the power and the pull-up resistor, and disconnect the sensor if it is broken. If it is your only sensor and it fails only sometimes, set `autodetection_retry`, so that a failed reading does not keep the job from starting. With a custom path, check that the second line of the file has `t=` and the temperature.
 
 
 #### read sensor '`sensor`': invalid temperature in w1_slave: invalid syntax
@@ -442,12 +443,12 @@ Grant the Netdata user read permission on the file, and search permission on eve
 
 **Cause**
 
-Reading all sensors takes longer than `update_every`.
+Reading all sensors takes longer than `update_every`. With kernels before 5.8, one failing sensor can add 7.5 seconds.
 
 
 **Fix**
 
-Set `update_every` to at least 1 second for each sensor.
+Set `update_every` to at least 1 second for each sensor, and repair or disconnect failing sensors.
 
 
 #### config validation: sensors_path is not set
