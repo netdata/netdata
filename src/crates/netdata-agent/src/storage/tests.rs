@@ -1191,7 +1191,7 @@ fn the_fake_refuses_to_add_a_slot_that_is_not_held() {
             let at = error.as_mut_ptr();
             assert!(sys::nd_agent_series_reader_open(cursor, 0, &poll, at));
             let next = sys::nd_agent_series_next_page(cursor, 0, 1, &poll, page.as_mut_ptr(), at);
-            assert_eq!(next, sys::SeriesNext::Page);
+            assert_eq!(sys::SeriesNext::known(next), Some(sys::SeriesNext::Page));
             let none = std::ptr::null_mut();
             sys::nd_agent_series_slot(cursor, 0, 0, none, &poll, slot.as_mut_ptr(), at);
             // Any other call in between gives the slot up.
@@ -1203,6 +1203,73 @@ fn the_fake_refuses_to_add_a_slot_that_is_not_held() {
         found,
         ["nd_agent_series_take needs a slot that the cursor holds"]
     );
+}
+
+/// All that a request does with a metric. An error ends it.
+fn whole_way(fake: &Fake) -> Result<Vec<(i64, Option<f64>)>, String> {
+    let stop = Stop::never();
+    let host = fake.agent().host(b"host").unwrap();
+    let host = host.open().map_err(|error| format!("{error:?}"))?;
+    let context = host.context(b"context").unwrap();
+    let chart = context.instances().next().unwrap();
+    chart.read(&stop).map_err(|error| format!("{error:?}"))?;
+
+    let failed = |cursor: &Cursor| format!("{:?}", cursor.error().expect("why it failed"));
+    let series = Series::open(&host, Uuid(UUID), &request(1, 20, true), &stop);
+    let series = series
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no data")?;
+    let mut cursor = series.cursor(&ReadGroup::new(fake.agent()), options(1, 20));
+    let mut samples = Vec::new();
+    loop {
+        match cursor.next(20_000, &stop) {
+            Ok(Next::Sample(sample)) => samples.push((sample.time_ms / 1000, sample.value)),
+            Ok(_) => break,
+            Err(_) => return Err(failed(&cursor)),
+        }
+    }
+    cursor.replay(1000, &stop).map_err(|_| failed(&cursor))?;
+    loop {
+        match cursor.replay_next(20_000, &stop) {
+            Ok(Next::Sample(sample)) => samples.push((sample.time_ms / 1000, sample.value)),
+            Ok(_) => return Ok(samples),
+            Err(_) => return Err(failed(&cursor)),
+        }
+    }
+}
+
+#[test]
+fn a_number_that_an_enum_does_not_list_is_a_failure() {
+    let start = |bad| {
+        let fake = Fake::start();
+        let mut last = page(9, 1, None, &[4.0; 6]);
+        last.slots[5].bad = bad;
+        let pages = vec![page(1, 1, None, &[1.0, 2.0, 3.0]), last];
+        metric(&fake, true).set_pages(0, pages);
+        fake
+    };
+    let whole = whole_way(&start(false)).unwrap();
+    assert!(whole.len() > 10);
+    for bad in [false, true] {
+        let mut failures = std::collections::BTreeSet::new();
+        for count in 0.. {
+            let fake = start(bad);
+            fake.give_unknown_after(count);
+            let result = whole_way(&fake);
+            let given = fake.has_given_unknown();
+            // What came with the number is not given back.
+            fake.finish();
+            if !given {
+                assert_eq!(result.is_err(), bad);
+                assert!(count > 10);
+                break;
+            }
+            failures.insert(result.expect_err("the number is not known"));
+        }
+        let unknown = format!("{:?}", ReadError::UNKNOWN);
+        assert!(failures.contains("LoadFailed") && failures.contains("Failed"));
+        assert!(failures.contains(&unknown), "{failures:?}");
+    }
 }
 
 // ---- random calls against a reference that is slow and plain

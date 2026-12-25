@@ -12,12 +12,13 @@
 //!   the child first. A function that takes an object may use its parents.
 //! - A text has no NUL byte inside. The empty `STRING` is the null pointer: it needs no reference and may be given
 //!   back.
-//! - An enum has only the values that its type lists. Rust does not check them, so C never casts a value of its own
-//!   into one: it uses a `switch`.
+//! - An enum has only the values that its type lists, so C never casts a value of its own into one: it uses a `switch`.
+//!   Rust checks what it gets, takes any other number for a failure, and does not give back what came with it.
 //! - C calls Rust in one place only: `Poll::go_on`.
 use std::{
-    ffi::{c_char, c_void},
+    ffi::{c_char, c_uint, c_void},
     marker::PhantomData,
+    mem::MaybeUninit,
 };
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
@@ -34,6 +35,33 @@ macro_rules! agent_types {
             _marker: core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
         }
     )*};
+}
+
+/// Makes `known` for an enum that C gives. C can give any number, and an enum of Rust must not hold one that it does not
+/// list. So C's functions and structures have a `MaybeUninit` of the enum, which is the enum itself in the header.
+macro_rules! given_by_c {
+    ($name:ident: $($value:ident),*) => {
+        impl $name {
+            /// `None` for a number that the enum does not list.
+            ///
+            /// # Safety
+            /// C has written the value.
+            #[inline(always)]
+            pub(crate) unsafe fn known(given: MaybeUninit<Self>) -> Option<Self> {
+                const { assert!(size_of::<Self>() == size_of::<c_uint>()) };
+                // A value that is missing in the list does not compile.
+                const _: fn($name) = |value| match value {
+                    $($name::$value)|* => (),
+                };
+                // SAFETY: the caller promises it, and the size is the same.
+                let number = unsafe { given.as_ptr().cast::<c_uint>().read() };
+                $(if number == Self::$value as c_uint {
+                    return Some(Self::$value);
+                })*
+                None
+            }
+        }
+    };
 }
 
 #[cfg(any(test, feature = "agent-tests"))]

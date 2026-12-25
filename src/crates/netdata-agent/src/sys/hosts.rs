@@ -11,10 +11,6 @@ agent_types! {
 }
 
 /// What `nd_agent_host_pin` did.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostPin {
@@ -28,6 +24,8 @@ pub enum HostPin {
     /// The contexts of the host could not be loaded. Asking again gives the same.
     LoadFailed,
 }
+
+given_by_c!(HostPin: Pinned, Busy, Gone, LoadFailed);
 
 unsafe extern "C" {
     /// Looks up a host in the index. Returns null when the index does not have it. The caller owns the entry and gives
@@ -61,7 +59,10 @@ unsafe extern "C" {
     ///
     /// Waits for `rrd_rdlock()`, but neither for a removal nor for the contexts. The caller keeps the entry. One thread
     /// may pin a host several times, and unpins it as often.
-    pub fn nd_agent_host_pin(entry: *mut RRDHOST_ACQUIRED, host: *mut *mut RRDHOST) -> HostPin;
+    pub fn nd_agent_host_pin(
+        entry: *mut RRDHOST_ACQUIRED,
+        host: *mut *mut RRDHOST,
+    ) -> MaybeUninit<HostPin>;
 
     /// Gives back one pin, on the thread that took it. Takes no lock, and never waits.
     pub fn nd_agent_host_unpin(host: *mut RRDHOST);

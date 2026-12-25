@@ -56,12 +56,14 @@ pub enum ReadCause {
     Expired,
 }
 
+given_by_c!(ReadCause: Unknown, Cancelled, Io, Extent, Checksum, Decompression, Descriptor, Payload, Expired);
+
 /// A failed read. The numbers are 0 when they are not known.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct ReadError {
     /// What went wrong.
-    pub cause: ReadCause,
+    pub cause: MaybeUninit<ReadCause>,
     /// `errno` of the operating system.
     pub system_errno: i32,
     /// The number of the data file.
@@ -108,10 +110,6 @@ pub struct SeriesSpan {
 }
 
 /// What `nd_agent_series_open` did.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeriesOpen {
@@ -120,6 +118,8 @@ pub enum SeriesOpen {
     NoData,
     Failed,
 }
+
+given_by_c!(SeriesOpen: Ready, NoData, Failed);
 
 /// A page, or a hole between two pages.
 #[repr(C)]
@@ -136,10 +136,6 @@ pub struct SeriesPage {
 }
 
 /// What `nd_agent_series_next_page` found.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeriesNext {
@@ -149,6 +145,8 @@ pub enum SeriesNext {
     End,
     Failed,
 }
+
+given_by_c!(SeriesNext: Page, Gap, End, Failed);
 
 /// The running value of a counter. It belongs to a place in the series, so the caller keeps one for each place that it
 /// wants to go on from.
@@ -161,10 +159,6 @@ pub struct SeriesCounter {
 }
 
 /// What a slot holds.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotState {
@@ -175,23 +169,21 @@ pub enum SlotState {
     Hole,
 }
 
+given_by_c!(SlotState: Number, Empty, Hole);
+
 /// One slot.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SeriesSlot {
     pub time: i64,
     /// The mean of a gauge, or the running value of a counter. NAN when `state` is not `NUMBER`, when the slot of a
     /// counter was only read, and for a gauge when a coarse slot says that it is made of no samples.
     pub value: f64,
     pub cadence: u32,
-    pub state: SlotState,
+    pub state: MaybeUninit<SlotState>,
 }
 
 /// What reading a slot did.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeriesRead {
@@ -205,6 +197,8 @@ pub enum SeriesRead {
     /// The slot was read, but it cannot be added to the counter.
     AddFailed,
 }
+
+given_by_c!(SeriesRead: Slot, End, Failed, StartFailed, AddFailed);
 
 /// The work of all readers that a cursor had so far.
 #[repr(C)]
@@ -242,7 +236,7 @@ unsafe extern "C" {
         spans: *mut SeriesSpan,
         count: *mut u32,
         error: *mut ReadError,
-    ) -> SeriesOpen;
+    ) -> MaybeUninit<SeriesOpen>;
 
     /// Closes a series. All of its cursors are freed before.
     pub fn nd_agent_series_close(series: *mut RRDENG_SERIES);
@@ -313,7 +307,7 @@ unsafe extern "C" {
         poll: *const Poll<'_>,
         page: *mut SeriesPage,
         error: *mut ReadError,
-    ) -> SeriesNext;
+    ) -> MaybeUninit<SeriesNext>;
 
     /// Writes the page that `nd_agent_series_next_page` gave last, if the reader still has it. Else returns false. It
     /// needs the reader.
@@ -340,7 +334,7 @@ unsafe extern "C" {
         values: *mut f64,
         count: *mut u32,
         error: *mut ReadError,
-    ) -> SeriesRead;
+    ) -> MaybeUninit<SeriesRead>;
 
     /// The caller did not use the last `count` slots of the last run of the replay, or of the front page. The reader is then
     /// as if they were never read. It must come before any other call that moves the same way: the one that read the run
@@ -366,7 +360,7 @@ unsafe extern "C" {
         poll: *const Poll<'_>,
         slot: *mut SeriesSlot,
         error: *mut ReadError,
-    ) -> SeriesRead;
+    ) -> MaybeUninit<SeriesRead>;
 
     /// Adds the slot that the group holds for the cursor to `counter`, and writes the new sum. The last call for any cursor
     /// of the group was the one that read the slot, whose state was `NUMBER`.
@@ -378,7 +372,7 @@ unsafe extern "C" {
         poll: *const Poll<'_>,
         value: *mut f64,
         error: *mut ReadError,
-    ) -> SeriesRead;
+    ) -> MaybeUninit<SeriesRead>;
 
     /// Whether the reader has come to this time, so that a replay can begin there. It needs the reader.
     pub fn nd_agent_series_replay_reached(
@@ -420,7 +414,7 @@ unsafe extern "C" {
         values: *mut f64,
         count: *mut u32,
         error: *mut ReadError,
-    ) -> SeriesRead;
+    ) -> MaybeUninit<SeriesRead>;
 
     /// Ends the replay of a span, if there is one. With `keep_position` it only gives its page back, and can go on with
     /// `nd_agent_series_replay_extend`. It needs the reader.

@@ -3,23 +3,24 @@
 //!
 //! The data belongs to the UUID of a metric. A series has the data of the moment when it was opened.
 use super::{
-    FakeMetric, State,
+    FakeMetric, State, gives,
     objects::{Data, Kind},
     opaque, with,
 };
 use crate::{
     ReadCause, ReadError, TIERS,
+    storage::Slot,
     sys::{
         Poll,
         hosts::RRDHOST,
         storage::{
-            RRDENG_SERIES, RRDENG_SERIES_CURSOR, RRDENG_SERIES_GROUP, SERIES_MAX_SPANS,
-            SERIES_MAX_VALUES, SERIES_NAN, SeriesCounter, SeriesNext, SeriesOpen, SeriesPage,
-            SeriesRead, SeriesRequest, SeriesSlot, SeriesSpan, SeriesWork, SlotState,
+            self as sys, RRDENG_SERIES, RRDENG_SERIES_CURSOR, RRDENG_SERIES_GROUP,
+            SERIES_MAX_SPANS, SERIES_MAX_VALUES, SERIES_NAN, SeriesCounter, SeriesNext, SeriesOpen,
+            SeriesPage, SeriesRead, SeriesRequest, SeriesSpan, SeriesWork, SlotState,
         },
     },
 };
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, mem::MaybeUninit, rc::Rc};
 
 /// A page of the fake storage engine: slots with a fixed distance.
 #[derive(Clone, Debug)]
@@ -199,13 +200,33 @@ impl StoredPage {
     }
 }
 
+impl From<ReadError> for sys::ReadError {
+    fn from(error: ReadError) -> Self {
+        Self {
+            cause: gives(error.cause),
+            system_errno: error.system_errno,
+            file: error.file,
+            block: error.block,
+            slot: error.slot,
+        }
+    }
+}
+
+impl From<Slot> for sys::SeriesSlot {
+    fn from(slot: Slot) -> Self {
+        Self {
+            time: slot.time,
+            value: slot.value,
+            cadence: slot.cadence,
+            state: gives(slot.state),
+        }
+    }
+}
+
 fn read_error(cause: ReadCause) -> ReadError {
     ReadError {
         cause,
-        system_errno: 0,
-        file: 0,
-        block: 0,
-        slot: 0,
+        ..ReadError::UNKNOWN
     }
 }
 
@@ -263,7 +284,7 @@ struct Cursor {
 }
 
 /// What a replay finds: a slot with its place, or a hole.
-type Found = (SeriesSlot, Option<Held>);
+type Found = (Slot, Option<Held>);
 
 /// A slot of a counter that was read and not added.
 #[derive(Clone, Copy)]
@@ -679,7 +700,7 @@ impl Cursor {
         held: Held,
         counter: Option<&mut SeriesCounter>,
         goes_on: impl FnOnce() -> bool,
-    ) -> Result<SeriesSlot, (SeriesRead, ReadError)> {
+    ) -> Result<Slot, (SeriesRead, ReadError)> {
         let stored = self.stored.clone();
         let is_counter = self.counter;
         let Held {
@@ -712,7 +733,7 @@ impl Cursor {
         if slot.bad {
             return reader.fail(payload(position)).map_err(read);
         }
-        let mut result = SeriesSlot {
+        let mut result = Slot {
             time: page.time(position),
             value: f64::NAN,
             cadence: page.cadence,
@@ -767,7 +788,7 @@ impl Cursor {
     fn read_on(
         &mut self,
         from: Held,
-        slot: &SeriesSlot,
+        slot: &Slot,
         mut counter: Option<&mut SeriesCounter>,
         count: u32,
     ) -> Vec<f64> {
@@ -839,7 +860,7 @@ impl Cursor {
                     }
                     reader.replay = Some(Replay { next: end, last });
                     work.replayed += 1;
-                    let hole = SeriesSlot {
+                    let hole = Slot {
                         time,
                         value: f64::NAN,
                         cadence,
@@ -872,35 +893,36 @@ impl Cursor {
 ///
 /// # Safety
 /// Both are places to write to.
-unsafe fn put<T>(
+unsafe fn put<T: Into<C>, C>(
     result: Result<Option<T>, (SeriesRead, ReadError)>,
-    value: *mut T,
-    error: *mut ReadError,
-) -> SeriesRead {
+    value: *mut C,
+    error: *mut sys::ReadError,
+) -> MaybeUninit<SeriesRead> {
     // SAFETY: the caller promises it.
-    unsafe {
+    let read = unsafe {
         match result {
             Ok(Some(found)) => {
-                value.write(found);
+                value.write(found.into());
                 SeriesRead::Slot
             }
             Ok(None) => SeriesRead::End,
             Err((what, failure)) => {
-                error.write(failure);
+                error.write(failure.into());
                 what
             }
         }
-    }
+    };
+    gives(read)
 }
 
 /// As [`put`], for a function that returns false.
 ///
 /// # Safety
 /// `error` is a place to write to.
-unsafe fn succeeded(result: Result<(), ReadError>, error: *mut ReadError) -> bool {
+unsafe fn succeeded(result: Result<(), ReadError>, error: *mut sys::ReadError) -> bool {
     // SAFETY: the caller promises it.
     result
-        .map_err(|failure| unsafe { error.write(failure) })
+        .map_err(|failure| unsafe { error.write(failure.into()) })
         .is_ok()
 }
 
@@ -909,7 +931,7 @@ fn is_run_length(count: u32) -> bool {
 }
 
 /// How a value is written into a run.
-fn coded(slot: &SeriesSlot) -> f64 {
+fn coded(slot: &Slot) -> f64 {
     match slot.state {
         SlotState::Number if slot.value.is_nan() => f64::from_bits(SERIES_NAN),
         _ => slot.value,
@@ -976,8 +998,8 @@ agent_functions! { storage:
         series: *mut *mut RRDENG_SERIES,
         spans: *mut SeriesSpan,
         count: *mut u32,
-        error: *mut ReadError,
-    ) -> SeriesOpen {
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesOpen> {
         // SAFETY: the caller gives all of them.
         let (uuid, request, goes_on) =
             unsafe { (uuid.cast::<[u8; 16]>().read(), &*request, goes_on(poll)) };
@@ -1013,11 +1035,11 @@ agent_functions! { storage:
             Ok(Some((address, spans)))
         });
         match opened {
-            Ok(None) => SeriesOpen::NoData,
+            Ok(None) => gives(SeriesOpen::NoData),
             Err(failure) => {
                 // SAFETY: the caller gives a place to write to.
-                unsafe { error.write(failure) };
-                SeriesOpen::Failed
+                unsafe { error.write(failure.into()) };
+                gives(SeriesOpen::Failed)
             }
             Ok(Some((address, found))) => {
                 // SAFETY: the caller gives places to write to, and room for all spans.
@@ -1026,7 +1048,7 @@ agent_functions! { storage:
                     count.write(found.len() as u32);
                     spans.copy_from_nonoverlapping(found.as_ptr(), found.len());
                 }
-                SeriesOpen::Ready
+                gives(SeriesOpen::Ready)
             }
         }
     }
@@ -1131,7 +1153,7 @@ agent_functions! { storage:
         cursor: *mut RRDENG_SERIES_CURSOR,
         span: u32,
         poll: *const Poll<'_>,
-        error: *mut ReadError,
+        error: *mut sys::ReadError,
     ) -> bool {
         // SAFETY: the poll is that of this call.
         let goes_on = unsafe { goes_on(poll) };
@@ -1199,8 +1221,8 @@ agent_functions! { storage:
         keep_from: i64,
         poll: *const Poll<'_>,
         page: *mut SeriesPage,
-        error: *mut ReadError,
-    ) -> SeriesNext {
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesNext> {
         // SAFETY: the poll is that of this call.
         let goes_on = unsafe { goes_on(poll) };
         let found = with(|state| {
@@ -1224,12 +1246,12 @@ agent_functions! { storage:
                     // SAFETY: the caller gives a place to write to.
                     unsafe { page.write(found) };
                 }
-                next
+                gives(next)
             }
             Err(failure) => {
                 // SAFETY: as above.
-                unsafe { error.write(failure) };
-                SeriesNext::Failed
+                unsafe { error.write(failure.into()) };
+                gives(SeriesNext::Failed)
             }
         }
     }
@@ -1255,8 +1277,8 @@ agent_functions! { storage:
         counter: *mut SeriesCounter,
         values: *mut f64,
         count: *mut u32,
-        error: *mut ReadError,
-    ) -> SeriesRead {
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesRead> {
         // SAFETY: the caller gives a counter or null, and the count.
         let (mut counter, asked) = unsafe { (counter.as_mut(), *count) };
         let result = with(|state| {
@@ -1279,10 +1301,10 @@ agent_functions! { storage:
                     values.copy_from_nonoverlapping(found.as_ptr(), found.len());
                     count.write(found.len() as u32);
                 }
-                SeriesRead::Slot
+                gives(SeriesRead::Slot)
             }
             // SAFETY: the caller gives a place to write to.
-            Err(failure) => unsafe { put::<f64>(Err(failure), values, error) },
+            Err(failure) => unsafe { put::<f64, f64>(Err(failure), values, error) },
         }
     }
 
@@ -1326,9 +1348,9 @@ agent_functions! { storage:
         position: u32,
         counter: *mut SeriesCounter,
         poll: *const Poll<'_>,
-        slot: *mut SeriesSlot,
-        error: *mut ReadError,
-    ) -> SeriesRead {
+        slot: *mut sys::SeriesSlot,
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesRead> {
         // SAFETY: the caller gives a counter or null, and the poll of this call.
         let (counter, goes_on) = unsafe { (counter.as_mut(), || goes_on(poll)) };
         let result = with(|state| {
@@ -1346,8 +1368,8 @@ agent_functions! { storage:
         counter: *mut SeriesCounter,
         poll: *const Poll<'_>,
         value: *mut f64,
-        error: *mut ReadError,
-    ) -> SeriesRead {
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesRead> {
         // SAFETY: the caller gives a counter, and the poll of this call.
         let (counter, goes_on) = unsafe { (&mut *counter, || goes_on(poll)) };
         let result = with(|state| {
@@ -1382,7 +1404,7 @@ agent_functions! { storage:
         first: i64,
         last: i64,
         poll: *const Poll<'_>,
-        error: *mut ReadError,
+        error: *mut sys::ReadError,
     ) -> bool {
         // SAFETY: the poll is that of this call.
         let goes_on = unsafe { goes_on(poll) };
@@ -1407,7 +1429,7 @@ agent_functions! { storage:
         cursor: *mut RRDENG_SERIES_CURSOR,
         span: u32,
         last: i64,
-        error: *mut ReadError,
+        error: *mut sys::ReadError,
     ) -> bool {
         let result = with(|state| {
             let Some(cursor) = state.reader("nd_agent_series_replay_extend", cursor, span) else {
@@ -1433,11 +1455,11 @@ agent_functions! { storage:
         span: u32,
         counter: *mut SeriesCounter,
         poll: *const Poll<'_>,
-        slot: *mut SeriesSlot,
+        slot: *mut sys::SeriesSlot,
         values: *mut f64,
         count: *mut u32,
-        error: *mut ReadError,
-    ) -> SeriesRead {
+        error: *mut sys::ReadError,
+    ) -> MaybeUninit<SeriesRead> {
         // SAFETY: the caller gives a counter or null, the count, and the poll of this call.
         let (mut counter, asked, goes_on) =
             unsafe { (counter.as_mut(), *count, || goes_on(poll)) };
@@ -1487,7 +1509,7 @@ agent_functions! { storage:
         span: u32,
         first: i64,
         poll: *const Poll<'_>,
-        error: *mut ReadError,
+        error: *mut sys::ReadError,
     ) -> bool {
         // SAFETY: the poll is that of this call.
         let goes_on = unsafe { goes_on(poll) };

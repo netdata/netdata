@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The functions of `sys::contexts`, and the contexts, instances and metrics that a test sets up.
 use super::{
-    Locked, Shared,
+    Locked, Shared, gives,
     hosts::share_labels,
     objects::{Data, Kind, Object, Place},
     opaque, with,
@@ -17,6 +17,7 @@ use crate::sys::{
 };
 use std::{
     ffi::{CStr, c_char},
+    mem::MaybeUninit,
     slice,
 };
 
@@ -359,7 +360,7 @@ agent_functions! { contexts:
         pairs: *mut *mut STRING,
         capacity: usize,
         total: *mut usize,
-    ) -> InstanceRead {
+    ) -> MaybeUninit<InstanceRead> {
         let labels = with(|state| {
             if !state.usable("nd_agent_instance_read", Kind::Instance, instance) {
                 return Some(Vec::new());
@@ -368,18 +369,18 @@ agent_functions! { contexts:
             (*label_state == LabelState::Loaded).then(|| labels.clone())
         });
         let Some(labels) = labels else {
-            return InstanceRead::NotLoaded;
+            return gives(InstanceRead::NotLoaded);
         };
         // SAFETY: the caller gives the room.
         let count = with(|state| unsafe { state.copy_labels(&labels, pairs, capacity) });
         // SAFETY: the caller gives a place to write to.
         unsafe { total.write(count) };
         if count > capacity {
-            return InstanceRead::TooSmall;
+            return gives(InstanceRead::TooSmall);
         }
         // SAFETY: the caller gives a place to write to.
         unsafe { out.write(info("nd_agent_instance_read", instance)) };
-        InstanceRead::Read
+        gives(InstanceRead::Read)
     }
 
     fn nd_agent_instance_load_labels(

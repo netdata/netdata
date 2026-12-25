@@ -111,8 +111,9 @@ impl Series {
                 error.as_mut_ptr(),
             )
         };
-        match open {
-            sys::SeriesOpen::Ready => Ok(Some(Self(Rc::new(SeriesRef {
+        // SAFETY: C has written what it returns.
+        match unsafe { sys::SeriesOpen::known(open) } {
+            Some(sys::SeriesOpen::Ready) => Ok(Some(Self(Rc::new(SeriesRef {
                 // SAFETY: C has written the series.
                 raw: unsafe { NonNull::new_unchecked(raw) },
                 // SAFETY: C has written `count` spans, and `MaybeUninit<T>` has the layout of `T`.
@@ -125,9 +126,10 @@ impl Series {
                 counter: request.counter,
                 _host: host.clone(),
             })))),
-            sys::SeriesOpen::NoData => Ok(None),
+            Some(sys::SeriesOpen::NoData) => Ok(None),
             // SAFETY: C has written the error.
-            sys::SeriesOpen::Failed => Err(unsafe { error.assume_init() }),
+            Some(sys::SeriesOpen::Failed) => Err(unsafe { ReadError::from_c(error) }),
+            None => Err(ReadError::UNKNOWN),
         }
     }
 

@@ -255,15 +255,17 @@ impl Instance {
                     &mut total,
                 )
             };
-            match read {
-                sys::InstanceRead::Read => {
+            // SAFETY: C has written what it returns.
+            match unsafe { sys::InstanceRead::known(read) } {
+                Some(sys::InstanceRead::Read) => {
                     // SAFETY: C has written `info`, and the references are ours.
                     let info = unsafe { InstanceInfo::from_raw(info.assume_init()) };
                     // SAFETY: C has written `total` labels, and the references are ours.
                     return Ok((info, unsafe { pairs.into_labels(total) }));
                 }
-                sys::InstanceRead::TooSmall => pairs.grow(total),
-                sys::InstanceRead::NotLoaded => self.load_labels(stop)?,
+                Some(sys::InstanceRead::TooSmall) => pairs.grow(total),
+                Some(sys::InstanceRead::NotLoaded) => self.load_labels(stop)?,
+                None => return Err(LabelsError::Failed),
             }
         }
     }

@@ -24,10 +24,6 @@ pub struct InstanceInfo {
 }
 
 /// What `nd_agent_instance_read` did.
-#[cfg_attr(
-    not(any(test, feature = "fake")),
-    expect(dead_code, reason = "C makes the values")
-)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstanceRead {
@@ -38,6 +34,8 @@ pub enum InstanceRead {
     /// The labels must be loaded from the database first. Nothing is written, and the caller owns nothing.
     NotLoaded,
 }
+
+given_by_c!(InstanceRead: Read, TooSmall, NotLoaded);
 
 /// What belongs together in a metric, all of one moment.
 #[repr(C)]
@@ -156,7 +154,7 @@ unsafe extern "C" {
         pairs: *mut *mut STRING,
         capacity: usize,
         total: *mut usize,
-    ) -> InstanceRead;
+    ) -> MaybeUninit<InstanceRead>;
 
     /// Loads the labels of an instance without a chart from the database of the metadata (SQLite), when they are not
     /// loaded. Other threads see all of them or none.

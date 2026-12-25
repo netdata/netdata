@@ -3,7 +3,7 @@
 use super::{ReadGroup, Series};
 use crate::{
     ReadError, Stop,
-    sys::storage::{self as sys, SeriesCounter, SeriesPage, SeriesSlot, SeriesWork},
+    sys::storage::{self as sys, SeriesCounter, SeriesPage, SeriesSlot, SeriesWork, SlotState},
 };
 use std::{
     cell::Cell,
@@ -54,6 +54,31 @@ pub(super) enum Found {
     End,
 }
 
+/// A slot, see [`SeriesSlot`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Slot {
+    pub(crate) time: i64,
+    pub(crate) value: f64,
+    pub(crate) cadence: u32,
+    pub(crate) state: SlotState,
+}
+
+impl Slot {
+    /// # Safety
+    /// C has written the slot.
+    #[inline(always)]
+    unsafe fn from_c(slot: SeriesSlot) -> Result<Self, SlotError> {
+        Ok(Self {
+            time: slot.time,
+            value: slot.value,
+            cadence: slot.cadence,
+            // SAFETY: the caller promises it.
+            state: unsafe { SlotState::known(slot.state) }
+                .ok_or(SlotError::Read(ReadError::UNKNOWN))?,
+        })
+    }
+}
+
 /// A slot that could not be read or added. The three count differently.
 pub(super) enum SlotError {
     Read(ReadError),
@@ -67,13 +92,13 @@ fn counter_pointer(counter: Option<&mut SeriesCounter>) -> *mut SeriesCounter {
 
 /// # Safety
 /// `call` writes the error when it returns false.
-unsafe fn check(call: impl FnOnce(*mut ReadError) -> bool) -> Result<(), ReadError> {
+unsafe fn check(call: impl FnOnce(*mut sys::ReadError) -> bool) -> Result<(), ReadError> {
     let mut error = MaybeUninit::uninit();
     if call(error.as_mut_ptr()) {
         return Ok(());
     }
     // SAFETY: the caller promises it.
-    Err(unsafe { error.assume_init() })
+    Err(unsafe { ReadError::from_c(error) })
 }
 
 /// `None` is `End`.
@@ -82,21 +107,24 @@ unsafe fn check(call: impl FnOnce(*mut ReadError) -> bool) -> Result<(), ReadErr
 /// `call` writes the value for `Slot`, and the error for the failures.
 #[inline(always)]
 unsafe fn read<T>(
-    call: impl FnOnce(*mut T, *mut ReadError) -> sys::SeriesRead,
+    call: impl FnOnce(*mut T, *mut sys::ReadError) -> MaybeUninit<sys::SeriesRead>,
 ) -> Result<Option<T>, SlotError> {
     let (mut value, mut error) = (MaybeUninit::uninit(), MaybeUninit::uninit());
     let result = call(value.as_mut_ptr(), error.as_mut_ptr());
-    if result == sys::SeriesRead::Slot {
+    // SAFETY: C has written what it returns.
+    let result = unsafe { sys::SeriesRead::known(result) };
+    if result == Some(sys::SeriesRead::Slot) {
         // SAFETY: the caller promises it.
         return Ok(Some(unsafe { value.assume_init() }));
     }
     // SAFETY: the caller promises it, and this is called for the failures only.
-    let error = || unsafe { error.assume_init() };
+    let error = || unsafe { ReadError::from_c(error) };
     match result {
-        sys::SeriesRead::Slot | sys::SeriesRead::End => Ok(None),
-        sys::SeriesRead::Failed => Err(SlotError::Read(error())),
-        sys::SeriesRead::StartFailed => Err(SlotError::Start(error())),
-        sys::SeriesRead::AddFailed => Err(SlotError::Add(error())),
+        Some(sys::SeriesRead::Slot | sys::SeriesRead::End) => Ok(None),
+        Some(sys::SeriesRead::Failed) => Err(SlotError::Read(error())),
+        Some(sys::SeriesRead::StartFailed) => Err(SlotError::Start(error())),
+        Some(sys::SeriesRead::AddFailed) => Err(SlotError::Add(error())),
+        None => Err(SlotError::Read(ReadError::UNKNOWN)),
     }
 }
 
@@ -211,14 +239,16 @@ impl Readers {
                 error.as_mut_ptr(),
             )
         };
-        match next {
+        // SAFETY: C has written what it returns.
+        match unsafe { sys::SeriesNext::known(next) } {
             // SAFETY: C has written the page.
-            sys::SeriesNext::Page => Ok(Found::Page(unsafe { page.assume_init() })),
+            Some(sys::SeriesNext::Page) => Ok(Found::Page(unsafe { page.assume_init() })),
             // SAFETY: as above.
-            sys::SeriesNext::Gap => Ok(Found::Gap(unsafe { page.assume_init() })),
-            sys::SeriesNext::End => Ok(Found::End),
+            Some(sys::SeriesNext::Gap) => Ok(Found::Gap(unsafe { page.assume_init() })),
+            Some(sys::SeriesNext::End) => Ok(Found::End),
             // SAFETY: C has written the error.
-            sys::SeriesNext::Failed => Err(unsafe { error.assume_init() }),
+            Some(sys::SeriesNext::Failed) => Err(unsafe { ReadError::from_c(error) }),
+            None => Err(ReadError::UNKNOWN),
         }
     }
 
@@ -332,7 +362,7 @@ impl Readers {
         position: u32,
         counter: Option<&mut SeriesCounter>,
         stop: &Stop<'_>,
-    ) -> Result<SeriesSlot, SlotError> {
+    ) -> Result<Slot, SlotError> {
         let span = self.needs_reader(span);
         let holds = counter.is_none() && self.series.is_counter();
         // SAFETY: the span has a reader, the caller has seen the page, the poll lives until the call returns, and C
@@ -350,8 +380,9 @@ impl Readers {
                 )
             })
         }?;
-        let slot = slot.expect("only a replay ends");
-        self.hold(holds && slot.state == sys::SlotState::Number);
+        // SAFETY: C has written the slot.
+        let slot = unsafe { Slot::from_c(slot.expect("only a replay ends")) }?;
+        self.hold(holds && slot.state == SlotState::Number);
         Ok(slot)
     }
 
@@ -423,7 +454,7 @@ impl Readers {
         mut counter: Option<&mut SeriesCounter>,
         reads_ahead: bool,
         stop: &Stop<'_>,
-    ) -> Result<Option<(SeriesSlot, Run)>, SlotError> {
+    ) -> Result<Option<(Slot, Run)>, SlotError> {
         let span = self.needs_reader(span);
         let holds = counter.is_none() && self.series.is_counter();
         let mut count = if reads_ahead {
@@ -448,7 +479,9 @@ impl Readers {
                 )
             })
         }?;
-        self.hold(holds && slot.is_some_and(|slot| slot.state == sys::SlotState::Number));
+        // SAFETY: C has written the slot.
+        let slot = slot.map(|slot| unsafe { Slot::from_c(slot) }).transpose()?;
+        self.hold(holds && slot.is_some_and(|slot| slot.state == SlotState::Number));
         self.keep_sum(counter.as_deref());
         let run = Run {
             turn,

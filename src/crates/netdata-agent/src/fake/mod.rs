@@ -31,10 +31,11 @@ use crate::Agent;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ffi::{CString, c_char},
+    ffi::{CString, c_char, c_uint},
     fmt::Display,
     marker::PhantomData,
-    mem, ptr,
+    mem::{self, MaybeUninit},
+    ptr,
     rc::{Rc, Weak},
     thread,
 };
@@ -91,6 +92,8 @@ struct State {
     /// The lock that the Agent holds now.
     lock: Option<&'static str>,
     storage: storage::Storage,
+    /// How many enums C gives until one has a number that its type does not list.
+    until_unknown: Option<usize>,
     faults: Vec<String>,
 }
 
@@ -107,6 +110,22 @@ struct Action {
     function: String,
     call: usize,
     run: Box<dyn FnOnce()>,
+}
+
+/// An enum as C gives it.
+fn gives<T>(value: T) -> MaybeUninit<T> {
+    let is_unknown = with(|state| {
+        let left = state.until_unknown?;
+        state.until_unknown = left.checked_sub(1);
+        (left == 0).then_some(())
+    });
+    let mut given = MaybeUninit::new(value);
+    if is_unknown.is_some() {
+        const { assert!(size_of::<T>() == size_of::<c_uint>()) };
+        // SAFETY: the place has the size of the number.
+        unsafe { given.as_mut_ptr().cast::<c_uint>().write(99) };
+    }
+    given
 }
 
 /// Works on the state of this thread. `work` must not call Rust code that calls the Agent.
@@ -221,6 +240,18 @@ impl Fake {
                 run: Box::new(action),
             });
         });
+    }
+
+    /// After `count` more enums, C gives one with a number that its type does not list.
+    #[cfg(test)]
+    pub(crate) fn give_unknown_after(&self, count: usize) {
+        with(|state| state.until_unknown = Some(count));
+    }
+
+    /// Whether C has given that number.
+    #[cfg(test)]
+    pub(crate) fn has_given_unknown(&self) -> bool {
+        with(|state| state.until_unknown.is_none())
     }
 
     /// Runs `work` as if the Agent held a lock on this thread, so any call of the Agent in it is an error.

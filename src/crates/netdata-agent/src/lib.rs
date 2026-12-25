@@ -138,13 +138,10 @@ pub use hosts::{Host, HostEntry, Hosts, Unavailable};
 pub use labels::{Label, Labels, LabelsError};
 pub use stop::{Interrupted, Stop};
 pub use storage::{
-    Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadGroup, Resolution, Sample, Series,
-    SeriesRequest, TIERS,
+    Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadError, ReadGroup, Resolution,
+    Sample, Series, SeriesRequest, TIERS,
 };
-pub use sys::{
-    Poll,
-    storage::{ReadCause, ReadError},
-};
+pub use sys::{Poll, storage::ReadCause};
 pub use text::{Text, prometheus_name};
 
 use std::marker::PhantomData;

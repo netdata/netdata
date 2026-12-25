@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The functions of `sys::hosts`, and the hosts that a test sets up.
 use super::{
-    FakeContext, Shared, State, c_string,
+    FakeContext, Shared, State, c_string, gives,
     objects::{Data, Kind, Place},
     opaque, with,
 };
@@ -9,7 +9,10 @@ use crate::sys::{
     hosts::{HostPin, RRDHOST, RRDHOST_ACQUIRED},
     text::STRING,
 };
-use std::ffi::{CStr, c_char};
+use std::{
+    ffi::{CStr, c_char},
+    mem::MaybeUninit,
+};
 
 /// Whether a host can be opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,8 +170,8 @@ agent_functions! { hosts:
         with(|state| state.id("nd_agent_host_entry_guid", Kind::Entry, entry))
     }
 
-    fn nd_agent_host_pin(entry: *mut RRDHOST_ACQUIRED, host: *mut *mut RRDHOST) -> HostPin {
-        with(|state| {
+    fn nd_agent_host_pin(entry: *mut RRDHOST_ACQUIRED, host: *mut *mut RRDHOST) -> MaybeUninit<HostPin> {
+        gives(with(|state| {
             if !state.usable("nd_agent_host_pin", Kind::Entry, entry) {
                 return HostPin::Gone;
             }
@@ -193,7 +196,7 @@ agent_functions! { hosts:
                 HostState::Busy | HostState::Loading => HostPin::Busy,
                 HostState::LoadFailed => HostPin::LoadFailed,
             }
-        })
+        }))
     }
 
     fn nd_agent_host_unpin(host: *mut RRDHOST) {

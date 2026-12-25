@@ -90,8 +90,10 @@ impl HostEntry {
     /// Opens the host for reading. It does not wait for the host: who gets [`Unavailable::Busy`] tries again.
     pub fn open(&self) -> Result<Host, Unavailable> {
         let mut host = ptr::null_mut();
-        // SAFETY: this value holds the entry, and `host` is a place to write to.
-        match unsafe { sys::nd_agent_host_pin(self.0.0.as_ptr(), &mut host) } {
+        // SAFETY: this value holds the entry, and `host` is a place to write to. C has written what it returns.
+        let pin =
+            unsafe { sys::HostPin::known(sys::nd_agent_host_pin(self.0.0.as_ptr(), &mut host)) };
+        match pin.unwrap_or(sys::HostPin::LoadFailed) {
             // SAFETY: C has written the pointer of a host, and the pin is ours.
             sys::HostPin::Pinned => Ok(Host(Rc::new(Pin(unsafe { NonNull::new_unchecked(host) })))),
             sys::HostPin::Busy => Err(Unavailable::Busy),

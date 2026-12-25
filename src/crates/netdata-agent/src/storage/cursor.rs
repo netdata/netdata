@@ -2,12 +2,12 @@
 //! The way along a series.
 use super::{
     ReadGroup, Series, TIERS,
-    raw::{Found, Readers, Run, SlotError},
+    raw::{Found, Readers, Run, Slot, SlotError},
     series::{ceil_seconds, first_second, floor_seconds},
 };
 use crate::{
     ReadError, Stop,
-    sys::storage::{SeriesCounter, SeriesPage, SeriesSlot, SeriesSpan, SlotState},
+    sys::storage::{SeriesCounter, SeriesPage, SeriesSpan, SlotState},
 };
 
 /// What a cursor reads, and how.
@@ -213,7 +213,7 @@ fn time_of(page: &SeriesPage, position: u64) -> i64 {
     page.first + position as i64 * i64::from(page.cadence)
 }
 
-fn value_of(slot: &SeriesSlot) -> Option<f64> {
+fn value_of(slot: &Slot) -> Option<f64> {
     (slot.state == SlotState::Number).then_some(slot.value)
 }
 
@@ -1179,7 +1179,7 @@ impl Cursor {
         i: usize,
         time: i64,
         stop: &Stop<'_>,
-    ) -> Result<Option<SeriesSlot>, CursorError> {
+    ) -> Result<Option<Slot>, CursorError> {
         if !self.readers.replay_reached(i, time) {
             return Ok(None);
         }
@@ -1216,7 +1216,7 @@ impl Cursor {
         i: usize,
         time: i64,
         stop: &Stop<'_>,
-    ) -> Result<Option<SeriesSlot>, CursorError> {
+    ) -> Result<Option<Slot>, CursorError> {
         let span = self.span(i);
         self.enter(which, i, stop)?;
         let page = match self.readers.front_page(i) {
