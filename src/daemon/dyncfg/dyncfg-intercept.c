@@ -361,6 +361,11 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             req, HTTP_RESP_BAD_REQUEST,
             "dyncfg functions intercept: invalid command received");
 
+    if(num_words > dyncfg_cmd_max_words(cmd))
+        return dyncfg_intercept_early_error(
+            req, HTTP_RESP_BAD_REQUEST,
+            "dyncfg functions intercept: unexpected words after the command");
+
     if(cmd == DYNCFG_CMD_ADD || cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_USERCONFIG) {
         if(cmd == DYNCFG_CMD_TEST && (!add_name || !*add_name)) {
             // backwards compatibility for TEST without a name

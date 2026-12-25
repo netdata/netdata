@@ -345,6 +345,9 @@ The ebpf program `nfsdist` monitors only `nfs` mount points.
 If the eBPF collector does not work, you can troubleshoot it by running the `ebpf.plugin` command and investigating its
 output.
 
+Stop the Netdata Agent before running `ebpf.plugin` manually: two instances interfere with each other's shared memory
+and data collection. Start the Agent again when you are done.
+
 ```bash
 cd /usr/libexec/netdata/plugins.d/
 sudo su -s /bin/bash ./ebpf.plugin

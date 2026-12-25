@@ -110,6 +110,11 @@ const DICTIONARY_ITEM *dyncfg_add_internal(const struct dyncfg_add_spec *spec, b
 int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data);
 void dyncfg_cleanup(DYNCFG *v);
 
+// the most words a command may have: "config <id> <cmd>", plus "<name>" for the commands that take one
+static inline size_t dyncfg_cmd_max_words(DYNCFG_CMDS cmd) {
+    return (cmd == DYNCFG_CMD_ADD || cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_USERCONFIG) ? 4 : 3;
+}
+
 const DICTIONARY_ITEM *dyncfg_get_template_of_new_job(const char *job_id);
 
 bool dyncfg_is_user_disabled(const char *id);

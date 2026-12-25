@@ -1234,10 +1234,10 @@ int mqtt_ng_generate_publish(struct transaction_buffer *trx_buf,
     trx_buf->hdr_buffer.tail_frag->flags |= BUFFER_FRAG_MQTT_PACKET_TAIL;
     if (!qos)
         trx_buf->hdr_buffer.tail_frag->flags |= BUFFER_FRAG_GARBAGE_COLLECT_ON_SEND;
+    // Stamp the HEAD fragment before releasing the lock: mqtt_msg points into hdr_buffer,
+    // which other threads may compact or reallocate as soon as it is unlocked.
+    mqtt_msg->enqueued_monotonic_ut = now_monotonic_usec();
     transaction_buffer_transaction_commit(trx_buf)
-    // mark enqueue time on the HEAD fragment (after commit) so we measure from commit time
-    if (mqtt_msg)
-        mqtt_msg->enqueued_monotonic_ut = now_monotonic_usec();
     return MQTT_NG_MSGGEN_OK;
 fail_rollback:
     transaction_buffer_transaction_rollback(trx_buf, mqtt_msg);

@@ -37,8 +37,10 @@ dem_pair_run() {
 dem_pair_source_stage_new() {
     # The target helper runs as the service UID, which may not be able to traverse
     # the installer's private TMPDIR. Probe execution without changing its parents.
+    # The prefix comes last, for hosts that mount both /tmp and /var/tmp noexec:
+    # the service already runs from it. An empty prefix (/) is not a candidate.
     dem_pair_stage_rc=1
-    for dem_pair_parent in "${TMPDIR:-/tmp}" /tmp /var/tmp; do
+    for dem_pair_parent in "${TMPDIR:-/tmp}" /tmp /var/tmp ${DP_PREFIX:+"$DP_PREFIX"}; do
         if DP_STAGE_PARENT=$(CDPATH= cd -- "$dem_pair_parent" && pwd -P); then :;
         else dem_pair_stage_rc=$?; continue; fi
         if DP_DEST=$(mktemp -d "$DP_STAGE_PARENT/netdata-pair-stage.XXXXXX"); then :;
@@ -54,9 +56,10 @@ dem_pair_source_stage_new() {
         else
             dem_pair_stage_rc=$?
         fi
+        dem_pair_error "staging check failed in $DP_STAGE_PARENT; harmless if another directory passes"
         dem_pair_cleanup_stage || return $?
     done
-    dem_pair_error 'no temporary directory permits target-helper execution as the service account'
+    dem_pair_error 'no staging directory permits target-helper execution as the service account'
     return "$dem_pair_stage_rc"
 }
 dem_pair_source_stage_probe() {
@@ -96,7 +99,8 @@ dem_pair_as_user() (
         NETDATA_STOCK_CONFIG_DIR="${DP_STOCK:-$DP_PREFIX/usr/lib/netdata/conf.d}" "$@"
     if [ "$(id -u)" != 0 ] || [ "$DP_USER" = root ]; then
         dem_pair_run "$@"
-    elif command -v runuser >/dev/null 2>&1; then
+    elif command -v runuser >/dev/null 2>&1 && runuser -u "$DP_USER" -- true </dev/null >/dev/null 2>&1; then
+        # Probed above: the runuser of EL6 (coreutils) exists but has no -u.
         dem_pair_run runuser -u "$DP_USER" -- "$@"
     elif command -v su >/dev/null 2>&1; then
         # BusyBox hosts (Alpine) have no runuser. The `--` ends su options before

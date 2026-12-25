@@ -32,3 +32,8 @@ pid_t gettid_uncached(void) {
     gettid_cached_tid = 0;
     return gettid_cached();
 }
+
+// tests only: make the calling thread report this id, as a thread with that native id would
+void gettid_cached_set_for_tests(pid_t tid) {
+    gettid_cached_tid = tid;
+}
