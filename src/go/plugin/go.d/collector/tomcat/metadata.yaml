@@ -1,17 +1,20 @@
 plugin_name: go.d.plugin
 modules:
   - meta:
+      id: collector-go.d.plugin-tomcat
       plugin_name: go.d.plugin
       module_name: tomcat
       monitored_instance:
         name: Tomcat
-        link: "https://tomcat.apache.org/"
+        description: "Monitor the requests, traffic, errors, and threads of Apache Tomcat connectors, and the memory of the Java virtual machine that runs Tomcat."
+        link: https://tomcat.apache.org/
         categories:
           - data-collection.web-servers-and-proxies
-        icon_filename: "tomcat.svg"
+        icon_filename: tomcat.svg
       related_resources:
         integrations:
           list: []
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
       keywords:
@@ -24,148 +27,208 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Tomcat metrics about bandwidth, processing time, threads and more.
+          Monitor the connectors of an Apache Tomcat server, and the memory of the Java virtual machine (JVM) that runs it.
+
+          Each connector, such as `http-nio-8080`, has its own charts: requests per second, traffic, processing time, errors, and how many of its request threads are busy. Use them to notice when Tomcat slows down, returns errors, or runs out of threads. The memory charts show the Java heap as a whole, and each memory pool on its own.
         method_description: |
-          It parses the information provided by the [Server Status](https://tomcat.apache.org/tomcat-10.0-doc/manager-howto.html#Server_Status) HTTP endpoint.
+          Every time Netdata collects data, it sends one request to the [status page](https://tomcat.apache.org/tomcat-11.0-doc/manager-howto.html#Server_Status) of Tomcat Manager, the web application that comes with Tomcat: `GET /manager/status?XML=true`. The request goes to one of the connectors, usually on port 8080. Netdata only reads the page and changes nothing in Tomcat.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: >
-          By default, this Tomcat collector cannot access the server's status page.
-          To enable data collection, you will need to configure access credentials with appropriate permissions.
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | A Tomcat user with the role `manager-status`, for `username` and `password` | Always. The role gives access to the status page only. |
+          | The address of Netdata in the `allow` list of Tomcat Manager | Netdata runs on another host or in another container. By default, Tomcat Manager usually accepts only connections from its own host. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+
+          Prerequisites shows how to set up the user and the address.
       default_behavior:
         auto_detection:
-          description: >
-            If the Netdata Agent and Tomcat are on the same host, the collector will attempt to connect to the Tomcat server's status page at `http://localhost:8080/manager/status?XML=true`.
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) finds Tomcat on the same host and creates a job for it, but without a login, so the job fails until you add one:
+
+            | Tomcat | Name of the job | Rule |
+            |---|---|---|
+            | A process that listens on port 8080 and has `tomcat` in its command line | `local` | `go.d/sd/net_listeners.conf` |
+            | A Docker container from an image named `tomcat` | `docker_` and the name of the container | `go.d/sd/docker.conf` |
+
+            To add the login, create a job with the same name in `go.d/tomcat.conf`, with `url`, `username`, and `password`. It replaces the discovered job. Add a job also if Tomcat uses another port, serves HTTPS, or runs on another host.
         limits:
-          description: ""
+          description: |
+            - Netdata needs the Tomcat Manager application. Applications with an embedded Tomcat, such as those of Spring Boot, do not have it.
+            - The charts show requests per connector, not per web application: Tomcat leaves the numbers of single applications out of its XML status.
+            - Tomcat does not count the threads of some connectors, for example those that use virtual threads (`useVirtualThreads`). Their thread chart shows a negative number of busy threads.
+            - Two connectors on Unix sockets need paths that differ in more than dots, spaces, backslashes, and underscores. With `/run/app.one` and `/run/app_one`, Netdata collects nothing from this Tomcat, and logs an error.
         performance_impact:
-          description: ""
+          description: |
+            Every request of Netdata uses one thread of the connector while Tomcat answers it, and is part of the numbers in the charts. Tomcat also writes it to its access log, by default one line per second. To send fewer requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Access to Tomcat Status Endpoint
+          - title: Install Tomcat Manager
             description: |
-              The Netdata Agent needs read-only access to its status endpoint to collect data from the Tomcat server.
+              Check on the Tomcat host whether Tomcat Manager is there:
 
-              You can achieve this by creating a dedicated user named `netdata` with read-only permissions specifically for accessing the [Server Status](https://tomcat.apache.org/tomcat-10.0-doc/manager-howto.html#Server_Status) endpoint.
+              ```bash
+              curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/manager/status
+              ```
 
-              Once you've created the `netdata` user, you'll need to configure the username and password in the collector configuration file.
+              Status 401 or 403 means that it is there. With status 404, install it:
+
+              - **Debian and Ubuntu:** install the `-admin` package of your Tomcat version, for example `sudo apt install tomcat10-admin`.
+              - **RHEL and its derivatives:** `sudo dnf install tomcat-admin-webapps`.
+              - **Official Docker image:** the application is in the image, but not active. Add this line to your Dockerfile: `RUN cp -r webapps.dist/manager webapps/`. Put the files that you change in the next steps into the image too, or mount them: changes inside a container are lost when it is recreated.
+              - **Archive from tomcat.apache.org:** it contains Tomcat Manager in `webapps/manager`. If someone removed this directory, copy it from the archive of the same version.
+          - title: Create a Tomcat user for Netdata
+            description: |
+              Add a role and a user to `tomcat-users.xml`, inside `<tomcat-users>`. The file is in the `conf` directory of Tomcat, in `/etc/tomcat` on RHEL, or in a directory such as `/etc/tomcat10` on Debian and Ubuntu.
+
+              ```xml
+              <role rolename="manager-status"/>
+              <user username="netdata" password="a-strong-password" roles="manager-status"/>
+              ```
+
+              Current versions of Tomcat read the changed file by themselves after some seconds. Restart Tomcat if it does not accept the login:
+
+              ```bash
+              curl -u netdata 'http://127.0.0.1:8080/manager/status?XML=true'
+              ```
+
+              The answer must be an XML document with a `<status>` element.
+          - title: Allow the address of Netdata
+            description: |
+              Skip this step if Netdata runs on the same host as Tomcat and connects to `127.0.0.1`, or if Tomcat runs from the packages of Debian or Ubuntu, which accept every address.
+
+              The file `webapps/manager/META-INF/context.xml` in the Tomcat directory lists the addresses that can use Tomcat Manager. Add the one of Netdata, here `192.0.2.10`, to the `allow` attribute of the `<Valve>` that is already there:
+
+              ```xml
+              <Valve className="org.apache.catalina.valves.RemoteCIDRValve"
+                     allow="127.0.0.0/8,::1/128,192.0.2.10/32" />
+              ```
+
+              Many releases have a `RemoteAddrValve` instead, with a regular expression. Keep the valve that your file has, and extend it:
+
+              ```xml
+              <Valve className="org.apache.catalina.valves.RemoteAddrValve"
+                     allow="127\.\d+\.\d+\.\d+|::1|0:0:0:0:0:0:0:1|192\.0\.2\.10" />
+              ```
+
+              Tomcat reloads the application after some seconds. If Netdata runs on the host and Tomcat in a Docker container, the address to allow is the gateway of the Docker network, for example `172.17.0.1`.
       configuration:
         file:
-          name: "go.d/tomcat.conf"
+          name: go.d/tomcat.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
           folding:
-            title: "Config options"
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Tomcat server.
               default_value: http://127.0.0.1:8080
               required: true
               group: Target
+              detailed_description: |
+                The address and port of an HTTP or HTTPS `<Connector>` in the Tomcat file `server.xml`. One is enough: Tomcat reports all its connectors at each of them. Netdata adds `/manager/status`, so leave out this path. If a reverse proxy serves Tomcat under a path, keep that path, for example `https://apps.example.com/tomcat`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                A Tomcat user with the role `manager-status`, see Prerequisites. Tomcat always requires a login for its status page.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                The examples read the password from the environment of the Netdata service. See [secrets](/src/collectors/SECRETS.md) for this and the other ways to refer to a secret.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:TOMCAT_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before Tomcat. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. The job that you add to give one a login replaces it, and can have `autodetection_retry` too.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -178,63 +241,216 @@ modules:
                 A job is identified by the host and port of `url`.
         examples:
           folding:
+            title: Config
             enabled: true
-            title: "Config"
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Tomcat on the same host, with the user from Prerequisites. The password comes from the environment of the Netdata service.
               folding:
                 enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8080
-                    username: John
-                    password: Doe
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+                    username: netdata
+                    password: ${env:TOMCAT_PASSWORD}
+            - name: Tomcat that starts later
+              description: Tomcat can start after Netdata. If the job cannot start, Netdata tries again every minute.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8080
-                    username: admin1
-                    password: hackme1
+                    username: netdata
+                    password: ${env:TOMCAT_PASSWORD}
+                    autodetection_retry: 60
+            - name: HTTPS with a private CA
+              description: Tomcat has a connector with TLS on port 8443, and a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: tomcat
+                    url: https://tomcat.example.com:8443
+                    username: netdata
+                    password: ${env:TOMCAT_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: HTTPS with a self-signed certificate
+              description: A local Tomcat with a self-signed certificate. Netdata does not check the certificate, so use this only for connections that you trust.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:8443
+                    username: netdata
+                    password: ${env:TOMCAT_PASSWORD}
+                    tls_skip_verify: yes
+            - name: Multi-instance
+              description: |
+                > **Note**: When you define multiple jobs, their names must be unique.
+
+                Tomcat on this host and on a remote one.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080
+                    username: netdata
+                    password: ${env:TOMCAT_PASSWORD}
 
                   - name: remote
                     url: http://192.0.2.1:8080
-                    username: admin2
-                    password: hackme2
+                    username: netdata
+                    password: ${env:TOMCAT_REMOTE_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "Tomcat rejected the login; check the username and password, and that the user is not locked: GET '`url`/manager/status?XML=true' returned HTTP status code: 401"
+            cause: |
+              - `username` and `password` are missing or wrong. A job from service discovery has no login, so it always fails with this error or with status code 403 or 404.
+              - The user is locked. After 5 wrong passwords, Tomcat rejects this user for 5 minutes, even with the right password. Then `An attempt was made to authenticate the locked user` is in the Tomcat log.
+            fix: |
+              Set `username` and `password` to the user from Prerequisites, and restart Netdata. For a discovered Tomcat, add a job with the same name to `go.d/tomcat.conf`, for example `local`.
+
+              If Tomcat still rejects the login because the user is locked, wait 5 minutes and restart Netdata again, or set `autodetection_retry`. Correct the password first: while a job still sends the wrong one, the user stays locked.
+          - error: "Tomcat Manager denied access; check the addresses that it allows and the roles of the user: GET '`url`/manager/status?XML=true' returned HTTP status code: 403"
+            cause: |
+              - Tomcat Manager does not accept connections from the address of Netdata. By default, it usually accepts only its own host.
+              - The user has no role that gives access to the status page.
+            fix: |
+              Give the user the role `manager-status`, and add the address of Netdata to the `allow` list of Tomcat Manager. Prerequisites shows both.
+          - error: "Tomcat Manager not found; check that it is installed and that the URL is correct: GET '`url`/manager/status?XML=true' returned HTTP status code: 404"
+            cause: |
+              - Tomcat Manager is not installed, or not active, as in the official Docker image.
+              - `url` ends with `/manager`. Netdata adds `/manager/status` itself.
+              - `url` points at another web server.
+            fix: |
+              Set `url` to the address of Tomcat only, for example `http://127.0.0.1:8080`, and install Tomcat Manager as Prerequisites shows.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Tomcat is down, it listens on another port or address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Tomcat listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep java
+              ```
+
+              If Tomcat starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Tomcat did not answer within `timeout`. The message can also start with `net/http: request canceled`.
+
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - All request threads of the connector are busy, or Java stops for a long garbage collection.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -u netdata -o /dev/null -w '%{http_code} %{time_total}\n' 'http://127.0.0.1:8080/manager/status?XML=true'
+              ```
+
+              If it prints status 200 but is slow, raise `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of Tomcat.
+          - error: "GET '`url`/manager/status?XML=true' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `http://`, but Tomcat serves HTTPS on this port.
+            fix: |
+              Start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but Tomcat serves plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the port of a connector with TLS.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Tomcat, or the reverse proxy in front of it, uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, and the certificate of Tomcat contains only host names.
+            fix: |
+              Use a host name from the certificate in `url`, for example `https://tomcat.example.com:8443`, and set `tls_ca`. For a server on the same host, you can set `tls_skip_verify: yes` instead.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The host name in `url` is not in the certificate of Tomcat.
+            fix: |
+              Use one of the names that the message lists.
+          - error: "error on parsing response from '`url`/manager/status?XML=true': expected element type `<status>` but have `<html>`"
+            cause: |
+              Another web server answered with an HTML page: `url` points at a server other than Tomcat, or a proxy between them returned its own page, such as a login page. For some pages, the message starts with `XML syntax error` instead of `expected element type`.
+            fix: |
+              Set `url` to the address of Tomcat, and check it with the `curl` commands from Prerequisites.
+          - error: "two Tomcat connectors have the same chart ID: \"`name`\" and \"`other name`\""
+            cause: |
+              Two connectors listen on Unix sockets with almost the same path, for example `/run/app.one` and `/run/app_one`. Their charts would have the same ID. If the job uses a secret reference, the message does not name the connectors.
+            fix: |
+              Change the `unixDomainSocketPath` of one of the connectors in `server.xml`, and restart Tomcat.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8080`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`?XML=true': Get \"`url`?XML=true\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8080`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:8080`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:TOMCAT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+            fix: |
+              To see the full message, copy the job to `go.d/tomcat.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason: every try of it counts as a wrong password, and Tomcat locks the user after 5 of them.
+
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches Tomcat: run the second `curl` command from Prerequisites with the real password and the address in `url` to see what Tomcat answers.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - Processing time: the time that Tomcat spent on all requests together in one second. Divide it by the number of requests to get the average time of one request. It can go above 1,000 milliseconds, because Tomcat works on several requests at once, and counts the whole time of a request when the request ends.
+        - Bandwidth: the size of the request and response bodies, without headers and before compression.
+        - Errors: the responses with HTTP status code 400 or higher.
+        - JVM memory: the heap that Java has reserved now, split into `used` and `free`. It can grow up to the `-Xmx` limit.
+        - Memory pools: `commited` is the memory that Java has reserved for the pool, `used` is the part that it uses, and `max` is the limit. A `max` of -1 means that Java defines no maximum for this pool. A heap pool can then still not grow beyond the `-Xmx` limit of the whole heap.
+
+        The charts of a connector or memory pool disappear when Tomcat no longer reports it, and return when Tomcat reports it again.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: These metrics refer to the Java virtual machine that runs Tomcat.
           labels: []
           metrics:
             - name: tomcat.jvm_memory_usage
-              description: Requests
+              description: JVM Memory Usage
               unit: bytes
               chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
-        - name: jvm memory pool
-          description: "These metrics refer to the JVM memory pool."
+        - name: JVM memory pool
+          description: These metrics refer to one memory pool of the Java virtual machine.
           labels:
             - name: mempool_name
-              description: Memory Pool name.
+              description: Name of the memory pool, for example `G1 Old Gen` or `Metaspace`.
             - name: mempool_type
-              description: Memory Pool type.
+              description: Type of the memory pool, `Heap memory` or `Non-heap memory`.
           metrics:
             - name: tomcat.jvm_mem_pool_memory_usage
               description: JVM Mem Pool Memory Usage
@@ -245,10 +461,10 @@ modules:
                 - name: used
                 - name: max
         - name: connector
-          description: "These metrics refer to the connector."
+          description: These metrics refer to one connector, which is a `<Connector>` element in the Tomcat file `server.xml`.
           labels:
             - name: connector_name
-              description: Connector name.
+              description: Name of the connector, for example `http-nio-8080`. It consists of the protocol, the address if one is set, and the port. A connector on a Unix socket has the path of the socket instead of the address and port.
           metrics:
             - name: tomcat.connector_requests
               description: Connector Requests
@@ -257,7 +473,7 @@ modules:
               dimensions:
                 - name: requests
             - name: tomcat.connector_bandwidth
-              description: Connector Bandwidth
+              description: Connector Requests Bandwidth
               unit: bytes/s
               chart_type: area
               dimensions:

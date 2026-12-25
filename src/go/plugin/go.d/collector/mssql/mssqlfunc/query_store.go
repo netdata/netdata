@@ -36,28 +36,6 @@ WHERE is_query_store_on = 1
     AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
   ))`
 
-// queryStoreFilter selects the runtime statistics (rs) and their intervals (rsi) to aggregate.
-// The zero value selects all history.
-type queryStoreFilter struct {
-	where      string
-	execParams string // sp_executesql arguments that declare and pass the parameters of where
-}
-
-func queryStoreLastDays(days int) queryStoreFilter {
-	return queryStoreFilter{
-		where: fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", days),
-	}
-}
-
-// queryStoreTimeRange selects what finished between the @after and @before parameters of the statement. An interval
-// holds totals, so one that only overlaps the range counts whole. The first and last execution time, which are end
-// times, leave out the queries that finished in such an interval but not in the range.
-var queryStoreTimeRange = queryStoreFilter{
-	where: `WHERE rsi.start_time < @before AND rsi.end_time > @after
-        AND rs.first_execution_time < @before AND rs.last_execution_time >= @after`,
-	execParams: ", N'@after DATETIMEOFFSET, @before DATETIMEOFFSET', @after, @before",
-}
-
 // queryStore reads Query Store across the user databases of the instance.
 // What the server supports does not change while it is connected, so it is probed once. Each
 // probe has its own lock so they cannot block each other on the database round trip.
@@ -68,6 +46,8 @@ type queryStore struct {
 	cachedSupported *bool // nil until the capability probe has run
 	columnsMu       sync.RWMutex
 	cachedColumns   map[string]bool
+	waitsMu         sync.RWMutex
+	cachedWaits     *bool // nil until the capability probe has run
 }
 
 func newQueryStore(deps Deps) *queryStore {
@@ -108,30 +88,50 @@ func (s *queryStore) supported(ctx context.Context) (bool, error) {
 	return *s.cachedSupported, nil
 }
 
-// columns returns the lower-case column names of sys.query_store_runtime_stats, or
-// errQueryStoreNotEnabled when no user database has Query Store on.
-func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
-	// Enablement may change between requests even though the column schema is cached.
-	var sampleDB string
-	sampleQuery := "SELECT TOP 1 name" + queryStoreDatabases
+// sampleDatabase returns one database with Query Store on, or errQueryStoreNotEnabled when there is none.
+func (s *queryStore) sampleDatabase(ctx context.Context) (string, error) {
+	query := "SELECT TOP 1 name" + queryStoreDatabases
 	if s.deps.ServerInfo().AzureSQLDatabase {
-		sampleQuery = `
+		query = `
 			SELECT DB_NAME()
 			FROM sys.database_query_store_options
 			WHERE actual_state IN (1, 2, 4)
 		`
 	}
-	err := s.deps.DB().QueryRowContext(ctx, sampleQuery).Scan(&sampleDB)
-	if err != nil {
+	var name string
+	if err := s.deps.DB().QueryRowContext(ctx, query).Scan(&name); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errQueryStoreNotEnabled
+			return "", errQueryStoreNotEnabled
 		}
-		return nil, fmt.Errorf("failed to find database with Query Store: %w", err)
+		return "", fmt.Errorf("failed to find database with Query Store: %w", err)
 	}
+	return name, nil
+}
 
+// columns returns the lower-case column names of sys.query_store_runtime_stats, or
+// errQueryStoreNotEnabled when no user database has Query Store on.
+func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
+	// Enablement may change between requests even though the column schema is cached.
+	sampleDB, err := s.sampleDatabase(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefix := ""
+	if !s.deps.ServerInfo().AzureSQLDatabase {
+		prefix = databasePrefix(sampleDB)
+	}
+	columns, err := s.databaseColumns(ctx, prefix)
+	if err != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("failed to query Query Store columns from %s: %w", sampleDB, err)
+	}
+	return columns, err
+}
+
+// databaseColumns returns the lower-case column names of sys.query_store_runtime_stats in the database of prefix.
+func (s *queryStore) databaseColumns(ctx context.Context, prefix string) (map[string]bool, error) {
 	s.columnsMu.RLock()
 	cached := s.cachedColumns
 	s.columnsMu.RUnlock()
@@ -139,17 +139,13 @@ func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
 		return cached, nil
 	}
 
-	query := `SELECT TOP 0 * FROM sys.query_store_runtime_stats`
-	if !s.deps.ServerInfo().AzureSQLDatabase {
-		escapedDB := strings.ReplaceAll(sampleDB, "]", "]]")
-		query = fmt.Sprintf(`SELECT TOP 0 * FROM [%s].sys.query_store_runtime_stats`, escapedDB)
-	}
+	query := fmt.Sprintf("SELECT TOP 0 * FROM %ssys.query_store_runtime_stats", prefix)
 	rows, err := s.deps.DB().QueryContext(ctx, query)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("failed to query Query Store columns from %s: %w", sampleDB, err)
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -173,14 +169,51 @@ func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
 	return s.cachedColumns, nil
 }
 
-// buildSQL returns the statement that lists the limit highest queries by sortColumn.
-func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, filter queryStoreFilter, limit int) string {
+// hasWaits reports whether this instance has sys.query_store_wait_stats, which SQL Server 2017 added.
+func (s *queryStore) hasWaits(ctx context.Context) (bool, error) {
+	s.waitsMu.RLock()
+	cached := s.cachedWaits
+	s.waitsMu.RUnlock()
+	if cached != nil {
+		return *cached, nil
+	}
+
+	var count int
+	if err := s.deps.DB().QueryRowContext(ctx, queryQueryStoreHasWaits).Scan(&count); err != nil {
+		return false, err
+	}
+
+	hasWaits := count > 0
+	s.waitsMu.Lock()
+	defer s.waitsMu.Unlock()
+	if s.cachedWaits == nil {
+		s.cachedWaits = &hasWaits
+	}
+	return *s.cachedWaits, nil
+}
+
+// unixMilliseconds converts a DATETIMEOFFSET expression.
+func unixMilliseconds(expression string) string {
+	return fmt.Sprintf("DATEDIFF_BIG(MILLISECOND, %s, %s)", sqlUnixEpoch, expression)
+}
+
+// databasePrefix returns what precedes the schema of an object in another database.
+func databasePrefix(name string) string {
+	return "[" + strings.ReplaceAll(name, "]", "]]") + "]."
+}
+
+// buildSQL returns the statement that lists the limit highest queries of all databases by sortColumn.
+func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, timeWindowDays, limit int) string {
+	var where string
+	if timeWindowDays > 0 {
+		where = fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", timeWindowDays)
+	}
 	if s.deps.ServerInfo().AzureSQLDatabase {
-		selectSQL := queryStoreSelectSQL(cols, "DB_NAME()", "", filter.where)
+		selectSQL := queryStoreSelectSQL(cols, "DB_NAME()", "", where)
 		return fmt.Sprintf("SELECT TOP %d * FROM (%s) AS combined ORDER BY [%s] DESC;", limit, selectSQL, sortColumn)
 	}
 
-	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", filter.where)
+	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", where)
 	return fmt.Sprintf(`
 DECLARE @sql NVARCHAR(MAX) = N'';
 
@@ -195,11 +228,11 @@ BEGIN
 END
 
 SET @sql = N'SELECT TOP %d * FROM (' + @sql + N') AS combined ORDER BY [%s] DESC';
-EXEC sp_executesql @sql%s;
-`, selectSQL, queryStoreDatabases, limit, sortColumn, filter.execParams)
+EXEC sp_executesql @sql;
+`, selectSQL, queryStoreDatabases, limit, sortColumn)
 }
 
-// queryStoreSelectSQL aggregates the history of one database that the where clause selects, one row per query.
+// queryStoreSelectSQL aggregates the history of one database selected by Top Queries, one row per query.
 func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix, where string) string {
 	selectExpr := strings.Join(queryStoreSelectExpressions(cols, dbNameExpr, prefix), ",\n  ")
 	// Canonicalize equal texts only for queries with matching history. The history sort
@@ -207,7 +240,7 @@ func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix, where string) s
 	return fmt.Sprintf(`SELECT
   %s
 FROM (
-  SELECT rs.*, q.query_hash, q.query_text_id,
+  SELECT rs.*, q.query_id, q.query_hash, q.query_text_id,
          ROW_NUMBER() OVER (
            PARTITION BY q.query_hash, q.query_text_id
            ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC
@@ -230,7 +263,9 @@ FROM (
   INNER JOIN %ssys.query_store_runtime_stats_interval rsi ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
   %s
 ) AS rs
-GROUP BY rs.query_hash, rs.query_text_id`, selectExpr, prefix, prefix, prefix, prefix, prefix, where, prefix, prefix, prefix, where)
+GROUP BY rs.query_hash, rs.query_text_id`,
+		selectExpr, prefix, prefix, prefix, prefix, prefix, where,
+		prefix, prefix, prefix, where)
 }
 
 func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) []string {
@@ -239,6 +274,8 @@ func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) 
 	for _, col := range cols {
 		var expr string
 		switch {
+		case col.expression != "":
+			expr = fmt.Sprintf("%s AS [%s]", col.expression, col.Name)
 		case col.IsIdentity:
 			switch col.Name {
 			case "queryHash":
@@ -253,7 +290,7 @@ func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) 
 			if strings.HasPrefix(col.DBColumn, "first_") {
 				aggFunc = "MIN"
 			}
-			expr = fmt.Sprintf("DATEDIFF_BIG(MILLISECOND, %s, %s(rs.%s)) AS [%s]", sqlUnixEpoch, aggFunc, col.DBColumn, col.Name)
+			expr = fmt.Sprintf("%s AS [%s]", unixMilliseconds(fmt.Sprintf("%s(rs.%s)", aggFunc, col.DBColumn)), col.Name)
 		case col.Name == "calls":
 			expr = fmt.Sprintf("SUM(rs.count_executions) AS [%s]", col.Name)
 		case col.Name == "totalTime":

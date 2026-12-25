@@ -46,6 +46,32 @@ func OpenConnector(driverName, dsn string, auth cloudauth.Config) (driver.Connec
 	return safeConnector{Connector: connector, misread: misread}, nil
 }
 
+// WithAppName returns the DSN with the name that SQL Server shows for its connections. A DSN that has a name already, or
+// that the driver cannot read, stays as it is.
+func WithAppName(dsn, name string) string {
+	config, err := msdsn.Parse(dsn)
+	if err != nil || isMisread(dsn) {
+		return dsn
+	}
+	if _, ok := config.Parameters[msdsn.AppName]; ok {
+		return dsn
+	}
+
+	scheme, rest, isURL := strings.Cut(dsn, "://")
+	named := dsn + ";" + msdsn.AppName + "=" + name
+	if isURL && strings.EqualFold(scheme, "sqlserver") {
+		separator := "?"
+		if strings.Contains(rest, "?") {
+			separator = "&"
+		}
+		named = dsn + separator + url.QueryEscape(msdsn.AppName) + "=" + url.QueryEscape(name)
+	}
+	if config, err = msdsn.Parse(named); err != nil || config.AppName != name {
+		return dsn
+	}
+	return named
+}
+
 // safeConnector hides the errors of a malformed DSN. They can show the password, because the driver took it for the name
 // of the server, the instance or the database.
 type safeConnector struct {

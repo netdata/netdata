@@ -9,7 +9,8 @@ import (
 
 // collect reads every metric area. A failure in the instance, database, lock or wait views
 // fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance, so they only leave gaps.
+// not exist on the instance. Failures there or in the load, tempdb and backup reads
+// omit the affected readings without failing the cycle.
 func (c *Collector) collect(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
 		return err
@@ -18,19 +19,31 @@ func (c *Collector) collect(ctx context.Context) error {
 		return err
 	}
 
-	if err := runInOrder(ctx, c.collectInstance, c.collectDatabases, c.collectLocks, c.collectWaits); err != nil {
+	if err := runInOrder(ctx, c.collectInstance, c.collectDatabases); err != nil {
 		return err
 	}
+	io, err := c.readDatabaseIO(ctx)
+	if err != nil {
+		return err
+	}
+	if err := runInOrder(ctx, c.collectLocks, c.collectWaits); err != nil {
+		return err
+	}
+	c.collectLoad(ctx)
+	c.collectTempdb(ctx)
+	c.collectBackups(ctx)
 	jobs := c.collectJobs(ctx)
 	c.collectReplication(ctx)
 	if c.hadrEnabled {
 		c.collectAvailabilityGroups(ctx)
 	}
 
-	// A canceled cycle is discarded, so its job inventory must not replace the charted one.
+	// Advance baselines and inventory only for the snapshot that will be published.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	c.writeDatabaseIO(io)
+	c.databaseIO = io
 	c.agentJobs = jobs
 	return nil
 }

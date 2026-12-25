@@ -1,16 +1,19 @@
-{
-  "report": [
-    {
-      "lv": [
-        {
-          "vg_name": "cm-vg",
-          "lv_name": "root",
-          "lv_size": "214232465408",
-          "data_percent": "78.89",
-          "metadata_percent": "19.25",
-          "lv_attr": "twi-ao----"
-        }
+  {
+      "report": [
+          {
+              "lv": [
+                  {"vg_name":"vg_lab", "lv_name":"cold", "lv_attr":"twi---tz--", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vg_lab", "lv_name":"plain", "lv_attr":"-wi-a-----", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vg_lab", "lv_name":"pool.1", "lv_attr":"twi---tz--", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vg_lab", "lv_name":"pool.1", "lv_attr":"twi-aotz--", "data_percent":"99.50", "metadata_percent":"12.21"},
+                  {"vg_name":"vg_lab", "lv_name":"pool_1", "lv_attr":"twi-a-tz--", "data_percent":"0.00", "metadata_percent":"10.84"},
+                  {"vg_name":"vg_lab", "lv_name":"thin1", "lv_attr":"Vwi-a-tz--", "data_percent":"19.43", "metadata_percent":""}
+              ]
+          }
       ]
-    }
-  ]
-}
+      ,
+      "log": [
+          {"log_seq_num":"1", "log_type":"warn", "log_context":"processing", "log_object_type":"lv", "log_object_name":"", "log_object_id":"", "log_object_group":"", "log_object_group_id":"", "log_message":"WARNING: VG name vg_lab is used by VGs 9Ixidi-UMi3-gi9p-A46P-DsMg-zwic-mVBx6W and GDyS8r-K4aC-cKva-Np5d-wiX3-6gJo-5m4ARA.", "log_errno":"0", "log_ret_code":"0"},
+          {"log_seq_num":"2", "log_type":"warn", "log_context":"processing", "log_object_type":"lv", "log_object_name":"", "log_object_id":"", "log_object_group":"", "log_object_group_id":"", "log_message":"Fix duplicate VG names with vgrename uuid, a device filter, or system IDs.", "log_errno":"0", "log_ret_code":"0"}
+      ]
+  }

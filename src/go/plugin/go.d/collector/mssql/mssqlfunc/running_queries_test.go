@@ -113,8 +113,8 @@ func TestRunningQueries_Response(t *testing.T) {
 			}.values(),
 		},
 		transactions: [][]driver.Value{
-			{57, serverNow.Add(-6 * time.Second), localAgo(time.Hour)},
-			{60, serverNow.Add(-10 * time.Second), localAgo(time.Hour)},
+			{57, serverNow.Add(-6 * time.Second), localAgo(time.Hour), 1000 + 57},
+			{60, serverNow.Add(-10 * time.Second), localAgo(time.Hour), 1000 + 60},
 		},
 		sessions: [][]driver.Value{
 			fixtureSession(57, true, "shop", 2),
@@ -487,7 +487,7 @@ func TestRunningQueries_BlockerResumed(t *testing.T) {
 				waitType: "LCK_M_X", waitMs: 950, blockedBy: 63,
 			}.values(),
 		},
-		transactions: [][]driver.Value{{63, serverNow.Add(-time.Minute), localAgo(time.Hour)}},
+		transactions: [][]driver.Value{{63, serverNow.Add(-time.Minute), localAgo(time.Hour), 1000 + 63}},
 		sessions:     [][]driver.Value{fixtureSessionStatus(57, true, "running", "worker", 0), blocker},
 	}.expect(mock)
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))

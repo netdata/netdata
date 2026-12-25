@@ -40,14 +40,13 @@ Follow [Choose The Task](./SKILL.md#choose-the-task) for explain, review and exe
 
 ## Function classes
 
-The canonical Functions v3 protocol
-(`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`) formally defines
-**two** Function classes, distinguished by the `has_history` flag
-in the `info` response:
+The Functions v3 protocol (`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`)
+describes two common table formats. Check the accepted parameters.
+`has_history: true` alone does not imply support for log pagination.
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
-| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `<db>:deadlock-info`, `<db>:error-info` |
+| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `mysql:error-info` |
 | **Log Explorer** | `true` | Backend filters / facets / histograms before sending; supports infinite scroll, anchor pagination, delta and PLAY modes | `systemd-journal`, `windows-events`, `macos-logs`, `otel-logs` |
 
 Two additional `type` values are used by purpose-built Functions
@@ -263,18 +262,69 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
-`mssql:query-history` lists the queries that finished between `after`
-and `before`, the last hour when both are absent, from SQL Server Query
-Store. Its counts and times can be totals of whole Query Store intervals,
-1 hour by default, not only of the requested range.
-A query that finished both before and after the range in one interval is
-listed too, because Query Store does not tell whether it also did in between.
+`mssql:query-history` estimates which SQL Server queries overlapped
+`after` to `before` (the last hour by default). Use `__sort` with
+`totalCpu`, `totalReads` or `totalLockWait`. Totals cover whole Query Store
+intervals, 1 hour by default. Check `Interval Start` and `Interval End`.
+For late finishes, the earliest finish minus the longest duration must
+precede `before` by more than 1% of the window, capped at 1 minute.
+Skip leading rows with `rowOptions` severity `warning` when ranking queries.
+Their `Query` names affected databases and explains the missing data.
+Treat `null` as unavailable. Wait totals can be partial, and turning off
+wait capture preserves earlier samples.
+
+`mssql:query-plan` shows one Query Store plan. Use `function=mssql:query-plan%20info` to list jobs, then repeat
+with `{"selections":{"__job":["<job-id>"]}}` to list queries for `statement`. A `statementId` from
+`mssql:query-history`, `mssql:plan-history` or Query Store results in `mssql:top-queries` works even for an
+unlisted query. Set `plan` to `auto` or the row's `planId` when available. Top Queries has no plan ID.
+Each row is an operator in plan order. `Parent` holds the `Order` of the operator that uses its rows.
+Costs and `Est. Rows` are estimates. `help` starts with the query and names databases without Query Store.
+Run totals in `help` combine plans with the same operators. Compile time and forcing status belong to the displayed ID.
+`?` hides a value that Netdata cannot match to the query text.
+
+`mssql:plan-history` lists changes between `after` and `before` (the last 24 hours by default), with averages
+per run before and after. Sort by `Extra Time` or `Last Change` with `{"selections":{"__sort":["Last Change"]}}`.
+`Last Change` uses the recorded completion that shows a change. Query Store can miss an earlier return within
+one interval. Check `Note` for excluded runs and compare `Avg Rows Before` with `Avg Rows After` to assess
+changes in workload. To inspect either plan in `mssql:query-plan`, keep the same `__job`, pass the row's
+`statementId` as `statement`, and pass `planId` or `previousPlanId` as `plan`.
+Leading rows with `rowOptions` severity `warning` name unreadable databases.
+
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
+`mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
+first. Without `after` it starts at the oldest report. The list fits 1,000 deadlock
+and session rows and keeps the newest deadlock whole. A session's `Parent` is
+its deadlock's `Row ID`. `Database ID N` means the name was missing. An empty
+`Query` can mean a missing frame or truncated `Batch`. `view:patterns` ranks the
+top 500 patterns across the timeframe, including occurrences omitted from the list.
+`Unidentified statements` counts deadlocks excluded from ranking. Inspect them
+in `view:deadlocks`, where `Same Pattern` and `Pattern` are empty.
+When both sources hold the graph, its `system_health` time determines the window.
+Narrow the timeframe to see rows omitted under `More deadlocks`.
+`Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
+unreadable reports or uncertain periods such as earlier session runs.
+`Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
+`mssql:error-info` lists up to 1,000 errors, newest first, from `after`
+(default oldest event) to `before` (exclusive). For older errors, use the
+`More errors` time in Unix seconds as `before`. Lists may overlap by one
+second. Only the newest 1,000 errors in any one second are accessible.
+Check notices (empty `Error`) before ruling out failures. `system_health`
+omits most ordinary errors. `Application`, `Login`, `Host` and `Database` are
+empty when unrecorded. For failed logins (18456), read `Message` for the login
+and reason. A client timeout raises no SQL Server error.
+`mssql:blocking-history` ranks blockers by estimated blocked session time
+between `after` and `before` (default last hour). Check `Note` on each
+`Not recorded` row for gaps or missing blockers. SQL Server reports are
+best effort, so an empty result cannot rule out blocking.
+`mssql:session-history` (logs) shows requests and blockers sampled every
+10 seconds, plus recovered reports. Both Functions use `server` instead
+of `__job` and serve retained history even after a job is disabled or
+removed. Enable recording with `functions.session_history.enabled`.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can

@@ -43,6 +43,7 @@ func (dcjc *DynCfgJobController) PlanInventory(batch DiscoveredJobInventoryBatch
 				if err != nil {
 					return nil, err
 				}
+				dcjc.observeOutputConflict(delta)
 				return dcjc.prepareCandidateDecision(ctx, scope, current, permit, delta)
 			},
 		},

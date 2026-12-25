@@ -32,6 +32,7 @@ import (
 	"github.com/golangsnmp/gomib"
 	gomibmib "github.com/golangsnmp/gomib/mib"
 	"github.com/klauspost/compress/zstd"
+	"github.com/netdata/netdata/go/plugins/internal/ianapen"
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
@@ -2624,14 +2625,10 @@ func fetchURL(url string) ([]byte, error) {
 
 func parsePENs(content []byte) map[string]string {
 	out := map[string]string{}
-	lines := strings.Split(string(content), "\n")
-	for i := 0; i < len(lines)-1; i++ {
-		id := strings.TrimSpace(lines[i])
-		if _, err := strconv.Atoi(id); err != nil {
-			continue
-		}
-		org := strings.TrimSpace(lines[i+1])
-		if org == "" || skipPENOrg(org) {
+	var parser ianapen.Parser
+	for line := range strings.SplitSeq(string(content), "\n") {
+		id, org, ok := parser.ParseLine(line)
+		if !ok || skipPENOrg(org) {
 			continue
 		}
 		out[id] = safeSlug(org)

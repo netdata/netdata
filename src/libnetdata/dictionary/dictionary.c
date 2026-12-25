@@ -1192,6 +1192,12 @@ void *dictionary_acquired_item_value(DICT_ITEM_CONST DICTIONARY_ITEM *item) {
     return NULL;
 }
 
+// True once the item's deletion has been published (see dictionary.h). Only for an item the caller holds a
+// reference to, and only for master dictionaries (a view's item also depends on its master's deletion).
+bool dictionary_acquired_item_is_deleted(DICT_ITEM_CONST DICTIONARY_ITEM *item) {
+    return item_flag_check(item, ITEM_FLAG_DELETED);
+}
+
 size_t dictionary_acquired_item_references(DICT_ITEM_CONST DICTIONARY_ITEM *item) {
     if(likely(item))
         return DICTIONARY_ITEM_REFCOUNT_GET_SOLE(item);

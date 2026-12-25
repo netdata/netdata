@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -130,15 +129,12 @@ func (f *damagedFiles) target(path string, now time.Time) (target, fate string) 
 }
 
 // find adds the files that earlier writers of the stream set aside.
-func (f *damagedFiles) find(dir string) error {
+func (f *damagedFiles) find(dir, source string) error {
 	if f.scope != OwnerRetention {
 		return nil // The journal SDK's retention finds them.
 	}
-	err := forEachMachineFile(dir, damagedPrefix, func(path string) {
-		number := path[strings.LastIndexByte(path, '.')+1:]
-		if nanos, err := strconv.ParseInt(number, 10, 64); err == nil {
-			f.kept = append(f.kept, damagedFile{path: path, since: time.Unix(0, nanos)})
-		}
+	err := forEachSetAside(dir, source, damagedPrefix, f.scope, func(path string, nanos int64) {
+		f.kept = append(f.kept, damagedFile{path: path, since: time.Unix(0, nanos)})
 	})
 	slices.SortFunc(f.kept, func(a, b damagedFile) int { return cmp.Compare(a.since.UnixNano(), b.since.UnixNano()) })
 	return err

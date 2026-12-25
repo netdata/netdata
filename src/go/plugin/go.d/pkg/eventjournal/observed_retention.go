@@ -35,16 +35,25 @@ type archivedObservedRange struct {
 	observedRange
 }
 
+// Only immutable archive bounds survive closing a job. Every lookup checks
+// the archive path, sequence range and tail timestamp against fresh headers.
+type archiveCache struct {
+	archives map[string]archivedObservedRange
+}
+
 type observedAgeRetention struct {
+	*archiveCache
 	maxAge, rotation uint64 // usec
 	logConfig        sdkjournal.LogConfig
 	active           observedRange
 	activeHead       uint64
-	archives         map[string]archivedObservedRange
 	pendingSync      map[string]struct{}
 }
 
-func newObservedAgeRetention(p Policy) *observedAgeRetention {
+func newObservedAgeRetention(p Policy, cache *archiveCache) *observedAgeRetention {
+	if cache == nil {
+		cache = &archiveCache{}
+	}
 	maxAge := uint64(max(1, p.MaxDuration.Microseconds()))
 	rotation := uint64(p.RotationDuration.Microseconds())
 	if p.RotationDuration <= 0 {
@@ -53,9 +62,10 @@ func newObservedAgeRetention(p Policy) *observedAgeRetention {
 		rotation = (maxAge + ageRotationDivisor - 1) / ageRotationDivisor
 	}
 	return &observedAgeRetention{
-		maxAge:      maxAge,
-		rotation:    max(1, rotation),
-		pendingSync: make(map[string]struct{}),
+		archiveCache: cache,
+		maxAge:       maxAge,
+		rotation:     max(1, rotation),
+		pendingSync:  make(map[string]struct{}),
 	}
 }
 

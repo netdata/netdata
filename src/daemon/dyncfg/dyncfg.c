@@ -67,6 +67,21 @@ static void dyncfg_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, void *v
     dyncfg_cleanup(df);
 }
 
+// A sparse flag record need not supply a type. Recompute the same relation
+// when a live registration makes it a job for the first time.
+static void dyncfg_set_template(DYNCFG *df, const char *id) {
+    string_freez(df->template);
+    df->template = NULL;
+    if(df->type == DYNCFG_TYPE_JOB) {
+        const char *last_colon = strrchr(id, ':');
+        if(last_colon)
+            df->template = string_strndupz(id, last_colon - id);
+        else
+            nd_log(NDLS_DAEMON, NDLP_WARNING,
+                   "DYNCFG: id '%s' is a job, but does not contain a colon to find the template", id);
+    }
+}
+
 static void dyncfg_insert_cb(const DICTIONARY_ITEM *item, void *value, void *data __maybe_unused) {
     DYNCFG *df = value;
     dyncfg_normalize(df);
@@ -87,14 +102,7 @@ static void dyncfg_insert_cb(const DICTIONARY_ITEM *item, void *value, void *dat
     snprintfz(buf, buf_size, PLUGINSD_FUNCTION_CONFIG " %s", id);
     df->function = string_strdupz(buf);
 
-    if(df->type == DYNCFG_TYPE_JOB && !df->template) {
-        const char *last_colon = strrchr(id, ':');
-        if(last_colon)
-            df->template = string_strndupz(id, last_colon - id);
-        else
-            nd_log(NDLS_DAEMON, NDLP_WARNING,
-                   "DYNCFG: id '%s' is a job, but does not contain a colon to find the template", id);
-    }
+    dyncfg_set_template(df, id);
 }
 
 static void dyncfg_react_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
@@ -142,6 +150,7 @@ static bool dyncfg_conflict_cb(const DICTIONARY_ITEM *item __maybe_unused, void 
 
     if(v->type != nv->type) {
         SWAP(v->type, nv->type);
+        dyncfg_set_template(v, dictionary_acquired_item_name(item));
         changes++;
     }
 
@@ -214,6 +223,7 @@ static bool dyncfg_conflict_cb(const DICTIONARY_ITEM *item __maybe_unused, void 
 
 void dyncfg_init_low_level(bool load_saved) {
     if(!dyncfg_globals.nodes) {
+        dyncfg_guards_init();
         dyncfg_globals.nodes = dictionary_create_advanced(DICT_OPTION_FIXED_SIZE | DICT_OPTION_DONT_OVERWRITE_VALUE, &dictionary_stats_category_dyncfg, sizeof(DYNCFG));
         dictionary_register_insert_callback(dyncfg_globals.nodes, dyncfg_insert_cb, NULL);
         dictionary_register_react_callback(dyncfg_globals.nodes, dyncfg_react_cb, NULL);
@@ -236,9 +246,11 @@ void dyncfg_init_low_level(bool load_saved) {
 }
 
 void dyncfg_shutdown_low_level(void) {
+    dyncfg_files_shutdown();
     if(dyncfg_globals.nodes) {
         dictionary_destroy(dyncfg_globals.nodes);
         dyncfg_globals.nodes = NULL;
+        dyncfg_guards_destroy();
     }
     
     freez((void *)dyncfg_globals.dir);
@@ -283,41 +295,33 @@ const DICTIONARY_ITEM *dyncfg_add_internal(const struct dyncfg_add_spec *spec, b
     return item;
 }
 
-static void dyncfg_send_updates(const char *id) {
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item_advanced(dyncfg_globals.nodes, id, -1);
-    if(!item) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: asked to update plugin for configuration '%s', but it is not found.", id);
+static void dyncfg_send_updates(const struct dyncfg_add_spec *s, const DICTIONARY_ITEM *item, DYNCFG *df) {
+    if(s->type != DYNCFG_TYPE_TEMPLATE) {
+        dyncfg_echo(item, df, s->id, DYNCFG_CMD_UPDATE);
         return;
     }
 
-    DYNCFG *df = dictionary_acquired_item_value(item);
-
-    if(df->type == DYNCFG_TYPE_SINGLE || df->type == DYNCFG_TYPE_JOB) {
-        if (df->cmds & DYNCFG_CMD_UPDATE && df->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG && df->dyncfg.payload && buffer_strlen(df->dyncfg.payload))
-            dyncfg_echo_update(item, df, id);
-    }
-    else if(df->type == DYNCFG_TYPE_TEMPLATE && (df->cmds & DYNCFG_CMD_ADD)) {
-        STRING *template = string_strdupz(id);
-
-        size_t len = strlen(id);
-        DYNCFG *df_job;
-        dfe_start_reentrant(dyncfg_globals.nodes, df_job) {
-            const char *id_template = df_job_dfe.name;
-            if(df_job->type == DYNCFG_TYPE_JOB &&                   // it is a job
-                df_job->current.source_type == DYNCFG_SOURCE_TYPE_DYNCFG && // it is dynamically configured
-                df_job->template == template &&                     // it has the same template name
-                strncmp(id_template, id, len) == 0 &&               // the template name matches (redundant)
-                id_template[len] == ':' &&                          // immediately after the template there is ':'
-                id_template[len + 1]) {                             // and there is something else after the ':'
-                dyncfg_echo_add(item, df_job_dfe.item, df, df_job, id, &id_template[len + 1]);
-            }
+    STRING *template = string_strdupz(s->id);
+    size_t len = strlen(s->id);
+    DYNCFG *job;
+    dfe_start_reentrant(dyncfg_globals.nodes, job) {
+        if(strncmp(job_dfe.name, s->id, len) || job_dfe.name[len] != ':' || strchr(job_dfe.name + len + 1, ':'))
+            continue;
+        CLEAN_DYNCFG_GUARD guard = dyncfg_lock(job_dfe.name);
+        if(dyncfg_lookup(s->id) != df || df->transport != s->transport || df->registration.phase != DYNCFG_LEGACY)
+            break;
+        if(dyncfg_lookup(job_dfe.name) != job || dyncfg_retire_private_child(job_dfe.name, job, 0))
+            continue;
+        if(job->type == DYNCFG_TYPE_JOB && job->template == template &&
+           job->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG) {
+            // A plugin-only downgrade still owes this child a legacy Add.
+            job->registration = (struct dyncfg_registration){0};
+            dyncfg_unlock(&guard);
+            dyncfg_echo(job_dfe.item, job, job_dfe.name, DYNCFG_CMD_ADD);
         }
-        dfe_done(df_job);
-
-        string_freez(template);
     }
-
-    dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+    dfe_done(job);
+    string_freez(template);
 }
 
 bool dyncfg_is_user_disabled(const char *id) {
@@ -403,6 +407,7 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
         return false;
     }
 
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(s.id);
     if(s.type == DYNCFG_TYPE_JOB && !dyncfg_job_has_registered_template(s.id)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: job id '%s' does not have a registered template. Ignoring dynamic configuration for it.", s.id);
         return false;
@@ -420,6 +425,11 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
         nd_log(NDLS_DAEMON, NDLP_NOTICE, "%s", buffer_tostring(t));
     }
 
+    if(s.generation && (!s.restore_role || !*s.restore_role))
+        return false;
+    if(!dyncfg_registration_accept(&s, dyncfg_lookup(s.id)))
+        return true;
+
     const DICTIONARY_ITEM *item = dyncfg_add_internal(&s, true);
     if(unlikely(!item)) {
         // the nodes dictionary is destroyed - no callback ran, so the RAW
@@ -432,8 +442,8 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
 
     DYNCFG *df = dictionary_acquired_item_value(item);
 
-//    if(df->source_type == DYNCFG_SOURCE_TYPE_DYNCFG && !df->saves)
-//        nd_log(NDLS_DAEMON, NDLP_WARNING, "DYNCFG: configuration '%s' is created with source type dyncfg, but we don't have a saved configuration for it", id);
+    struct dyncfg_delivery *delivery = dyncfg_registration_start(&s, df);
+    uint64_t binding = df->registration.binding;
 
     nrpc_serving_started();
     nrpc_method_register(&(struct nrpc_method_desc) {
@@ -450,6 +460,16 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
         .handler = dyncfg_function_intercept_cb,
     });
 
+    if(s.generation) {
+        dyncfg_unlock(&guard);
+        dyncfg_deliver(delivery);
+        if(s.type == DYNCFG_TYPE_TEMPLATE)
+            dyncfg_restore_children(s.id, binding, DYNCFG_CMD_ADD);
+        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+        return true;
+    }
+
+    bool send_updates = !(df->current.source_type == DYNCFG_SOURCE_TYPE_DYNCFG && df->type == DYNCFG_TYPE_JOB);
     if(df->type != DYNCFG_TYPE_TEMPLATE && (df->cmds & (DYNCFG_CMD_ENABLE|DYNCFG_CMD_DISABLE))) {
         DYNCFG_CMDS status_to_send_to_plugin =
             (df->dyncfg.user_disabled || df->current.status == DYNCFG_STATUS_DISABLED) ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE;
@@ -457,11 +477,13 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
         if (status_to_send_to_plugin == DYNCFG_CMD_ENABLE && dyncfg_is_user_disabled(string2str(df->template)))
             status_to_send_to_plugin = DYNCFG_CMD_DISABLE;
 
+        dyncfg_unlock(&guard);
         dyncfg_echo(item, df, s.id, status_to_send_to_plugin);
     }
 
-    if(!(df->current.source_type == DYNCFG_SOURCE_TYPE_DYNCFG && df->type == DYNCFG_TYPE_JOB))
-        dyncfg_send_updates(s.id);
+    dyncfg_unlock(&guard);
+    if(send_updates)
+        dyncfg_send_updates(&s, item, df);
 
     dictionary_acquired_item_release(dyncfg_globals.nodes, item);
 
@@ -469,30 +491,78 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
 }
 
 void dyncfg_del_low_level(RRDHOST *host, const char *id) {
+    dyncfg_plugin_delete(host, id, NULL, NULL);
+}
+
+// A replaced template cannot own retries or an unfinished Add. Drop its
+// private method as for DELETE, preserving any actual saved record.
+bool dyncfg_retire_private_child(const char *id, DYNCFG *df, uint64_t parent) {
+    struct dyncfg_registration *r = &df->registration;
+    if(r->parent == parent || (!r->hidden && r->phase != DYNCFG_ADDING))
+        return false;
+    RRDHOST *host = dyncfg_rrdhost(df);
+    if(host)
+        nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
+    if(df->dyncfg.saves || dyncfg_file_present(id)) {
+        *r = (struct dyncfg_registration){.phase = DYNCFG_WITHDRAWN};
+        return false;
+    }
+    dictionary_del(dyncfg_globals.nodes, id);
+    return true;
+}
+
+void dyncfg_plugin_unlist(const char *id, struct nrpc_transport *transport, const char *generation) {
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    DYNCFG *df = dyncfg_lookup(id);
+    if(generation && dyncfg_registration_matches(df, transport, generation) && df->type == DYNCFG_TYPE_JOB &&
+       !df->registration.hidden) {
+        // Stock retries keep a private method until withdrawal or relist.
+        df->registration.hidden = true;
+        DYNCFG *parent = dyncfg_parent(df);
+        if(parent && (df->registration.policy_pending || parent->dyncfg.user_disabled ||
+                      df->dyncfg.user_disabled || df->registration.disable_requested)) {
+            // A wrapped command dispatched before the unlist can arrive
+            // afterwards. Replace it with a decision for the hidden owner.
+            struct dyncfg_delivery *delivery = dyncfg_apply_policy(id, df, parent, DYNCFG_CMD_ENABLE);
+            dyncfg_unlock(&guard);
+            dyncfg_deliver(delivery);
+        }
+    }
+}
+
+void dyncfg_plugin_delete(RRDHOST *host, const char *id, struct nrpc_transport *transport, const char *generation) {
     if(!dyncfg_is_valid_id(id)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: id '%s' is invalid. Ignoring dynamic configuration for it.", id);
         return;
     }
 
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
-    if(item) {
-        DYNCFG *df = dictionary_acquired_item_value(item);
-        nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
-
-        bool garbage_collect = false;
-        if(df->dyncfg.saves == 0) {
-            dictionary_del(dyncfg_globals.nodes, id);
-            garbage_collect = true;
-        }
-
-        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
-
-        if(garbage_collect)
-            dictionary_garbage_collect(dyncfg_globals.nodes);
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    DYNCFG *df = dyncfg_lookup(id);
+    if(!dyncfg_registration_matches(df, transport, generation))
+        return;
+    nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
+    if(df->registration.stock_add) {
+        dyncfg_begin_add(df, df->registration.parent, df->registration.stock_add, df->registration.edit_deadline);
+        return;
     }
+    if(df->registration.mutation == DYNCFG_CMD_REMOVE) {
+        df->registration.published = false;
+        return; // the accepted Remove owns deletion
+    }
+    if(!df->dyncfg.saves && !dyncfg_file_present(id)) {
+        dictionary_del(dyncfg_globals.nodes, id);
+        dyncfg_unlock(&guard);
+        dictionary_garbage_collect(dyncfg_globals.nodes);
+    }
+    else if(generation)
+        df->registration = (struct dyncfg_registration){.phase = DYNCFG_WITHDRAWN};
 }
 
 void dyncfg_status_low_level(RRDHOST *host __maybe_unused, const char *id, DYNCFG_STATUS status) {
+    dyncfg_plugin_status(id, status, NULL, NULL);
+}
+
+void dyncfg_plugin_status(const char *id, DYNCFG_STATUS status, struct nrpc_transport *transport, const char *generation) {
     if(!dyncfg_is_valid_id(id)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: id '%s' is invalid. Ignoring dynamic configuration for it.", id);
         return;
@@ -503,11 +573,11 @@ void dyncfg_status_low_level(RRDHOST *host __maybe_unused, const char *id, DYNCF
         return;
     }
 
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
-    if(item) {
-        DYNCFG *df = dictionary_acquired_item_value(item);
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    DYNCFG *df = dyncfg_lookup(id);
+    if(dyncfg_registration_matches(df, transport, generation) && !df->registration.hidden) {
         df->current.status = status;
-        dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+        df->registration.health++;
     }
 }
 

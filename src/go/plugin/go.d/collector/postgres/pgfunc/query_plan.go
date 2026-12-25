@@ -206,7 +206,7 @@ func (g *genericPlan) help(stmt *viewStatement) string {
 	}
 	var b strings.Builder
 	b.WriteString(statementHelp(stmt))
-	fmt.Fprintf(&b, "%s Plan History events name this plan by its fingerprint, %s.\n", genericPlanHelp,
+	fmt.Fprintf(&b, "%s Plan Changes events name this plan by its fingerprint, %s.\n", genericPlanHelp,
 		explain.Fingerprint(g.plan.Rows()))
 	fmt.Fprintf(&b, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+

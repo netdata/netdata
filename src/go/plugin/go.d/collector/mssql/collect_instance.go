@@ -4,6 +4,7 @@ package mssql
 
 import (
 	"context"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
@@ -26,19 +27,32 @@ func (c *Collector) collectInstance(ctx context.Context) error {
 }
 
 func (c *Collector) collectSessions(ctx context.Context) error {
+	var start time.Time
 	var user, internal int64
 	var version string
 	var edition int
-	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal, &version, &edition); err != nil {
+	if err := c.queryRow(ctx, querySessions, "sessions", &start, &user, &internal, &version, &edition); err != nil {
 		return err
 	}
 	c.refreshServerInfo(version, edition)
+	c.forgetOtherServer(start)
 
 	m := &c.metrics.instance
 	m.userConnections.Observe(float64(user))
 	m.userSessions.Observe(float64(user))
 	m.internalSessions.Observe(float64(internal))
 	return nil
+}
+
+// forgetOtherServer drops what earlier collections remember when the server was restarted or the job
+// now reaches another one.
+func (c *Collector) forgetOtherServer(start time.Time) {
+	if start.Equal(c.serverStart) {
+		return
+	}
+	c.serverStart = start
+	c.databaseIO = nil
+	c.backups = backupHistory{}
 }
 
 func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
@@ -57,8 +71,8 @@ func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
 
 func (c *Collector) collectOldestTransaction(ctx context.Context) error {
 	var age int64
-	query := c.currentServerInfo().forDiagnostics().OldestTransactionQuery()
-	if err := c.queryRow(ctx, query, "oldest transaction", &age); err != nil {
+	err := c.queryRow(ctx, mssqlfunc.QueryOldestTransaction, "oldest transaction", &age)
+	if err != nil {
 		return err
 	}
 

@@ -3,295 +3,314 @@
 package memcached
 
 import (
+	"bufio"
 	"context"
-	"errors"
+	"io"
+	"net"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataMemcachedStats, _ = os.ReadFile("testdata/stats.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataMemcachedStats": dataMemcachedStats,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
+	for name, tc := range map[string]struct {
+		address string
+		wantErr bool
 	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				return conf
-			}(),
-		},
-	}
-
-	for name, test := range tests {
+		"defaults":   {address: New().Address},
+		"no address": {wantErr: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			c.Address = tc.address
+			if tc.wantErr {
+				assert.Error(t, c.Init(t.Context()))
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, c.Init(t.Context()))
 			}
-		})
-	}
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newMemcachedConn = func(config Config) memcachedConn { return prepareMockOk() }
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newMemcachedConn = func(config Config) memcachedConn { return prepareMockOk() }
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockMemcachedConn
-		wantFail    bool
-	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOk,
-		},
-		"err on connect": {
-			wantFail:    true,
-			prepareMock: prepareMockErrOnConnect,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.newMemcachedConn = func(config Config) memcachedConn { return mock }
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock             func() *mockMemcachedConn
-		wantMetrics             map[string]int64
-		disconnectBeforeCleanup bool
-		disconnectAfterCleanup  bool
+	srv := newTestServer(t, string(readFile(t, "testdata/stats.txt")))
+	c := newTestCollector(t, srv.address)
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"available_bytes":      67108831,
+		"bytes":                33,
+		"bytes_read":           108662,
+		"bytes_written":        9761348,
+		"cas_badval":           0,
+		"cas_hits":             0,
+		"cas_misses":           0,
+		"cmd_get":              1,
+		"cmd_set":              1,
+		"cmd_touch":            0,
+		"curr_connections":     3,
+		"curr_items":           0,
+		"decr_hits":            0,
+		"decr_misses":          0,
+		"delete_hits":          0,
+		"delete_misses":        0,
+		"evictions":            0,
+		"get_hits":             0,
+		"get_misses":           1,
+		"incr_hits":            0,
+		"incr_misses":          0,
+		"reclaimed":            1,
+		"rejected_connections": 0,
+		"total_connections":    39,
+		"total_items":          1,
+		"touch_hits":           0,
+		"touch_misses":         0,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	assert.EqualValues(t, 1, srv.connections.Load())
+}
+
+func TestCollector_AvailableMemory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stats []string
+		want  map[string]float64
 	}{
-		"success case": {
-			prepareMock:             prepareMockOk,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
-			wantMetrics: map[string]int64{
-				"avail":                67108831,
-				"bytes":                33,
-				"bytes_read":           108662,
-				"bytes_written":        9761348,
-				"cas_badval":           0,
-				"cas_hits":             0,
-				"cas_misses":           0,
-				"cmd_get":              1,
-				"cmd_set":              1,
-				"cmd_touch":            0,
-				"curr_connections":     3,
-				"curr_items":           0,
-				"decr_hits":            0,
-				"decr_misses":          0,
-				"delete_hits":          0,
-				"delete_misses":        0,
-				"evictions":            0,
-				"get_hits":             0,
-				"get_misses":           1,
-				"incr_hits":            0,
-				"incr_misses":          0,
-				"limit_maxbytes":       67108864,
-				"reclaimed":            1,
-				"rejected_connections": 0,
-				"total_connections":    39,
-				"total_items":          1,
-				"touch_hits":           0,
-				"touch_misses":         0,
-			},
+		"empty cache": {
+			stats: []string{"bytes 0", "limit_maxbytes 500"},
+			want:  map[string]float64{"bytes": 0, "available_bytes": 500},
 		},
-		"error response": {
-			prepareMock:             prepareMockErrorResponse,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
+		"full cache": {
+			stats: []string{"bytes 500", "limit_maxbytes 500"},
+			want:  map[string]float64{"bytes": 500, "available_bytes": 0},
 		},
-		"unexpected response": {
-			prepareMock:             prepareMockUnexpectedResponse,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
+		// The used bytes include the items on flash.
+		"flash storage": {
+			stats: []string{"extstore_limit_maxbytes 9000", "limit_maxbytes 500", "bytes 1200"},
+			want:  map[string]float64{"bytes": 1200},
 		},
-		"empty response": {
-			prepareMock:             prepareMockEmptyResponse,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  true,
+		"no limit": {
+			stats: []string{"bytes 72"},
+			want:  map[string]float64{"bytes": 72},
 		},
-		"err on connect": {
-			prepareMock:             prepareMockErrOnConnect,
-			disconnectBeforeCleanup: false,
-			disconnectAfterCleanup:  false,
+		"no used bytes": {
+			stats: []string{"limit_maxbytes 500", "curr_items 3"},
+			want:  map[string]float64{"curr_items": 3},
 		},
-		"err on query stats": {
-			prepareMock:             prepareMockErrOnQueryStats,
-			disconnectBeforeCleanup: true,
-			disconnectAfterCleanup:  true,
+		// More than an int64 holds.
+		"invalid used bytes": {
+			stats: []string{"limit_maxbytes 500", "bytes 18446744073709551615", "curr_items 3"},
+			want:  map[string]float64{"curr_items": 3},
 		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.newMemcachedConn = func(config Config) memcachedConn { return mock }
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
-
-			assert.Equal(t, test.disconnectBeforeCleanup, mock.disconnectCalled, "disconnect before cleanup")
-			collr.Cleanup(context.Background())
-			assert.Equal(t, test.disconnectAfterCleanup, mock.disconnectCalled, "disconnect after cleanup")
+			c := newTestCollector(t, newTestServer(t, statsReply(tc.stats...)).address)
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func prepareMockOk() *mockMemcachedConn {
-	return &mockMemcachedConn{
-		statsResponse: dataMemcachedStats,
+func TestCollector_FailedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply   string
+		wantErr string
+	}{
+		"authentication required": {
+			reply:   "CLIENT_ERROR unauthenticated\r\n",
+			wantErr: `command 'stats': unexpected reply: "CLIENT_ERROR unauthenticated"`,
+		},
+		"connection limit": {
+			reply:   "ERROR Too many open connections\r\n",
+			wantErr: `command 'stats': unexpected reply: "ERROR Too many open connections"`,
+		},
+		"another server": {
+			reply:   "HTTP/1.1 400 Bad Request\r\n\r\n",
+			wantErr: `command 'stats': unexpected reply: "HTTP/1.1 400 Bad Request"`,
+		},
+		"no reply": {
+			wantErr: "command 'stats': connection closed before the end of the reply",
+		},
+		"incomplete reply": {
+			reply:   "STAT bytes 42\r\nSTAT curr_",
+			wantErr: "command 'stats': connection closed before the end of the reply",
+		},
+		"no known statistics": {
+			reply:   statsReply("uptime 5028", "version 1.6.24"),
+			wantErr: "command 'stats': the reply has none of the statistics",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer(t, tc.reply)
+			c := newTestCollector(t, srv.address)
+
+			assert.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, c.MetricStore().Read().HostScopes())
+
+			// Each failed query closed its connection, and the next one works again.
+			srv.setReply(statsReply("curr_items 8"))
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]float64{"curr_items": 8}, got)
+			assert.EqualValues(t, 3, srv.connections.Load())
+		})
 	}
 }
 
-func prepareMockErrorResponse() *mockMemcachedConn {
-	return &mockMemcachedConn{
-		statsResponse: []byte("ERROR"),
+func TestCollector_FailedConnection(t *testing.T) {
+	c := newTestCollector(t, unusedAddress(t))
+	assert.ErrorContains(t, c.Check(t.Context()), "connect to Memcached")
+	assert.ErrorContains(t, c.Collect(t.Context()), "connect to Memcached")
+}
+
+func TestCollector_Canceled(t *testing.T) {
+	t.Run("before the query", func(t *testing.T) {
+		srv := newTestServer(t, statsReply("curr_items 8"))
+		c := newTestCollector(t, srv.address)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+		assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+		assert.Zero(t, srv.connections.Load())
+	})
+
+	for name, reply := range map[string]string{
+		"during a query that completes": statsReply("curr_items 8"),
+		"during a query that fails":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			srv := newTestServer(t, reply)
+			srv.onCommand = cancel
+			c := newTestCollector(t, srv.address)
+			assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+		})
 	}
 }
 
-func prepareMockErrOnConnect() *mockMemcachedConn {
-	return &mockMemcachedConn{
-		errOnConnect: true,
+func TestCollector_Cleanup(t *testing.T) {
+	srv := newTestServer(t, statsReply("curr_items 8"))
+	c := newTestCollector(t, srv.address)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, srv.open.Load())
+
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.Eventually(t, func() bool { return srv.open.Load() == 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
+func newTestCollector(t *testing.T, address string) *Collector {
+	t.Helper()
+	c := New()
+	c.Address = address
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+// testServer sends the reply to each stats command. It closes the connection after a reply without the final END.
+type testServer struct {
+	address     string
+	reply       atomic.Pointer[string]
+	connections atomic.Int32 // accepted since the start
+	open        atomic.Int32
+	onCommand   func() // set it before the first connection
+}
+
+func newTestServer(t *testing.T, reply string) *testServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	srv := &testServer{
+		address: listener.Addr().String(),
+	}
+	srv.setReply(reply)
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			srv.connections.Add(1)
+			srv.open.Add(1)
+			go srv.serve(conn)
+		}
+	}()
+
+	return srv
+}
+
+func (s *testServer) setReply(reply string) {
+	s.reply.Store(&reply)
+}
+
+func (s *testServer) serve(conn net.Conn) {
+	defer s.open.Add(-1)
+	defer func() { _ = conn.Close() }()
+
+	for sc := bufio.NewScanner(conn); sc.Scan(); {
+		if s.onCommand != nil {
+			s.onCommand()
+		}
+		reply := *s.reply.Load()
+		if sc.Text() != "stats" {
+			reply = "ERROR\r\n"
+		}
+		if _, err := io.WriteString(conn, reply); err != nil || !strings.HasSuffix(strings.TrimSpace(reply), "END") {
+			return
+		}
 	}
 }
 
-func prepareMockErrOnQueryStats() *mockMemcachedConn {
-	return &mockMemcachedConn{
-		errOnQueryStats: true,
+// statsReply returns a complete reply with the given statistics, each a name and a value.
+func statsReply(stats ...string) string {
+	var sb strings.Builder
+	for _, stat := range stats {
+		sb.WriteString("STAT " + stat + "\r\n")
 	}
+	return sb.String() + "END\r\n"
 }
 
-func prepareMockUnexpectedResponse() *mockMemcachedConn {
-	return &mockMemcachedConn{
-		statsResponse: []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit."),
-	}
+func unusedAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return address
 }
 
-func prepareMockEmptyResponse() *mockMemcachedConn {
-	return &mockMemcachedConn{}
-}
-
-type mockMemcachedConn struct {
-	errOnConnect     bool
-	errOnQueryStats  bool
-	statsResponse    []byte
-	disconnectCalled bool
-}
-
-func (m *mockMemcachedConn) connect() error {
-	if m.errOnConnect {
-		return errors.New("mock.connect() error")
-	}
-	return nil
-}
-
-func (m *mockMemcachedConn) disconnect() {
-	m.disconnectCalled = true
-}
-
-func (m *mockMemcachedConn) queryStats() ([]byte, error) {
-	if m.errOnQueryStats {
-		return nil, errors.New("mock.queryStats() error")
-	}
-	return m.statsResponse, nil
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

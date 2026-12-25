@@ -18,41 +18,79 @@ modules:
       keywords:
         - memcached
         - memcache
-        - cache
-        - database
+        - memory cache
+        - key-value store
+        - cache hit ratio
     overview:
       data_collection:
-        metrics_description: "Monitor Memcached metrics for proficient in-memory key-value store operations. Track cache hits, misses, and memory usage for efficient data caching."
-        method_description: "It reads the server's response to the `stats` command."
+        metrics_description: |
+          Monitor Memcached servers: the used and available memory of the cache, the stored and evicted items, the requests, the network traffic and the connections.
+
+          For each type of request that needs an existing item, such as get, delete or increment, a chart shows the share of requests that found the item (hits) and the share that did not (misses).
+        method_description: |
+          Netdata connects to Memcached over TCP, by default to `127.0.0.1:11211`, or through its Unix socket, and keeps one connection open between collections. On every collection it sends the `stats` command of the Memcached [text protocol](https://github.com/memcached/memcached/blob/1.6.47/doc/protocol.txt#L1288). The reply has the statistics of the server, not the cached data.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          Only when Memcached uses a Unix socket: the `netdata` user needs write permission for that socket.
       default_behavior:
         auto_detection:
           description: |
-            If no configuration is given, collector will attempt to connect to memcached instance on `127.0.0.1:11211` address.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches a process named `memcached`, or any process that listens on port 11211, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers with port 11211, and containers of the `memcached` image or of an image whose name ends in `/memcached`. It creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
+
+            Add a job yourself if Memcached uses a Unix socket. If several Memcached servers run on the same host outside containers, Netdata finds only one of them: add a job for each of the others.
         limits:
-          description: ""
+          description: |
+            - Netdata cannot monitor a server that requires authentication (`-S` or `-Y`), or that accepts only the binary protocol (`-B binary`). A server with TLS (`-Z`) needs an extra listener without TLS for Netdata, as Troubleshooting shows.
+            - The hits and misses show the shares since Memcached started, not those of the last seconds. On a server that has run for a long time, they change slowly.
+            - The total, evicted and reclaimed items also count from the start of Memcached.
+            - The `current` line of the Connections chart shows how fast the number of open connections grows, not the number itself. With a stable number of clients it is zero.
+            - With flash storage (`ext_path`), the used cache size includes the items on flash. Netdata then does not show the available size, and the alerts on the cache size do not work.
+            - A failed collection leaves a gap in all charts, not a zero.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: UNIX socket access
+          - title: Allow connections from the Netdata host
             description: |
-              If you are connecting to Memcached via its UNIX socket, ensure that the `netdata` user
-              has permission to access it. You can do this by:
+              Needed only when Netdata runs on another host than Memcached. The Debian, Ubuntu and RHEL packages make Memcached listen on the loopback addresses only, so a connection from another host is refused.
 
-              1. Adding the `netdata` user to the `memcache` group.
+              :::caution
+
+              Memcached does not ask clients for a password: any client that reaches its port can read, change and delete the cached data. Allow the port only from trusted hosts.
+
+              :::
+
+              1. Make Memcached listen on an address that the Netdata host can reach, for example `192.0.2.20`. Keep `127.0.0.1` for the local clients.
+
+                 - Debian and Ubuntu: add the line `-l 192.0.2.20` to `/etc/memcached.conf`.
+                 - RHEL: add the address to `OPTIONS` in `/etc/sysconfig/memcached`, for example `OPTIONS="-l 127.0.0.1,::1,192.0.2.20"`.
+
+              2. Restart Memcached with `sudo systemctl restart memcached`. The restart empties the cache.
+
+              3. In the firewall of the Memcached host, allow TCP port 11211 from the Netdata host only.
+          - title: Give Netdata access to the Unix socket
+            description: |
+              Needed only when Memcached uses a Unix socket (`-s`). By default, only the user that runs Memcached can connect to it. These steps are for Debian and Ubuntu, where that user and its group are named `memcache`.
+
+              1. Add the line `-a 0770` to `/etc/memcached.conf`, so that the group can connect too.
+
+              2. Restart Memcached with `sudo systemctl restart memcached`. The restart empties the cache.
+
+              3. Add the `netdata` user to the group:
+
                  ```bash
-                 sudo gpasswd -a netdata memcache
+                 sudo usermod -aG memcache netdata
                  ```
-              2. Configuring the socket permissions in `/etc/memcached.conf` so the group has access (e.g. `-a 770`).
 
-              **Note**: You may need to restart Memcached after making these changes for them to take effect.
+              4. Restart Netdata.
       configuration:
         file:
           name: go.d/memcached.conf
@@ -63,30 +101,30 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: Memcached server address (`IP:PORT`).
+              description: Address of the Memcached server, as `host:port` or as the full path of its Unix socket.
               default_value: 127.0.0.1:11211
               required: true
               group: Target
             - name: timeout
-              description: Connection, read, write, and name resolution timeout (seconds).
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if Memcached can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -103,26 +141,88 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Memcached on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:11211
+            - name: Unix socket
+              description: Memcached that uses a Unix socket.
+              config: |
+                jobs:
+                  - name: local
+                    address: /run/memcached/memcached.sock
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Memcached on the local host and on a remote one, which must accept connections from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:11211
 
                   - name: remote
-                    address: 203.0.113.0:11211
+                    address: 192.0.2.20:11211
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address`, for example to `127.0.0.1:11211`.
+          - error: "connect to Memcached: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port, or is a relative path of a Unix socket.
+            fix: Add the port, for example `127.0.0.1:11211`, or use the full path of the socket, for example `/run/memcached/memcached.sock`.
+          - error: "connect to Memcached: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to Memcached: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - Memcached does not run, or uses another port.
+              - Memcached listens only on `127.0.0.1` of another host.
+              - Memcached uses a Unix socket (`-s`), which turns off its TCP port.
+            fix: Start Memcached, and set `address` to the address or the socket that it uses. For another host, follow the steps in Prerequisites.
+          - error: "connect to Memcached: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow the Memcached port from the Netdata host in the firewall of the Memcached host, and check that the host is up.
+          - error: "connect to Memcached: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: The socket does not exist. Memcached does not run, or uses a TCP port or a socket at another path.
+            fix: Start Memcached, and set `address` to the path in its `-s` option, or to its TCP address.
+          - error: "connect to Memcached: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user has no write permission for the socket of Memcached, or cannot enter its directory.
+            fix: Give Netdata access to the socket as Prerequisites shows, and check that the `netdata` user can enter the directory of the socket.
+          - error: "command 'stats': read tcp `local address`->`host:port`: i/o timeout"
+            cause: |
+              The server at `address` accepted the connection, but did not answer within `timeout`. Usually one of these:
+
+              - Memcached accepts only the binary protocol: it runs with `-B binary`, or with SASL authentication (`-S`), which needs that protocol.
+              - The server at `address` is not Memcached.
+              - Memcached is overloaded.
+            fix: Check that `address` is the address of Memcached. Remove `-B binary` from its options if its clients do not need it. Netdata cannot monitor a server that uses SASL. If Memcached is overloaded, raise `timeout`.
+          - error: "command 'stats': read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: Memcached accepts only TLS connections (`-Z`), which Netdata does not support.
+            fix: |
+              Add a listener without TLS for Netdata to the `-l` option of Memcached, and set `address` to it. For example, with `-l 192.0.2.20,notls:127.0.0.1:11212`, set `address` to `127.0.0.1:11212`.
+
+              Keep the addresses that the TLS clients use in the option. With `-l`, Memcached listens only on the listed addresses.
+          - error: "command 'stats': unexpected reply: \"CLIENT_ERROR unauthenticated\""
+            cause: Memcached requires a user name and a password (`-Y`), which Netdata cannot send.
+            fix: Remove the job. Netdata can monitor this server only without authentication, which is safe only when no untrusted client can reach the server.
+          - error: "command 'stats': unexpected reply: \"ERROR Too many open connections\""
+            cause: Memcached has as many clients as it allows, by default 1024.
+            fix: Raise the limit with the `-c` option of Memcached, or find the application that opens too many connections.
+          - error: "command 'stats': unexpected reply: \"`reply`\""
+            cause: Usually the server at `address` is not Memcached. A reply that starts with `SERVER_ERROR` is a failure of Memcached itself.
+            fix: Set `address` to the address of Memcached. For `SERVER_ERROR`, check the memory of its host and the log of Memcached.
+          - error: "command 'stats': connection closed before the end of the reply"
+            cause: |
+              The server closed the connection. One of these:
+
+              - Memcached restarted. The next collection connects again.
+              - Memcached runs with an `idle_timeout` shorter than `update_every`, and closes the connection between collections. Every second collection then fails.
+            fix: If the error repeats, set `update_every` to less than the `idle_timeout` of Memcached.
+          - error: "command 'stats': the reply has none of the statistics that Netdata collects"
+            cause: The server at `address` understands the `stats` command, but is not Memcached.
+            fix: Set `address` to the address of Memcached.
     metrics:
       folding:
         title: Metrics
@@ -131,7 +231,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The Memcached server.
           labels: []
           metrics:
             - name: memcached.cache
@@ -139,7 +239,7 @@ modules:
               unit: "MiB"
               chart_type: stacked
               dimensions:
-                - name: available
+                - name: avail
                 - name: used
             - name: memcached.net
               description: Network
@@ -175,7 +275,7 @@ modules:
               unit: "requests"
               chart_type: stacked
               dimensions:
-                - name: hints
+                - name: hits
                 - name: misses
             - name: memcached.get_rate
               description: Get Request Rate
@@ -226,7 +326,7 @@ modules:
                 - name: hits
                 - name: misses
             - name: memcached.touch_rate
-              description: Touch Request Rate
+              description: Touch Requests Rate
               unit: "requests/s"
               chart_type: line
               dimensions:

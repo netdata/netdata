@@ -184,7 +184,7 @@ This skill holds only what the documents below lack. Point at them; do not resta
      cleanly;
    - the three-line header comment is part of the file and of its digest;
    - the vendor slug (`vendorForOID`: `standard`, `ieee-lldp`, `ieee-802`, the PEN slug or `enterprise-<pen>`, else
-     `oid-<first arc>` or `unknown`) is the output filename and therefore the identity an operator override replaces.
+     `oid-<first arc>` or `unknown`) supplies the default filename for newly generated profiles.
 
 7. **`catalogue.json` stays in sync.** Each entry (`profileCatalogueEntry`) records `file`, `mib_count`, `mibs`,
    `sample_traps`, `trap_count`, `trap_oids`, `varbind_count`, `sha256`, and `metric_rule_names` when the profile
@@ -204,8 +204,7 @@ This skill holds only what the documents below lack. Point at them; do not resta
 
 ## Regenerating the stock pack
 
-- **Operation:** this command overwrites stock profiles and the catalogue. Run it only for authorized pack regeneration;
-  review or schema inspection does not require it.
+- Run this command only for authorized pack regeneration. Review and schema inspection can use the existing files.
 - **Classifier:** `--classify` sends MIB-derived text to the configured endpoint. Establish the source scope and
   endpoint/model within the task's authorization before running; the default local endpoint is not an offline parser.
 - **Artifacts:** from the repository root, create a fresh private run below.
@@ -228,15 +227,19 @@ go run ./cmd/snmptrapprofilegen generate \
   --concurrency 20 \
   --out-dir "$PROFILE_RUN_DIR" \
   --cache "$PROFILE_RUN_DIR/classification-cache.jsonl" \
-  --profiles-out-dir ./plugin/go.d/config/go.d/snmp.trap-profiles/default \
-  --catalogue ./plugin/go.d/config/go.d/snmp.trap-profiles/catalogue.json
+  --profiles-out-dir "$PROFILE_RUN_DIR/default" \
+  --catalogue "$PROFILE_RUN_DIR/catalogue.json"
 )
 ```
 
 - Classification talks to an OpenAI-compatible endpoint (`--base-url`, default a local server; `--model`); without
   `--classify` every trap keeps the extractor defaults: category `unknown`, severity `notice`, description
   `<qualified name> on {{hostname}}.`.
-- Review the diff: ordering is deterministic, so unexpected churn means an extractor or prompt change.
+- Before copying the pack into the stock directory, compare old and new catalogue entries by trap OID. For a
+  renamed vendor with the same trap group, keep the deployed filename and catalogue `file` so operator overrides
+  still match (`profile-format.md`, "Operator overrides"). Update the YAML header, `vendor`, catalogue key and
+  `sha256` together. `build_trap_modules` in `integrations/gen_npm_catalog.py` uses the key for display.
+- Review the deterministic diff for unexpected extractor or prompt changes.
 - Counts quoted in docs (`ARCHITECTURE.md`, `docs/npm/snmp-traps/trap-profiles.md`) describe the pack; recompute
   them from `catalogue.json` after a regeneration rather than carrying old numbers.
 

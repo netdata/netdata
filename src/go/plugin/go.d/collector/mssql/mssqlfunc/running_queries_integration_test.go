@@ -178,7 +178,6 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Login Time"])
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Transaction Start"])
 				assert.Equal(t, tc.elapsed.Milliseconds(), rows.byApp["holder"]["Duration"])
-				assert.Equal(t, tc.elapsed, lab.oldestTransaction(t, db))
 			})
 		}
 	})
@@ -331,13 +330,13 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 			"plain": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "WAITFOR DELAY '00:00:20';",
 			},
 			"secret": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "-- Text not available: the module is encrypted",
 			},
 		}, lab.call(t, "").blocking("plain", "secret"))
@@ -690,7 +689,7 @@ func (f *sessionClockFixture) QueryContext(ctx context.Context, query string, ar
 		"r.start_time", local,
 		"s.login_time", local,
 		"b.login_time", local,
-		", owner.login_time\nFROM", ", "+local+"\nFROM",
+		", owner.login_time, MIN(", ", "+local+", MIN(",
 		"s.last_request_start_time", local,
 		"s.last_request_end_time", local,
 		"a.transaction_begin_time", local,

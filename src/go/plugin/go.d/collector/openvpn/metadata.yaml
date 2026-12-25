@@ -13,19 +13,24 @@ modules:
           - data-collection.networking
       keywords:
         - openvpn
+        - openvpn management interface
         - vpn
+        - vpn clients
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: openvpn_status_log
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors OpenVPN servers.
+          Monitor an OpenVPN server: how many clients are connected, and how much data it receives and sends.
 
-          It uses OpenVPN [Management Interface](https://openvpn.net/community-resources/management-interface/) to collect metrics.
-        method_description: ""
+          For the users that you select, Netdata also charts the traffic and connection time of each one.
+        method_description: |
+          Netdata connects to the [management interface](https://openvpn.net/community-docs/management-interface/) of OpenVPN, by default `127.0.0.1:7505`. On every collection it opens a connection, sends the `load-stats` command, and closes the connection. If `per_user_stats` selects users, it also sends `status 3`, which returns the list of all connected clients. Netdata only reads: it sends no command that changes OpenVPN.
       supported_platforms:
         include: []
         exclude: []
@@ -34,22 +39,67 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `net_listeners` discoverer matches a process named `openvpn` that listens on TCP port 7505, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+
+            The discovered job collects only the totals of the server. For the charts of the users, add a job named `local` with `per_user_stats` to `go.d/openvpn.conf`, as the examples show. It replaces the discovered one.
         limits:
-          description: ""
+          description: |
+            - OpenVPN serves one management client at a time. While another program keeps a connection open, every collection fails, and while Netdata collects, another program waits.
+            - The charts of a user disappear soon after the user disconnects, and come back with the next connection.
+            - Several clients can connect with the same username. The charts of that user then show only one of the connections, the last one in the list of OpenVPN.
+            - Users whose names differ only in dots, spaces, backslashes, underscores or apostrophes, such as `john.doe` and `john_doe`, share their charts. These charts show the sum of their values, under the name of one of them.
+            - With data channel offload (DCO), a feature of OpenVPN 2.6 and later, OpenVPN does not count the traffic of the clients in its totals. Total Traffic then shows almost nothing. The charts of the users are not affected.
+            - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible with the default settings. Two things can add up:
+
+            - OpenVPN writes two lines to its log on every collection, or three with `per_user_stats`, unless `verb` is below 3 in its configuration. Collection is every second by default. Raise `update_every` to get fewer lines.
+            - Each user that `per_user_stats` selects adds two charts, so on a server with many users select only those you need. OpenVPN still sends the list of all its clients on every collection. With thousands of clients, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable in go.d.conf.
+          - title: Enable the management interface of OpenVPN
             description: |
-              This collector is disabled by default. You need to explicitly enable it in [go.d.conf](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/config/go.d.conf).
+              The management interface is off by default.
 
-              From the documentation for the OpenVPN Management Interface:
-              > Currently, the OpenVPN daemon can at most support a single management client any one time.
+              :::caution
 
-              It is disabled to not break other tools which use `Management Interface`.
+              The management interface gives control of OpenVPN, not only read access: any program that can connect to it can disconnect clients or stop the server. Netdata does not support a management interface with a password. If other users or programs that you do not trust run on the host, use a Unix socket that only the `netdata` user can use, as step 1 shows.
+
+              :::
+
+              1. Add the management interface to the configuration of the server, for example `/etc/openvpn/server/server.conf`. Either on a TCP port of the local host:
+
+                 ```text
+                 management 127.0.0.1 7505
+                 ```
+
+                 Or on a Unix socket that only the `netdata` user can use:
+
+                 ```text
+                 management /run/openvpn.sock unix
+                 management-client-user netdata
+                 ```
+
+                 Do not add `management-signal`. With it, OpenVPN restarts each time Netdata disconnects, which is after every collection.
+
+              2. Restart OpenVPN. This disconnects its clients for a moment. The name of the service depends on the name of the configuration file:
+
+                 ```bash
+                 sudo systemctl restart openvpn-server@server
+                 ```
+
+              3. For a Unix socket, add a job with the path of the socket, as the examples show. Service discovery finds only TCP port 7505.
+          - title: Allow connections from another host or container
+            description: |
+              Needed only when Netdata does not run on the same host as OpenVPN, or when OpenVPN runs in a container.
+
+              The connection is not encrypted and has no password. If you can, install Netdata on the OpenVPN host, or connect through an SSH tunnel. Otherwise:
+
+              1. Set `management` to the address that Netdata connects to, for example `management 192.0.2.10 7505`. Inside a container, use `management 0.0.0.0 7505`.
+              2. In the firewall of the OpenVPN host, allow TCP port 7505 from the Netdata host only.
       configuration:
         file:
           name: go.d/openvpn.conf
@@ -60,52 +110,49 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the OpenVPN management interface, as `host:port`, or the path of its Unix socket.
+              default_value: 127.0.0.1:7505
+              required: true
+              group: Target
+              detailed_description: |
+                It is the address in the `management` option of the OpenVPN configuration, not the one that VPN clients connect to, which usually has port 1194.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+            - name: per_user_stats
+              description: Users to collect traffic and connection time for. Leave empty to collect only the totals of the server.
+              default_value: ""
+              required: false
+              group: Users
+              detailed_description: |
+                A user is the username of a connected client, or the common name of its certificate if the client has no username. It is collected when it matches any pattern in `includes` and no pattern in `excludes`. Without `includes`, every user that is not excluded is collected.
+
+                Patterns use the [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) syntax: `* *` matches every user, `* *@example.com` names that end with `@example.com`, and `= alice` the exact name.
+
+                ```yaml
+                per_user_stats:
+                  includes:
+                    - "* *@example.com"
+                  excludes:
+                    - "= alice@example.com"
+                ```
             - name: update_every
-              description: Data collection interval (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: address
-              description: OpenVPN server address (`IP:PORT`).
-              default_value: 127.0.0.1:7505
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read, write, and name resolution timeout (seconds).
-              default_value: 1
-              required: false
-              group: Target
-
-            - name: per_user_stats
-              description: User selector. Defines which user metrics to collect.
-              default_value: ""
-              required: false
-              group: Filters
               detailed_description: |
-                Metrics of users matching the selector will be collected. When unset, no per-user metrics are collected.
-
-                - Logic: (pattern1 OR pattern2) AND !(pattern3 OR pattern4)
-                - Pattern syntax: [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).
-                - Syntax:
-
-                  ```yaml
-                  per_user_stats:
-                    includes:
-                      - pattern1
-                      - pattern2
-                    excludes:
-                      - pattern3
-                      - pattern4
-                  ```
-
+                Set it if OpenVPN can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -122,13 +169,13 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: OpenVPN on the same host, only the totals of the server.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:7505
-            - name: With user metrics
-              description: Collect metrics of all users.
+            - name: All users
+              description: The totals of the server, and the traffic and connection time of every user.
               config: |
                 jobs:
                   - name: local
@@ -136,30 +183,85 @@ modules:
                     per_user_stats:
                       includes:
                         - "* *"
+            - name: Unix socket
+              description: A management interface on a Unix socket. OpenVPN must allow the `netdata` user to use it, as Prerequisites shows.
+              config: |
+                jobs:
+                  - name: local
+                    address: /run/openvpn.sock
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: OpenVPN on the local host and on a remote one. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:7505
 
                   - name: remote
-                    address: 203.0.113.0:7505
+                    address: 192.0.2.10:7505
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the management interface of OpenVPN, for example `127.0.0.1:7505`.
+          - error: "per_user_stats: parse matcher \"`pattern`\" error: invalid syntax"
+            cause: A pattern in `per_user_stats` has no format in front of it.
+            fix: "Start the pattern with its format and a space: `= alice` for the exact name, `* alice*` for a wildcard."
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:7505`.
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - The configuration of OpenVPN has no `management` option, or OpenVPN was not restarted after the change.
+              - OpenVPN does not run, or its management interface has another port.
+              - OpenVPN runs on another host or in a container, and its management interface accepts connections on `127.0.0.1` only.
+            fix: Enable the management interface as Prerequisites shows, and set `address` to it.
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: |
+              The host did not accept the connection within `timeout`. One of these:
+
+              - A firewall drops the connection, or the host is down.
+              - Other programs keep connections to the management interface open. OpenVPN serves one at a time.
+            fix: Allow TCP port 7505 from the Netdata host in the firewall of the OpenVPN host, and close the other management connections.
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: No Unix socket exists at the path in `address`. OpenVPN does not run, or its `management` option has another path.
+            fix: Set `address` to the path in the `management` option of the OpenVPN configuration.
+          - error: "connect to the OpenVPN management interface: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user may not enter the directory of the Unix socket. `/run/openvpn-server`, for example, is open only to root.
+            fix: Put the socket in a directory that every user can enter, for example `/run/openvpn.sock`, and limit its use with `management-client-user netdata`.
+          - error: "version: read unix `local address`->`path`: read: connection reset by peer"
+            cause: OpenVPN closed the connection, because `management-client-user` or `management-client-group` in its configuration does not allow the `netdata` user.
+            fix: Set `management-client-user netdata` in the configuration of OpenVPN, and restart it.
+          - error: "version: the management interface requires a password, which Netdata does not support"
+            cause: The `management` option in the configuration of OpenVPN has a password file after the port.
+            fix: Remove the password file from the `management` option, and use a Unix socket with `management-client-user netdata` to keep other users out, as Prerequisites shows.
+          - error: "version: read tcp `local address`->`host:port`: i/o timeout"
+            cause: OpenVPN accepted the connection, but did not answer within `timeout`. Another program is connected to the management interface, and OpenVPN serves one at a time. In the log of a running job, the message starts with `load-stats` instead of `version`.
+            fix: Close the other management connection. If another program needs it all the time, use the OpenVPN status log collector, which reads a file instead.
+          - error: "status 3: read tcp `local address`->`host:port`: i/o timeout"
+            cause: OpenVPN did not send the whole list of clients within `timeout`. It has many clients, or it is busy.
+            fix: Raise `timeout`. If you do not need the charts of the users, remove `per_user_stats`.
+          - error: "version: unexpected reply: `reply`"
+            cause: The server at `address` is not the management interface of OpenVPN. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
+            fix: Set `address` to the address in the `management` option of the OpenVPN configuration.
+          - error: "version: the connection closed before the end of the reply"
+            cause: The server at `address` is not the management interface. The port that VPN clients connect to, usually 1194, closes the connection like this when it uses TCP.
+            fix: Set `address` to the address in the `management` option of the OpenVPN configuration.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the traffic charts, `in` and `received` are the data that the server received from the clients. `out` and `sent` are the data that it sent to them, drawn below zero.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The OpenVPN server.
           labels: []
           metrics:
             - name: openvpn.active_clients
@@ -176,18 +278,19 @@ modules:
                 - name: in
                 - name: out
         - name: user
-          description: These metrics refer to the VPN user.
+          description: A connected user that `per_user_stats` selects.
           labels:
             - name: username
-              description: VPN username
+              description: |
+                Username of the client, or the common name of its certificate if the client has no username. Punctuation such as `!`, `#` or `$` appears as `_`. The patterns in `per_user_stats` match the original name.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic
               unit: kilobits/s
               chart_type: area
               dimensions:
-                - name: in
-                - name: out
+                - name: received
+                - name: sent
             - name: openvpn.user_connection_time
               description: User Connection Time
               unit: seconds

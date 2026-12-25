@@ -2,6 +2,8 @@
 
 package mssql
 
+import "strings"
+
 const serverInfoColumns = `
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
   CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition`
@@ -29,9 +31,47 @@ SELECT TOP (0) 1 FROM sys.master_files;
 
 const querySessions = `
 SELECT
+  (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
   SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
 FROM sys.dm_exec_sessions;
+`
+
+// queryActiveSessions returns the waits of every session that runs a request, with an empty wait type
+// for a task that does not wait. The rows of workers come from parallel queries, whose request shows
+// only the wait of the coordinator. They include workers of system sessions, which have no user row.
+const queryActiveSessions = `
+SELECT r.session_id, CAST(1 AS bit) AS is_user, COALESCE(r.wait_type, N'') AS wait_type
+FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
+WHERE s.is_user_process = 1 AND r.session_id <> @@SPID
+UNION
+SELECT t.session_id, CAST(0 AS bit), CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
+FROM sys.dm_os_tasks AS t
+INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
+WHERE t.exec_context_id > 0;
+`
+
+// querySchedulers leaves out the hidden schedulers, which run internal work, and the one that is
+// reserved for the dedicated administrator connection.
+const querySchedulers = "SELECT i.process_user_time_ms, i.process_kernel_time_ms, " + schedulerColumns
+const querySchedulersWithoutCPU = "SELECT NULL, NULL, " + schedulerColumns
+
+const schedulerColumns = `
+  s.runnable_tasks,
+  s.queued_tasks,
+  s.active_workers,
+  i.max_workers_count,
+  i.sqlserver_start_time
+FROM sys.dm_os_sys_info AS i
+CROSS JOIN (
+  SELECT
+    SUM(CAST(runnable_tasks_count AS bigint)) AS runnable_tasks,
+    SUM(work_queue_count) AS queued_tasks,
+    SUM(CAST(active_workers_count AS bigint)) AS active_workers
+  FROM sys.dm_os_schedulers
+  WHERE status = N'VISIBLE ONLINE'
+) AS s;
 `
 
 const queryBatchRequests = `
@@ -115,6 +155,17 @@ SELECT
 FROM sys.dm_os_sys_memory;
 `
 
+// queryTempdbSpace sums the parts of the data files of tempdb. Its log is not included.
+const queryTempdbSpace = `
+SELECT
+  SUM(user_object_reserved_page_count) * 8192 AS user_objects,
+  SUM(internal_object_reserved_page_count) * 8192 AS internal_objects,
+  SUM(version_store_reserved_page_count) * 8192 AS version_store,
+  SUM(mixed_extent_page_count) * 8192 AS mixed_extents,
+  SUM(unallocated_extent_page_count) * 8192 AS free
+FROM tempdb.sys.dm_db_file_space_usage;
+`
+
 const queryDatabaseCounters = `
 SELECT
   RTRIM(instance_name) AS database_name,
@@ -151,15 +202,25 @@ SELECT name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
-const queryDatabaseIOStall = `
+// queryDatabaseIO reads the counters of the user databases and tempdb since the start of the server.
+// Without the hint, SQL Server can read every row of sys.master_files again for each file, which takes
+// more than a second with 100 databases.
+const queryDatabaseIO = `
 SELECT
-  DB_NAME(a.database_id) AS database_name,
-  SUM(io_stall_read_ms) AS io_stall_read_ms,
-  SUM(io_stall_write_ms) AS io_stall_write_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) a
-INNER JOIN sys.master_files b ON a.database_id = b.database_id AND a.file_id = b.file_id
-WHERE a.database_id > 4
-GROUP BY a.database_id;
+  io.database_id,
+  DB_NAME(io.database_id) AS database_name,
+  io.sample_ms,
+  io.file_id,
+  f.file_guid,
+  io.file_handle,
+  f.type,
+  io.num_of_reads,
+  io.io_stall_read_ms,
+  io.num_of_writes,
+  io.io_stall_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
+INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
+WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
 `
 
 const queryDatabaseLogGrowths = `
@@ -231,8 +292,8 @@ FROM sys.dm_os_wait_stats AS ws WITH(NOLOCK)
 WHERE ws.[waiting_tasks_count] > 0
   AND ws.[wait_time_ms] > 100
   AND ws.[wait_type] NOT IN (
-    'BROKER_EVENTHANDLER', 'BROKER_RECEIVE_WAITFOR', 'BROKER_TASK_STOP',
-    'BROKER_TO_FLUSH', 'BROKER_TRANSMITTER', 'CHECKPOINT_QUEUE',
+    'AZURE_IMDS_VERSIONS', 'BROKER_EVENTHANDLER', 'BROKER_RECEIVE_WAITFOR',
+    'BROKER_TASK_STOP', 'BROKER_TO_FLUSH', 'BROKER_TRANSMITTER', 'CHECKPOINT_QUEUE',
     'CHKPT', 'CLR_AUTO_EVENT', 'CLR_MANUAL_EVENT', 'CLR_SEMAPHORE',
     'DBMIRROR_DBM_EVENT', 'DBMIRROR_EVENTS_QUEUE', 'DBMIRROR_WORKER_QUEUE',
     'DBMIRRORING_CMD', 'DIRTY_PAGE_POLL', 'DISPATCHER_QUEUE_SEMAPHORE',
@@ -246,6 +307,7 @@ WHERE ws.[waiting_tasks_count] > 0
     'PREEMPTIVE_XE_GETTARGETSTATE', 'PREEMPTIVE_XE_SESSIONCOMMIT',
     'PREEMPTIVE_XE_TARGETFINALIZE', 'PREEMPTIVE_XE_TARGETINIT',
     'PWAIT_ALL_COMPONENTS_INITIALIZED', 'PWAIT_DIRECTLOGCONSUMER_GETNEXT',
+    'PWAIT_EXTENSIBILITY_CLEANUP_TASK',
     'QDS_ASYNC_QUEUE', 'QDS_CLEANUP_STALE_QUERIES_TASK_MAIN_LOOP_SLEEP',
     'QDS_PERSIST_TASK_MAIN_LOOP_SLEEP', 'QDS_SHUTDOWN_QUEUE',
     'REDO_THREAD_PENDING_WORK', 'REQUEST_FOR_DEADLOCK_SEARCH',
@@ -253,9 +315,9 @@ WHERE ws.[waiting_tasks_count] > 0
     'SLEEP_DBSTARTUP', 'SLEEP_DCOMSTARTUP', 'SLEEP_MASTERDBREADY',
     'SLEEP_MASTERMDREADY', 'SLEEP_MASTERUPGRADED', 'SLEEP_MSDBSTARTUP',
     'SLEEP_SYSTEMTASK', 'SLEEP_TASK', 'SLEEP_TEMPDBSTARTUP',
-    'SNI_HTTP_ACCEPT', 'SP_SERVER_DIAGNOSTICS_SLEEP',
+    'SNI_HTTP_ACCEPT', 'SOS_WORK_DISPATCHER', 'SP_SERVER_DIAGNOSTICS_SLEEP',
     'SQLTRACE_BUFFER_FLUSH', 'SQLTRACE_INCREMENTAL_FLUSH_SLEEP',
-    'SQLTRACE_WAIT_ENTRIES', 'UCS_SESSION_REGISTRATION',
+    'SQLTRACE_WAIT_ENTRIES', 'STARTUP_DEPENDENCY_MANAGER', 'UCS_SESSION_REGISTRATION',
     'WAIT_FOR_RESULTS', 'WAIT_XTP_CKPT_CLOSE', 'WAIT_XTP_HOST_WAIT',
     'WAIT_XTP_OFFLINE_CKPT_NEW_LOG', 'WAIT_XTP_RECOVERY',
     'WAITFOR', 'WAITFOR_TASKSHUTDOWN', 'XE_BUFFERMGR_ALLPROCESSED_EVENT',
@@ -263,6 +325,101 @@ WHERE ws.[waiting_tasks_count] > 0
     'XE_TIMER_EVENT'
   )
 ORDER BY ws.[wait_time_ms] DESC;
+`
+
+// Match the name under SQL Server's collation, the database incarnation and the last
+// creation or rename (backupset drops fractions of a second). A backup can finish
+// earlier on the local clock than creation when the clock goes back.
+//
+// READPAST skips catalog rows locked during CREATE DATABASE. LOOP makes SQL Server
+// check that a database is open before reading its recovery status, which would
+// otherwise start closed AUTO_CLOSE databases. Replicas and mirrors have incomplete
+// histories. Standby copies and snapshots cannot be backed up. HASH keeps the
+// history scan independent of the database count on SQL Server 2017. HASH GROUP
+// halved full-read CPU on SQL Server 2022 with 300,000 backup rows.
+//
+// NOWAIT lets us retry a locked history next poll. Reading uncommitted changes
+// could advance the cursor past backups hidden by a cleanup that rolls back.
+const queryBackups = `
+SELECT
+  d.database_id, d.name, r.database_guid, d.create_date,
+  CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups,
+  GETDATE() AS local_time, GETUTCDATE() AS utc_time,
+  s.last_id, b.full_utc, b.differential_utc, b.log_utc
+FROM sys.databases AS d WITH (READPAST)
+INNER LOOP JOIN sys.database_recovery_status AS r WITH (READPAST)
+  ON r.database_id = d.database_id
+LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
+CROSS JOIN (
+  SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
+  FROM msdb.dbo.backupset WITH (NOWAIT)
+) AS s
+LEFT HASH JOIN (
+  SELECT
+    h.database_name, h.database_guid, h.database_creation_date,
+    MAX(CASE WHEN h.type = 'D' THEN b.finished_utc END) AS full_utc,
+    MAX(CASE WHEN h.type = 'I' THEN b.finished_utc END) AS differential_utc,
+    MAX(CASE WHEN h.type = 'L' THEN b.finished_utc END) AS log_utc
+  FROM msdb.dbo.backupset AS h WITH (NOWAIT)
+  CROSS APPLY (VALUES (DATEADD(
+    minute,
+    CASE
+      WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+      ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
+    END,
+    h.backup_finish_date
+  ))) AS b(finished_utc)
+  WHERE h.backup_set_id > @after
+    AND h.type IN ('D', 'I', 'L')
+    AND h.backup_finish_date IS NOT NULL
+    AND (
+      h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
+      OR NOT EXISTS (
+        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOWAIT) WHERE r.backup_set_id = h.backup_set_id
+      )
+    )
+  GROUP BY h.database_guid, h.database_creation_date, h.database_name
+) AS b ON b.database_name = d.name
+  AND b.database_guid = r.database_guid
+  AND b.database_creation_date = DATEADD(millisecond, -DATEPART(millisecond, d.create_date), d.create_date)
+WHERE d.database_id > 4
+  AND d.state = 0 -- online
+  AND d.collation_name IS NOT NULL -- open
+  AND r.database_guid IS NOT NULL
+  AND d.is_in_standby = 0
+  AND d.source_database_id IS NULL
+  AND d.replica_id IS NULL
+  AND m.mirroring_guid IS NULL
+OPTION (HASH GROUP);
+`
+
+// A refused read would leave an error in SQL Server every cycle. Check all referenced columns, including
+// joins and filters, because SQL Server can grant or deny access per column. Build the two queries once
+// from the fixed identifiers below. A missing database, table or column can give NULL.
+func canSelectColumns(table string, columns ...string) string {
+	checks := make([]string, len(columns))
+	for i, column := range columns {
+		checks[i] = "HAS_PERMS_BY_NAME(N'" + table + "', N'OBJECT', N'SELECT', N'" + column + "', N'COLUMN')"
+	}
+	return "ISNULL(" + strings.Join(checks, " & ") + ", 0)"
+}
+
+var queryJobAccess = `
+SELECT
+  ` + canSelectColumns("msdb.dbo.sysjobs", "job_id", "name", "enabled") + ` AS jobs,
+  ` + canSelectColumns("msdb.dbo.sysjobhistory",
+	"job_id", "instance_id", "run_status", "run_date", "run_time", "run_duration", "step_id") + ` AS history,
+  ` + canSelectColumns("msdb.dbo.sysjobactivity",
+	"job_id", "session_id", "start_execution_date", "stop_execution_date") + ` AS activity;
+`
+
+var queryReplicationAccess = `
+SELECT
+  ` + canSelectColumns("distribution.dbo.MSreplication_monitordata",
+	"publisher_db", "publication", "status", "warning", "worst_latency", "best_latency", "avg_latency",
+	"isagentrunningnow") + ` AS publications,
+  ` + canSelectColumns("distribution.dbo.MSpublications", "publication_id", "publisher_db", "publication") + `
+  & ` + canSelectColumns("distribution.dbo.MSsubscriptions", "publication_id", "subscription_type") + ` AS subscriptions;
 `
 
 const queryJobs = `
@@ -432,12 +589,14 @@ const queryHadrEnabled = `
 SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
 `
 
+// ISNULL returns the type of its first argument. The states are tinyint, which cannot hold -1, so they
+// become int first. Otherwise SQL Server rejects the whole query.
 const queryAGHealth = `
 SELECT
   ag.name AS ag_name,
-  ISNULL(ags.synchronization_health, -1) AS synchronization_health,
-  ISNULL(ags.primary_recovery_health, -1) AS primary_recovery_health,
-  ISNULL(ags.secondary_recovery_health, -1) AS secondary_recovery_health
+  ISNULL(CAST(ags.synchronization_health AS int), -1) AS synchronization_health,
+  ISNULL(CAST(ags.primary_recovery_health AS int), -1) AS primary_recovery_health,
+  ISNULL(CAST(ags.secondary_recovery_health AS int), -1) AS secondary_recovery_health
 FROM sys.availability_groups AS ag
 INNER JOIN sys.dm_hadr_availability_group_states AS ags
   ON ag.group_id = ags.group_id;
@@ -449,9 +608,9 @@ SELECT
   ar.replica_server_name,
   LOWER(ar.availability_mode_desc) AS availability_mode,
   LOWER(ar.failover_mode_desc) AS failover_mode,
-  ISNULL(ars.role, -1) AS role,
-  ISNULL(ars.connected_state, -1) AS connected_state,
-  ISNULL(ars.synchronization_health, -1) AS synchronization_health
+  ISNULL(CAST(ars.role AS int), -1) AS role,
+  ISNULL(CAST(ars.connected_state AS int), -1) AS connected_state,
+  ISNULL(CAST(ars.synchronization_health AS int), -1) AS synchronization_health
 FROM sys.availability_replicas AS ar
 INNER JOIN sys.availability_groups AS ag
   ON ar.group_id = ag.group_id
@@ -466,14 +625,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  -1 AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  NULL AS secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id
@@ -486,14 +645,14 @@ SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
   DB_NAME(drs.database_id) AS database_name,
-  ISNULL(drs.synchronization_state, -1) AS synchronization_state,
-  CAST(ISNULL(drs.is_suspended, 0) AS int) AS is_suspended,
-  ISNULL(drs.log_send_queue_size, 0) * 1024 AS log_send_queue_size,
-  ISNULL(drs.log_send_rate, 0) * 1024 AS log_send_rate,
-  ISNULL(drs.redo_queue_size, 0) * 1024 AS redo_queue_size,
-  ISNULL(drs.redo_rate, 0) * 1024 AS redo_rate,
-  ISNULL(drs.filestream_send_rate, 0) * 1024 AS filestream_send_rate,
-  ISNULL(drs.secondary_lag_seconds, -1) AS secondary_lag_seconds
+  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
+  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
+  drs.log_send_queue_size * 1024 AS log_send_queue_size,
+  drs.log_send_rate * 1024 AS log_send_rate,
+  drs.redo_queue_size * 1024 AS redo_queue_size,
+  drs.redo_rate * 1024 AS redo_rate,
+  drs.filestream_send_rate * 1024 AS filestream_send_rate,
+  drs.secondary_lag_seconds
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id

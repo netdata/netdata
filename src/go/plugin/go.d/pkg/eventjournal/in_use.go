@@ -149,9 +149,9 @@ func (f *inUseFiles) removeFile(path string) (bool, error) {
 }
 
 // find adds the files that an earlier writer of the stream set aside and could not delete.
-func (f *inUseFiles) find(dir string) error {
+func (f *inUseFiles) find(dir, source string, scope RetentionScope) error {
 	now := time.Now()
-	return forEachMachineFile(dir, setAsidePrefix, func(path string) { f.setAside[path] = now })
+	return forEachSetAside(dir, source, setAsidePrefix, scope, func(path string, _ int64) { f.setAside[path] = now })
 }
 
 func (f *inUseFiles) deleteSetAside() error {

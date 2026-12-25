@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -33,6 +34,16 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(queryColumns)},
 	}
+}
+
+// topQueriesStatementColumn is one query ID of the row, for the link to Query Plan.
+var topQueriesStatementColumn = queryColumn{
+	ColumnMeta: funcapi.ColumnMeta{
+		Name: statementIDColumn,
+		Type: funcapi.FieldTypeInteger,
+	},
+	IsIdentity: true,
+	expression: "MIN(rs.query_id)",
 }
 
 // funcTopQueries implements funcapi.MethodHandler for MSSQL top-queries.
@@ -138,6 +149,9 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	}
 
 	validatedSortColumn := resolveSortColumn(sortColumn, cols)
+	if source == statsSourceQueryStore {
+		cols = append(cols, topQueriesStatementColumn)
+	}
 
 	timeWindowDays := f.router.cfg.topQueriesTimeWindowDays()
 	limit := f.router.cfg.topQueriesLimit()
@@ -173,113 +187,39 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		}
 	}
 
-	errorStatus, errorDetails := f.router.collectMSSQLErrorDetails(ctx)
-	// Plan attribution reads Query Store plan XML, so it has nothing to answer with when
-	// the plan cache is the source. Its columns stay empty, as they already do whenever
-	// the attribution query fails.
-	var planOpsByDB map[string]map[string]mssqlPlanOps
-	if source == statsSourceQueryStore {
-		planOpsByDB = f.router.collectMSSQLPlanOps(ctx, data, cols)
-	}
-	if response := timeout.contextError(ctx, ctx.Err()); response != nil {
-		return response
-	}
-	extraCols := []queryColumn{statsSourceColumn(source)}
-	extraCols = append(extraCols, mssqlErrorAttributionColumns()...)
-	extraCols = append(extraCols, mssqlPlanAttributionColumns()...)
-
-	queryIdx := -1
-	queryHashIdx := -1
-	dbIdx := -1
-	for i, col := range cols {
-		switch col.Name {
-		case "query":
-			queryIdx = i
-		case "queryHash":
-			queryHashIdx = i
-		case "database":
-			dbIdx = i
-		}
-	}
-
 	for i := range data {
-		status := errorStatus
-		var errRow mssqlErrorRow
-		if errorStatus == mssqlErrorAttrEnabled {
-			found := false
-			if queryHashIdx >= 0 && queryHashIdx < len(data[i]) {
-				queryHash := rowString(data[i][queryHashIdx])
-				if queryHash != "" {
-					if row, ok := errorDetails[queryHash]; ok {
-						status = mssqlErrorAttrEnabled
-						errRow = row
-						found = true
-					}
-				}
-			}
-			if !found && queryIdx >= 0 && queryIdx < len(data[i]) {
-				queryText := normalizeSQLText(rowString(data[i][queryIdx]))
-				if queryText != "" {
-					if row, ok := errorDetails[queryText]; ok {
-						status = mssqlErrorAttrEnabled
-						errRow = row
-						found = true
-					}
-				}
-			}
-			if !found {
-				status = mssqlErrorAttrNoData
-			}
-		}
-
-		var hashMatch, mergeJoin, nestedLoops, sorts any
-		if dbIdx >= 0 && dbIdx < len(data[i]) && queryHashIdx >= 0 && queryHashIdx < len(data[i]) {
-			dbName := rowString(data[i][dbIdx])
-			queryHash := rowString(data[i][queryHashIdx])
-			if dbName != "" && queryHash != "" {
-				if opsByHash, ok := planOpsByDB[dbName]; ok {
-					if ops, ok := opsByHash[queryHash]; ok {
-						hashMatch = ops.HashMatch
-						mergeJoin = ops.MergeJoin
-						nestedLoops = ops.NestedLoops
-						sorts = ops.Sorts
-					}
-				}
-			}
-		}
-
-		var errNo any
-		if errRow.ErrorNumber != nil {
-			errNo = *errRow.ErrorNumber
-		}
-		var errState any
-		if errRow.ErrorState != nil {
-			errState = *errRow.ErrorState
-		}
-		data[i] = append(data[i],
-			string(source),
-			status,
-			errNo,
-			errState,
-			nullableString(rowString(errRow.Message)),
-			hashMatch,
-			mergeJoin,
-			nestedLoops,
-			sorts,
-		)
+		data[i] = append(data[i], string(source))
 	}
-	cols = append(cols, extraCols...)
+	cols = append(cols, statsSourceColumn(source))
 
 	sortParam := funcapi.BuildSortParam(cols)
 	cs := queryColumnSet(decorateQueryColumns(cols))
+	columns := cs.BuildColumns()
+	var links []funcapi.RowLink
+	if source == statsSourceQueryStore {
+		index := func(name string) int {
+			return slices.IndexFunc(cols, func(col queryColumn) bool { return col.Name == name })
+		}
+		dbIdx, statementIdx := index("database"), index(statementIDColumn)
+		for _, row := range data {
+			statement := queryStoreStatement{
+				database: rowString(row[dbIdx]),
+				queryID:  row[statementIdx].(int64),
+			}
+			row[statementIdx] = statement.optionID()
+		}
+		columns[statementIDColumn] = linkColumn(statementIdx, "Statement ID")
+		links = f.router.queryPlanLink("Query Plan", "Show the plans of this query", "")
+	}
 
 	return &funcapi.FunctionResponse{
 		Status:            200,
 		Help:              topQueriesHelp(source),
-		Columns:           cs.BuildColumns(),
+		Columns:           columns,
 		Data:              data,
 		DefaultSortColumn: defaultSortColumn(sortParam),
 		RequiredParams:    []funcapi.ParamConfig{sortParam},
+		RowLinks:          links,
 		ChartingConfig:    cs.BuildCharting(),
 	}
 }
@@ -384,11 +324,7 @@ func (f *funcTopQueries) buildTopQueriesSQL(source statsSource, cols []queryColu
 	if source == statsSourcePlanCache {
 		return f.buildPlanCacheSQL(cols, sortColumn, timeWindowDays, limit)
 	}
-	var filter queryStoreFilter
-	if timeWindowDays > 0 {
-		filter = queryStoreLastDays(timeWindowDays)
-	}
-	return f.router.queryStore.buildSQL(cols, sortColumn, filter, limit)
+	return f.router.queryStore.buildSQL(cols, sortColumn, timeWindowDays, limit)
 }
 
 // buildPlanCacheSelectExpressions mirrors queryStoreSelectExpressions for sys.dm_exec_query_stats.
@@ -405,7 +341,6 @@ func (f *funcTopQueries) buildPlanCacheSelectExpressions(cols []queryColumn) []s
 		case col.IsIdentity:
 			switch col.Name {
 			case "queryHash":
-				// Same hex rendering as the Query Store path, so error attribution keeps matching.
 				expr = fmt.Sprintf("CONVERT(VARCHAR(64), qs.query_hash, 1) AS [%s]", col.Name)
 			case "query":
 				expr = fmt.Sprintf("MIN(qs.query_sql_text) AS [%s]", col.Name)
@@ -491,4 +426,17 @@ func (r *router) topQueriesPermissionMessage() string {
 		return "top-queries requires VIEW SERVER PERFORMANCE STATE for the plan cache, or VIEW DATABASE PERFORMANCE STATE in every queried user database for Query Store"
 	}
 	return "top-queries requires VIEW SERVER STATE for the plan cache, or VIEW DATABASE STATE in every queried user database for Query Store"
+}
+
+func rowString(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	default:
+		return fmt.Sprint(v)
+	}
 }

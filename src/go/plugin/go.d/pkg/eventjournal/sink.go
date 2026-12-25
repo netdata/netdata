@@ -17,7 +17,22 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
 
-const streamLockName = "eventjournal"
+const (
+	streamLockName = "eventjournal"
+	streamLockFile = streamLockName + ".collector.lock" // filelock's on-disk name
+)
+
+func lockStream(dir string) (*filelock.Locker, error) {
+	lease := filelock.New(dir)
+	locked, err := lease.Lock(streamLockName)
+	if err != nil {
+		return nil, fmt.Errorf("lock journal stream %s: %w", dir, err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("%w: %s", ErrStreamBusy, dir)
+	}
+	return lease, nil
+}
 
 var newSDKLog = sdkjournal.NewLog // replaced by tests that make the deletions of machine retention fail
 
@@ -40,16 +55,27 @@ type sdkSink struct {
 	binaryEncodedFields atomic.Uint64
 }
 
-func openSDKSink(
+// Resolve job limits only after acquiring the lease, before recovery or eviction.
+type sinkOpen struct {
+	mode          sdkjournal.LogOpenMode
+	resolvePolicy func(dir string, policy Policy) (Policy, error)
+	archiveCache  *archiveCache
+}
+
+func openSink(
 	ctx context.Context,
 	dir, source string,
 	policy Policy,
 	scope RetentionScope,
 	host Host,
 	uniqueOwnerRealtime bool,
+	opts sinkOpen,
 ) (_ *sdkSink, openErr error) {
 	if host == nil {
 		return nil, errors.New("missing journal host provider")
+	}
+	if source == "" {
+		source = "system" // Match the SDK default when identifying files during recovery.
 	}
 
 	if scope != OwnerRetention && scope != MachineRetention {
@@ -61,16 +87,20 @@ func openSDKSink(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if opts.mode == sdkjournal.LogOpenLazy {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("journal stream %s is not a directory", dir)
+		}
+	} else if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create journal stream directory %s: %w", dir, err)
 	}
-	lease := filelock.New(dir)
-	locked, err := lease.Lock(streamLockName)
+	lease, err := lockStream(dir)
 	if err != nil {
-		return nil, fmt.Errorf("lock journal stream %s: %w", dir, err)
-	}
-	if !locked {
-		return nil, fmt.Errorf("%w: %s", ErrStreamBusy, dir)
+		return nil, err
 	}
 	opened := false
 	defer func() {
@@ -81,10 +111,16 @@ func openSDKSink(
 		}
 	}()
 
+	if opts.resolvePolicy != nil {
+		policy, err = opts.resolvePolicy(dir, policy)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ownerRetention := scope == OwnerRetention
 	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles(), damaged: newDamagedFiles(scope, policy)}
 	if sink.inUse.refusesInUse {
-		err := sink.inUse.find(dir)
+		err := sink.inUse.find(dir, source, scope)
 		if err == nil {
 			err = sink.inUse.deleteSetAside()
 		}
@@ -92,7 +128,7 @@ func openSDKSink(
 			return nil, fmt.Errorf("clean journal stream directory %s: %w", dir, err)
 		}
 	}
-	if err := sink.damaged.find(dir); err != nil {
+	if err := sink.damaged.find(dir, source); err != nil {
 		return nil, fmt.Errorf("find damaged journal files in %s: %w", dir, err)
 	}
 	sink.damaged.expire(time.Now())
@@ -123,7 +159,7 @@ func openSDKSink(
 		},
 		RotationPolicy:  rotationPolicy(policy),
 		RetentionPolicy: retentionPolicy(policy),
-		OpenMode:        sdkjournal.LogOpenEager,
+		OpenMode:        opts.mode,
 		IdentityMode:    sdkjournal.LogIdentityStrict,
 	}
 
@@ -142,7 +178,7 @@ func openSDKSink(
 		}
 	}
 	if uniqueOwnerRealtime && policy.MaxDuration > 0 {
-		sink.observedAge = newObservedAgeRetention(policy)
+		sink.observedAge = newObservedAgeRetention(policy, opts.archiveCache)
 		// Let the SDK handle regular rotations and size retention. An owner
 		// cursor can run ahead of the clock, so age uses observations.
 		logCfg.RetentionPolicy.MaxAge = nil

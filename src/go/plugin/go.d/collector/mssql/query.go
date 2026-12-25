@@ -22,11 +22,13 @@ func (c *Collector) queryRow(ctx context.Context, query, name string, dest ...an
 
 // queryRows calls read for every row of a query. A row that read rejects is skipped, so one
 // unreadable value does not hide the others.
-func (c *Collector) queryRows(ctx context.Context, query, name string, read func(*sql.Rows) error) error {
+func (c *Collector) queryRows(
+	ctx context.Context, query, name string, read func(*sql.Rows) error, args ...any,
+) error {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
-	rows, err := c.db.QueryContext(ctx, query)
+	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("%s query failed: %w", name, err)
 	}

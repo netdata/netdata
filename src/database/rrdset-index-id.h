@@ -73,6 +73,7 @@ RRDSET_ACQUIRED *rrdset_acquire(RRDHOST *host, const char *id);
 RRDSET_ACQUIRED *rrdset_find_and_acquire(RRDHOST *host, const char *id, bool include_obsolete);
 
 void rrdset_acquired_release(RRDSET_ACQUIRED *rsa);
+RRDSET_ACQUIRED *rrdset_acquired_dup(RRDSET_ACQUIRED *rsa);
 RRDSET *rrdset_acquired_to_rrdset(RRDSET_ACQUIRED *rsa);
 
 uint16_t rrddim_collection_modulo(RRDSET *st, uint32_t spread);

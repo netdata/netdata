@@ -1,4 +1,5 @@
 {
+  "name": "local",
   "vnode": "test-vnode",
   "update_every": 15,
   "autodetection_retry": 15,
@@ -20,13 +21,32 @@
       "timeout": 20,
       "limit": 1000
     },
+    "query_plan": {
+      "disabled": true,
+      "timeout": 15,
+      "show_values": true
+    },
+    "plan_history": {
+      "disabled": true,
+      "timeout": 40,
+      "limit": 200
+    },
     "running_queries": {
       "disabled": true,
       "timeout": 25
     },
+    "session_history": {
+      "enabled": true,
+      "event_session_name": "blocked_processes",
+      "retention": {
+        "max_size": "1GB",
+        "max_duration": "7d"
+      }
+    },
     "deadlock_info": {
       "disabled": false,
       "timeout": 0,
+      "session_name": "netdata_deadlocks",
       "use_ring_buffer": false
     },
     "error_info": {

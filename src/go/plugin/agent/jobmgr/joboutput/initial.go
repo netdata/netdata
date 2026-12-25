@@ -95,6 +95,7 @@ func (dcjc *DynCfgJobController) templatePublicationCleanup() lifecycle.TaskClea
 	for _, name := range names {
 		if err := api.TryCONFIGCREATE(netdataapi.ConfigOpts{
 			ID:         dcjc.prefix + name,
+			Restore:    restoreRegistration(dcjc.templates[name], "template"),
 			Status:     dyncfg.StatusAccepted.String(),
 			ConfigType: dyncfg.ConfigTypeTemplate.String(),
 			Path:       dcjc.path,

@@ -3,63 +3,50 @@
 package openvpn_status_log
 
 import (
+	"context"
+	"slices"
 	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	clients, err := parse(c.LogPath)
+func (c *Collector) check(ctx context.Context) error {
+	_, err := readStatusFile(ctx, c.LogPath)
+	return err
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	status, err := readStatusFile(ctx, c.LogPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	mx := make(map[string]int64)
-
-	collectTotalStats(mx, clients)
-
-	if c.perUserMatcher != nil && numOfClients(clients) > 0 {
-		c.collectUsers(mx, clients)
+	c.metrics.writeTotals(status)
+	if c.userMatcher != nil {
+		c.writeUserMetrics(status.sessions)
 	}
-
-	return mx, nil
+	return nil
 }
 
-func collectTotalStats(mx map[string]int64, clients []clientInfo) {
-	var in, out int64
-	for _, c := range clients {
-		in += c.bytesReceived
-		out += c.bytesSent
-	}
-	mx["clients"] = numOfClients(clients)
-	mx["bytes_in"] = in
-	mx["bytes_out"] = out
-}
-
-func (c *Collector) collectUsers(mx map[string]int64, clients []clientInfo) {
+// writeUserMetrics writes the last session of each selected user.
+func (c *Collector) writeUserMetrics(sessions []clientSession) {
 	now := time.Now().Unix()
+	written := make(map[string]bool)
 
-	for _, user := range clients {
-		name := user.commonName
-		if !c.perUserMatcher.MatchString(name) {
+	for _, session := range slices.Backward(sessions) {
+		if written[session.commonName] || !c.userMatcher.MatchString(session.commonName) {
 			continue
 		}
-		if !c.collectedUsers[name] {
-			c.collectedUsers[name] = true
-			if err := c.addUserCharts(name); err != nil {
-				c.Warning("could not add per-user charts: invalid or duplicate chart identity")
-			}
-		}
-		mx[name+"_bytes_in"] = user.bytesReceived
-		mx[name+"_bytes_out"] = user.bytesSent
-		mx[name+"_connection_time"] = now - user.connectedSince
-	}
-}
+		written[session.commonName] = true
 
-func numOfClients(clients []clientInfo) int64 {
-	var num int64
-	for _, v := range clients {
-		if v.commonName != "" && v.commonName != "UNDEF" {
-			num++
+		labels := c.metrics.userLabels(session.commonName)
+		c.metrics.writeUserTraffic(session, labels)
+
+		if session.connectedSince <= 0 || session.connectedSince > now {
+			c.Limit("invalid-connected-since", 1, time.Hour).Warning(
+				"skipping the connection time of some users: the status file has no valid start time for them, " +
+					"or OpenVPN and Netdata use different time zones",
+			)
+			continue
 		}
+		c.metrics.writeUserConnectionTime(now-session.connectedSince, labels)
 	}
-	return num
 }

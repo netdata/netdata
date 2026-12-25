@@ -21,10 +21,18 @@ func TestMSSQLMethods(t *testing.T) {
 	for _, method := range methods {
 		ids = append(ids, method.ID)
 	}
-	assert.Equal(t, []string{"top-queries", "query-history", "running-queries", "deadlock-info", "error-info"}, ids)
+	assert.Equal(t, []string{
+		"top-queries",
+		"query-history",
+		"query-plan",
+		"plan-history",
+		"running-queries",
+		"deadlock-info",
+		"error-info",
+	}, ids)
 
 	// The sort options must be known before any job runs.
-	for _, method := range methods[:2] {
+	for _, method := range []funcapi.FunctionConfig{methods[0], methods[1], methods[3]} {
 		require.Len(t, method.RequiredParams, 1, method.ID)
 		assert.Equal(t, paramSort, method.RequiredParams[0].ID, method.ID)
 		assert.NotEmpty(t, method.RequiredParams[0].Options, method.ID)
@@ -172,7 +180,7 @@ func TestTopQueries_UnavailableWhenNeitherSourceIsUsable(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// The response identifies its source and preserves empty attribution from an available target.
+// The response identifies its source.
 func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
@@ -182,12 +190,8 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM sys\.dm_exec_query_stats`).
 		WillReturnRows(sqlmock.NewRows(planCacheProbeColumns))
 	mock.ExpectQuery(`CROSS APPLY sys\.dm_exec_sql_text`).
-		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "database", "calls", "totalTime", "avgTime"}).
-			AddRow("0x1122334455667788", "SELECT 1", "appdb", 7, 42.0, 6.0))
-	mock.ExpectQuery("server_event_session_fields").WithArgs("netdata_errors").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("netdata_errors.xel"))
-	mock.ExpectQuery("fn_xe_file_target_read_file").WithArgs("netdata_errors_0_*.xel", "netdata_errors_0_", "error_reported", 500).
-		WillReturnRows(sqlmock.NewRows([]string{"event_time", "error_number", "error_state", "message", "sql_text", "query_hash"}))
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "appdb", 6.0))
 
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
@@ -209,18 +213,32 @@ func TestTopQueries_PlanCacheResponseReportsItsSource(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, rows, 1)
 	assert.Equal(t, string(statsSourcePlanCache), rows[0][sourceIdx])
-	attrCol := response.Columns["errorAttribution"].(map[string]any)
-	assert.Equal(t, mssqlErrorAttrNoData, rows[0][attrCol["index"].(int)])
 
-	// Plan attribution reads Query Store plan XML, so its columns stay empty here.
-	for _, id := range []string{"hashMatch", "mergeJoin", "nestedLoops", "sorts"} {
-		col, ok := response.Columns[id].(map[string]any)
-		require.True(t, ok, "expected column %s", id)
-		idx, ok := col["index"].(int)
-		require.True(t, ok)
-		assert.Nil(t, rows[0][idx], "%s must be empty on the plan cache source", id)
-	}
+	assert.Empty(t, response.RowLinks, "Query Plan reads Query Store only")
+	assert.NotContains(t, response.Columns, statementIDColumn)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTopQueries_QueryStoreRowsOpenTheirPlans(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectQuery("is_query_store_on").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("SELECT TOP 1 name").WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("shop"))
+	mock.ExpectQuery(`SELECT TOP 0 .*query_store_runtime_stats`).
+		WillReturnRows(sqlmock.NewRows([]string{"count_executions", "avg_duration"}))
+	mock.ExpectQuery(`MIN\(rs.query_id\) AS \[statementId\]`).
+		WillReturnRows(sqlmock.NewRows([]string{"queryHash", "query", "totalTime", "calls", "database", "avgTime", "statementId"}).
+			AddRow("0x1122334455667788", "SELECT 1", 42.0, 7, "shop", 6.0, 70))
+
+	response := newFuncTopQueries(newTestRouter(db)).collectData(t.Context(), "")
+
+	require.Equal(t, 200, response.Status, response.Message)
+	index := response.Columns[statementIDColumn].(map[string]any)["index"].(int)
+	assert.Equal(t, statementID("shop", 70), response.Data.([][]any)[0][index])
+	assert.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
+	assert.Len(t, response.RowLinks, 1)
 }
 
 func TestBuildPlanCacheSQL(t *testing.T) {
@@ -238,7 +256,7 @@ func TestBuildPlanCacheSQL(t *testing.T) {
 		assert.Contains(t, query, "SELECT TOP 500")
 		assert.Contains(t, query, "ORDER BY [calls] DESC")
 		assert.Contains(t, query, "NOT IN ('master', 'tempdb', 'model', 'msdb')")
-		// Same hex rendering as Query Store, so error attribution still matches.
+		// Same hex rendering as Query Store.
 		assert.Contains(t, query, "CONVERT(VARCHAR(64), qs.query_hash, 1) AS [queryHash]")
 		// Averages must not truncate: both operands are bigint.
 		assert.Contains(t, query, "SUM(qs.total_dop) * 1.0 / SUM(qs.execution_count)")
@@ -399,25 +417,5 @@ func TestTopQueries_MethodParamsDefersTransientColumnDiscoveryErrorsToHandle(t *
 	params, err := handler.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
 	assert.Nil(t, params)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFetchMSSQLPlanOpsForDB_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery(`FROM sys\.query_store_query q`).
-		WillReturnRows(sqlmock.NewRows([]string{"query_hash", "query_plan"}))
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
-	}
-
-	ops, err := router.fetchMSSQLPlanOpsForDB(context.Background(), "azure-db", []string{"0x01"})
-	require.NoError(t, err)
-	assert.Empty(t, ops)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
