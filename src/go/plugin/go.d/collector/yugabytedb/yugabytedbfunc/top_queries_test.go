@@ -49,8 +49,10 @@ func TestTopQueries_TimeColumnsOfTheServerVersion(t *testing.T) {
 
 func TestTopQueries_ExtensionInAnotherSchema(t *testing.T) {
 	router, mock, _ := newTestRouter(t, FunctionsConfig{})
-	expectStatementsView(mock, `my "schema"`, "total_exec_time", false)
-	mock.ExpectQuery(`FROM "my ""schema"""."pg_stat_statements" s JOIN`).WillReturnRows(sqlmock.NewRows(nil))
+	// The old names of the time columns must not change the name of the schema.
+	expectStatementsView(mock, `my "total_exec_time"`, "total_time", false)
+	mock.ExpectQuery(`s\.total_time AS .+ FROM "my ""total_exec_time"""\."pg_stat_statements" s JOIN`).
+		WillReturnRows(sqlmock.NewRows(nil))
 
 	resp := router.Handle(t.Context(), topQueriesMethodID, nil)
 
