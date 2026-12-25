@@ -44,13 +44,13 @@ func newStatementsMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 }
 
 func expectStatementsNotInstalled(t *testing.T, m sqlmock.Sqlmock) {
-	mockExpect(t, m, queryStatementExtension(), []byte(" max | block_size | has_info | nspname | extversion | server_version | started\n---\n"))
+	mockExpect(t, m, queryStatementExtension(), []byte(" max | block_size | has_info | nspname | untrusted_owner | extversion | server_version | started\n---\n"))
 }
 
 // statementFixture holds the psql tables recorded from one PostgreSQL version (testdata/statements/pgNN.txt): a
 // small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The source schema and version,
-// postmaster start and monitoring role columns were added to the original recordings. The synthetic reset timestamp is
-// a minute before the snapshot.
+// postmaster start, monitoring role and untrusted owner columns were added to the original recordings. The synthetic
+// reset timestamp is a minute before the snapshot.
 type statementFixture map[string][]byte
 
 func readStatementFixture(t *testing.T, version string) statementFixture {
@@ -68,8 +68,8 @@ func readStatementFixture(t *testing.T, version string) statementFixture {
 	return fx
 }
 
-// rows returns a fixture table as mock rows; edit may replace a numeric cell, and an empty cell is NULL (no recorded
-// column holds empty text).
+// rows returns a fixture table as mock rows; edit may replace a numeric cell, and an empty cell is NULL, except for
+// untrusted_owner, the only column that holds empty text.
 func (fx statementFixture) rows(
 	t *testing.T,
 	name string,
@@ -83,7 +83,9 @@ func (fx statementFixture) rows(
 		for i, v := range row {
 			values[i] = v
 			if v == "" {
-				values[i] = nil
+				if cols[i] != "untrusted_owner" {
+					values[i] = nil
+				}
 				continue
 			}
 			f, err := strconv.ParseFloat(v, 64)
@@ -393,8 +395,8 @@ func (h *statementHarness) factsRow() *sqlmock.Rows {
 		planning = "on"
 	}
 	return sqlmock.NewRows([]string{"track", "track_planning", "now", "read_all_stats", "role_oid",
-		"nspname", "extversion", "server_version", "started"}).
-		AddRow(f.track, planning, h.serverNow(), f.readAllStats, f.roleOID, f.schema, f.version, f.serverVersion, f.started)
+		"nspname", "untrusted_owner", "extversion", "server_version", "started"}).
+		AddRow(f.track, planning, h.serverNow(), f.readAllStats, f.roleOID, f.schema, f.untrustedOwner, f.version, f.serverVersion, f.started)
 }
 
 func statementMockRows(rows []stmtRow) *sqlmock.Rows {
@@ -522,8 +524,8 @@ func TestStatementDeltas(t *testing.T) {
 }
 
 func statementExtensionRow(src *statementSource, maxEntries int) *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"max", "block_size", "has_info", "nspname", "extversion", "server_version", "started"}).
-		AddRow(maxEntries, 8192, src.info != "", src.schema, src.version, src.serverVersion, src.started)
+	return sqlmock.NewRows([]string{"max", "block_size", "has_info", "nspname", "untrusted_owner", "extversion", "server_version", "started"}).
+		AddRow(maxEntries, 8192, src.info != "", src.schema, src.untrustedOwner, src.version, src.serverVersion, src.started)
 }
 
 // statementSourceV17At is statementSourceV17 where and as the facts describe it.
@@ -755,6 +757,32 @@ func TestStatementReadFailures(t *testing.T) {
 			assert.Empty(t, h.cycle(time.Second))
 		})
 	}
+}
+
+func TestStatementUntrustedOwner(t *testing.T) {
+	expectDetectionOnly := func(h *statementHarness, owner string) {
+		src := statementSourceV17At(h.facts)
+		src.untrustedOwner = owner
+		h.mock.ExpectQuery(queryStatementExtension()).WillReturnRows(statementExtensionRow(src, 5000))
+	}
+
+	// The expected queries are complete: nothing reads the extension's own objects while its owner is untrusted.
+	h := newStatementHarness(t, statementSourceV17)
+	h.expectRead(entry(1, 10))
+	h.cycle(10 * time.Second)
+	h.expectRead(entry(1, 20))
+	assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second))
+
+	src := h.c.stmts.source
+	h.facts.untrustedOwner = "app"
+	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+	expectDetectionOnly(h, "app")
+	assert.Empty(t, h.cycle(statementDetectEvery), "nothing is written: the charts expire")
+	assert.Nil(t, h.c.stmts.source)
+
+	expectDetectionOnly(h, "app")
+	assert.Empty(t, h.cycle(10*time.Second), "the owner is checked again after five minutes")
+	assert.Nil(t, h.c.stmts.source)
 }
 
 func TestStatementSnapshotBoundaries(t *testing.T) {

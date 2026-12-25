@@ -34,6 +34,9 @@ func statementSourceGone(err error) bool {
 	if errors.Is(err, sql.ErrNoRows) {
 		return true // extension was dropped
 	}
+	if _, ok := errors.AsType[untrustedStatementSource](err); ok {
+		return true
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return false
@@ -48,6 +51,7 @@ func statementSourceGone(err error) bool {
 
 // statementSourceColumns select a statementSourceID from the extension e and its schema n.
 const statementSourceColumns = `n.nspname,
+       ` + pgfunc.UntrustedOwnerSQL + ` AS untrusted_owner,
        e.extversion,
        pg_catalog.current_setting('server_version_num')::integer AS server_version,
        pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC',
@@ -88,10 +92,18 @@ WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements'
 // statementSourceID identifies the capabilities used to interpret a snapshot, and the schema of the extension: after
 // ALTER EXTENSION ... SET SCHEMA the old names are free for other users' objects.
 type statementSourceID struct {
-	schema        string
-	version       string // installed SQL extension version
-	serverVersion int    // PostgreSQL server_version_num
-	started       string // UTC postmaster start with microsecond precision, independent of session formatting
+	schema         string
+	untrustedOwner string // see pgfunc.UntrustedOwnerSQL; empty in every source that is read
+	version        string // installed SQL extension version
+	serverVersion  int    // PostgreSQL server_version_num
+	started        string // UTC postmaster start with microsecond precision, independent of session formatting
+}
+
+// untrustedStatementSource is the error of an extension whose objects another role can replace.
+type untrustedStatementSource struct{ schema, owner string }
+
+func (e untrustedStatementSource) Error() string {
+	return pgfunc.UntrustedOwnerReason("pg_stat_statements", e.schema, e.owner)
 }
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
@@ -120,7 +132,7 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	var hasInfo bool
 	var id statementSourceID
 	err := c.queryRow(queryStatementExtension(),
-		&maxEntries, &blockSize, &hasInfo, &id.schema, &id.version, &id.serverVersion, &id.started)
+		&maxEntries, &blockSize, &hasInfo, &id.schema, &id.untrustedOwner, &id.version, &id.serverVersion, &id.started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -129,6 +141,9 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	}
 	if maxEntries == "" {
 		return nil, nil
+	}
+	if id.untrustedOwner != "" {
+		return nil, untrustedStatementSource{schema: id.schema, owner: id.untrustedOwner}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
@@ -223,7 +238,7 @@ func (c *Collector) readStatementFacts(src *statementSource) (statementFacts, er
 	var trackPlanning string
 	err := c.queryRow(queryStatementFacts(src),
 		&f.track, &trackPlanning, &f.now, &f.readAllStats, &f.roleOID,
-		&f.schema, &f.version, &f.serverVersion, &f.started)
+		&f.schema, &f.untrustedOwner, &f.version, &f.serverVersion, &f.started)
 	if err != nil {
 		return f, err
 	}

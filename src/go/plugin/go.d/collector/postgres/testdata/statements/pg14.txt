@@ -1,7 +1,7 @@
 ## extension
- max  | block_size | has_info | nspname | extversion | server_version | started
-------+------------+----------+---------+------------+----------------+-----------------------------
- 5000 | 8192       | t        | public  | 1.9        | 140019         | 2026-12-03T10:56:25.961272Z
+ max  | block_size | has_info | nspname | untrusted_owner | extversion | server_version | started
+------+------------+----------+---------+-----------------+------------+----------------+-----------------------------
+ 5000 | 8192       | t        | public  |                 | 1.9        | 140019         | 2026-12-03T10:56:25.961272Z
 
 ## columns
      column_name     
@@ -41,9 +41,9 @@
  wal_bytes
 
 ## facts
- track | track_planning | now               | read_all_stats | role_oid | nspname | extversion | server_version | started
--------+----------------+-------------------+----------------+----------+---------+------------+----------------+-----------------------------
- top   | on             | 1796298742.916684 | t              | 10       | public  | 1.9        | 140019         | 2026-12-03T10:56:25.961272Z
+ track | track_planning | now               | read_all_stats | role_oid | nspname | untrusted_owner | extversion | server_version | started
+-------+----------------+-------------------+----------------+----------+---------+-----------------+------------+----------------+-----------------------------
+ top   | on             | 1796298742.916684 | t              | 10       | public  |                 | 1.9        | 140019         | 2026-12-03T10:56:25.961272Z
 
 ## evictions
  dealloc | dealloc_reset
