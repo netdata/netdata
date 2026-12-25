@@ -52,10 +52,10 @@
       "ui:help": "The Linux kernel lists its 1-Wire sensors in `/sys/bus/w1/devices`. Change the path only if another program writes sensor readings in the same layout: a directory such as `28-01204e9d2fa0` with a `w1_slave` file."
     },
     "update_every": {
-      "ui:help": "Reading a sensor takes up to 0.75 seconds, and Netdata reads one sensor after another. If you have more than one, set at least 1 second for each sensor."
+      "ui:help": "Reading a sensor usually takes up to 0.75 seconds, and Netdata reads one sensor after another. If you have more than one, set at least 1 second for each sensor."
     },
     "autodetection_retry": {
-      "ui:help": "Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors when Netdata starts stays off until you restart it."
+      "ui:help": "Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors, or cannot read one of them, when Netdata starts stays off until you restart it."
     }
   }
 }

@@ -53,15 +53,15 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration, `go.d/w1sensor.conf`, has a job named `w1sensor` that monitors every supported sensor in `/sys/bus/w1/devices`. The job starts if Netdata can read the sensors when it starts.
+            The stock configuration, `go.d/w1sensor.conf`, has a job named `w1sensor` that monitors every supported sensor in `/sys/bus/w1/devices`. The job starts if Netdata can read all of them when it starts.
 
-            If the sensors can appear later, for example because the host is still booting, set `autodetection_retry`. Once the job runs, it finds new sensors on its own.
+            If the sensors can appear later, for example because the host is still booting, set `autodetection_retry`. It also helps if a sensor sometimes fails to answer. Once the job runs, it finds new sensors on its own.
         limits:
           description: |
             - A DS18B20 needs up to 0.75 seconds for one reading, and Netdata reads one sensor after another. The default interval of 1 second is enough for one sensor. If you have more, set `update_every` to at least 1 second for each sensor. Otherwise, Netdata skips collections.
-            - If one sensor cannot be read, that collection leaves a gap in the charts of all sensors.
+            - If one sensor cannot be read, that collection leaves a gap in the charts of all sensors. If this happens when the job starts, the job does not start, unless `autodetection_retry` is set.
             - A sensor that is disconnected keeps its chart, with gaps, until the job restarts.
-            - Netdata shows the values as the kernel reports them, also when the checksum of a reading is wrong. A sensor with a bad connection or too little power can show a wrong value, such as 85 °C, which is its value after power-on.
+            - Netdata shows the values as the kernel reports them. A sensor with too little power can report 85 °C, its value after power-on, instead of the temperature. Older kernels, such as 5.4, also report a value when a reading fails, and only mark it with `NO` in the `w1_slave` file.
             - In a custom `sensors_path`, sensors whose names differ only in dots, spaces and underscores, such as `28-lab.1` and `28-lab_1`, share a chart.
         performance_impact:
           description: ""
@@ -77,10 +77,17 @@ modules:
               1. Run `sudo raspi-config`, select **Interface Options** and then **1-Wire**, and enable it.
               2. Reboot.
 
-              On other hosts, connect the adapter and load its driver if the kernel did not load it: `ds2490` for USB adapters with a DS2490 chip, or `ds2482` for I2C adapters with a DS2482 chip. For example:
+              With a USB adapter that has a DS2490 chip, connect it. If the kernel does not load the driver on its own, load it:
 
               ```bash
               sudo modprobe ds2490
+              ```
+
+              With an I2C adapter that has a DS2482 chip, load the driver and tell it the address of the chip, because it [does not detect the chip](https://docs.kernel.org/w1/masters/ds2482.html). For example, for address `0x18` on I2C bus 1:
+
+              ```bash
+              sudo modprobe ds2482
+              echo ds2482 0x18 | sudo tee /sys/bus/i2c/devices/i2c-1/new_device
               ```
 
               Then check that the kernel lists the sensors and can read them:
@@ -118,15 +125,13 @@ modules:
               default_value: 1
               required: false
               group: Collection
-              detailed_description: |
-                Reading a sensor takes up to 0.75 seconds, and Netdata reads one sensor after another. If you have more than one, set at least 1 second for each sensor.
             - name: autodetection_retry
               description: How often to retry the initial read of the sensors when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
               detailed_description: |
-                Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors when Netdata starts stays off until you restart Netdata.
+                Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors, or cannot read one of them, when Netdata starts stays off until you restart Netdata.
         examples:
           folding:
             title: Config
@@ -179,7 +184,7 @@ modules:
               If the sensors appear after Netdata starts, also set `autodetection_retry`.
           - error: "read sensor '`sensor`': no temperature in w1_slave"
             cause: |
-              The kernel could not get a reading from the sensor, so the file is empty. The sensor has a bad connection or too little power, or it was just disconnected. No sensor gets a value in that collection.
+              The kernel could not get a reading from the sensor, so the file is empty. The sensor has a bad connection or too little power, or it was just disconnected. No sensor gets a value in that collection, and a job that is starting does not start.
             fix: |
               Read the sensor a few times. Output with no lines means that the reading failed:
 
@@ -187,12 +192,17 @@ modules:
               cat /sys/bus/w1/devices/28-01204e9d2fa0/w1_slave
               ```
 
-              Check the wiring, the power and the pull-up resistor, and disconnect the sensor if it is broken. With a custom path, check that the second line of the file has `t=` and the temperature.
+              Check the wiring, the power and the pull-up resistor, and disconnect the sensor if it is broken. If the readings fail only sometimes, set `autodetection_retry`, so that a failed reading does not keep the job from starting. With a custom path, check that the second line of the file has `t=` and the temperature.
           - error: "read sensor '`sensor`': invalid temperature in w1_slave: invalid syntax"
             cause: |
               In a custom `sensors_path`, the text after `t=` is not a whole number.
             fix: |
               Write the temperature in thousandths of a degree Celsius, for example `t=22500` for 22.5 °C.
+          - error: "find sensors: open `sensors_path`: permission denied"
+            cause: |
+              The Netdata user may not list the directory in a custom `sensors_path`, or may not enter a directory above it.
+            fix: |
+              Grant the Netdata user read and search permission on the directory, and search permission on every directory above it.
           - error: "read sensor '`sensor`': open `path`: permission denied"
             cause: |
               In a custom `sensors_path`, the Netdata user has no read permission on the `w1_slave` file, or cannot enter its directory. Everyone can read the files of the kernel.

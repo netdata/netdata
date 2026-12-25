@@ -178,6 +178,30 @@ func TestCollector_Canceled(t *testing.T) {
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
+// A reading takes most of a second, so a canceled job does not go through the remaining sensors.
+func TestCollector_CanceledDuringScan(t *testing.T) {
+	root := t.TempDir()
+	writeSensor(t, root, "28-first", "22500")
+	writeSensor(t, root, "28-second", "not read, so not an error")
+	c := newTestCollector(t, root)
+
+	assert.ErrorIs(t, c.Check(&canceledAfterStart{Context: t.Context()}), context.Canceled)
+}
+
+// canceledAfterStart is a context that is canceled after its first check.
+type canceledAfterStart struct {
+	context.Context
+	checked bool
+}
+
+func (c *canceledAfterStart) Err() error {
+	if !c.checked {
+		c.checked = true
+		return nil
+	}
+	return context.Canceled
+}
+
 func newTestCollector(t *testing.T, path string) *Collector {
 	t.Helper()
 	c := New()
