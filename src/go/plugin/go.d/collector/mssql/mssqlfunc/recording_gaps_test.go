@@ -151,12 +151,6 @@ func TestLockWaitType(t *testing.T) {
 	}
 }
 
-func TestEventFileCreated(t *testing.T) {
-	want := time.Date(2026, 12, 22, 20, 24, 37, 721_000_000, time.UTC)
-	assert.Equal(t, want, eventFileCreated(`C:\Logs\nd_0_134424446777210000.xel`))
-	assert.Zero(t, eventFileCreated("nd.xel"))
-}
-
 // reportServer answers the statements of a gap filler. Times are seconds since the start of the test, on the clock of
 // the server, which is three hours behind.
 type reportServer struct {

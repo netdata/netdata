@@ -38,6 +38,19 @@ func newQueryStore(deps Deps) *queryStore {
 	}
 }
 
+// queryQueryStoreSupported reports whether this instance exposes Query Store.
+// sys.databases.is_query_store_on arrived in SQL Server 2016 (13.x). Probing for the
+// column rather than comparing ProductVersion keeps Azure SQL Database working: it
+// reports version 12.x yet is newer than SQL Server 2016 and does support Query Store.
+const queryQueryStoreSupported = `
+SELECT COUNT(*)
+FROM sys.all_columns AS c
+INNER JOIN sys.all_objects AS o ON o.object_id = c.object_id
+WHERE o.name = 'databases'
+  AND o.schema_id = SCHEMA_ID('sys')
+  AND c.name = 'is_query_store_on';
+`
+
 // supported reports whether this instance exposes Query Store.
 //
 // It deliberately does NOT compare ProductVersion: Azure SQL Database reports 12.x while
@@ -124,6 +137,14 @@ func (s *queryStore) databaseColumns(ctx context.Context, prefix string) (map[st
 	}
 	return s.cachedColumns, nil
 }
+
+// queryQueryStoreHasWaits reports whether this instance records the waits of queries in Query Store.
+const queryQueryStoreHasWaits = `
+SELECT COUNT(*)
+FROM sys.all_objects
+WHERE name = 'query_store_wait_stats'
+  AND schema_id = SCHEMA_ID('sys');
+`
 
 // hasWaits reports whether this instance has sys.query_store_wait_stats, which SQL Server 2017 added.
 func (s *queryStore) hasWaits(ctx context.Context) (bool, error) {

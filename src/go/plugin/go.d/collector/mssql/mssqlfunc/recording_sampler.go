@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -25,9 +24,6 @@ const (
 	// maxLockWaitsToName is the highest number of tasks waiting for a lock with which a sample reads
 	// sys.dm_os_waiting_tasks. The time to read it grows with the square of these tasks: about 25 ms for this many.
 	maxLockWaitsToName = 250
-
-	// unknownBlocker is the blocker of a parallel query when there are too many waits to look it up.
-	unknownBlocker = math.MinInt32
 )
 
 // SessionSampler reads samples for the session history: what runs, what is blocked, and by whom. It uses the reads and
@@ -36,9 +32,6 @@ type SessionSampler struct {
 	db         *sql.DB
 	serverInfo ServerInfoFunc
 }
-
-// ServerInfoFunc interprets the properties of a server.
-type ServerInfoFunc func(version string, edition int) ServerInfo
 
 // NewSessionSampler returns a sampler. The server behind an address can change between two statements when db connects
 // again. So every sample uses one connection and reads the version of its server.

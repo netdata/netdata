@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 
@@ -387,31 +386,6 @@ func (e *unreadableError) Error() string {
 		}
 	}
 	return text.String()
-}
-
-// requestedTimeRange returns the timeframe of a request. Without before it ends now, and without after it is as long
-// as defaultRange.
-func requestedTimeRange(
-	params funcapi.RawParams,
-	now time.Time,
-	defaultRange time.Duration,
-) (after, before time.Time, err error) {
-	requestedAfter, requestedBefore, err := params.TimeRange(now)
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	before = now
-	if requestedBefore != nil {
-		before = time.Unix(*requestedBefore, 0)
-	}
-	after = before.Add(-defaultRange)
-	if requestedAfter != nil {
-		after = time.Unix(*requestedAfter, 0)
-	}
-	if after.After(before) {
-		return time.Time{}, time.Time{}, errors.New("after must not be in the future")
-	}
-	return after, before, nil
 }
 
 // queryStoreErrorResponse is the answer of a Function that reads Query Store with a queryStoreReader.

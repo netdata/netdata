@@ -111,14 +111,6 @@ func queryStoreStatementSQL(db queryStoreDatabase) string {
 // table on every row. Without a value, Query Plan would show its first query, which has nothing to do with the row.
 const noStatementID = "none"
 
-// Columns for row links and row colors. The dashboard does not show them.
-const (
-	statementIDColumn = "statementId"
-	planIDColumn      = "planId"
-	rowOptionsColumn  = "rowOptions"
-	rowIDColumn       = "rowId"
-)
-
 // statementLink opens the query of a row in another Function.
 func statementLink(name, help, function string) funcapi.RowLink {
 	return funcapi.RowLink{
@@ -163,89 +155,6 @@ func (r *router) queryPlanLink(name, help, planColumn string) []funcapi.RowLink 
 	}
 	return []funcapi.RowLink{
 		link,
-	}
-}
-
-// addRowColumns adds the columns for the color and the identity of each row at index and index+1.
-func addRowColumns(columns map[string]any, index int) {
-	columns[rowOptionsColumn] = funcapi.Column{
-		Index:         index,
-		Name:          rowOptionsColumn,
-		Type:          funcapi.FieldTypeNone,
-		Visualization: funcapi.FieldVisualRowOptions,
-		Dummy:         true,
-	}.BuildColumn()
-	columns[rowIDColumn] = funcapi.Column{
-		Index:     index + 1,
-		Name:      "Row ID",
-		Type:      funcapi.FieldTypeString,
-		UniqueKey: true,
-		Filter:    funcapi.FieldFilterNone,
-	}.BuildColumn()
-}
-
-func rowSeverity(severity string) map[string]any {
-	return map[string]any{
-		"severity": severity,
-	}
-}
-
-// linkColumn describes a column that only row links use.
-func linkColumn(index int, name string) map[string]any {
-	return funcapi.Column{
-		Index: index,
-		Name:  name,
-		Type:  funcapi.FieldTypeString,
-		Dummy: true,
-	}.BuildColumn()
-}
-
-// oneLine returns the start of a text without line breaks.
-func oneLine(text string, limit int) string {
-	return strmutil.TruncateText(strings.Join(strings.Fields(text), " "), limit)
-}
-
-func formatShare(share float64) string {
-	if share > 0 && share < 0.01 {
-		return "<1%"
-	}
-	return fmt.Sprintf("%.0f%%", 100*share)
-}
-
-func formatMilliseconds(value float64) string {
-	switch {
-	case value >= 1000:
-		return fmt.Sprintf("%.2f s", value/1000)
-	case value >= 100:
-		return fmt.Sprintf("%.0f ms", value)
-	case value >= 1:
-		return fmt.Sprintf("%.2f ms", value)
-	default:
-		return fmt.Sprintf("%.3f ms", value)
-	}
-}
-
-func formatCount(count int64, one, many string) string {
-	if count == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", count, many)
-}
-
-func formatUTC(t time.Time) string {
-	return t.UTC().Format("2006-01-02 15:04 UTC")
-}
-
-// formatPeriod leaves out what the end repeats from the start.
-func formatPeriod(first, last time.Time) string {
-	first, last = first.UTC().Truncate(time.Minute), last.UTC().Truncate(time.Minute)
-	switch {
-	case first.Equal(last):
-		return formatUTC(first)
-	case first.Format(time.DateOnly) == last.Format(time.DateOnly):
-		return first.Format("2006-01-02 15:04") + " to " + last.Format("15:04 UTC")
-	default:
-		return first.Format("2006-01-02 15:04") + " to " + formatUTC(last)
 	}
 }
 

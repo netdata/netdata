@@ -50,6 +50,11 @@ func (c *planCache) columns(ctx context.Context, table []queryColumn) ([]queryCo
 	}), nil
 }
 
+// queryPlanCacheColumns discovers which sys.dm_exec_query_stats columns this release has.
+// The DMV exists since SQL Server 2005 but gained columns over time, so top-queries probes
+// it instead of gating on a version number.
+const queryPlanCacheColumns = `SELECT TOP 0 * FROM sys.dm_exec_query_stats`
+
 // columnNames returns the lower-case names of the columns of sys.dm_exec_query_stats.
 func (c *planCache) columnNames(ctx context.Context) (map[string]bool, error) {
 	c.columnsMu.RLock()

@@ -9,6 +9,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
+const queryTextWarning = "WARNING: Query text may contain unmasked literals (potential PII)."
+
 const (
 	maxQueryTextLength = 4096
 	// maxParameterListLength is the longest list that is left out. It is enough for 2100 parameters, the most that SQL

@@ -221,15 +221,6 @@ func (h *errorHistory) notices() []historyNotice {
 	return notices
 }
 
-// joinNames returns a list such as "a, b and c".
-func joinNames(names []string) string {
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	last := len(names) - 1
-	return strings.Join(names[:last], ", ") + " and " + names[last]
-}
-
 var errorInfoGroupBy = func() map[string]funcapi.GroupByConfig {
 	groups := make(map[string]funcapi.GroupByConfig)
 	for _, name := range []string{"Error", "Application", "Login", "Database"} {

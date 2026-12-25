@@ -786,11 +786,3 @@ func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
 		assert.NotContains(t, query, "sys.dm_os_sys_info")
 	}
 }
-
-func TestIsPermissionError_MissingServerState(t *testing.T) {
-	err := mssqlDriver.Error{
-		Number:  297,
-		Message: "VIEW SERVER STATE permission was denied",
-	}
-	assert.True(t, isPermissionError(err))
-}
