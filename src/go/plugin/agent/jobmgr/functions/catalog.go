@@ -115,6 +115,7 @@ type ResourcePolicy struct {
 	// without retaining that transaction's serialization lane.
 	CommandArgument    uint16
 	IndependentCommand string
+	RestoreJobs        bool
 }
 
 // DynCfgJobResource derives a collector job resource from DynCfg arguments.
@@ -190,6 +191,11 @@ func resolveDynCfgJobResource(policy ResourcePolicy, arguments []string) string 
 	if replaced, isAdd := addCommandJobName(arguments); isAdd {
 		name = replaced
 		hasName = name != ""
+	}
+	if policy.RestoreJobs && len(arguments) == 7 && dyncfg.CommandFromArgs(arguments) == "restore" {
+		// The Agent delivers a saved child through its template. It must
+		// serialize with Add, inventory and commands on the child itself.
+		name, hasName = arguments[6], true
 	}
 	if policy.named {
 		return jobmgr.DynCfgNamedResourceID("", module, name)

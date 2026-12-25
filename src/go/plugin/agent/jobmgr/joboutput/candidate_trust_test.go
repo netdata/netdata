@@ -258,7 +258,7 @@ func TestCandidateTrustWithdrawalFailureProvenance(t *testing.T) {
 			inv.Candidates[0] = DiscoveredJobCandidate{Config: trustedCandidateConfig("a", "invalid metadata", false), Source: "a", Incarnation: 2}
 			applyQuarantinedInventory(t, c, inv, inv.Candidates[0])
 			if removed {
-				candidateInventory(t, c, DiscoveredJobInventory{FullName: inv.FullName, Version: 3, AutoEnable: true}, 2)
+				candidateInventory(t, c, candidateTestInventory(3, true), 2)
 				inv.Sources["a"] = 2
 			}
 			inv.Version = 4

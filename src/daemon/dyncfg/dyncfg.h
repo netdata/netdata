@@ -27,6 +27,9 @@ void dyncfg_host_init(RRDHOST *host);
 // caller leaves it NULL. When set it becomes the node's pinned transport (see
 // the DYNCFG struct).
 struct nrpc_transport;
+#define DYNCFG_RESTORE_VERSION "restore-v1"
+#define DYNCFG_GENERATION_SIZE 64
+
 struct dyncfg_add_spec {
     RRDHOST *host;                    // required
     const char *id;                   // required
@@ -43,12 +46,18 @@ struct dyncfg_add_spec {
     nrpc_handler_cb_t handler;        // required
     void *handler_data;               // see the transport contract above
     struct nrpc_transport *transport; // pluginsd CONFIG path only; NULL elsewhere
+    const char *generation;
+    const char *restore_role;
 };
 
 // low-level API used by plugins.d and high-level API.
 bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec);
 void dyncfg_del_low_level(RRDHOST *host, const char *id);
 void dyncfg_status_low_level(RRDHOST *host, const char *id, DYNCFG_STATUS status);
+void dyncfg_plugin_status(const char *id, DYNCFG_STATUS status, struct nrpc_transport *transport, const char *generation);
+void dyncfg_plugin_delete(RRDHOST *host, const char *id, struct nrpc_transport *transport, const char *generation);
+void dyncfg_plugin_unlist(const char *id, struct nrpc_transport *transport, const char *generation);
+void dyncfg_resume_child(const char *id, struct nrpc_transport *transport, const char *generation, uint64_t revision);
 void dyncfg_init_low_level(bool load_saved);
 void dyncfg_shutdown_low_level(void);
 

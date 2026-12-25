@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"iter"
 	"maps"
-	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -28,11 +27,13 @@ type DiscoveredJobCandidate struct {
 	Incarnation uint64
 }
 
-// DiscoveredJobInventory is a complete immutable source observation for FullName.
+// DiscoveredJobInventory is a complete observation for one exact job in an output lane.
 // Sources preserves source-slot presence through rejected or malformed replacement.
 // A source lifetime changes only after the slot disappears for this identity.
 type DiscoveredJobInventory struct {
 	FullName   string
+	Module     string
+	Name       string
 	Version    uint64
 	Candidates []DiscoveredJobCandidate
 	Sources    map[string]uint64
@@ -206,9 +207,13 @@ type candidateSourceAdmission struct {
 // canonical lane serializes policy changes. Population preparation runs off-loop;
 // live runtime settlement prepares only bounded entry/header changes on the loop.
 type candidateRecord struct {
-	Revision  uint64
-	Inventory DiscoveredJobInventory
-	Cursor    *sourceObservation
+	Identity         jobIdentity
+	competitors      map[jobIdentity]competingJob
+	retiredRevisions map[jobIdentity]uint64
+	Restore          candidateRestore
+	Revision         uint64
+	Inventory        DiscoveredJobInventory
+	Cursor           *sourceObservation
 	// Withdrawal provenance classifies a later invalid literal replacement. It
 	// conveys no permission and never retains the withdrawn binding's payload.
 	TrustWithdrawal  *sourceObservation
@@ -258,12 +263,13 @@ type candidateRecord struct {
 }
 
 type candidateDecision struct {
-	Ignored bool
-	Binding *candidateBinding
-	Remove  bool
-	Work    *candidateWork
-	Wake    *candidateWake
-	Revoke  bool
+	RequestRestore bool
+	Ignored        bool
+	Binding        *candidateBinding
+	Remove         bool
+	Work           *candidateWork
+	Wake           *candidateWake
+	Revoke         bool
 }
 
 type candidateController struct {
@@ -383,6 +389,8 @@ func (c *candidateController) snapshot(name string) *candidateRecord {
 // candidateView is the immutable, constant-size projection used outside a job's
 // lane. Config maps are shared immutable input; ledger maps are never exposed.
 type candidateView struct {
+	Identity         jobIdentity
+	Restore          candidateRestore
 	Binding          *candidateBinding
 	Active           *candidateWork
 	Proposal         *candidateWork
@@ -401,7 +409,16 @@ func (c *candidateController) view(name string) *candidateView {
 	if r == nil || c.closed {
 		return nil
 	}
-	v := &candidateView{Enablement: r.Enablement, Phase: r.Phase, Intent: r.Intent, SearchClosed: r.SearchClosed, FrameworkBlocked: r.FrameworkBlocked, Manual: r.Manual}
+	v := &candidateView{
+		Identity:         r.Identity,
+		Restore:          r.Restore,
+		Enablement:       r.Enablement,
+		Phase:            r.Phase,
+		Intent:           r.Intent,
+		SearchClosed:     r.SearchClosed,
+		FrameworkBlocked: r.FrameworkBlocked,
+		Manual:           r.Manual,
+	}
 	if r.Binding != nil {
 		binding := *r.Binding
 		v.Binding = &binding
@@ -507,18 +524,8 @@ func (c *candidateController) prepareInventoryBatchValidated(input DiscoveredJob
 	if batch.Observations[0].Version <= r.Inventory.Version {
 		return nil, errors.New("job output: overlapping candidate inventory batch")
 	}
-	changed := false
-	for _, inv := range batch.Observations {
-		oldContent := r.Inventory
-		oldContent.Version = inv.Version
-		if reflect.DeepEqual(oldContent, inv) {
-			r.Inventory = inv
-			continue
-		}
-		changed = true
-		c.foldInventory(d, inv, invalid)
-	}
-	r.InventoryReceipt = receipt
+	changed := c.foldJobs(d, batch, invalid)
+	d.after.InventoryReceipt = receipt
 	if !changed {
 		return d, nil
 	}
@@ -648,6 +655,12 @@ func normalizeCandidateInventory(input DiscoveredJobInventory) (DiscoveredJobInv
 		if err != nil {
 			return DiscoveredJobInventory{}, fmt.Errorf("job output: clone candidate: %w", err)
 		}
+		if out.Module == "" && out.Name == "" {
+			out.Module, out.Name = config.Module(), config.Name()
+		}
+		if configIdentity(config) != out.identity() {
+			return DiscoveredJobInventory{}, errors.New("job output: candidate belongs to a different job")
+		}
 		candidate.Config = config
 		key := candidateIdentity(candidate)
 		if _, ok := seen[key]; ok {
@@ -658,6 +671,9 @@ func normalizeCandidateInventory(input DiscoveredJobInventory) (DiscoveredJobInv
 		if _, ok := out.Sources[candidate.Source]; !ok {
 			out.Sources[candidate.Source] = 1
 		}
+	}
+	if out.Module == "" || out.Name == "" || (confgroup.Config{"module": out.Module, "name": out.Name}).FullName() != out.FullName {
+		return DiscoveredJobInventory{}, errors.New("job output: inventory does not identify a job in this lane")
 	}
 	slices.SortFunc(out.Candidates, func(a, b DiscoveredJobCandidate) int {
 		return compareCandidateKeys(candidateIdentity(a), candidateIdentity(b))
@@ -825,7 +841,7 @@ func (c *candidateController) arbitrateSource(d *candidateDelta) error {
 	} else {
 		r.cancelDeferredSource()
 	}
-	if r.Phase == candidateBlocked {
+	if r.Phase == candidateBlocked || r.awaitingSavedChild() {
 		return nil
 	}
 	if r.Binding != nil && r.Binding.Config.SourceType() == confgroup.TypeDyncfg && !r.entry(r.Binding.Key).SourceOwned {
@@ -865,6 +881,11 @@ func (c *candidateController) arbitrateSource(d *candidateDelta) error {
 	// admitted incumbent is sticky even if an alternative's UID sorts first.
 	if r.Binding != nil && candidateAuthorized(r, r.Binding.Key) && r.entry(r.Binding.Key).Observed && r.Binding.Config.SourceTypePriority() >= e.Candidate.Config.SourceTypePriority() {
 		return nil
+	}
+	if r.Restore.blocked() {
+		// A saved child may arrive before the file. Keep the inactive
+		// reference inspectable without granting the file any work.
+		return c.admit(d, e.Key, dyncfg.StatusFailed, true)
 	}
 	if !r.Inventory.AutoEnable {
 		c.revoke(r)
@@ -1052,8 +1073,8 @@ func (c *candidateController) prepareDisable(name string) (delta *candidateDelta
 	return d, nil
 }
 
-func (c *candidateController) prepareRemove(name string) (delta *candidateDelta, err error) {
-	defer finalizeCandidateDelta(&delta)
+func (c *candidateController) prepareRemove(name string, now int64) (delta *candidateDelta, err error) {
+	defer c.finalizeRetryDelta(&delta, &err, now)
 	d, err := c.prepareDisable(name)
 	if err != nil {
 		return nil, err
@@ -1064,7 +1085,15 @@ func (c *candidateController) prepareRemove(name string) (delta *candidateDelta,
 	d.after.Binding = nil
 	d.Decision.Binding = nil
 	d.Decision.Remove = true
-	// Cursor deliberately survives removal of a DynCfg override (#23302).
+	// Cursor deliberately survives removal of a DynCfg override (#23302)
+	// while the same job still has a discovered source.
+	d.after.Restore = candidateRestore{revision: d.after.Restore.revision}
+	if len(d.after.Inventory.Sources) == 0 {
+		d.withdrawIdentity()
+		if c.admitSoleJob(d) {
+			return d, c.reconcileSource(d, now)
+		}
+	}
 	return d, nil
 }
 
@@ -1084,6 +1113,10 @@ func (c *candidateController) prepareExact(config confgroup.Config, enabled bool
 		return nil, err
 	}
 	r := d.after
+	if r.conflictsWith(configIdentity(cloned)) {
+		return nil, errors.New("job output: exact candidate conflicts with another job")
+	}
+	r.Identity = configIdentity(cloned)
 	r.ownEntries()
 	key := candidateKey{Source: cloned.Source(), UID: cloned.UID(), Pipeline: cloned.DiscoveryPipelineID()}
 	found := false

@@ -482,7 +482,7 @@ boundary that owns its lifecycle:
 
 | Configuration domain | Identity | Where the winner is enforced |
 | --- | --- | --- |
-| Collector job | canonical `FullName` (module + job name) | the per-job candidate controller, applied with the collector graph transaction |
+| Collector job | exact module and job name | the per-job candidate controller, applied with the collector graph transaction |
 | SecretStore | exposed `kind:name` | initial/pending selection and the Store generation transaction |
 | Service discovery | exposed config key | before materialization and pipeline start |
 | Configured vnode | vnode name | startup files seed the live registry; a DynCfg upsert replaces that name |
@@ -492,11 +492,21 @@ service-discovery pipelines, or vnodes. Configured vnodes do not keep a stack of
 seeds the registry, a DynCfg upsert replaces that name, and removing the DynCfg vnode does not reveal the old file
 value.
 
-A plugin-side DynCfg `add` is replay/upsert-capable because the daemon uses it to restore persisted configurations.
+An older daemon can replay persisted configurations through plugin-side DynCfg `add`.
 Ordinary user duplicate adds remain create-only at the daemon boundary. Removal targets only the current DynCfg
 override and does not immediately reactivate a masked lower-priority source.
 
 ### Collector source-priority event flow
+
+`FullName` is the shared output name and serialization lane. For example, module `a_b` with
+job `c` and module `a` with job `b_c` both produce `a_b_c`. Keep the exact pair on every
+observation and check it before using the lane's graph record or candidate. Only configurations
+of the same pair can be alternatives. This rule also applies on the legacy protocol.
+
+The lane keeps an incumbent through Disable, recovery and temporary unlisting. A competing Add
+is rejected. Competing discoveries produce a diagnostic and retain only their source observations.
+When a single batch introduces multiple valid pairs without an incumbent, none runs. After withdrawal
+the sole remaining pair can acquire the output name under fresh policy. Chart IDs stay unchanged.
 
 One public collector/job name can have several distinct configurations. `discovery/inventory.go` reports one immutable
 observation batch per affected `FullName` for each Apply call. The batch retains ordered versions, candidate/source
@@ -803,6 +813,25 @@ available; a provider's own canceled operation does not by itself mean its calle
 carry the collector's class (`collectorapi.ClassifyLifecycleError`) and retry metadata. Recovery is armed only in
 `AfterApply`, after the corresponding graph mutation commits.
 
+### Ordered collector startup
+
+The [local restore exchange](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs) applies to passive
+collector registrations when both the daemon and plugin participate. A template restore and a direct
+decision both enter the exact job's resource lane. The template supplies authority for a saved named
+child even when there is no corresponding file. A crossing file announcement cannot activate it.
+
+`joboutput/dyncfg_restore.go` validates saved settings, including disabled settings, without probing.
+One transaction commits the selected binding, dependencies, disposition and enabled intent. Only
+post-commit effects can release activation. A failed runtime probe then follows ordinary recovery for
+the selected configuration. A rejected replacement instead blocks activation, including Restart, until
+corrected or removed. Health alone cannot distinguish blocked, passive and adopted jobs.
+
+The registration generation belongs to a publication. Its revision orders decisions and mutations
+within that lifetime. Metadata refreshes and authorized stock relists preserve existing work. A retry
+of the same decision can restate the result without extending a retry deadline. A newer template policy
+can change enabledness while an earlier decision is in flight. Public mutation replies retain their
+existing meanings.
+
 ### DynCfg reply contract
 
 The daemon updates saved configuration or enabledness for user `add`, `update`, `enable` and `disable` commands
@@ -815,7 +844,8 @@ the plugin restarts. Echo replies update status or record rejection without repl
   GET proves its current state, not that the daemon persisted it. This contract does not provide crash durability.
 - **Passive admission.** ADD and disabled UPDATE validate identity, container structure, literal field types, source
   authority, and reference syntax without vnode, Store, or provider lookup. They retain the original raw configuration;
-  active secret-reference field types are checked when the reference resolves. ADD remains passive until ENABLE.
+  active secret-reference field types are checked when the reference resolves. ADD remains passive until the
+  daemon supplies enabled intent through restore or legacy ENABLE.
 - **Interactive UPDATE.** Every failed preflight rejects regardless of `autodetection_retry`: invalid configuration is
   `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. A preflight that
   ends in an ownership wait is not a failure: the edit is adopted with `202` and the job waits in standby. Successful

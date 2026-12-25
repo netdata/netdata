@@ -23,14 +23,12 @@ func TestInventoryMetadataQuarantineCannotHideTrustWithdrawal(t *testing.T) {
 				controller, _, _, _, _ := newDynCfgJobTestHarness(t)
 				creator := controller.modules["module"]
 				controller.modules["snmp"] = creator
-				creator.InstancePolicy = collectorapi.InstancePolicySingle
-				controller.modules["snmp_topology"] = creator
 				trusted := confgroup.Config{"module": "snmp", "name": "topology_job", "option_str": "trusted"}.
 					SetSource("target").SetSourceType(confgroup.TypeDiscovered).SetProvider("test").
 					SetDiscoveryPipelineID("owner").SetTrustDiscoveredTargets(true)
-				// Same public name, but illegal name for this single-instance module.
-				untrusted := confgroup.Config{"module": "snmp_topology", "name": "job", "option_str": "literal"}.
-					SetSource("target").SetSourceType(confgroup.TypeDiscovered).SetProvider("test").
+				// Invalid source metadata must not hide a change to this pair's trust.
+				untrusted := confgroup.Config{"module": trusted.Module(), "name": trusted.Name(), "option_str": "literal"}.
+					SetSource("target'").SetSourceType(confgroup.TypeDiscovered).SetProvider("test").
 					SetDiscoveryPipelineID(pipelineID).SetTrustDiscoveredTargets(false)
 				require.Equal(t, trusted.FullName(), untrusted.FullName())
 				require.NoError(t, controller.validateCandidateMetadata(trusted))
@@ -162,8 +160,8 @@ func TestInventoryTrustWithdrawalReleasesDependencies(t *testing.T) {
 			before, exists := graph.Lookup(trusted.FullName())
 			require.True(t, exists)
 
-			untrusted := confgroup.Config{"module": trusted.FullName(), "name": trusted.FullName(), "timeout": "literal"}.
-				SetSourceType(confgroup.TypeDiscovered).SetSource("target").SetProvider("test").
+			untrusted := confgroup.Config{"module": trusted.Module(), "name": trusted.Name(), "timeout": "literal"}.
+				SetSourceType(confgroup.TypeDiscovered).SetSource("target'").SetProvider("test").
 				SetDiscoveryPipelineID(pipelineID).SetTrustDiscoveredTargets(false)
 			require.Equal(t, trusted.FullName(), untrusted.FullName())
 			require.Error(t, controller.validateCandidateMetadata(untrusted))
