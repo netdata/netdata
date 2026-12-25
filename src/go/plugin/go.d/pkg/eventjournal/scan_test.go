@@ -3,10 +3,12 @@
 package eventjournal
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -121,6 +123,175 @@ func TestScan(t *testing.T) {
 		require.True(t, rotated)
 		require.ErrorContains(t, scanErr, "journal file changed during scan")
 	})
+}
+
+func TestScan_FromUsecReadsTheSameEntries(t *testing.T) {
+	dir, files := scanTestStream(t)
+	type row struct {
+		message string
+		at      uint64
+	}
+	scanFrom := func(from uint64, newest bool) (rows []row) {
+		for entry, err := range Scan(t.Context(), ScanConfig{Dir: dir, FromUsec: from, NewestFirst: newest}) {
+			require.NoError(t, err)
+			at, err := entry.reader.GetRealtimeUsec()
+			require.NoError(t, err)
+			require.NoError(t, entry.Fields(func(name, value []byte) error {
+				if string(name) == "MESSAGE" {
+					rows = append(rows, row{string(value), at})
+				}
+				return nil
+			}))
+		}
+		return rows
+	}
+
+	all := scanFrom(0, false) // reads every file
+	require.Len(t, all, 9)
+	require.Len(t, files, 7)
+	for i, path := range files {
+		header, err := readJournalHeader(path, chainHeader)
+		require.NoError(t, err)
+		require.Equal(t, i == len(files)-1, header.state == stateOnline, "only the last file is active")
+	}
+	for _, newest := range []bool{false, true} {
+		for _, entry := range all {
+			for _, from := range []uint64{entry.at - 1, entry.at, entry.at + 1} {
+				var want []row
+				for _, r := range all {
+					if r.at >= from {
+						want = append(want, r)
+					}
+				}
+				if newest {
+					slices.Reverse(want)
+				}
+				assert.Equal(t, want, scanFrom(from, newest), "from %s%+d, newest first %v", entry.message, int64(from-entry.at), newest)
+			}
+		}
+	}
+}
+
+func TestScan_FilesBeforeFromUsec(t *testing.T) {
+	const (
+		stateOffset        = 16
+		headRealtimeOffset = 184
+		tailRealtimeOffset = 192
+	)
+	uint64Bytes := func(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
+	// Without its objects a file cannot be read, but its header is intact.
+	damage := func(t *testing.T, path string) { require.NoError(t, os.Truncate(path, 4096)) }
+
+	tests := map[string]struct {
+		change  func(t *testing.T, path string, header journalHeader)
+		from    func(header journalHeader) uint64
+		wantErr bool
+	}{
+		"damage in a file that ends before the start is not read": {
+			change: func(t *testing.T, path string, _ journalHeader) { damage(t, path) },
+			from:   func(header journalHeader) uint64 { return header.tailRealtime + 1 },
+		},
+		"damage in a file that ends at the start is an error": {
+			change:  func(t *testing.T, path string, _ journalHeader) { damage(t, path) },
+			from:    func(header journalHeader) uint64 { return header.tailRealtime },
+			wantErr: true,
+		},
+		"a file that is not archived can get entries after its header": {
+			change: func(t *testing.T, path string, header journalHeader) {
+				overwriteFile(t, path, stateOffset, []byte{stateOnline})
+				overwriteFile(t, path, tailRealtimeOffset, uint64Bytes(header.headRealtime))
+			},
+			from: func(header journalHeader) uint64 { return header.headRealtime + 1 },
+		},
+		"an end before the first entry cannot be right": {
+			change: func(t *testing.T, path string, header journalHeader) {
+				overwriteFile(t, path, tailRealtimeOffset, uint64Bytes(header.headRealtime-1))
+			},
+			from: func(header journalHeader) uint64 { return header.headRealtime },
+		},
+		"no first entry": {
+			change: func(t *testing.T, path string, _ journalHeader) {
+				overwriteFile(t, path, headRealtimeOffset, uint64Bytes(0))
+				damage(t, path)
+			},
+			from:    func(header journalHeader) uint64 { return header.tailRealtime + 1 },
+			wantErr: true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir, files := scanTestStream(t)
+			first := files[0]
+			header, err := readJournalHeader(first, chainHeader)
+			require.NoError(t, err)
+			require.EqualValues(t, stateArchived, header.state)
+			require.Less(t, header.headRealtime, header.tailRealtime)
+			from := test.from(header)
+			want := 0
+			for _, err := range Scan(t.Context(), ScanConfig{Dir: dir, FromUsec: from}) {
+				require.NoError(t, err)
+				want++
+			}
+
+			test.change(t, first, header)
+
+			for _, newest := range []bool{false, true} {
+				got := 0
+				var scanErr error
+				for _, err := range Scan(t.Context(), ScanConfig{Dir: dir, FromUsec: from, NewestFirst: newest}) {
+					if err != nil {
+						scanErr = err
+						break
+					}
+					got++
+				}
+				if test.wantErr {
+					assert.ErrorContains(t, scanErr, filepath.Base(first))
+					continue
+				}
+				require.NoError(t, scanErr)
+				assert.Equal(t, want, got)
+			}
+		})
+	}
+}
+
+// scanTestStream returns a stream of nine entries that its writer did not close, and its files, oldest first. Two
+// entries were written late: they follow the entry before them by one microsecond, in a file of their own.
+func scanTestStream(t *testing.T) (dir string, files []string) {
+	t.Helper()
+	dir = t.TempDir()
+	start := time.Now().Add(-2 * time.Hour).UnixMicro()
+	policy := testPolicy
+	policy.MaxDuration = 24 * time.Hour
+	policy.RotationDuration = 10 * time.Minute
+	writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+		Dir:                 dir,
+		Source:              testSource,
+		Policy:              policy,
+		UniqueOwnerRealtime: true,
+		Host:                newTestHost(),
+		Encoder:             inventoryTestEncoder{},
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Start())
+	for i, minute := range []int64{0, 1, 20, 21, 40, 22, 41, 60, 80} {
+		require.NoError(t, writer.Write(&testEvent{message: string(rune('a' + i)), kind: "red", realtime: start + minute*60e6}))
+	}
+	require.NoError(t, writer.Flush())
+	open := dir
+	dir = copyOpenStream(t, open)
+	require.NoError(t, writer.Close())
+	files, err = scanPaths(dir)
+	require.NoError(t, err)
+	heads := make(map[string]uint64)
+	for _, path := range files {
+		header, err := readJournalHeader(path, chainHeader)
+		require.NoError(t, err)
+		heads[path] = header.headRealtime
+	}
+	slices.SortFunc(files, func(a, b string) int { return cmp.Compare(heads[a], heads[b]) })
+	return dir, files
 }
 
 func TestScan_TruncatedTail(t *testing.T) {

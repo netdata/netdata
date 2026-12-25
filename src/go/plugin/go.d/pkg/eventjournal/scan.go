@@ -24,7 +24,7 @@ type ScanConfig struct {
 	Matches []FieldMatch
 	// FromUsec leaves out entries with an earlier journal time. In a stream with UniqueOwnerRealtime an entry can be
 	// written late, but its journal time is never before its source time: a scan from the start of a window reads
-	// every entry of that window, and later ones too.
+	// every entry of that window, and later ones too. Files that end earlier are not opened.
 	FromUsec uint64
 	// NewestFirst reverses the order, which is the order in which the entries were written.
 	NewestFirst bool
@@ -54,7 +54,8 @@ func (e ScanEntry) Fields(visit func(name, value []byte) error) error {
 }
 
 // Scan reads entries in journal time order. Flush first to include all accepted
-// writes. A scan that fails to open or read a file ends with an error.
+// writes. A scan that fails to open or read a file ends with an error. Damage in
+// a file that ends before FromUsec cannot change the result and is not an error.
 func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 	return func(yield func(ScanEntry, error) bool) {
 		if err := scan(ctx, cfg, func(entry ScanEntry) bool { return yield(entry, nil) }); err != nil {
@@ -75,19 +76,22 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 	// disjoint journal times, so we can order its files by their headers
 	// and keep just one reader open, even after many rotations.
 	type file struct {
-		path string
-		tail chainPosition
+		path   string
+		header journalHeader
 	}
 	files := make([]file, 0, len(paths))
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, tail, err := readJournalHeader(path, chainHeader)
+		header, err := readJournalHeader(path, chainHeader)
 		if err != nil {
 			return fmt.Errorf("read journal header %s: %w", path, err)
 		}
-		files = append(files, file{path, tail})
+		// Opening a file reads the header of each of its entries.
+		if !header.endsBefore(cfg.FromUsec) {
+			files = append(files, file{path, header})
+		}
 	}
 	// A rotation between listing and reading the active header can leave
 	// a replacement under the original name and an unlisted archive.
@@ -98,7 +102,7 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 	if !slices.Equal(paths, current) {
 		return fmt.Errorf("journal files changed while opening %s", cfg.Dir)
 	}
-	slices.SortFunc(files, func(a, b file) int { return cmp.Compare(a.tail.headRealtime, b.tail.headRealtime) })
+	slices.SortFunc(files, func(a, b file) int { return cmp.Compare(a.header.headRealtime, b.header.headRealtime) })
 	if cfg.NewestFirst {
 		slices.Reverse(files)
 	}
@@ -106,7 +110,7 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		more, err := scanFile(ctx, cfg, file.path, file.tail, yield)
+		more, err := scanFile(ctx, cfg, file.path, file.header, yield)
 		if err != nil {
 			return fmt.Errorf("read journal file %s: %w", file.path, err)
 		}
@@ -127,7 +131,7 @@ func scanPaths(dir string) ([]string, error) {
 	return paths, err
 }
 
-func scanFile(ctx context.Context, cfg ScanConfig, path string, tail chainPosition, yield func(ScanEntry) bool) (bool, error) {
+func scanFile(ctx context.Context, cfg ScanConfig, path string, listed journalHeader, yield func(ScanEntry) bool) (bool, error) {
 	// The SDK maps the files. The faults are caught here and in ScanEntry.Fields, not around the whole scan: yield runs
 	// the code of the caller, and an iterator must not recover its panics.
 	var reader *sdkjournal.Reader
@@ -146,8 +150,8 @@ func scanFile(ctx context.Context, cfg ScanConfig, path string, tail chainPositi
 		return false, fmt.Errorf("incomplete journal tail")
 	}
 	header := reader.Header()
-	if header.SeqnumID() != tail.id || header.HeadEntryRealtime() != tail.headRealtime ||
-		header.TailEntrySeqnum() < tail.seqnum {
+	if header.SeqnumID() != listed.id || header.HeadEntryRealtime() != listed.headRealtime ||
+		header.TailEntrySeqnum() < listed.seqnum {
 		return false, fmt.Errorf("journal file changed during scan")
 	}
 

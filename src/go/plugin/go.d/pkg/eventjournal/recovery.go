@@ -141,11 +141,11 @@ func (p *chainPosition) includeFile(machineDir, path string) error {
 	if filepath.Dir(path) != machineDir {
 		return nil
 	}
-	_, tail, err := readJournalHeader(path, sequenceOnly)
+	header, err := readJournalHeader(path, sequenceOnly)
 	if err != nil {
 		return fmt.Errorf("read journal sequence %s: %w", path, err)
 	}
-	p.include(tail)
+	p.include(header.chainPosition)
 	return nil
 }
 
@@ -183,21 +183,21 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string, 
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		online, tail, err := readJournalHeader(path, need)
+		header, err := readJournalHeader(path, need)
 		if err != nil {
 			return chainPosition{}, fmt.Errorf("read journal header %s: %w", path, err)
 		}
 		// Directory queries still read disposed files. Recover their tail
 		// even if an earlier open failed just after the rename.
-		newest.include(tail)
+		newest.include(header.chainPosition)
 		if strings.HasSuffix(name, journalSuffix+"~") {
 			continue
 		}
-		if online {
+		if header.state == stateOnline {
 			err := verifyIndex(ctx, path)
 			switch {
 			case err == nil:
-				active = append(active, activeFile{path, tail.seqnum})
+				active = append(active, activeFile{path, header.seqnum})
 			case errors.Is(err, sdkjournal.ErrUnsupportedJournal):
 				// The SDK replaces a file it cannot extend.
 			case isDamage(err):
@@ -247,57 +247,79 @@ const (
 	retentionHeaders                          // byte retention also needs the last object header
 )
 
+// The states of a journal file.
+const (
+	stateOnline   = 1 // a writer has the file open, or did not close it
+	stateArchived = 2 // the file gets no more entries
+)
+
+// journalHeader holds the header fields that recovery and scans need.
+type journalHeader struct {
+	chainPosition
+	state        byte
+	tailRealtime uint64
+}
+
+// endsBefore reports whether every entry of the file has a journal time before usec, in a stream whose journal times
+// only increase. Only an archived file can prove that: its writer stored the time of the last entry before it counted
+// that entry, and nothing is added later. Other files, and times that cannot be right, have to be read.
+func (h journalHeader) endsBefore(usec uint64) bool {
+	return h.state == stateArchived && 0 < h.headRealtime && h.headRealtime <= h.tailRealtime && h.tailRealtime < usec
+}
+
 // readJournalHeader preserves sequence fields even from damaged files.
 // See https://systemd.io/JOURNAL_FILE_FORMAT/.
-func readJournalHeader(path string, need headerRequirement) (online bool, tail chainPosition, err error) {
+func readJournalHeader(path string, need headerRequirement) (journalHeader, error) {
 	const (
 		signature          = "LPKSHHRH"
 		stateOffset        = 16
-		stateOnline        = 1
 		seqnumIDOffset     = 72
 		tailObjectOffset   = 136
 		tailSeqnumOffset   = 160
 		headRealtimeOffset = 184
+		tailRealtimeOffset = 192
 		headerSize         = 272
 		objectHeaderSize   = 16
 	)
 	f, err := openJournalFile(path)
 	if err != nil {
-		return false, chainPosition{}, err
+		return journalHeader{}, err
 	}
 	defer func() { _ = f.Close() }()
-	var header [headerSize]byte
-	buf := header[:]
+	var raw [headerSize]byte
+	buf := raw[:]
 	if need == sequenceOnly {
 		buf = buf[:tailSeqnumOffset+8]
 	}
 	n, err := f.ReadAt(buf, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, chainPosition{}, err
+		return journalHeader{}, err
 	}
 	// The SDK cannot append to a file without a journal header. A torn
 	// header may still contain the sequence fields needed for recovery.
-	if n < tailSeqnumOffset+8 || string(header[:len(signature)]) != signature {
-		return false, chainPosition{}, nil
+	if n < tailSeqnumOffset+8 || string(raw[:len(signature)]) != signature {
+		return journalHeader{}, nil
 	}
-	copy(tail.id[:], header[seqnumIDOffset:])
-	tail.seqnum = binary.LittleEndian.Uint64(header[tailSeqnumOffset:])
-	if n >= headRealtimeOffset+8 {
-		tail.headRealtime = binary.LittleEndian.Uint64(header[headRealtimeOffset:])
+	header := journalHeader{state: raw[stateOffset]}
+	copy(header.id[:], raw[seqnumIDOffset:])
+	header.seqnum = binary.LittleEndian.Uint64(raw[tailSeqnumOffset:])
+	if n >= tailRealtimeOffset+8 {
+		header.headRealtime = binary.LittleEndian.Uint64(raw[headRealtimeOffset:])
+		header.tailRealtime = binary.LittleEndian.Uint64(raw[tailRealtimeOffset:])
 	}
 	// Machine retention reads the last object header to exclude unused
 	// preallocation. On a read error the SDK charges the whole file and
 	// may delete healthy history. A short file is still handled as damage.
 	if need == retentionHeaders && n == headerSize {
-		offset := int64(binary.LittleEndian.Uint64(header[tailObjectOffset:]))
+		offset := int64(binary.LittleEndian.Uint64(raw[tailObjectOffset:]))
 		if offset > 0 {
 			var object [objectHeaderSize]byte
 			if _, err := f.ReadAt(object[:], offset); err != nil && !errors.Is(err, io.EOF) {
-				return false, chainPosition{}, err
+				return journalHeader{}, err
 			}
 		}
 	}
-	return header[stateOffset] == stateOnline, tail, nil
+	return header, nil
 }
 
 func machineDirectory(name string) bool {
