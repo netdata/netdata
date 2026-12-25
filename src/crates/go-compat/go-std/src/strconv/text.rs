@@ -11,8 +11,6 @@ pub enum FloatTextStyle {
     TwoSignificant,
     /// Prometheus label formatting, with decimal zero and integer suffixes.
     OpenMetrics,
-    /// Prometheus API sample text, before the surrounding JSON quotes.
-    PrometheusApi,
 }
 
 /// Inline numeric text; final destination ownership stays with the caller.
@@ -76,11 +74,6 @@ pub fn float_text(value: f64, style: FloatTextStyle) -> FloatText {
             decimal.count as i32
         },
         style != FloatTextStyle::TwoSignificant,
-        if style == FloatTextStyle::PrometheusApi {
-            Some(value != 0.0 && (value.abs() < 1e-6 || value.abs() >= 1e21))
-        } else {
-            None
-        },
     );
     if style == FloatTextStyle::OpenMetrics
         && !output.as_bytes().iter().any(|&b| b == b'.' || b == b'e')
@@ -159,6 +152,24 @@ impl Decimal {
     }
 }
 
+/// The value of a sample in an answer of Prometheus's API, without the quotes: fixed notation from 1e-6 to 1e21.
+pub fn append_api(output: &mut Vec<u8>, value: f64) {
+    if value.is_finite() {
+        let mut buffer = zmij::Buffer::new();
+        let text = buffer.format_finite(value).as_bytes();
+        // Almost every value ends here. `zmij` changes to an exponent earlier than Prometheus.
+        if !text.contains(&b'e') {
+            output.extend_from_slice(text.strip_suffix(b".0").unwrap_or(text));
+            return;
+        }
+    }
+    if (1e-6..1e21).contains(&value.abs()) {
+        append_fixed(output, value);
+    } else {
+        output.extend_from_slice(float_text(value, FloatTextStyle::Shortest).as_bytes());
+    }
+}
+
 /// Go's shortest fixed notation writes padding directly into its owned destination.
 pub fn append_fixed(output: &mut Vec<u8>, value: f64) {
     let decimal = Decimal::new(value, true);
@@ -192,7 +203,6 @@ fn general(
     point: i32,
     mut precision: i32,
     shortest: bool,
-    scientific: Option<bool>,
 ) {
     let count = digits.len() as i32;
     let mut exponent_precision = precision;
@@ -206,7 +216,7 @@ fn general(
         output.push(b'-');
     }
     let mut exponent = point - 1;
-    if scientific.unwrap_or(exponent < -4 || exponent >= exponent_precision) {
+    if exponent < -4 || exponent >= exponent_precision {
         precision = precision.min(count) - 1;
         output.push(digits.first().copied().unwrap_or(b'0'));
         if precision > 0 {
@@ -303,6 +313,27 @@ mod tests {
                 float_text(value, FloatTextStyle::OpenMetrics).as_str(),
                 metric
             );
+        }
+    }
+
+    #[test]
+    fn api_values_change_to_an_exponent_where_prometheus_does() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (-12.5, "-12.5"),
+            (1e-5, "0.00001"),
+            (1e-6, "0.000001"),
+            (9.99e-7, "9.99e-07"),
+            (123_456_789_012_345_680.0, "123456789012345680"),
+            (999_999_999_999_999_900_000.0, "999999999999999900000"),
+            (-1e21, "-1e+21"),
+            (f64::NAN, "NaN"),
+            (f64::NEG_INFINITY, "-Inf"),
+        ] {
+            let mut output = Vec::new();
+            append_api(&mut output, value);
+            assert_eq!(str::from_utf8(&output).unwrap(), expected);
         }
     }
 

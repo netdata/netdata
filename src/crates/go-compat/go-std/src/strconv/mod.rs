@@ -4,4 +4,4 @@ mod parse;
 mod text;
 
 pub use parse::{FloatError, ParsedFloat, digit, parse_float};
-pub use text::{FloatText, FloatTextStyle, append_fixed, float_text};
+pub use text::{FloatText, FloatTextStyle, append_api, append_fixed, float_text};

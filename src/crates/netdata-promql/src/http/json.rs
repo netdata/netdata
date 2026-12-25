@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON text as Prometheus writes it.
 use super::Failure;
-use go_std::strconv::{FloatTextStyle, append_fixed, float_text};
+use go_std::strconv::{append_api, append_fixed};
 use netdata_promql_engine::storage::Control;
 use std::{collections::TryReserveError, io::Write, time::Instant};
 
@@ -129,7 +129,7 @@ pub(super) fn string_result(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// A float without the quotes.
 pub(super) fn float(out: &mut Vec<u8>, value: f64) {
-    out.extend_from_slice(float_text(value, FloatTextStyle::PrometheusApi).as_bytes());
+    append_api(out, value);
 }
 
 pub(crate) fn quoted_float(out: &mut Vec<u8>, value: f64) {
