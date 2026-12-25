@@ -80,8 +80,11 @@ func parseActiveJobTargets(entries []string) ([]activeJobTarget, error) {
 		user := strings.ToUpper(strings.TrimSpace(parts[1]))
 		name := strings.ToUpper(strings.TrimSpace(parts[2]))
 
-		if !validJobNumber(number) {
-			return nil, fmt.Errorf("invalid active job identifier %q (job number must be six digits)", raw)
+		if number != "*" && !validJobNumber(number) {
+			return nil, fmt.Errorf("invalid active job identifier %q (job number must be six digits or *)", raw)
+		}
+		if user == "" || name == "" {
+			return nil, fmt.Errorf("invalid active job identifier %q (user and job name must not be empty)", raw)
 		}
 		if !validObjectName(user) || !validObjectName(name) {
 			return nil, fmt.Errorf("invalid active job identifier %q (only A-Z, 0-9, _, $, #, @ allowed)", raw)

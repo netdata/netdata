@@ -40,6 +40,7 @@ type Instance struct {
 	key                 string
 	contextName         string
 	labels              map[string]string
+	mutableLabels       map[string]string
 	lastSeen            time.Time
 	UpdateEveryOverride int // Override for this instance's update interval (0 means use default)
 }
