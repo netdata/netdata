@@ -220,10 +220,13 @@ SELECT f.file_name, t.at,
             THEN HASHBYTES('SHA2_256', SUBSTRING(f.event_data, g.first_pos, g.end_pos + 11 - g.first_pos)) END
 FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL) AS f
 CROSS APPLY (
-  SELECT SUBSTRING(f.event_data, CHARINDEX(N'timestamp="', f.event_data) + 11, 24) COLLATE Latin1_General_BIN2 AS at
+  SELECT f.event_data COLLATE Latin1_General_BIN2 AS event_text
+) AS e
+CROSS APPLY (
+  SELECT SUBSTRING(e.event_text, CHARINDEX(N'timestamp="', e.event_text) + 11, 24) AS at
 ) AS t
 CROSS APPLY (
-  SELECT CHARINDEX(N'<deadlock>', f.event_data) AS first_pos, CHARINDEX(N'</deadlock>', f.event_data) AS end_pos
+  SELECT CHARINDEX(N'<deadlock>', e.event_text) AS first_pos, CHARINDEX(N'</deadlock>', e.event_text) AS end_pos
 ) AS g
 WHERE f.object_name = N'xml_deadlock_report';
 `
