@@ -206,9 +206,7 @@ func (s deadlockServer) request(
 	change func(*router),
 ) *funcapi.FunctionResponse {
 	t.Helper()
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
 		MajorVersion: 16,
@@ -1286,9 +1284,7 @@ func TestDeadlockInfo_WithoutQueries(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, _, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, _ := newMockDB(t)
 			router := newTestRouter(db)
 			if test.change != nil {
 				test.change(router)
@@ -1339,9 +1335,7 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			mock.MatchExpectationsInOrder(false)
 			mock.ExpectQuery("sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
 				WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil, healthSessionName))
@@ -1354,7 +1348,6 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 			response := router.HandleRaw(t.Context(), deadlockRequest("", test.timeframe...))
 
 			assert.Equal(t, 500, response.Status)
-			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

@@ -5,7 +5,6 @@
 package mssqlfunc
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -28,19 +27,11 @@ func TestIntegration_ErrorInfo(t *testing.T) {
 	login := lab.newLogin(t)
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", lab.info.serverStatePermission(), login.name))
 
-	eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
-	lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
-ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash))
+	eventSession := lab.newEventSession(t, `ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash))
 ADD TARGET package0.event_file (SET filename = N'%[1]s'),
 ADD TARGET package0.ring_buffer
-WITH (STARTUP_STATE = ON);
-ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
-		assert.NoError(t, err)
-	})
+WITH (STARTUP_STATE = ON)`)
+	lab.exec(t, fmt.Sprintf("USE master; ALTER EVENT SESSION [%s] ON SERVER STATE = START", eventSession))
 
 	call := func(t *testing.T, cfg ErrorInfoConfig, args ...string) *funcapi.FunctionResponse {
 		t.Helper()

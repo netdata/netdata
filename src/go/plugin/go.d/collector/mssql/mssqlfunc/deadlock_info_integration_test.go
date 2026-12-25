@@ -28,18 +28,10 @@ func TestIntegration_DeadlockInfo(t *testing.T) {
 	permission := lab.info.serverStatePermission()
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, login.name))
 
-	eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
-	lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
-ADD EVENT sqlserver.xml_deadlock_report
+	eventSession := lab.newEventSession(t, `ADD EVENT sqlserver.xml_deadlock_report
 ADD TARGET package0.event_file (SET filename = N'%[1]s', max_file_size = (10), max_rollover_files = (20))
-WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
-ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
-		assert.NoError(t, err)
-	})
+WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON)`)
+	lab.exec(t, fmt.Sprintf("USE master; ALTER EVENT SESSION [%s] ON SERVER STATE = START", eventSession))
 
 	call := func(t *testing.T, cfg DeadlockInfoConfig, args ...string) *funcapi.FunctionResponse {
 		t.Helper()

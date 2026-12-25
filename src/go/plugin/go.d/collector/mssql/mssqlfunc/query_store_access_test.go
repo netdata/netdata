@@ -99,9 +99,7 @@ func TestQueryStoreAccess(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(tc.databases...))
 			for _, d := range tc.databases {
@@ -114,7 +112,6 @@ func TestQueryStoreAccess(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Equal(t, tc.want, response.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -122,9 +119,7 @@ func TestQueryStoreAccess(t *testing.T) {
 func TestDatabaseDenial_NoDirectUserGrant(t *testing.T) {
 	for name, err := range map[string]error{"role or inherited denial": nil, "principal lookup failed": errors.New("connection lost")} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, openErr := sqlmock.New()
-			require.NoError(t, openErr)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			db.SetMaxOpenConns(1)
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(databaseRow{name: "shop", lacks: "VIEW DATABASE STATE"}))
@@ -139,7 +134,6 @@ func TestDatabaseDenial_NoDirectUserGrant(t *testing.T) {
 			assert.Contains(t, response.Message, "VIEW DATABASE STATE in shop")
 			assert.Contains(t, response.Message, "roles")
 			assert.NotContains(t, response.Message, "GRANT")
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -149,9 +143,7 @@ func TestSelectedStatement_DatabaseStatus(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			for name, want := range map[string]int{"gone": 404, "off": 503, "denied": 403} {
 				t.Run(name, func(t *testing.T) {
-					db, mock, err := sqlmock.New()
-					require.NoError(t, err)
-					defer db.Close()
+					db, mock := newMockDB(t)
 					mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 					mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(
 						databaseRow{name: "unrelated", closed: true},
@@ -164,7 +156,6 @@ func TestSelectedStatement_DatabaseStatus(t *testing.T) {
 					})
 					assert.Equal(t, want, response.Status, response.Message)
 					assert.NotContains(t, response.Message, "unrelated")
-					require.NoError(t, mock.ExpectationsWereMet())
 				})
 			}
 		})

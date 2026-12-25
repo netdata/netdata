@@ -124,9 +124,7 @@ func (s errorServer) request(
 	timeframe ...time.Duration,
 ) *funcapi.FunctionResponse {
 	t.Helper()
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
 		MajorVersion: 16,
@@ -756,9 +754,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 }
 
 func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	mock.ExpectQuery("FROM sys.database_event_sessions AS ses").WithArgs("netdata_errors", errorEventName).
 		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	router := newTestRouter(db)

@@ -27,19 +27,33 @@ func TestIntegration_NetdataCausesNoErrors(t *testing.T) {
 	mustExec(t, admin, fmt.Sprintf(`CREATE LOGIN [%[1]s] WITH PASSWORD = '%[2]s';
 GRANT VIEW SERVER STATE TO [%[1]s];
 GRANT VIEW ANY DEFINITION TO [%[1]s];`, login, password))
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_, _ = admin.ExecContext(ctx, fmt.Sprintf("USE msdb; DROP USER IF EXISTS [%s]; USE master", login))
+		_, err := admin.ExecContext(ctx, fmt.Sprintf("DROP LOGIN [%s]", login))
+		assert.NoError(t, err)
+	})
 	mustExec(t, admin, fmt.Sprintf(`CREATE EVENT SESSION [%[1]s] ON SERVER
 ADD EVENT sqlserver.error_reported(WHERE severity >= 11 AND sqlserver.client_app_name = N'%[2]s')
-ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS);
-ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName))
+ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, session, applicationName))
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(
+			context.WithoutCancel(t.Context()),
+			fmt.Sprintf("DROP EVENT SESSION [%s] ON SERVER", session),
+		)
+		assert.NoError(t, err)
+	})
+	mustExec(t, admin, fmt.Sprintf("ALTER EVENT SESSION [%s] ON SERVER STATE = START", session))
 	closed, reserved := "nd_closed_"+id, "nd_reserved_"+id
 	for _, database := range []string{closed, reserved} {
-		mustExec(t, admin, fmt.Sprintf(
-			"CREATE DATABASE [%[1]s]; ALTER DATABASE [%[1]s] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)", database))
+		mustExec(t, admin, fmt.Sprintf("CREATE DATABASE [%s]", database))
 		t.Cleanup(func() {
 			_, err := admin.ExecContext(context.WithoutCancel(t.Context()), fmt.Sprintf(
 				"ALTER DATABASE [%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [%[1]s]", database))
 			assert.NoError(t, err)
 		})
+		mustExec(t, admin, fmt.Sprintf(
+			"ALTER DATABASE [%s] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)", database))
 	}
 	mustExec(t, admin, fmt.Sprintf(
 		"CREATE TABLE [%s].dbo.orders (id int); ALTER DATABASE [%s] SET RESTRICTED_USER", closed, reserved))
@@ -51,14 +65,6 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName)
 			"SELECT COUNT(*) FROM [%s].sys.query_store_runtime_stats", closed)).Scan(&recorded))
 		return recorded > 0
 	}, 10*time.Second, 100*time.Millisecond)
-	t.Cleanup(func() {
-		ctx := context.WithoutCancel(t.Context())
-		_, err := admin.ExecContext(ctx, fmt.Sprintf("DROP EVENT SESSION [%s] ON SERVER", session))
-		assert.NoError(t, err)
-		_, _ = admin.ExecContext(ctx, fmt.Sprintf("USE msdb; DROP USER IF EXISTS [%s]; USE master", login))
-		_, err = admin.ExecContext(ctx, fmt.Sprintf("DROP LOGIN [%s]", login))
-		assert.NoError(t, err)
-	})
 
 	dsn, err := url.Parse(getDSN(t))
 	require.NoError(t, err)

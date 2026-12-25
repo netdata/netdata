@@ -1027,9 +1027,7 @@ func TestReportGaps_RejectsInvalidRound(t *testing.T) {
 }
 
 func TestGapFiller_Errors(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+	db, mock := newMockDB(t)
 	mock.ExpectQuery("sys.dm_os_sys_info").WillReturnError(context.DeadlineExceeded)
 	filler := NewGapFiller(db, func(string, int) ServerInfo { return ServerInfo{} }, "blocked")
 	gaps := openReportGaps(testGap(time.Now(), -1000, -100))

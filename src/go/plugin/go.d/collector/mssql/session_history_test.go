@@ -256,10 +256,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store := sessionhistorytest.Run(t)
-				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-				require.NoError(t, err)
-				defer stream.Release(t.Context())
+				stream := recordHistory(t)
 				start := time.Now()
 				server := sessionhistory.Server{
 					Name: "a",
@@ -390,9 +387,7 @@ func TestSessionRecorder_PendingFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
-				stream, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
-				require.NoError(t, err)
-				defer stream.Release(t.Context())
+				stream := recordHistory(t)
 				down := true
 				recorder := &sessionRecorder{
 					Logger: logger.New(),
@@ -401,10 +396,8 @@ func TestSessionRecorder_PendingFailure(t *testing.T) {
 						broken:         func() bool { return down && !afterFlush },
 						failAfterFlush: func() bool { return down && afterFlush },
 					},
-					sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-						return sessionhistory.Sample{}, nil, context.DeadlineExceeded
-					}),
-					maxAge: time.Hour,
+					sampler: sampleIdleServer(func() error { return context.DeadlineExceeded }),
+					maxAge:  time.Hour,
 				}
 				start := time.Now()
 				recorder.record(ctx)
@@ -421,20 +414,12 @@ func TestSessionRecorder_PendingFailure(t *testing.T) {
 
 func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := sessionhistorytest.Run(t)
-		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-		require.NoError(t, err)
-		defer stream.Release(t.Context())
+		stream := recordHistory(t)
 		start := time.Now()
 		var began []time.Duration
 		recorder := &sessionRecorder{
-			Logger: logger.New(),
-			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-				return sessionhistory.Sample{
-					Source:     sessionhistory.SourceAgent,
-					ServerTime: time.Now(),
-				}, nil, nil
-			}),
+			Logger:  logger.New(),
+			sampler: sampleIdleServer(nil),
 			stream: &brokenStream{
 				Recorder: stream,
 				broken: func() bool {
@@ -542,21 +527,15 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 				var filled []string
 				recorder := &sessionRecorder{
 					Logger: logger.New(),
-					sampler: samplerFunc(
-						func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-							var err error
-							switch elapsed := time.Since(start); elapsed {
-							case 30 * time.Second, 40 * time.Second, 50 * time.Second:
-								err = errors.New("dial tcp")
-							case test.damageAt:
-								interruptJournal(t, stream)
-							}
-							return sessionhistory.Sample{
-								Source:     sessionhistory.SourceAgent,
-								ServerTime: time.Now(),
-							}, nil, err
-						},
-					),
+					sampler: sampleIdleServer(func() error {
+						switch elapsed := time.Since(start); elapsed {
+						case 30 * time.Second, 40 * time.Second, 50 * time.Second:
+							return errors.New("dial tcp")
+						case test.damageAt:
+							interruptJournal(t, stream)
+						}
+						return nil
+					}),
 					stream: journal,
 					maxAge: time.Hour,
 					fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
@@ -607,23 +586,16 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 // sample must trust the committed marker and fill its gap only once.
 func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := sessionhistorytest.Run(t)
-		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-		require.NoError(t, err)
-		defer stream.Release(t.Context())
+		stream := recordHistory(t)
 		start := time.Now()
 		var filled []string
 		recorder := &sessionRecorder{
 			Logger: logger.New(),
-			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-				var err error
+			sampler: sampleIdleServer(func() error {
 				if elapsed := time.Since(start); elapsed > 5*time.Second && elapsed < 35*time.Second {
-					err = errors.New("dial tcp")
+					return errors.New("dial tcp")
 				}
-				return sessionhistory.Sample{
-					Source:     sessionhistory.SourceAgent,
-					ServerTime: time.Now(),
-				}, nil, err
+				return nil
 			}),
 			stream: &brokenStream{
 				Recorder:       stream,
@@ -740,6 +712,30 @@ type samplerFunc func(context.Context) (sessionhistory.Sample, []sessionhistory.
 
 func (f samplerFunc) Read(ctx context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
 	return f(ctx)
+}
+
+// sampleIdleServer finds no sessions. The sample fails with the error of fail, which can be nil.
+func sampleIdleServer(fail func() error) samplerFunc {
+	return func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+		if fail != nil {
+			if err := fail(); err != nil {
+				return sessionhistory.Sample{}, nil, err
+			}
+		}
+		return sessionhistory.Sample{
+			Source:     sessionhistory.SourceAgent,
+			ServerTime: time.Now(),
+		}, nil, nil
+	}
+}
+
+// recordHistory returns the history of a job in a store of its own.
+func recordHistory(t *testing.T) *sessionhistory.Recorder {
+	t.Helper()
+	stream, err := sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+	require.NoError(t, err)
+	t.Cleanup(func() { stream.Release(context.Background()) })
+	return stream
 }
 
 func TestCollector_Run(t *testing.T) {
@@ -859,12 +855,7 @@ func TestSessionRecorder_InterruptedRecovery(t *testing.T) {
 					return stream
 				}
 				start := time.Now()
-				sampler := samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-					return sessionhistory.Sample{
-						Source:     sessionhistory.SourceAgent,
-						ServerTime: time.Now(),
-					}, nil, nil
-				})
+				sampler := sampleIdleServer(nil)
 				first := record()
 				require.NoError(t, first.AddSample(t.Context(), sessionhistory.Sample{
 					ID:         "first",
@@ -977,24 +968,18 @@ func TestSessionRecorder_InterruptedFirstSample(t *testing.T) {
 
 func TestSessionRecorder_RetryPerGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := sessionhistorytest.Run(t)
-		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-		require.NoError(t, err)
-		defer stream.Release(t.Context())
+		stream := recordHistory(t)
 		start := time.Now()
 		attempts := make(map[int][]time.Duration)
 		r := sessionRecorder{
 			Logger: logger.New(),
 			stream: stream,
 			maxAge: time.Hour,
-			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+			sampler: sampleIdleServer(func() error {
 				if elapsed := time.Since(start); elapsed >= 8*time.Minute && elapsed < 9*time.Minute {
-					return sessionhistory.Sample{}, nil, errors.New("outage")
+					return errors.New("outage")
 				}
-				return sessionhistory.Sample{
-					Source:     sessionhistory.SourceAgent,
-					ServerTime: time.Now(),
-				}, nil, nil
+				return nil
 			}),
 			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 				for _, gap := range gaps {
@@ -1021,13 +1006,9 @@ func TestSessionRecorder_RetryPerGap(t *testing.T) {
 func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		stream, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
-		require.NoError(t, err)
-		defer stream.Release(t.Context())
+		stream := recordHistory(t)
 		now := time.Now()
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
+		db, mock := newMockDB(t)
 		start := now.Add(-time.Hour)
 		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
 			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0))
@@ -1073,10 +1054,7 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 
 func TestSessionRecorder_BatchLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := sessionhistorytest.Run(t)
-		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-		require.NoError(t, err)
-		defer stream.Release(t.Context())
+		stream := recordHistory(t)
 		r := sessionRecorder{
 			Logger:  logger.New(),
 			stream:  stream,
@@ -1134,24 +1112,14 @@ func TestSessionRecorder_CancelDuringRead(t *testing.T) {
 	for name, stallResume := range map[string]bool{"resume": true, "fill": false} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store := sessionhistorytest.Run(t)
-				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
-				require.NoError(t, err)
-				defer stream.Release(t.Context())
+				stream := recordHistory(t)
 				started, resume := make(chan struct{}), make(chan struct{})
 				defer close(resume)
 				r := sessionRecorder{
-					Logger: logger.New(),
-					stream: stream,
-					maxAge: time.Hour,
-					sampler: samplerFunc(
-						func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-							return sessionhistory.Sample{
-								Source:     sessionhistory.SourceAgent,
-								ServerTime: time.Now(),
-							}, nil, nil
-						},
-					),
+					Logger:  logger.New(),
+					stream:  stream,
+					maxAge:  time.Hour,
+					sampler: sampleIdleServer(nil),
 					fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 						close(started)
 						<-resume

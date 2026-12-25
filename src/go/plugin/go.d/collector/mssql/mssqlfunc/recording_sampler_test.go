@@ -210,9 +210,7 @@ func TestSessionSampler_Read(t *testing.T) {
 
 // The limit must not change what the history says about a blocker.
 func TestSessionSampler_ReadLimit(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	const waiters = 2 * maxSampleSessions
 	requests, sessions := [][]driver.Value{}, [][]driver.Value{fixtureSession(1000, true, "blocker", 1)}

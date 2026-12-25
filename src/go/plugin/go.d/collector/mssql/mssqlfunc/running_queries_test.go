@@ -59,9 +59,7 @@ func TestRunningQueries_Columns(t *testing.T) {
 }
 
 func TestRunningQueries_Response(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	sessionFixture{
 		requests: [][]driver.Value{
@@ -220,9 +218,7 @@ func TestRunningQueries_Sort(t *testing.T) {
 }
 
 func TestRunningQueries_RowLimit(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	const (
 		requests = runningQueriesLimit + 100
@@ -271,9 +267,7 @@ func TestRunningQueries_RowLimit(t *testing.T) {
 }
 
 func TestRunningQueries_NothingRuns(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	// A server is never without system requests.
 	sessionFixture{
 		requests: [][]driver.Value{fixtureRequest{
@@ -290,7 +284,6 @@ func TestRunningQueries_NothingRuns(t *testing.T) {
 	assert.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, [][]any{}, response.Data, "a missing list is an error to the dashboard")
 	assert.Len(t, response.Columns, len(runningQueriesColumns))
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRunningQueries_Errors(t *testing.T) {
@@ -364,9 +357,7 @@ func TestRunningQueries_Errors(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			deps := &testDeps{
 				info: test.info,
 			}
@@ -379,7 +370,6 @@ func TestRunningQueries_Errors(t *testing.T) {
 			response := callRunningQueries(t.Context(), deps, test.cfg, "")
 			assert.Equal(t, test.status, response.Status)
 			assert.Equal(t, test.message, response.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 
@@ -409,9 +399,7 @@ func TestRunningQueries_StaleWait(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			req := fixtureRequest{
 				id: 57, status: "running", command: "SELECT", started: age,
 				connection: []byte{1}, task: []byte{2},
@@ -443,9 +431,7 @@ func TestRunningQueries_StaleWait(t *testing.T) {
 }
 
 func TestRunningQueries_ReassignedSession(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	replacement := fixtureSession(57, true, "replacement", 0)
 	replacement[6] = localAgo(-5 * time.Millisecond)
 	replacement[12] = serverNow.Add(10 * time.Millisecond)
@@ -460,9 +446,7 @@ func TestRunningQueries_ReassignedSession(t *testing.T) {
 }
 
 func TestRunningQueries_BlockerResumed(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	blocker := fixtureSessionStatus(63, true, "running", "holder", 1)
 	blocker[7] = localAgo(-5 * time.Millisecond)
 	blocker[12] = serverNow.Add(10 * time.Millisecond)

@@ -105,9 +105,7 @@ func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
 }
 
 func TestSessionReader_ReadSessions(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	lockWait := func(d time.Duration, resource string) sessionWait {
 		return sessionWait{
@@ -458,9 +456,7 @@ func TestNewSessionTextKey(t *testing.T) {
 }
 
 func TestSessionReader_ReadTexts(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	// One text more than a batch takes, a text that two rows share, and a row without text.
 	var rows []*sessionRow
@@ -538,9 +534,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 
 // A locked text fails the statement for all the texts in it. The others must still be read.
 func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	row := func(handle byte, start int) *sessionRow {
 		return &sessionRow{
@@ -589,9 +583,7 @@ func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
 func TestSessionReader_RequestDurationAcrossClockChange(t *testing.T) {
 	for name, shift := range map[string]time.Duration{"spring": time.Hour, "autumn": -time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			const duration = 10 * time.Minute
 			req := fixtureRequest{id: 57, started: duration}.values()
 			req[3] = localAgo(duration + shift)
@@ -607,9 +599,7 @@ func TestSessionReader_RequestDurationAcrossClockChange(t *testing.T) {
 // Both the coordinator and a parallel worker saw a blocker before its ID was reused.
 // The replacement also has a transaction, but the sampled start belongs to the old login.
 func TestSessionReader_ReassignedBlocker(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	replacement := fixtureSession(60, true, "replacement", 1)
 	replacement[6] = localAgo(time.Second)
 	sessionFixture{
@@ -634,9 +624,7 @@ func TestSessionReader_ReassignedBlocker(t *testing.T) {
 }
 
 func TestSessionReader_ConnectionReassignedBeforeLookup(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, [][]driver.Value{
 		{60, "192.0.2.1", []byte{2, 1}, localAgo(time.Second), nil, nil},
 	}))

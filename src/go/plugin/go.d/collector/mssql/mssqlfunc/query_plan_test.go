@@ -107,9 +107,7 @@ func planOptionNames(param funcapi.ParamConfig) (ids []string, selected string) 
 }
 
 func TestQueryPlanReader_GroupsPlans(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	at := func(minute int) time.Time { return time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC) }
 
 	// The highest ID in a shape has no runs. Other shapes tie on duration.
@@ -177,9 +175,7 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 }
 
 func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	expectQueryHistoryDatabases(mock, "sales", "secret", "shop")
 	expectListedStatements(mock, "sales", []any{5, "SELECT 5", 1, 10.0})
@@ -242,9 +238,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 
 // A row of another Function names the query and the plan by any of their IDs.
 func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	tests := map[string]struct {
 		listed         []any
@@ -286,9 +280,7 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 }
 
 func TestQueryPlan_KeepsThePlanWithoutTheList(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	expectStatement(mock, 70)
 	expectPlanText(mock, 5, testPlanXML(t))
@@ -308,9 +300,7 @@ func TestQueryPlan_ShowsValuesOnlyWhenTurnedOn(t *testing.T) {
 
 	for name, show := range map[string]bool{"default": false, "turned on": true} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatement(mock, 70)
 			expectPlanText(mock, 9, strings.ReplaceAll(testPlanXML(t), "=[@email]", "=N&apos;"+value+"&apos;"))
@@ -344,9 +334,7 @@ func TestQueryPlan_MasksStoredConstants(t *testing.T) {
 		false: "Filter: a = ? OR b = ? OR c = ? OR d = -8",
 		true:  "Filter: a = -7 OR b = 8 OR c = N'pending 00:00:00' OR d = -8",
 	} {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		expectQueryHistoryDatabases(mock, "shop")
 		expectStatementText(mock, 70, query)
 		expectPlanText(mock, 9, xml)
@@ -370,9 +358,7 @@ func TestQueryPlan_WithoutUsableText(t *testing.T) {
 		"unreadable": {text: "<ShowPlanXML>", want: "Netdata cannot read this plan"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatement(mock, 70)
 			expectPlanText(mock, 9, tc.text)
@@ -390,9 +376,7 @@ func TestQueryPlan_WithoutUsableText(t *testing.T) {
 }
 
 func TestQueryPlan_Info(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	expectListedStatements(mock, "shop", []any{70, testPlanQuery, 4, 80.0})
 
@@ -508,9 +492,7 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			if tc.prepare != nil {
 				tc.prepare(mock)
 			}
@@ -519,7 +501,6 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -544,9 +525,7 @@ func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
 			expectPlanRuns(mock, "shop")
 
