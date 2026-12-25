@@ -158,7 +158,7 @@ func TestCollector_OptionalFailureOmitsMeasurements(t *testing.T) {
 		WillReturnRows(activeSessionRows().AddRow(51, true, "").RowError(0, errors.New("connection reset")))
 	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
-	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
+	expectBackupAccess(m, 0)
 	expectJobInventory(m).WillReturnRows(jobRows())
 	expectReplication(m)
 	expectLocks(m)
@@ -184,7 +184,7 @@ func TestCollector_OptionalChartsGapAfterFirstSample(t *testing.T) {
 		if available {
 			expectOptional(m)
 		} else {
-			for _, q := range []string{queryActiveSessions, querySchedulers, queryTempdbSpace, queryBackups} {
+			for _, q := range []string{queryActiveSessions, querySchedulers, queryTempdbSpace, queryBackupAccess} {
 				m.ExpectQuery(q).WillReturnError(errors.New("permission denied"))
 			}
 		}
@@ -273,7 +273,7 @@ func TestCollector_CPUAcrossServerRuns(t *testing.T) {
 				AddRow(sample.user, sample.kernel, 1, 1, 2, 3, 4, sample.started))
 		}
 		expectTempdb(m)
-		m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
+		expectBackups(m, 0, backupRows())
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 		expectLocks(m)

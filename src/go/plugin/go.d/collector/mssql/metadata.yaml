@@ -162,8 +162,9 @@ modules:
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-            - If a backup history query fails or times out, the collector sends empty backup ages for databases it
-              has measured and still sees online. This continues during the one-hour pause after a timeout.
+            - If a backup history query fails or times out, or the login may no longer read the history, the collector
+              sends empty backup ages for databases it has measured and still sees online. This continues during the
+              one-hour pause after a timeout.
               If a successful query leaves a database out, for example when `AUTO_CLOSE` closes it, the collector
               sends empty ages twice and stops updating the chart on the third consecutive omission. An offline
               or missing database also counts as an omission when the query fails. Readings resume when the database
@@ -249,6 +250,7 @@ modules:
           |:------|:-----------|
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
           | `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
+          | `SELECT` on `msdb.dbo.backupset` and `msdb.dbo.restorehistory` | Time without a backup chart. Every login has it by default, unless an administrator took it away from `public` or closed `msdb` for `guest`. |
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -62,10 +63,6 @@ func (c *Collector) collectBackups(ctx context.Context) {
 	if err != nil {
 		c.observeUnavailableBackups()
 		if ctx.Err() == nil {
-			// Even an incremental read can cover the entire retained history.
-			if errors.Is(err, context.DeadlineExceeded) {
-				c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
-			}
 			c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
 		}
 		return
@@ -97,6 +94,9 @@ func (c *Collector) observeUnavailableBackups() {
 }
 
 func (c *Collector) readBackups(ctx context.Context) ([]backupDatabase, error) {
+	if err := c.checkBackupAccess(ctx); err != nil {
+		return nil, err
+	}
 	after := max(0, c.backups.lastID-backupHistoryOverlap)
 	for {
 		dbs, err := c.queryBackupsAfter(ctx, after)
@@ -109,6 +109,17 @@ func (c *Collector) readBackups(ctx context.Context) ([]backupDatabase, error) {
 		// Only an incremental read can be incomplete. Retry once with all history.
 		after = 0
 	}
+}
+
+// checkBackupAccess returns an error when the login cannot read the backup history.
+func (c *Collector) checkBackupAccess(ctx context.Context) error {
+	var history bool
+	err := c.queryRow(ctx, queryBackupAccess, "backup history permissions", &history)
+	if err == nil && !history {
+		err = errors.New("backup ages will be unavailable: " +
+			"the login has no SELECT permission on msdb.dbo.backupset or msdb.dbo.restorehistory")
+	}
+	return err
 }
 
 // reconcile merges earlier timestamps into the query result without changing the
@@ -141,6 +152,7 @@ func (h *backupHistory) reconcile(dbs []backupDatabase, after int64) bool {
 func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backupDatabase, error) {
 	var dbs []backupDatabase
 	var scanErr error
+	started := time.Now()
 	err := c.queryRows(ctx, queryBackups, "backup history", func(rows *sql.Rows) error {
 		var db backupDatabase
 		var full, differential, log sql.NullTime
@@ -159,6 +171,13 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backu
 		dbs = append(dbs, db)
 		return nil
 	}, sql.Named("after", after))
+	// Even an incremental read can cover the entire retained history. Measure the time, because the
+	// error does not name the deadline when the server is slow to cancel the query.
+	if err != nil && ctx.Err() == nil && time.Since(started) >= c.Timeout.Duration() {
+		c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
+		err = fmt.Errorf("backup history query took longer than %s, next attempt in %s: %w",
+			c.Timeout.Duration(), backupHistoryRetryDelay, err)
+	}
 	return dbs, errors.Join(err, scanErr)
 }
 

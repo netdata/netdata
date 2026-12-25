@@ -257,6 +257,7 @@ func expectOptional(mock sqlmock.Sqlmock) {
 	expectTempdb(mock)
 	now := serverStart.Add(100 * time.Hour)
 
+	expectBackupAccess(mock, 1)
 	mock.ExpectQuery(queryBackups).WillReturnRows(backupRows().
 		AddRow(5, "AppDB", "app", serverStart, true, now, now, 7,
 			now.Add(-70*time.Second), now.Add(-50*time.Second), now.Add(-30*time.Second)))
@@ -266,6 +267,10 @@ func expectTempdb(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryTempdbSpace).
 		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
 			AddRow(8192, 16384, 24576, 32768, 40960))
+}
+
+func expectBackupAccess(mock sqlmock.Sqlmock, history int) {
+	mock.ExpectQuery(queryBackupAccess).WillReturnRows(sqlmock.NewRows([]string{"history"}).AddRow(history))
 }
 
 func backupRows() *sqlmock.Rows {
