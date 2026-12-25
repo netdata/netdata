@@ -658,10 +658,28 @@ Why:
   a part of the password to the host, the network or the database name;
 - these helpers refuse such a DSN or hide its error, and keep other errors, for example a refused connection or a missing
   certificate file;
+- `pgdsn` also makes the server check of pgx (`target_session_attrs`) safe, see
+  [Names In PostgreSQL Queries](#names-in-postgresql-queries);
 - `mssqldsn.OpenConnector` also ends a connection attempt with its context. go-mssqldb does not watch the context in the
   pre-login and the TLS handshake, so a server that accepts the connection and never answers would block the collector.
 
 Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
+
+## Names In PostgreSQL Queries
+
+This applies to PostgreSQL and to the databases that speak its SQL, such as YugabyteDB and CockroachDB.
+
+A query MUST NOT let the `search_path` decide what a name means. The owner of a database can set its `search_path`, and
+other users can add functions and operators to schemas such as `public`. The server runs such a function with the rights of
+the monitoring user.
+
+- Write the schema with every function, operator, type and relation: `pg_catalog.to_char(...)`,
+  `a OPERATOR(pg_catalog.=) b`, `x::pg_catalog.text`. Avoid syntax that hides an operator, such as `IN (...)`, `LIKE` and
+  `IS DISTINCT FROM`. CockroachDB needs the schema only for functions and relations.
+- Test it without a server, like `query_names_test.go` in `collector/yugabytedb/yugabytedbfunc`.
+- Find an object of an extension by its membership in the extension (`pg_depend`), not by its name. Another user can create
+  an object with the same name.
+- `SET search_path` after connecting is not enough: a connection pooler can run the next query in another session.
 
 ## SQL Pool Helpers
 
