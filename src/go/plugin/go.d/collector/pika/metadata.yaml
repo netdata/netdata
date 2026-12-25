@@ -7,13 +7,18 @@ modules:
       monitored_instance:
         name: Pika
         description: "Monitor Pika connections, clients, commands, memory, replication, and key statistics across databases."
-        link: https://github.com/OpenAtomFoundation/pika
+        link: https://github.com/OpenAtomFoundation/pikiwidb
         icon_filename: pika.svg
         categories:
           - data-collection.databases
       keywords:
         - pika
-        - databases
+        - pikiwidb
+        - openatom
+        - key-value store
+        - nosql
+        - redis protocol
+        - rocksdb
       related_resources:
         integrations:
           list: []
@@ -22,32 +27,87 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Pika servers.
+          Monitor Pika (PikiwiDB) servers: connections, clients, commands, memory, replicas, and the keys of every database.
 
-          It collects information and statistics about the server executing the following commands:
+          | Area | What you get |
+          |:---|:---|
+          | Clients | Connected clients and accepted connections. |
+          | Commands | Processed commands, and the calls of each command, such as `GET` or `SET`. |
+          | Memory | Memory that the storage engine (RocksDB) uses. |
+          | Replication | Number of replicas connected to a master. |
+          | Keys | Strings, hashes, lists, sorted sets, and sets in every database: all keys, keys with an expiration time, and expired or deleted keys that still use disk space. |
 
-          - [`INFO ALL`](https://github.com/OpenAtomFoundation/pika/wiki/pika-info%E4%BF%A1%E6%81%AF%E8%AF%B4%E6%98%8E)
-        method_description: ""
+          The key charts need one more step: [Schedule the key count](#schedule-the-key-count).
+        method_description: |
+          Netdata connects to the server in `address` over TCP and keeps one connection open. On every data collection it sends one command, [`INFO ALL`](https://github.com/OpenAtomFoundation/pikiwidb/wiki/pika-info%E4%BF%A1%E6%81%AF%E8%AF%B4%E6%98%8E) (page in Chinese), which returns the statistics of the server and of all its databases. Netdata does not read your keys and changes nothing on the server.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          On a server with access control, the user of the job needs permission to run the `INFO` command.
       default_behavior:
         auto_detection:
           description: |
-            When service discovery is enabled, Netdata automatically creates jobs for matching Pika servers.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - The local network listener rule matches a `pika` process listening on port `9221` (see `go.d/sd/net_listeners.conf`).
-            - The Docker rule matches containers using the `pikadb/pika` image (see `go.d/sd/docker.conf`).
+            - The `net_listeners` discoverer matches a process named `pika` that listens on port 9221, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of the `pikadb/pika` image, and creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
+
+            These jobs connect without a password. If the server requires one, they fail, and you need to add a job with the password. Also add a job yourself if Pika uses another port or another image.
         limits:
-          description: ""
+          description: |
+            - The key charts show the result of the last key count, not the current number of keys. Pika counts keys only on request, and forgets the result when it restarts. Before the first count, the charts show zeros.
+            - Only a master reports the number of its replicas. The Connected replicas chart has no data for a replica.
+            - The memory chart does not show the memory of the whole Pika process, only the write buffers and table readers of RocksDB.
+            - Pika 4 also has streams. The key charts do not include them.
+            - A job monitors only the server it connects to. To monitor a master and its replicas, create one job per server.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a monitoring user
+            description: |
+              Needed only when the server requires authentication. If it has only passwords (`requirepass` or `userpass`), as every server before Pika 3.5.3, skip this step and put a password in the `address` of the job.
+
+              1. Create a user that can run only the `INFO` command. Replace `my-password` with a strong password. If the server already has a password, add `--askpass` to the commands of the first two steps.
+
+                 ```bash
+                 redis-cli -p 9221 ACL SETUSER netdata on '>my-password' -@all +info
+                 ```
+
+              2. Save the user, otherwise it is lost when the server restarts. If `pika.conf` has an `aclfile`, run `redis-cli -p 9221 ACL SAVE`. If not, add this line to `pika.conf`:
+
+                 ```text
+                 user : netdata on >my-password -@all +info
+                 ```
+
+              3. Check the user from the Netdata host. The command asks for the password and prints the version of Pika:
+
+                 ```bash
+                 redis-cli -h 127.0.0.1 -p 9221 --user netdata --askpass INFO server
+                 ```
+          - title: Schedule the key count
+            description: |
+              Needed only for the key charts. Pika counts its keys when it receives the command `INFO keyspace 1`. Netdata does not send it, because the count can be expensive.
+
+              :::caution
+
+              The count reads all keys of all databases. On a large server it can take long and slow down the disks. Run it when the server is not busy, and not more often than you need.
+
+              :::
+
+              For example, this line in the crontab of the Pika host starts a count every day at 03:00:
+
+              ```text
+              0 3 * * * redis-cli -p 9221 INFO keyspace 1
+              ```
+
+              If the server requires a password, `redis-cli` reads it from the `REDISCLI_AUTH` environment variable. The user from the previous step can run the count: add `--user netdata`.
+
+              Do this on every server that you monitor. A replica does not get the count from its master.
       configuration:
         file:
           name: go.d/pika.conf
@@ -58,98 +118,180 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval, measured in seconds.
-              default_value: 1
-              required: false
-              group: Base
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
-              group: Base
-              detailed_description: |
-                File jobs leave retries disabled by default. The dashboard form starts with a 60-second retry interval.
             - name: address
-              description: The URI specifying the connection details for the Pika server.
+              description: "Address of the Pika server as a URL: `redis://host:port`."
               default_value: redis://@localhost:9221
               required: true
-              group: Base
+              group: Target
               detailed_description: |
-                Include credentials in the address if the server requires authentication.
+                Always include the port: without one, Netdata uses 6379, the default port of Redis. The address needs no database number, because a job collects all databases.
 
-                - TCP connection: `redis://<user>:<password>@<host>:<port>/<db_number>`
-                - Unix connection: `unix://<user>:<password>@/path/to/redis.sock?db=<db_number>`
+                | Server | Example |
+                |:---|:---|
+                | Without a password | `redis://127.0.0.1:9221` |
+                | With a password | `redis://:my-password@127.0.0.1:9221` |
+                | With users | `redis://netdata:my-password@127.0.0.1:9221` |
+                | Behind a proxy that adds TLS | `rediss://pika.example.com:9221` |
+
+                Percent-encode special characters in the password: `p@ss` becomes `p%40ss`. For a password that comes from a [secret reference](/src/collectors/SECRETS.md#encoding-values-for-uris), `+urienc` does this for you: `redis://:${env+urienc:PIKA_PASSWORD}@127.0.0.1:9221`.
             - name: timeout
-              description: Timeout for establishing a connection and communication (reading and writing) in seconds.
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
-              group: Base
-            - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
-              default_value: ""
-              required: false
-              group: Base
-            - name: ha
-              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
-              default_value: ""
-              required: false
-              group: Base
-              detailed_description: |
-                A job is identified by the host and port of the Redis URL in `address` (default port 6379).
+              group: Target
 
             - name: tls_skip_verify
-              description: If set, TLS certificate verification will be skipped.
-              default_value: false
+              description: Skip TLS certificate and hostname verification. Insecure.
+              default_value: no
               required: false
               group: TLS
+              detailed_description: |
+                Pika has no TLS of its own. The TLS options are for a proxy in front of it that adds TLS. Any of them also turns on TLS for a `redis://` address.
             - name: tls_ca
-              description: The path to the CA certificate file for TLS verification.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: The path to the client certificate file for TLS authentication.
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: The path to the client key file for TLS authentication.
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if Pika can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
+
+            - name: vnode
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              default_value: ""
+              required: false
+              group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of the Redis URL in `address` (default port 6379).
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: TCP socket
-              description: An example configuration.
+            - name: Basic
+              description: A local server without a password.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://@localhost:9221'
-            - name: TCP socket with password
-              description: An example configuration.
+                    address: redis://127.0.0.1:9221
+            - name: Password
+              description: A server with one password for everyone. The password comes from the `PIKA_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://:password@127.0.0.1:9221'
+                    address: "redis://:${env+urienc:PIKA_PASSWORD}@127.0.0.1:9221"
+            - name: User and password
+              description: A server with users, with the one from [Create a monitoring user](#create-a-monitoring-user).
+              config: |
+                jobs:
+                  - name: local
+                    address: "redis://netdata:${env+urienc:PIKA_PASSWORD}@127.0.0.1:9221"
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Local and remote instances.
+              description: A local and a remote server. Job names must be unique.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://:password@127.0.0.1:9221'
+                    address: redis://127.0.0.1:9221
 
                   - name: remote
-                    address: 'redis://user:password@203.0.113.0:9221'
+                    address: redis://192.0.2.20:9221
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address`, for example to `redis://127.0.0.1:9221`.
+          - error: "create client: invalid address: want redis://host:port, with the special characters of the password percent-encoded"
+            cause: "`address` is not a valid URL. The usual reasons are a missing `redis://` and special characters in the password."
+            fix: "Start `address` with `redis://`. Percent-encode the special characters of the password, for example `/` as `%2F`, or let a secret reference do it: `redis://:${env+urienc:PIKA_PASSWORD}@127.0.0.1:9221`."
+          - error: "command 'INFO all': dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "command 'INFO all': dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at that address. Pika is stopped, or uses another address or port.
+            fix: Check that Pika is running, and that `address` has its host and port. If the error shows port 6379, `address` has no port. Add it, for example `redis://127.0.0.1:9221`.
+          - error: "command 'INFO all': dial tcp `address`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow the Pika port from the Netdata host in the firewall of the Pika host, and check that the host is up.
+          - error: "command 'INFO all': i/o timeout"
+            cause: The server accepted the connection, but did not answer within `timeout`, which is 1 second by default. It is overloaded, or is not Pika.
+            fix: Check that `address` is the address of Pika. If it is, raise `timeout`, for example to 5 seconds, and check the load of the server.
+          - error: "command 'INFO all': ERR NOAUTH Authentication required."
+            when: Often the first message for an automatically detected server, because detected jobs have no password.
+            cause: The server requires a password, and the job has none.
+            fix: Add a job with the password in `address`, as in the Password example. To replace the detected job, give yours the same name, `local` or `docker_` followed by the container name.
+          - error: "command 'INFO all': WRONGPASS invalid username-password pair or user is disabled."
+            cause: The user name or the password in `address` is wrong, or the user is turned off. A user also disappears when the server restarts, if it was not saved.
+            fix: "Check the credentials with `redis-cli -p 9221 --user netdata --askpass INFO server`, without `--user netdata` if the server has only passwords. If the user is gone, create it again and save it: [Create a monitoring user](#create-a-monitoring-user)."
+          - error: "command 'INFO all': NOPERM this user has no permissions to run the 'info' command"
+            cause: The user of the job cannot run `INFO`. If the job uses the password in `userpass`, the `userblacklist` setting of the server contains `info`.
+            fix: "Use a user with the permission from [Create a monitoring user](#create-a-monitoring-user), or remove `info` from `userblacklist`."
+          - error: "command 'INFO all': EOF"
+            when: "The error can also end with `connection reset by peer`."
+            cause: |
+              The server closed the connection without an answer. One of these:
+
+              - The job uses TLS, because `address` starts with `rediss://` or a TLS option is set. Pika has no TLS.
+              - Pika has as many clients as it allows (`maxclients`).
+            fix: |
+              - If no proxy adds TLS in front of Pika, use a `redis://` address and remove the TLS options.
+              - If the log of Pika has `Max connections reach`, raise `maxclients`, or find the application that opens too many connections.
+          - error: "command 'INFO all': tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: Pika is behind a proxy that adds TLS.
+            cause: The Netdata host does not trust the certificate authority that signed the certificate of the proxy.
+            fix: |
+              Set `tls_ca` to the CA certificate. The `netdata` user must be able to read the file.
+
+              :::caution
+
+              `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the password.
+
+              :::
+          - error: "command 'INFO all': the reply has no pika_version, so the server is not Pika"
+            cause: Another server that uses the Redis protocol, such as Redis, answers at `address`.
+            fix: Set `address` to the address of Pika. For Redis, use the [Redis](/src/go/plugin/go.d/collector/redis/integrations/redis.md) collector.
+          - error: "command 'INFO all': redis: can't parse `type` reply: \"`reply`\""
+            cause: The server at `address` does not use the Redis protocol, so it is not Pika.
+            fix: Set `address` to the address of Pika.
+          - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "The job has a secret reference, such as `${env+urienc:PIKA_PASSWORD}`. The error can also start with `init failed`."
+            cause: The job cannot start. Netdata hides the reason, because the error text can contain the secret.
+            fix: |
+              - If the error starts with `init failed`, the address is not valid. Use `+urienc` in the reference, so that the special characters of the password are encoded.
+              - If it starts with `check failed`, connect from the Netdata host with the host, port, and credentials of the job, for example `redis-cli -h 127.0.0.1 -p 9221 --askpass INFO server`. The output shows the reason, such as a wrong password.
+          - error: The key charts show zeros
+            when: The databases have keys.
+            cause: Pika has not counted its keys since it started. It counts them only on request.
+            fix: "Start a count with `redis-cli -p 9221 INFO keyspace 1`. To repeat it, see [Schedule the key count](#schedule-the-key-count)."
+          - error: The key charts do not change
+            when: The number of keys changes.
+            cause: The charts show the last key count of Pika, which is old.
+            fix: "Count the keys more often: see [Schedule the key count](#schedule-the-key-count). The command `redis-cli -p 9221 INFO keyspace` shows the time of the last count."
     metrics:
       folding:
         title: Metrics
@@ -158,7 +300,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The Pika server.
           labels: []
           metrics:
             - name: pika.connections
