@@ -93,7 +93,8 @@ func (r *router) Cleanup(ctx context.Context) {
 	}
 }
 
-// rawFunction has the methods that a Function with raw requests never uses. Its HandleRaw answers instead.
+// rawFunction has the other methods of a Function with raw requests. HandleRaw answers instead of MethodParams and
+// Handle, and there is nothing to clean up.
 type rawFunction struct{}
 
 func (rawFunction) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
