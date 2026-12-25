@@ -87,7 +87,7 @@ modules:
                  user : netdata on >my-password -@all +info
                  ```
 
-              3. Check the user from the Netdata host. The command asks for the password and prints the version of Pika:
+              3. Check the user from the Netdata host. Replace `127.0.0.1` if Pika is on another host. The command asks for the password and prints the version of Pika:
 
                  ```bash
                  redis-cli -h 127.0.0.1 -p 9221 --user netdata --askpass INFO server
@@ -252,11 +252,11 @@ modules:
             fix: Add a job with the password in `address`, as in the Password example. To replace the detected job, give yours the same name, `local` or `docker_` followed by the container name.
           - error: "command 'INFO all': WRONGPASS invalid username-password pair or user is disabled."
             cause: The user name or the password in `address` is wrong, or the user is turned off. A user also disappears when the server restarts, if it was not saved.
-            fix: "Check the credentials with `redis-cli -p 9221 --user netdata --askpass INFO server`, without `--user netdata` if the server has only passwords. If the user is gone, create it again and save it: [Create a monitoring user](#create-a-monitoring-user)."
+            fix: "On the Pika host, check the credentials with `redis-cli -p 9221 --user netdata --askpass INFO server`, without `--user netdata` if the server has only passwords. If the user is gone, create it again and save it: [Create a monitoring user](#create-a-monitoring-user)."
           - error: "command 'INFO all': ERR invalid password"
             when: Pika is older than 3.5.3.
             cause: The password in `address` is wrong.
-            fix: Check the password with `redis-cli -p 9221 --askpass INFO server`.
+            fix: On the Pika host, check the password with `redis-cli -p 9221 --askpass INFO server`.
           - error: "command 'INFO all': ERR Client sent AUTH, but no password is set"
             when: Pika is older than 3.5.3.
             cause: The job has a password, but the server requires none.
@@ -301,16 +301,16 @@ modules:
             when: "The job has a secret reference, such as `${env+urienc:PIKA_PASSWORD}`. The error can also start with `init failed`."
             cause: The job cannot start. Netdata hides the reason, because the error text can contain the secret.
             fix: |
-              - If the error starts with `init failed`, the address is not valid. Use `+urienc` in the reference, so that the special characters of the password are encoded.
-              - If it starts with `check failed`, connect from the Netdata host with the host, port, and credentials of the job, for example `redis-cli -h 127.0.0.1 -p 9221 --askpass INFO server`. The output shows the reason, such as a wrong password.
+              - If the error starts with `init failed`, the address is not valid, or Netdata cannot use a TLS file of the job. Use `+urienc` in the reference, so that the special characters of the password are encoded. If the job has `tls_ca`, `tls_cert`, or `tls_key`, check that the files are valid and that the `netdata` user can read them.
+              - If it starts with `check failed`, connect from the Netdata host with the host, port, and credentials of the job, for example `redis-cli -h 192.0.2.20 -p 9221 --askpass INFO server`. The output shows the reason, such as a wrong password.
           - error: The key charts show zeros
             when: The databases have keys.
             cause: Pika has not counted its keys since it started. It counts them only on request.
-            fix: "Start a count with `redis-cli -p 9221 INFO keyspace 1`. To repeat it, see [Schedule the key count](#schedule-the-key-count)."
+            fix: "On the Pika host, start a count with `redis-cli -p 9221 INFO keyspace 1`. To repeat it, see [Schedule the key count](#schedule-the-key-count)."
           - error: The key charts do not change
             when: The number of keys changes.
             cause: The charts show the last key count of Pika, which is old. No count ran since, or Pika refused it with `ERR The compact operation is executing, Try again later`.
-            fix: "Count the keys more often, and not during a compaction: see [Schedule the key count](#schedule-the-key-count). The command `redis-cli -p 9221 INFO keyspace` shows the time of the last count."
+            fix: "Count the keys more often, and not during a compaction: see [Schedule the key count](#schedule-the-key-count). On the Pika host, `redis-cli -p 9221 INFO keyspace` shows the time of the last count."
     metrics:
       folding:
         title: Metrics
