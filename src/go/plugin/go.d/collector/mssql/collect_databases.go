@@ -13,7 +13,6 @@ func (c *Collector) collectDatabases(ctx context.Context) error {
 		c.collectDatabaseCounters,
 		c.collectDatabaseSize,
 		c.collectDatabaseStatus,
-		c.collectDatabaseIOStall,
 		c.collectDatabaseLogGrowths,
 		c.collectDatabaseLogCounters,
 	)
@@ -85,23 +84,6 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 		labels := c.metrics.databaseLabels(database)
 		m.state.ObserveStateSet(databaseStates.point(state), labels)
 		m.accessMode.ObserveStateSet(activeState(accessMode), labels)
-		return nil
-	})
-}
-
-func (c *Collector) collectDatabaseIOStall(ctx context.Context) error {
-	m := &c.metrics.database
-	return c.queryRows(ctx, queryDatabaseIOStall, "IO stall", func(rows *sql.Rows) error {
-		var database string
-		var readMS, writeMS int64
-		if err := rows.Scan(&database, &readMS, &writeMS); err != nil {
-			return err
-		}
-		if isWorkloadDatabase(database) {
-			labels := c.metrics.databaseLabels(database)
-			m.ioStallRead.ObserveTotal(float64(readMS), labels)
-			m.ioStallWrite.ObserveTotal(float64(writeMS), labels)
-		}
 		return nil
 	})
 }

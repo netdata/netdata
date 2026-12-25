@@ -180,7 +180,7 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			handler := mssqlfunc.NewRouter(functionDeps{
 				collector: c,
 			}, c.Logger, c.Functions)
-			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(15, 26, test.metricsVersion, 3))
+			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, test.metricsVersion, 3))
 			require.NoError(t, runCycle(t, c, t.Context(), c.collectSessions))
 			snapshot := c.currentServerInfo()
 			require.Equal(t, test.metricsVersion, snapshot.version)

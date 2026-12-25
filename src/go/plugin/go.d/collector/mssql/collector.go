@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -76,6 +77,12 @@ type Collector struct {
 
 	hadrEnabled bool // Always On availability groups are enabled on the instance
 	hadrChecked bool
+
+	// databaseIO and backups come from earlier collections of the server that started at serverStart.
+	serverStart time.Time
+	databaseIO  map[string]*databaseIO
+	backups     backupHistory
+	cpuBase     cpuBaseline
 
 	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
 	agentJobs map[string]agentJob

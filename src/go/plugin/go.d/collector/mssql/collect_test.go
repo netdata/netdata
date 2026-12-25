@@ -20,6 +20,9 @@ import (
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 1)
+	expectIOCycle(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10))
+	expectAvailabilityGroup(m)
+	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
@@ -37,6 +40,26 @@ func TestCollector_Collect(t *testing.T) {
 	}
 
 	reader := c.MetricStore().Read()
+	for name, want := range map[string][]float64{
+		"database_io_operations": {1, 2, 0.4, 0.8},
+		"database_io_latency":    {0.5, 0.25, 0.25, 0.25},
+	} {
+		point, ok := reader.MeasureSet(name, metrix.Labels{
+			"database": "AppDB",
+		})
+		require.True(t, ok, name)
+		assert.Equal(t, want, point.Values, name)
+	}
+	for name, want := range map[string][]float64{
+		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		"tasks_waiting":   {6, 11},
+		"worker_threads":  {95, 576, 100.0 * 95 / 576},
+		"tempdb_space":    {8192, 16384, 24576, 32768, 40960},
+	} {
+		point, ok := reader.MeasureSet(name, nil)
+		require.True(t, ok, name)
+		assert.Equal(t, want, point.Values, name)
+	}
 	for _, area := range []struct {
 		labels metrix.Labels
 		want   map[string]float64
@@ -76,6 +99,8 @@ func TestCollector_Collect(t *testing.T) {
 				"os_memory_available":          235,
 				"os_pagefile_used":             510,
 				"os_pagefile_available":        490,
+				"cpu_user_ms":                  0,
+				"cpu_system_ms":                0,
 			},
 		},
 		{
@@ -83,21 +108,24 @@ func TestCollector_Collect(t *testing.T) {
 				"database": "AppDB",
 			},
 			want: map[string]float64{
-				"database_active_transactions":       13,
-				"database_transactions":              241,
-				"database_write_transactions":        84,
-				"database_backup_restore_throughput": 555,
-				"database_data_file_size":            9000,
-				"database_io_stall_read":             25,
-				"database_io_stall_write":            30,
-				"database_log_flushes":               7,
-				"database_log_flushed":               290,
-				"database_log_growths":               94,
-				"database_log_truncations":           3,
-				"database_log_shrinks":               2,
-				"database_log_size_used":             257 * 1024,
-				"database_log_size_free":             (1024 - 257) * 1024,
-				"database_log_percent_used":          2509, // hundredths of a percent
+				"database_active_transactions":              13,
+				"database_transactions":                     241,
+				"database_write_transactions":               84,
+				"database_backup_restore_throughput":        555,
+				"database_time_without_backup_full":         70,
+				"database_time_without_backup_differential": 50,
+				"database_time_without_backup_log":          30,
+				"database_data_file_size":                   9000,
+				"database_io_stall_read":                    25,
+				"database_io_stall_write":                   30,
+				"database_log_flushes":                      7,
+				"database_log_flushed":                      290,
+				"database_log_growths":                      94,
+				"database_log_truncations":                  3,
+				"database_log_shrinks":                      2,
+				"database_log_size_used":                    257 * 1024,
+				"database_log_size_free":                    (1024 - 257) * 1024,
+				"database_log_percent_used":                 2509, // hundredths of a percent
 			},
 		},
 		{
@@ -151,15 +179,20 @@ func TestCollector_Collect(t *testing.T) {
 func TestCollector_ServerVersionChanges(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
-	deps := functionDeps{collector: c}
+	deps := functionDeps{
+		collector: c,
+	}
 	for _, major := range []int{16, 15, 16} {
 		version := strconv.Itoa(major) + ".0"
 		expectRequiredOn(m, version)
+		expectOptional(m)
 		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 		expectReplication(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
-		assert.Equal(t, mssqlfunc.ServerInfo{MajorVersion: major}, deps.ServerInfo())
+		assert.Equal(t, mssqlfunc.ServerInfo{
+			MajorVersion: major,
+		}, deps.ServerInfo())
 		age, ok := c.MetricStore().Read().Value("oldest_transaction_age", nil)
 		require.True(t, ok)
 		assert.Equal(t, 725.0, age)
@@ -172,14 +205,14 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
 	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
@@ -282,6 +315,7 @@ func TestCollector_Replication(t *testing.T) {
 			c, m := mockCollector(t)
 			expectHadrEnabled(m, 0)
 			expectRequired(m)
+			expectOptional(m)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			test.prepare(m)
 

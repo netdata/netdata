@@ -5,6 +5,7 @@
 package mssql
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
-	for range 3 {
+	for i := range 3 {
 		plan := collecttest.CollectPlan(t, c, engine)
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
@@ -47,7 +48,8 @@ func TestIntegration_FullCollection(t *testing.T) {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
-			if metric == "user_connections" || metric == "memory_total" {
+			switch metric {
+			case "user_connections", "memory_total":
 				assert.Positive(t, value, metric)
 			}
 		}
@@ -58,11 +60,41 @@ func TestIntegration_FullCollection(t *testing.T) {
 		if life, ok := reader.Value("buffer_page_life_expectancy", nil); ok {
 			assert.GreaterOrEqual(t, life, 0.0)
 		}
+		// An optional read can fail without failing the cycle. Check actual samples.
+		if c.currentServerInfo().hasProcessCPU() {
+			for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
+				value, ok := reader.Value(name, nil)
+				require.True(t, ok, name)
+				assert.GreaterOrEqual(t, value, 0.0, name)
+			}
+		}
+		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
+			values, ok := reader.MeasureSet(name, nil)
+			require.True(t, ok, name)
+			require.NotEmpty(t, values.Values, name)
+			if name == "worker_threads" {
+				require.Len(t, values.Values, 3)
+				assert.Positive(t, values.Values[1], "worker thread limit")
+			}
+			for _, v := range values.Values {
+				assert.GreaterOrEqual(t, v, 0.0, name)
+			}
+		}
 		for _, name := range []string{"master", "tempdb", "msdb", "model"} {
 			_, ok := reader.StateSet("database_state", metrix.Labels{
 				"database": name,
 			})
 			assert.True(t, ok, name)
+		}
+		reads, ok := reader.MeasureSet("database_io_operations", metrix.Labels{
+			"database": "tempdb",
+		})
+		require.True(t, ok, "I/O of tempdb")
+		require.NotEmpty(t, reads.Values)
+		if i == 0 {
+			assert.True(t, math.IsNaN(reads.Values[0]), "first read has no rate")
+		} else {
+			assert.GreaterOrEqual(t, reads.Values[0], 0.0)
 		}
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")

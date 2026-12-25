@@ -108,6 +108,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 			c, m := mockCollector(t)
 			expectHadrEnabled(m, 1)
 			expectRequiredOn(m, version)
+			expectOptional(m)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			expectReplication(m)
 			m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("ag", 2, 1, -1))
@@ -188,6 +189,7 @@ func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	collecttest.CollectPlan(t, c, engine)
 
 	expectRequired(m)
+	expectOptional(m)
 	m.ExpectQuery(queryJobs).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 1, 0, -1))

@@ -29,9 +29,47 @@ SELECT TOP (0) 1 FROM sys.master_files;
 
 const querySessions = `
 SELECT
+  (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
   SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
 FROM sys.dm_exec_sessions;
+`
+
+// queryActiveSessions returns the waits of every session that runs a request, with an empty wait type
+// for a task that does not wait. The rows of workers come from parallel queries, whose request shows
+// only the wait of the coordinator. They include workers of system sessions, which have no user row.
+const queryActiveSessions = `
+SELECT r.session_id, CAST(1 AS bit) AS is_user, COALESCE(r.wait_type, N'') AS wait_type
+FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
+WHERE s.is_user_process = 1 AND r.session_id <> @@SPID
+UNION
+SELECT t.session_id, CAST(0 AS bit), CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
+FROM sys.dm_os_tasks AS t
+INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
+WHERE t.exec_context_id > 0;
+`
+
+// querySchedulers leaves out the hidden schedulers, which run internal work, and the one that is
+// reserved for the dedicated administrator connection.
+const querySchedulers = "SELECT i.process_user_time_ms, i.process_kernel_time_ms, " + schedulerColumns
+const querySchedulersWithoutCPU = "SELECT NULL, NULL, " + schedulerColumns
+
+const schedulerColumns = `
+  s.runnable_tasks,
+  s.queued_tasks,
+  s.active_workers,
+  i.max_workers_count,
+  i.sqlserver_start_time
+FROM sys.dm_os_sys_info AS i
+CROSS JOIN (
+  SELECT
+    SUM(CAST(runnable_tasks_count AS bigint)) AS runnable_tasks,
+    SUM(work_queue_count) AS queued_tasks,
+    SUM(CAST(active_workers_count AS bigint)) AS active_workers
+  FROM sys.dm_os_schedulers
+  WHERE status = N'VISIBLE ONLINE'
+) AS s;
 `
 
 const queryBatchRequests = `
@@ -115,6 +153,17 @@ SELECT
 FROM sys.dm_os_sys_memory;
 `
 
+// queryTempdbSpace sums the parts of the data files of tempdb. Its log is not included.
+const queryTempdbSpace = `
+SELECT
+  SUM(user_object_reserved_page_count) * 8192 AS user_objects,
+  SUM(internal_object_reserved_page_count) * 8192 AS internal_objects,
+  SUM(version_store_reserved_page_count) * 8192 AS version_store,
+  SUM(mixed_extent_page_count) * 8192 AS mixed_extents,
+  SUM(unallocated_extent_page_count) * 8192 AS free
+FROM tempdb.sys.dm_db_file_space_usage;
+`
+
 const queryDatabaseCounters = `
 SELECT
   RTRIM(instance_name) AS database_name,
@@ -151,15 +200,25 @@ SELECT name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
-const queryDatabaseIOStall = `
+// queryDatabaseIO reads the counters of the user databases and tempdb since the start of the server.
+// Without the hint, SQL Server can read every row of sys.master_files again for each file, which takes
+// more than a second with 100 databases.
+const queryDatabaseIO = `
 SELECT
-  DB_NAME(a.database_id) AS database_name,
-  SUM(io_stall_read_ms) AS io_stall_read_ms,
-  SUM(io_stall_write_ms) AS io_stall_write_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) a
-INNER JOIN sys.master_files b ON a.database_id = b.database_id AND a.file_id = b.file_id
-WHERE a.database_id > 4
-GROUP BY a.database_id;
+  io.database_id,
+  DB_NAME(io.database_id) AS database_name,
+  io.sample_ms,
+  io.file_id,
+  f.file_guid,
+  io.file_handle,
+  f.type,
+  io.num_of_reads,
+  io.io_stall_read_ms,
+  io.num_of_writes,
+  io.io_stall_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
+INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
+WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
 `
 
 const queryDatabaseLogGrowths = `
@@ -264,6 +323,72 @@ WHERE ws.[waiting_tasks_count] > 0
     'XE_TIMER_EVENT'
   )
 ORDER BY ws.[wait_time_ms] DESC;
+`
+
+// Match the name under SQL Server's collation, the database incarnation and the last
+// creation or rename (backupset drops fractions of a second). A backup can finish
+// earlier on the local clock than creation when the clock goes back.
+//
+// READPAST skips catalog rows locked during CREATE DATABASE. LOOP makes SQL Server
+// check that a database is open before reading its recovery status, which would
+// otherwise start closed AUTO_CLOSE databases. Replicas and mirrors have incomplete
+// histories. Standby copies and snapshots cannot be backed up. HASH keeps the
+// history scan independent of the database count on SQL Server 2017. HASH GROUP
+// halved full-read CPU on SQL Server 2022 with 300,000 backup rows.
+//
+// NOWAIT lets us retry a locked history next poll. Reading uncommitted changes
+// could advance the cursor past backups hidden by a cleanup that rolls back.
+const queryBackups = `
+SELECT
+  d.database_id, d.name, r.database_guid, d.create_date,
+  CASE WHEN d.recovery_model = 3 THEN 0 ELSE 1 END AS has_log_backups,
+  GETDATE() AS local_time, GETUTCDATE() AS utc_time,
+  s.last_id, b.full_utc, b.differential_utc, b.log_utc
+FROM sys.databases AS d WITH (READPAST)
+INNER LOOP JOIN sys.database_recovery_status AS r WITH (READPAST)
+  ON r.database_id = d.database_id
+LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
+CROSS JOIN (
+  SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
+  FROM msdb.dbo.backupset WITH (NOWAIT)
+) AS s
+LEFT HASH JOIN (
+  SELECT
+    h.database_name, h.database_guid, h.database_creation_date,
+    MAX(CASE WHEN h.type = 'D' THEN b.finished_utc END) AS full_utc,
+    MAX(CASE WHEN h.type = 'I' THEN b.finished_utc END) AS differential_utc,
+    MAX(CASE WHEN h.type = 'L' THEN b.finished_utc END) AS log_utc
+  FROM msdb.dbo.backupset AS h WITH (NOWAIT)
+  CROSS APPLY (VALUES (DATEADD(
+    minute,
+    CASE
+      WHEN h.time_zone BETWEEN -48 AND 56 THEN -15 * h.time_zone
+      ELSE -DATEPART(tzoffset, SYSDATETIMEOFFSET())
+    END,
+    h.backup_finish_date
+  ))) AS b(finished_utc)
+  WHERE h.backup_set_id > @after
+    AND h.type IN ('D', 'I', 'L')
+    AND h.backup_finish_date IS NOT NULL
+    AND (
+      h.server_name = CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))
+      OR NOT EXISTS (
+        SELECT 1 FROM msdb.dbo.restorehistory AS r WITH (NOWAIT) WHERE r.backup_set_id = h.backup_set_id
+      )
+    )
+  GROUP BY h.database_guid, h.database_creation_date, h.database_name
+) AS b ON b.database_name = d.name
+  AND b.database_guid = r.database_guid
+  AND b.database_creation_date = DATEADD(millisecond, -DATEPART(millisecond, d.create_date), d.create_date)
+WHERE d.database_id > 4
+  AND d.state = 0 -- online
+  AND d.collation_name IS NOT NULL -- open
+  AND r.database_guid IS NOT NULL
+  AND d.is_in_standby = 0
+  AND d.source_database_id IS NULL
+  AND d.replica_id IS NULL
+  AND m.mirroring_guid IS NULL
+OPTION (HASH GROUP);
 `
 
 const queryJobs = `

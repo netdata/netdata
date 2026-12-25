@@ -16,6 +16,7 @@ const (
 )
 
 const (
+	majorVersion2012 = 11
 	majorVersion2016 = 13
 	majorVersion2019 = 15
 )
@@ -85,6 +86,17 @@ func (i serverInfo) forDiagnostics() mssqlfunc.ServerInfo {
 		AzureSQLDatabase:        i.engineEdition == engineEditionAzureSQLDatabase,
 		AzureSQLManagedInstance: i.engineEdition == engineEditionAzureSQLManagedInstance,
 	}
+}
+
+// SQL Server 2008 R2 (10.50) added the process CPU counters.
+func (i serverInfo) hasProcessCPU() bool {
+	if i.majorVersion != 10 {
+		return i.majorVersion == 0 || i.majorVersion > 10
+	}
+	_, rest, _ := strings.Cut(i.version, ".")
+	minor, _, _ := strings.Cut(rest, ".")
+	n, _ := strconv.Atoi(minor)
+	return n >= 50
 }
 
 // parseMajorVersion extracts the major version from a string like "16.0.4175.1".
