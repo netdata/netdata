@@ -6,83 +6,41 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"net/http"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-type topics struct {
-	XMLName xml.Name `xml:"topics"`
-	Items   []topic  `xml:"topic"`
-}
-
-type topic struct {
-	XMLName xml.Name `xml:"topic"`
-	Name    string   `xml:"name,attr"`
-	Stats   stats    `xml:"stats"`
-}
-
 type queues struct {
-	XMLName xml.Name `xml:"queues"`
-	Items   []queue  `xml:"queue"`
+	XMLName xml.Name      `xml:"queues"`
+	Items   []destination `xml:"queue"`
 }
 
-type queue struct {
-	XMLName xml.Name `xml:"queue"`
-	Name    string   `xml:"name,attr"`
-	Stats   stats    `xml:"stats"`
+type topics struct {
+	XMLName xml.Name      `xml:"topics"`
+	Items   []destination `xml:"topic"`
+}
+
+type destination struct {
+	Name  string `xml:"name,attr"`
+	Stats stats  `xml:"stats"`
 }
 
 type stats struct {
-	XMLName       xml.Name `xml:"stats"`
-	Size          int64    `xml:"size,attr"`
-	ConsumerCount int64    `xml:"consumerCount,attr"`
-	EnqueueCount  int64    `xml:"enqueueCount,attr"`
-	DequeueCount  int64    `xml:"dequeueCount,attr"`
+	// Decode size for XML validation. The unprocessed count uses the two totals.
+	Size          int64 `xml:"size,attr"`
+	ConsumerCount int64 `xml:"consumerCount,attr"`
+	EnqueueCount  int64 `xml:"enqueueCount,attr"`
+	DequeueCount  int64 `xml:"dequeueCount,attr"`
 }
 
-const pathStats = "/%s/xml/%s.jsp"
-
-func newAPIClient(client *http.Client, request web.RequestConfig, webadmin string) *apiClient {
-	return &apiClient{
-		httpClient: client,
-		request:    request,
-		webadmin:   webadmin,
-	}
-}
-
-type apiClient struct {
-	httpClient *http.Client
-	request    web.RequestConfig
-	webadmin   string
-}
-
-func (a *apiClient) getQueues(ctx context.Context) (*queues, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, a.request, fmt.Sprintf(pathStats, a.webadmin, keyQueues))
+func (c *Collector) fetch(ctx context.Context, page string, dst any) error {
+	path := fmt.Sprintf("/%s/xml/%s.jsp", c.Webadmin, page)
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
+		return fmt.Errorf("create %s request: %w", page, err)
 	}
-
-	var queues queues
-
-	if err := web.DoHTTP(a.httpClient).RequestXML(req, &queues); err != nil {
-		return nil, err
+	if err := web.DoHTTP(c.httpClient).RequestXML(req, dst); err != nil {
+		return fmt.Errorf("fetch %s: %w", page, err)
 	}
-
-	return &queues, nil
-}
-
-func (a *apiClient) getTopics(ctx context.Context) (*topics, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, a.request, fmt.Sprintf(pathStats, a.webadmin, keyTopics))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	var topics topics
-
-	if err := web.DoHTTP(a.httpClient).RequestXML(req, &topics); err != nil {
-		return nil, err
-	}
-
-	return &topics, nil
+	return nil
 }

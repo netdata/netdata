@@ -24,21 +24,30 @@ modules:
               module_name: apps
     overview:
       data_collection:
-        metrics_description: This collector monitors ActiveMQ queues and topics.
-        method_description: It collects metrics by sending HTTP requests to the Web Console API.
+        metrics_description: Monitor message rates, unprocessed messages, and consumers for each ActiveMQ queue and topic.
+        method_description: |
+          Netdata reads the queue and topic statistics from the ActiveMQ Classic Web Console over HTTP.
+          It calculates unprocessed messages by subtracting the dequeue count from the enqueue count.
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
           description: |
-            This collector discovers instances running on the local host that provide metrics on port 8161.
-            On startup, it tries to collect metrics from:
-            
-            - http://localhost:8161
+            The `net_listeners` discoverer creates a local job when a process named `activemq` listens on port 8161.
+            The rule is in `go.d/sd/net_listeners.conf`. If the broker runs under another process name or on a different
+            port, add a job to `go.d/activemq.conf`.
         limits:
-          description: ""
+          description: |
+            By default, Netdata monitors up to 50 queues and 50 topics. It skips names containing `Advisory`.
+            Use `queues_filter` and `topics_filter` to choose which destinations to monitor.
+
+            When more destinations match than the limit allows, Netdata keeps monitoring those already selected
+            and fills free slots in the order the Web Console lists them. Set `max_queues` or `max_topics` to
+            `0` to remove that limit.
         performance_impact:
-          description: ""
+          description: |
+            Each poll requests the full list of queues and the full list of topics, even when filters or limits
+            restrict the charts. Increase `update_every` to reduce the request rate.
       multi_instance: true
       supported_platforms:
         include: []
@@ -84,12 +93,12 @@ modules:
               group: Target
 
             - name: max_queues
-              description: Maximum number of queues to collect concurrently.
+              description: The maximum number of concurrently collected queues. Set to 0 for no limit.
               default_value: 50
               required: false
               group: Limits
             - name: max_topics
-              description: Maximum number of topics to collect concurrently.
+              description: The maximum number of concurrently collected topics. Set to 0 for no limit.
               default_value: 50
               required: false
               group: Limits
@@ -254,13 +263,17 @@ modules:
       description: ""
       availability: []
       scopes:
-        - name: global
-          description: These metrics refer to the entire monitored application.
-          labels: []
+        - name: destination
+          description: Each monitored queue or topic has its own charts.
+          labels:
+            - name: destination_type
+              description: "The destination type, either `queue` or `topic`."
+            - name: destination_name
+              description: "The destination name. Letters, digits, dots, and hyphens are preserved. Other bytes use a colon and two hexadecimal digits, such as `:5F` for an underscore. Very long names end in a hash."
           metrics:
             - name: activemq.messages
               availability: []
-              description: Messaged
+              description: Messages
               unit: messages/s
               chart_type: line
               dimensions:

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package activemq
+
+import (
+	"errors"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/web"
+)
+
+type Config struct {
+	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
+	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
+	web.HTTPConfig     `       yaml:",inline"                       json:""`
+	Webadmin           string `yaml:"webadmin,omitempty"            json:"webadmin"`
+	MaxQueues          int    `yaml:"max_queues"                    json:"max_queues"`
+	MaxTopics          int    `yaml:"max_topics"                    json:"max_topics"`
+	QueuesFilter       string `yaml:"queues_filter,omitempty"       json:"queues_filter"`
+	TopicsFilter       string `yaml:"topics_filter,omitempty"       json:"topics_filter"`
+}
+
+func defaultConfig() Config {
+	return Config{
+		HTTPConfig: web.HTTPConfig{
+			RequestConfig: web.RequestConfig{
+				URL: "http://127.0.0.1:8161",
+			},
+			ClientConfig: web.ClientConfig{
+				Timeout: confopt.Duration(time.Second),
+			},
+		},
+		Webadmin:  "admin",
+		MaxQueues: 50,
+		MaxTopics: 50,
+	}
+}
+
+func (c Config) validateConfig() error {
+	if c.URL == "" {
+		return errors.New("url not set")
+	}
+	if c.Webadmin == "" {
+		return errors.New("webadmin root path not set")
+	}
+	return nil
+}

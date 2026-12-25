@@ -2,45 +2,33 @@
 
 package activemq
 
-import "github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-
-type (
-	// Charts is an alias for collectorapi.Charts
-	Charts = collectorapi.Charts
-	// Dims is an alias for collectorapi.Dims
-	Dims = collectorapi.Dims
+import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
 )
 
-var charts = Charts{
-	{
-		ID:    "%s_%s_messages",
-		Title: "%s Messages",
-		Units: "messages/s",
-		Fam:   "",
-		Ctx:   "activemq.messages",
-		Dims: Dims{
-			{ID: "%s_%s_enqueued", Name: "enqueued", Algo: collectorapi.Incremental},
-			{ID: "%s_%s_dequeued", Name: "dequeued", Algo: collectorapi.Incremental},
-		},
-	},
-	{
-		ID:    "%s_%s_unprocessed_messages",
-		Title: "%s Unprocessed Messages",
-		Units: "messages",
-		Fam:   "",
-		Ctx:   "activemq.unprocessed_messages",
-		Dims: Dims{
-			{ID: "%s_%s_unprocessed", Name: "unprocessed"},
-		},
-	},
-	{
-		ID:    "%s_%s_consumers",
-		Title: "%s Consumers",
-		Units: "consumers",
-		Fam:   "",
-		Ctx:   "activemq.consumers",
-		Dims: Dims{
-			{ID: "%s_%s_consumers", Name: "consumers"},
-		},
-	},
+// Keep dotted broker names readable. Chart IDs turn dots into underscores,
+// so escape literal underscores and other bytes rewritten by the engine or Agent.
+func destinationLabel(name string) string {
+	const hex = "0123456789ABCDEF"
+	const maxLabel = 799 // RRDLABELS_MAX_VALUE_LENGTH includes the terminating byte.
+	var b strings.Builder
+	b.Grow(min(len(name), maxLabel))
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '.':
+			b.WriteByte(c)
+		default:
+			b.WriteByte(':')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&15])
+		}
+		if b.Len() > maxLabel {
+			// Escaped names cannot contain a double colon.
+			return fmt.Sprintf("%s::%x", b.String()[:64], sha256.Sum256([]byte(name)))
+		}
+	}
+	return b.String()
 }

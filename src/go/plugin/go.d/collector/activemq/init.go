@@ -2,32 +2,20 @@
 
 package activemq
 
-import (
-	"errors"
+import "github.com/netdata/netdata/go/plugins/pkg/matcher"
 
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
-)
-
-func (c *Collector) validateConfig() error {
-	if c.URL == "" {
-		return errors.New("url not set")
+func newDestinationGroup(kind, pattern string, limit int) (destinationGroup, error) {
+	filter := matcher.TRUE()
+	if pattern != "" {
+		var err error
+		filter, err = matcher.NewSimplePatternsMatcher(pattern)
+		if err != nil {
+			return destinationGroup{}, err
+		}
 	}
-	if c.Webadmin == "" {
-		return errors.New("webadmin root path set")
-	}
-	return nil
-}
-
-func (c *Collector) initQueuesFiler() (matcher.Matcher, error) {
-	if c.QueuesFilter == "" {
-		return matcher.TRUE(), nil
-	}
-	return matcher.NewSimplePatternsMatcher(c.QueuesFilter)
-}
-
-func (c *Collector) initTopicsFilter() (matcher.Matcher, error) {
-	if c.TopicsFilter == "" {
-		return matcher.TRUE(), nil
-	}
-	return matcher.NewSimplePatternsMatcher(c.TopicsFilter)
+	return destinationGroup{
+		kind:   kind,
+		filter: filter,
+		limit:  limit,
+	}, nil
 }

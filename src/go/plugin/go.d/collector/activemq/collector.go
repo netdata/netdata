@@ -7,10 +7,9 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"time"
+	"net/http"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -18,121 +17,84 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("activemq", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1:8161",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-			Webadmin:  "admin",
-			MaxQueues: 50,
-			MaxTopics: 50,
-		},
-		charts:       &Charts{},
-		activeQueues: make(map[string]bool),
-		activeTopics: make(map[string]bool),
+		Config: defaultConfig(),
+		store:  store,
+		meter:  store.Write().SnapshotMeter(""),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	Webadmin           string `yaml:"webadmin,omitempty"            json:"webadmin"`
-	MaxQueues          int    `yaml:"max_queues"                    json:"max_queues"`
-	MaxTopics          int    `yaml:"max_topics"                    json:"max_topics"`
-	QueuesFilter       string `yaml:"queues_filter,omitempty"       json:"queues_filter"`
-	TopicsFilter       string `yaml:"topics_filter,omitempty"       json:"topics_filter"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *Charts
-
-	apiClient *apiClient
-
-	activeQueues map[string]bool
-	activeTopics map[string]bool
-	queuesFilter matcher.Matcher
-	topicsFilter matcher.Matcher
+	store          metrix.CollectorStore
+	meter          metrix.SnapshotMeter
+	httpClient     *http.Client
+	queues, topics destinationGroup
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %v", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
-
-	qf, err := c.initQueuesFiler()
+	queues, err := newDestinationGroup("queue", c.QueuesFilter, c.MaxQueues)
 	if err != nil {
-		return fmt.Errorf("init queues filer: %v", err)
+		return fmt.Errorf("init queues filter: %w", err)
 	}
-	c.queuesFilter = qf
-
-	tf, err := c.initTopicsFilter()
+	topics, err := newDestinationGroup("topic", c.TopicsFilter, c.MaxTopics)
 	if err != nil {
-		return fmt.Errorf("init topics filter: %v", err)
+		return fmt.Errorf("init topics filter: %w", err)
 	}
-	c.topicsFilter = tf
-
 	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("create http client: %v", err)
+		return fmt.Errorf("create HTTP client: %w", err)
 	}
-
-	c.apiClient = newAPIClient(client, c.RequestConfig, c.Webadmin)
-
+	c.httpClient = client
+	c.queues, c.topics = queues, topics
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
-	if err != nil {
+	if err := c.refresh(ctx); err != nil {
 		return err
 	}
-	if len(mx) == 0 {
+	if len(c.queues.active) == 0 && len(c.topics.active) == 0 {
 		return errors.New("no metrics collected")
-
 	}
 	return nil
 }
 
-func (c *Collector) Charts() *Charts {
-	return c.charts
+func (c *Collector) Collect(ctx context.Context) error {
+	if err := c.refresh(ctx); err != nil {
+		return err
+	}
+	c.queues.write()
+	c.topics.write()
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.apiClient != nil && c.apiClient.httpClient != nil {
-		c.apiClient.httpClient.CloseIdleConnections()
+	if c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
 }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-	if err != nil {
-		c.Error(err)
-		return nil
-	}
-
-	return mx
-}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
