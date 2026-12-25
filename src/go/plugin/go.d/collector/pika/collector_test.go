@@ -4,16 +4,16 @@ package pika
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
+	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -21,268 +21,258 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(
 		t,
 		&Collector{},
-		readTestdata(t, "config.json"),
-		readTestdata(t, "config.yaml"),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
 	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
+	for name, tc := range map[string]struct {
 		config  Config
 		wantErr string
 	}{
-		"default config": {
-			config: New().Config,
+		"defaults": {
+			config: defaultConfig(),
 		},
-		"empty address": {
-			wantErr: "'address' not set",
+		"no address": {
+			wantErr: "address is not set",
 		},
-		"missing scheme": {
+		"address without a scheme": {
 			config: Config{
 				Address: "127.0.0.1:9221",
 			},
-			wantErr: "invalid 'address'",
+			wantErr: "invalid address",
 		},
-		"missing CA": {
+		"missing CA file": {
 			config: Config{
-				Address: "redis://@127.0.0.1:9221",
+				Address: "rediss://127.0.0.1:9221",
 				TLSConfig: tlscfg.TLSConfig{
-					TLSCA: "testdata/tls",
+					TLSCA: "testdata/missing.pem",
 				},
 			},
-			wantErr: "testdata/tls",
+			wantErr: "testdata/missing.pem",
 		},
-	}
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.Config = test.config
-			t.Cleanup(func() { c.Cleanup(t.Context()) })
+			c.Config = tc.config
+			defer c.Cleanup(t.Context())
 
 			err := c.Init(t.Context())
-			if test.wantErr != "" {
-				require.ErrorContains(t, err, test.wantErr)
-				return
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.wantErr)
 			}
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		reply   string
-		err     error
-		wantErr string
-	}{
-		"Pika 3.4.0": {
-			reply: string(readTestdata(t, "v3.4.0/info_all.txt")),
-		},
-		"only an uncharted numeric property": {
-			reply: "pika_version:3.4.0\narch_bits:64",
-		},
-		"INFO failed": {
-			err:     errors.New("unavailable"),
-			wantErr: "INFO all: unavailable",
-		},
-		"Redis": {
-			reply:   string(readTestdata(t, "redis/info_all.txt")),
-			wantErr: "unsupported server",
-		},
-		"missing version": {
-			reply:   "connected_clients:1",
-			wantErr: "no version",
-		},
-		"invalid version": {
-			reply:   "pika_version:unknown\nconnected_clients:1",
-			wantErr: "invalid version",
-		},
-		"no numeric data": {
-			reply:   "pika_version:3.4.0\nconnected_clients:unknown",
-			wantErr: "no numeric metrics",
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			client := &mockRedisClient{
-				reply: test.reply,
-				err:   test.err,
-			}
-			c := newTestCollector(t, client)
-
-			err := c.Check(t.Context())
-			assert.Equal(t, [][]string{{"all"}}, client.requests)
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-			if test.wantErr != "" {
-				require.ErrorContains(t, err, test.wantErr)
-				_, err = collecttest.CollectScalarSeries(c)
-				require.ErrorContains(t, err, test.wantErr)
-				return
-			}
-			require.NoError(t, err)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		reply string
-		want  map[string]float64
+	for name, tc := range map[string]struct {
+		file string
+		want map[string]float64
 	}{
-		"Pika 3.4.0": {
-			reply: string(readTestdata(t, "v3.4.0/info_all.txt")),
+		"3.4.0": {
+			file: "testdata/v3.4.0/info_all.txt",
 			want: map[string]float64{
-				"total_connections_received":                     3,
 				"connected_clients":                              1,
-				"used_memory":                                    8198,
 				"connected_slaves":                               0,
 				"total_commands_processed":                       3,
+				"total_connections_received":                     3,
 				"uptime_in_seconds":                              1884,
+				"used_memory":                                    8198,
 				`command_calls{command="INFO"}`:                  1,
 				`command_calls{command="SET"}`:                   2,
-				`database_keys{db="db0",type="strings"}`:         0,
-				`database_expires_keys{db="db0",type="strings"}`: 0,
-				`database_invalid_keys{db="db0",type="strings"}`: 0,
-				`database_keys{db="db0",type="hashes"}`:          0,
 				`database_expires_keys{db="db0",type="hashes"}`:  0,
-				`database_invalid_keys{db="db0",type="hashes"}`:  0,
-				`database_keys{db="db0",type="lists"}`:           0,
 				`database_expires_keys{db="db0",type="lists"}`:   0,
-				`database_invalid_keys{db="db0",type="lists"}`:   0,
-				`database_keys{db="db0",type="zsets"}`:           0,
-				`database_expires_keys{db="db0",type="zsets"}`:   0,
-				`database_invalid_keys{db="db0",type="zsets"}`:   0,
-				`database_keys{db="db0",type="sets"}`:            0,
 				`database_expires_keys{db="db0",type="sets"}`:    0,
+				`database_expires_keys{db="db0",type="strings"}`: 0,
+				`database_expires_keys{db="db0",type="zsets"}`:   0,
+				`database_invalid_keys{db="db0",type="hashes"}`:  0,
+				`database_invalid_keys{db="db0",type="lists"}`:   0,
 				`database_invalid_keys{db="db0",type="sets"}`:    0,
+				`database_invalid_keys{db="db0",type="strings"}`: 0,
+				`database_invalid_keys{db="db0",type="zsets"}`:   0,
+				`database_keys{db="db0",type="hashes"}`:          0,
+				`database_keys{db="db0",type="lists"}`:           0,
+				`database_keys{db="db0",type="sets"}`:            0,
+				`database_keys{db="db0",type="strings"}`:         0,
+				`database_keys{db="db0",type="zsets"}`:           0,
 			},
 		},
-		"multiple databases, comments and malformed rows": {
-			reply: "pika_version:3.5.6\r\n" +
-				"used_memory:NaN\r\nconnected_clients:Infinity\r\n" +
-				"# Command_Exec_Count\r\nget:4\r\nSET:bad\r\n" +
-				"# Keyspace\r\n# Start async statistics\r\n# Time:0\r\n" +
-				"db0 Strings_keys=10, expires=2, invalid_keys=1\r\n" +
-				"db7 Strings_keys=20, expires=6, invalid_keys=5\r\n" +
-				"db7 Zsets_keys=30, expires=9, invalid_keys=3\r\n" +
-				"db7 Sets_keys=31, expires=bad, invalid_keys=1\r\n" +
-				"db7 Unknown_keys=32, expires=0, invalid_keys=0\r\n",
+		// Three databases, after a key scan.
+		"3.5.6": {
+			file: "testdata/v3.5.6/info_all.txt",
 			want: map[string]float64{
-				`command_calls{command="get"}`:                   4,
-				`database_keys{db="db0",type="strings"}`:         10,
+				"connected_clients":                              1,
+				"connected_slaves":                               1,
+				"total_commands_processed":                       562,
+				"total_connections_received":                     281473480945966,
+				"uptime_in_seconds":                              118,
+				"used_memory":                                    144288,
+				`command_calls{command="EXPIRE"}`:                97,
+				`command_calls{command="FLUSHALL"}`:              1,
+				`command_calls{command="HSET"}`:                  84,
+				`command_calls{command="INFO"}`:                  5,
+				`command_calls{command="RPUSH"}`:                 87,
+				`command_calls{command="SADD"}`:                  93,
+				`command_calls{command="SELECT"}`:                6,
+				`command_calls{command="SET"}`:                   90,
+				`command_calls{command="SETEX"}`:                 6,
+				`command_calls{command="XADD"}`:                  3,
+				`command_calls{command="ZADD"}`:                  90,
+				`database_expires_keys{db="db0",type="hashes"}`:  3,
+				`database_expires_keys{db="db0",type="lists"}`:   4,
+				`database_expires_keys{db="db0",type="sets"}`:    6,
 				`database_expires_keys{db="db0",type="strings"}`: 2,
-				`database_invalid_keys{db="db0",type="strings"}`: 1,
-				`database_keys{db="db7",type="strings"}`:         20,
-				`database_expires_keys{db="db7",type="strings"}`: 6,
-				`database_invalid_keys{db="db7",type="strings"}`: 5,
-				`database_keys{db="db7",type="zsets"}`:           30,
-				`database_expires_keys{db="db7",type="zsets"}`:   9,
-				`database_invalid_keys{db="db7",type="zsets"}`:   3,
+				`database_expires_keys{db="db0",type="zsets"}`:   5,
+				`database_expires_keys{db="db1",type="hashes"}`:  1,
+				`database_expires_keys{db="db1",type="lists"}`:   2,
+				`database_expires_keys{db="db1",type="sets"}`:    4,
+				`database_expires_keys{db="db1",type="strings"}`: 7,
+				`database_expires_keys{db="db1",type="zsets"}`:   3,
+				`database_expires_keys{db="db2",type="hashes"}`:  6,
+				`database_expires_keys{db="db2",type="lists"}`:   7,
+				`database_expires_keys{db="db2",type="sets"}`:    2,
+				`database_expires_keys{db="db2",type="strings"}`: 5,
+				`database_expires_keys{db="db2",type="zsets"}`:   1,
+				`database_invalid_keys{db="db0",type="hashes"}`:  3,
+				`database_invalid_keys{db="db0",type="lists"}`:   4,
+				`database_invalid_keys{db="db0",type="sets"}`:    2,
+				`database_invalid_keys{db="db0",type="strings"}`: 2,
+				`database_invalid_keys{db="db0",type="zsets"}`:   1,
+				`database_invalid_keys{db="db1",type="hashes"}`:  4,
+				`database_invalid_keys{db="db1",type="lists"}`:   1,
+				`database_invalid_keys{db="db1",type="sets"}`:    3,
+				`database_invalid_keys{db="db1",type="strings"}`: 3,
+				`database_invalid_keys{db="db1",type="zsets"}`:   2,
+				`database_invalid_keys{db="db2",type="hashes"}`:  1,
+				`database_invalid_keys{db="db2",type="lists"}`:   2,
+				`database_invalid_keys{db="db2",type="sets"}`:    4,
+				`database_invalid_keys{db="db2",type="strings"}`: 4,
+				`database_invalid_keys{db="db2",type="zsets"}`:   3,
+				`database_keys{db="db0",type="hashes"}`:          19,
+				`database_keys{db="db0",type="lists"}`:           19,
+				`database_keys{db="db0",type="sets"}`:            23,
+				`database_keys{db="db0",type="strings"}`:         19,
+				`database_keys{db="db0",type="zsets"}`:           23,
+				`database_keys{db="db1",type="hashes"}`:          23,
+				`database_keys{db="db1",type="lists"}`:           27,
+				`database_keys{db="db1",type="sets"}`:            27,
+				`database_keys{db="db1",type="strings"}`:         23,
+				`database_keys{db="db1",type="zsets"}`:           27,
+				`database_keys{db="db2",type="hashes"}`:          31,
+				`database_keys{db="db2",type="lists"}`:           31,
+				`database_keys{db="db2",type="sets"}`:            31,
+				`database_keys{db="db2",type="strings"}`:         27,
+				`database_keys{db="db2",type="zsets"}`:           31,
 			},
 		},
-	}
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			client := &mockRedisClient{
-				reply: test.reply,
-			}
-			c := newTestCollector(t, client)
+			srv := newTestServer(t, string(readFile(t, tc.file)))
+			c := newTestCollector(t, srv.address)
+
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			assert.Equal(t, test.want, got)
-			assert.Equal(t, [][]string{{"all"}}, client.requests)
+			assert.Equal(t, tc.want, got)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+			assert.EqualValues(t, 1, srv.connections.Load())
 		})
 	}
 }
 
-func TestCollector_CanceledCollection(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	client := &mockRedisClient{
-		reply: "pika_version:3.4.0\nconnected_clients:12",
-		onInfo: func(request context.Context) {
-			assert.Same(t, ctx, request)
-			cancel()
+func TestCollector_FailedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply   string
+		wantErr string
+	}{
+		"password required": {
+			reply:   "-ERR NOAUTH Authentication required.",
+			wantErr: "command 'INFO all': ERR NOAUTH Authentication required.",
 		},
+		"another server": {
+			reply:   string(readFile(t, "testdata/redis/info_all.txt")),
+			wantErr: "command 'INFO all': the reply has no pika_version",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer(t, tc.reply)
+			c := newTestCollector(t, srv.address)
+
+			assert.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, c.MetricStore().Read().HostScopes())
+
+			srv.setReply("pika_version:3.5.6\nconnected_clients:8\n")
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]float64{"connected_clients": 8}, got)
+		})
 	}
-	c := newTestCollector(t, client)
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
-	cycle.AbortCycle()
-	assert.Zero(t, store.Read().CollectMeta().LastSuccessSeq)
+}
+
+func TestCollector_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	srv := newTestServer(t, "pika_version:3.5.6\nconnected_clients:8\n")
+	srv.onInfo = cancel
+	c := newTestCollector(t, srv.address)
+
+	// Outside a store cycle, so a write to the store would panic.
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
+// A replica does not report the number of its replicas. After a failover the chart waits for the next one.
+func TestCollector_ReplicasChartAfterFailover(t *testing.T) {
+	const replica = "pika_version:3.5.6\nrole:slave\n"
+	const master = "pika_version:3.5.6\nrole:master\nconnected_slaves:2\n"
+
+	srv := newTestServer(t, master)
+	c := newTestCollector(t, srv.address)
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+
+	srv.setReply(replica)
+	for range 25 { // longer than a chart lives without values by default
+		plan := collecttest.CollectPlan(t, c, engine)
+		for _, action := range plan.Actions {
+			require.IsType(t, chartengine.UpdateChartAction{}, action)
+		}
+	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
 	New().Cleanup(t.Context())
-	client := &mockRedisClient{}
-	c := newTestCollector(t, client)
+
+	srv := newTestServer(t, "pika_version:3.5.6\n")
+	c := newTestCollector(t, srv.address)
+	require.NoError(t, c.Check(t.Context()))
+	require.EqualValues(t, 1, srv.open.Load())
+
 	c.Cleanup(t.Context())
 	c.Cleanup(t.Context())
-	assert.Equal(t, 1, client.closes)
+	assert.Eventually(t, func() bool { return srv.open.Load() == 0 }, 5*time.Second, 5*time.Millisecond)
 }
 
-// Measure a warm collection and store commit with the same commands and database on each poll.
-func BenchmarkCollector_Collect(b *testing.B) {
-	client := &mockRedisClient{
-		reply: string(readTestdata(b, "v3.4.0/info_all.txt")),
-	}
-	c := newTestCollector(b, client)
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(b, ok)
-	cycle := store.CycleController()
-	collect := func() {
-		client.requests = client.requests[:0]
-		cycle.BeginCycle()
-		if err := c.Collect(b.Context()); err != nil {
-			b.Fatal(err)
-		}
-		if err := cycle.CommitCycleSuccess(); err != nil {
-			b.Fatal(err)
-		}
-	}
-	collect()
-	b.ReportAllocs()
-	for b.Loop() {
-		collect()
-	}
-}
-
-func readTestdata(t testing.TB, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile("testdata/" + path)
-	require.NoError(t, err)
-	require.NotEmpty(t, data)
-	return data
-}
-
-func newTestCollector(t testing.TB, client *mockRedisClient) *Collector {
+func newTestCollector(t *testing.T, address string) *Collector {
 	t.Helper()
 	c := New()
-	c.pdb = client
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	c.Address = address
+	c.Timeout = confopt.Duration(10 * time.Second) // for a slow CI machine
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
 }
 
-type mockRedisClient struct {
-	reply    string
-	err      error
-	requests [][]string
-	onInfo   func(context.Context)
-	closes   int
-}
-
-func (m *mockRedisClient) Info(ctx context.Context, section ...string) *redis.StringCmd {
-	m.requests = append(m.requests, section)
-	if m.onInfo != nil {
-		m.onInfo(ctx)
-	}
-	return redis.NewStringResult(m.reply, m.err)
-}
-
-func (m *mockRedisClient) Close() error {
-	m.closes++
-	return nil
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

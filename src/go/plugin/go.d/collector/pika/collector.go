@@ -6,11 +6,9 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -32,12 +30,9 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Address: "redis://@localhost:9221",
-			Timeout: confopt.Duration(time.Second),
-		},
+		Config:  defaultConfig(),
 		store:   store,
-		metrics: newCollectorMetrics(store),
+		metrics: newServerMetrics(store),
 	}
 }
 
@@ -46,19 +41,21 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics *collectorMetrics
+	metrics *serverMetrics
 
-	pdb        redisClient
-	identified bool
-}
-
-type redisClient interface {
-	Info(ctx context.Context, section ...string) *redis.StringCmd
-	Close() error
+	client *redis.Client
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
+}
+
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
 }
 
 func (c *Collector) Init(ctx context.Context) error {
@@ -66,33 +63,30 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	pdb, err := c.initRedisClient(ctx)
+	client, err := newClient(ctx, c.Config)
 	if err != nil {
-		return fmt.Errorf("init redis client: %w", err)
+		return fmt.Errorf("create client: %w", err)
 	}
-	c.pdb = pdb
+	c.client = client
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	return c.collectInfo(ctx, nil)
+	_, err := c.queryInfo(ctx)
+	return err
 }
 
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
 func (c *Collector) Collect(ctx context.Context) error {
-	return c.collectInfo(ctx, c.metrics)
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.pdb == nil {
+	if c.client == nil {
 		return
 	}
-	if err := c.pdb.Close(); err != nil {
-		c.Warningf("cleanup: error closing redis client: %v", err)
+	if err := c.client.Close(); err != nil {
+		c.Warningf("close the connection: %v", err)
 	}
-	c.pdb = nil
-	c.identified = false
+	c.client = nil
 }

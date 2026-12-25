@@ -4,6 +4,7 @@ package pika
 
 import (
 	"errors"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
@@ -18,9 +19,16 @@ type Config struct {
 	tlscfg.TLSConfig   `yaml:",inline" json:""`
 }
 
+func defaultConfig() Config {
+	return Config{
+		Address: "redis://@localhost:9221",
+		Timeout: confopt.Duration(time.Second),
+	}
+}
+
 func (c *Collector) validateConfig() error {
 	if c.Address == "" {
-		return errors.New("'address' not set")
+		return errors.New("address is not set")
 	}
 	return nil
 }

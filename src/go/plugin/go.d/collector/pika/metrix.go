@@ -8,67 +8,97 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type collectorMetrics struct {
+type serverMetrics struct {
 	meter metrix.SnapshotMeter
 
-	connections metrix.SnapshotCounter
-	clients     metrix.SnapshotGauge
-	memory      metrix.SnapshotGauge
-	replicas    metrix.SnapshotGauge
-	commands    metrix.SnapshotCounter
-	uptime      metrix.SnapshotGauge
+	gauges   map[string]metrix.SnapshotGauge   // by INFO field
+	counters map[string]metrix.SnapshotCounter // by INFO field
 
-	calls    map[string]metrix.SnapshotCounter
-	keyspace map[keyspaceID]keyspaceMetrics
+	// The metrics of a command or a database are created once, because creating them in every collection costs several
+	// allocations each.
+	commandCalls map[string]metrix.SnapshotCounter // by command
+	keyCounts    map[keyCountsID]keyCountsMetrics
 }
 
-type keyspaceID struct {
+type keyCountsID struct {
 	db       string
 	dataType string
 }
 
-type keyspaceMetrics struct {
+type keyCountsMetrics struct {
 	keys    metrix.SnapshotGauge
 	expires metrix.SnapshotGauge
 	invalid metrix.SnapshotGauge
 }
 
-func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
+// newServerMetrics creates a metric for each charted INFO field, with the same name.
+func newServerMetrics(store metrix.CollectorStore) *serverMetrics {
 	meter := store.Write().SnapshotMeter("")
-	return &collectorMetrics{
-		meter:       meter,
-		connections: meter.Counter("total_connections_received"),
-		clients:     meter.Gauge("connected_clients"),
-		memory:      meter.Gauge("used_memory"),
-		replicas:    meter.Gauge("connected_slaves"),
-		commands:    meter.Counter("total_commands_processed"),
-		uptime:      meter.Gauge("uptime_in_seconds"),
-		calls:       make(map[string]metrix.SnapshotCounter),
-		keyspace:    make(map[keyspaceID]keyspaceMetrics),
+
+	m := &serverMetrics{
+		meter:        meter,
+		gauges:       make(map[string]metrix.SnapshotGauge, len(chartedGauges)),
+		counters:     make(map[string]metrix.SnapshotCounter, len(chartedCounters)),
+		commandCalls: make(map[string]metrix.SnapshotCounter),
+		keyCounts:    make(map[keyCountsID]keyCountsMetrics),
+	}
+	for _, name := range chartedGauges {
+		m.gauges[name] = meter.Gauge(name)
+	}
+	for _, name := range chartedCounters {
+		m.counters[name] = meter.Counter(name)
+	}
+	return m
+}
+
+// observe skips the values that Pika did not report.
+func (m *serverMetrics) observe(info *serverInfo) {
+	for name, gauge := range m.gauges {
+		if v, ok := info.fields[name]; ok {
+			gauge.Observe(v)
+		}
+	}
+	for name, counter := range m.counters {
+		if v, ok := info.fields[name]; ok {
+			counter.ObserveTotal(v)
+		}
+	}
+	for _, cmd := range info.commands {
+		m.commandCallsOf(cmd.command).ObserveTotal(cmd.calls)
+	}
+	for _, counts := range info.keys {
+		metrics := m.keyCountsOf(counts.db, counts.dataType)
+		metrics.keys.Observe(counts.keys)
+		metrics.expires.Observe(counts.expires)
+		metrics.invalid.Observe(counts.invalid)
 	}
 }
 
-// Command names and configured databases recur across polls. Bind each handle
-// once and copy the label text so it does not retain the entire INFO reply.
-func (m *collectorMetrics) commandCalls(name string) metrix.SnapshotCounter {
-	if calls, ok := m.calls[name]; ok {
+func (m *serverMetrics) commandCallsOf(command string) metrix.SnapshotCounter {
+	if calls, ok := m.commandCalls[command]; ok {
 		return calls
 	}
-	name = strings.Clone(name)
+
+	// The name is a part of the INFO reply. A copy lets the reply be freed.
+	command = strings.Clone(command)
 	calls := m.meter.WithLabels(metrix.Label{
 		Key:   "command",
-		Value: name,
+		Value: command,
 	}).Counter("command_calls")
-	m.calls[name] = calls
+	m.commandCalls[command] = calls
 	return calls
 }
 
-func (m *collectorMetrics) database(id keyspaceID) keyspaceMetrics {
-	if metrics, ok := m.keyspace[id]; ok {
+func (m *serverMetrics) keyCountsOf(db, dataType string) keyCountsMetrics {
+	id := keyCountsID{
+		db:       db,
+		dataType: dataType,
+	}
+	if metrics, ok := m.keyCounts[id]; ok {
 		return metrics
 	}
-	id.db = strings.Clone(id.db)
-	id.dataType = strings.Clone(id.dataType)
+
+	id.db = strings.Clone(db) // a part of the INFO reply too
 	meter := m.meter.WithLabels(
 		metrix.Label{
 			Key:   "db",
@@ -79,28 +109,11 @@ func (m *collectorMetrics) database(id keyspaceID) keyspaceMetrics {
 			Value: id.dataType,
 		},
 	)
-	metrics := keyspaceMetrics{
+	metrics := keyCountsMetrics{
 		keys:    meter.Gauge("database_keys"),
 		expires: meter.Gauge("database_expires_keys"),
 		invalid: meter.Gauge("database_invalid_keys"),
 	}
-	m.keyspace[id] = metrics
+	m.keyCounts[id] = metrics
 	return metrics
-}
-
-func (m *collectorMetrics) writeField(name string, value float64) {
-	switch name {
-	case "total_connections_received":
-		m.connections.ObserveTotal(value)
-	case "connected_clients":
-		m.clients.Observe(value)
-	case "used_memory":
-		m.memory.Observe(value)
-	case "connected_slaves":
-		m.replicas.Observe(value)
-	case "total_commands_processed":
-		m.commands.ObserveTotal(value)
-	case "uptime_in_seconds":
-		m.uptime.Observe(value)
-	}
 }

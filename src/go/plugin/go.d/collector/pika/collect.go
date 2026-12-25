@@ -3,61 +3,31 @@
 package pika
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
-	"strings"
-
-	"github.com/blang/semver/v4"
 )
 
-func (c *Collector) collectInfo(ctx context.Context, metrics *collectorMetrics) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	reply, err := c.pdb.Info(ctx, "all").Result()
+func (c *Collector) collect(ctx context.Context) error {
+	info, err := c.queryInfo(ctx)
 	if err != nil {
-		return fmt.Errorf("INFO all: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	if !c.identified {
-		version, err := pikaVersion(reply)
-		if err != nil {
-			return fmt.Errorf("identify server: %w", err)
-		}
-		c.Debugf("Pika version %s", version)
-		c.identified = true
-	}
-
-	if !parseInfo(reply, metrics) {
-		return errors.New("INFO all: no numeric metrics")
-	}
-	return ctx.Err()
+	c.metrics.observe(info)
+	return nil
 }
 
-// pika_version:3.4.0
-var reVersion = regexp.MustCompile(`([a-z]+)_version:(\d+\.\d+\.\d+)`)
-
-func pikaVersion(reply string) (string, error) {
-	for line := range strings.Lines(reply) {
-		if !strings.Contains(line, "_version") {
-			continue
-		}
-		match := reVersion.FindStringSubmatch(line)
-		if match == nil {
-			return "", errors.New("invalid version property")
-		}
-		if match[1] != "pika" {
-			return "", fmt.Errorf("unsupported server %q, want pika", match[1])
-		}
-		if _, err := semver.Parse(match[2]); err != nil {
-			return "", err
-		}
-		return match[2], nil
+func (c *Collector) queryInfo(ctx context.Context) (*serverInfo, error) {
+	reply, err := c.client.Info(ctx, "all").Result()
+	// When the job stops during the command, return the cancellation.
+	if err := cmp.Or(ctx.Err(), err); err != nil {
+		return nil, fmt.Errorf("command 'INFO all': %w", err)
 	}
-	return "", errors.New("no version property")
+
+	info := parseInfo(reply)
+	if info.version == "" {
+		return nil, errors.New("command 'INFO all': the reply has no pika_version, so the server is not Pika")
+	}
+	return info, nil
 }
