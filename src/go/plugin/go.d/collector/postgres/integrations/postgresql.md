@@ -101,10 +101,11 @@ bursts, and a workload that repeats in step with the interval can keep the estim
 
 <details><summary>Netdata's own statements</summary>
 
-Every statement Netdata sends starts with the comment `/* netdata */`, which shows in `pg_stat_activity`, the
-server log and the statement texts the statistics extensions record. The one exception is the check that
-`target_session_attrs` in the DSN makes on each new connection, which the driver sends without it. The comment
-tells Netdata's statements apart from those of applications that share the monitoring role:
+Every statement Netdata sends has the comment `/* netdata */` after its first word, as in
+`SELECT /* netdata */ ...`. It shows in `pg_stat_activity`, the server log and the statement texts the
+statistics extensions record. The one exception is the check that `target_session_attrs` in the DSN makes on
+each new connection, which the driver sends without it. The comment tells Netdata's statements apart from those
+of applications that share the monitoring role:
 
 - They get no per-statement charts and no Plan Changes events. Query Plan opens on one of them only when no
   other statement can show a plan.
@@ -114,8 +115,8 @@ The collector reads the texts when it selects the statements with their own char
 example because a text holds a character the DSN database's encoding lacks, it warns and keeps the last list
 it read; until one read succeeds, Netdata's statements can take chart slots.
 
-A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version lack the
-comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
+A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version can lack
+the comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
 (PostgreSQL 12 and later), to clear the monitoring role's entries, and with them those of applications that
 use the role, run this in the database where `pg_stat_statements` is installed, as a superuser or a role
 granted `EXECUTE` on the function, replacing `netdata` with the monitoring role:
@@ -408,7 +409,7 @@ five minutes. A selected index stays until another is more than twice as large.
 ##### max_statements
 
 The collector charts the statements that spent the most execution and planning time, chosen again about
-every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
+every five minutes. Netdata's own statements, marked with `/* netdata */`, take no slot. Unlike the
 table and index limits, 0 does not mean unlimited. Plan Changes records the plans of these statements.
 
 
@@ -1318,7 +1319,7 @@ is too broad.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. | yes |  |  |
+| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, marked with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. | yes |  |  |
 | Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan Changes events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
 
 #### Returns
