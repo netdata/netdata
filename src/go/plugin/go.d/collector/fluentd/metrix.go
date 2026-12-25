@@ -4,14 +4,15 @@ package fluentd
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
+// pluginMetrics has the instruments of one plugin.
 type pluginMetrics struct {
 	retryCount            metrix.SnapshotGauge
 	bufferQueueLength     metrix.SnapshotGauge
 	bufferTotalQueuedSize metrix.SnapshotGauge
 }
 
-func newPluginMetrics(store metrix.CollectorStore, id string) *pluginMetrics {
-	meter := store.Write().SnapshotMeter("").WithLabels(metrix.Label{Key: "plugin_id", Value: id})
+func newPluginMetrics(meter metrix.SnapshotMeter, pluginID string) *pluginMetrics {
+	meter = meter.WithLabels(metrix.Label{Key: "plugin_id", Value: pluginID})
 	return &pluginMetrics{
 		retryCount:            meter.Gauge("retry_count"),
 		bufferQueueLength:     meter.Gauge("buffer_queue_length"),
@@ -19,14 +20,14 @@ func newPluginMetrics(store metrix.CollectorStore, id string) *pluginMetrics {
 	}
 }
 
-func (m *pluginMetrics) observe(p pluginData) {
-	if p.RetryCount != nil {
-		m.retryCount.Observe(float64(*p.RetryCount))
-	}
-	if p.BufferQueueLength != nil {
-		m.bufferQueueLength.Observe(float64(*p.BufferQueueLength))
-	}
-	if p.BufferTotalQueuedSize != nil {
-		m.bufferTotalQueuedSize.Observe(float64(*p.BufferTotalQueuedSize))
+func (m *pluginMetrics) observe(stats pluginStats) {
+	observeReported(m.retryCount, stats.RetryCount)
+	observeReported(m.bufferQueueLength, stats.BufferQueueLength)
+	observeReported(m.bufferTotalQueuedSize, stats.BufferTotalQueuedSize)
+}
+
+func observeReported(gauge metrix.SnapshotGauge, value *int64) {
+	if value != nil {
+		gauge.Observe(float64(*value))
 	}
 }

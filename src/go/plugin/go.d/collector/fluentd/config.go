@@ -33,7 +33,8 @@ func defaultConfig() Config {
 
 func (c *Collector) validateConfig() error {
 	if c.URL == "" {
-		return errors.New("url not set")
+		return errors.New("'url' not set")
 	}
-	return nil
+	_, err := web.ParseURL(c.URL)
+	return err
 }

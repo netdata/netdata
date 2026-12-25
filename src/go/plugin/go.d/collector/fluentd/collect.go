@@ -2,29 +2,52 @@
 
 package fluentd
 
-import "strings"
+import (
+	"context"
+	"slices"
+	"strings"
+)
 
-func (c *Collector) shouldCollect(p pluginData) bool {
-	if p.RetryCount == nil && p.BufferQueueLength == nil && p.BufferTotalQueuedSize == nil {
-		return false
+// check succeeds when Fluentd reports a plugin that can have a dimension.
+func (c *Collector) check(ctx context.Context) error {
+	plugins, err := c.fetchPlugins(ctx)
+	if err != nil {
+		return err
 	}
-	return strings.TrimSpace(p.ID) != "" && c.permitPlugin.MatchString(p.ID)
+	if !slices.ContainsFunc(plugins, c.shouldCollect) {
+		return publicError(errNoPluginMetrics)
+	}
+	return nil
 }
 
-func (c *Collector) observePlugins(plugins []pluginData) {
-	// Fluentd can generate new object IDs on restart. Reuse gauges only for
-	// plugins in the latest response and let the chart engine handle expiry.
+func (c *Collector) collect(ctx context.Context) error {
+	plugins, err := c.fetchPlugins(ctx)
+	if err != nil {
+		return err
+	}
+	c.observePlugins(plugins)
+
+	return nil
+}
+
+// observePlugins keeps instruments only for the plugins in the current response, because the generated IDs of plugins
+// without an @id can change when Fluentd restarts.
+func (c *Collector) observePlugins(plugins []pluginStats) {
 	current := make(map[string]*pluginMetrics)
-	for _, p := range plugins {
-		if !c.shouldCollect(p) {
+	for _, stats := range plugins {
+		if !c.shouldCollect(stats) {
 			continue
 		}
-		m := c.metrics[p.ID]
-		if m == nil {
-			m = newPluginMetrics(c.store, p.ID)
+		mx, ok := c.plugins[stats.ID]
+		if !ok {
+			mx = newPluginMetrics(c.meter, stats.ID)
 		}
-		m.observe(p)
-		current[p.ID] = m
+		mx.observe(stats)
+		current[stats.ID] = mx
 	}
-	c.metrics = current
+	c.plugins = current
+}
+
+func (c *Collector) shouldCollect(stats pluginStats) bool {
+	return stats.hasMetrics() && strings.TrimSpace(stats.ID) != "" && c.permitPlugin.MatchString(stats.ID)
 }

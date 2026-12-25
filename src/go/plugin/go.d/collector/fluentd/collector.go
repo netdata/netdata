@@ -5,10 +5,8 @@ package fluentd
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -31,9 +29,11 @@ func init() {
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: defaultConfig(),
-		store:  metrix.NewCollectorStore(),
+		store:  store,
+		meter:  store.Write().SnapshotMeter(""),
 	}
 }
 
@@ -42,7 +42,8 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics map[string]*pluginMetrics
+	meter   metrix.SnapshotMeter
+	plugins map[string]*pluginMetrics // by plugin ID
 
 	httpClient   *http.Client
 	permitPlugin matcher.Matcher
@@ -52,42 +53,27 @@ func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	pm, err := c.initPermitPluginMatcher()
+	permitPlugin, err := c.initPermitPlugin()
 	if err != nil {
 		return fmt.Errorf("init permit_plugin_id: %w", err)
 	}
-	c.permitPlugin = pm
+	c.permitPlugin = permitPlugin
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
+	c.httpClient = httpClient
+
 	return nil
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	plugins, err := c.fetchPlugins(ctx)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(plugins, c.shouldCollect) {
-		return errors.New("no metrics collected")
-	}
-	return nil
-}
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	plugins, err := c.fetchPlugins(ctx)
-	if err != nil {
-		return err
-	}
-	c.observePlugins(plugins)
-	return nil
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
