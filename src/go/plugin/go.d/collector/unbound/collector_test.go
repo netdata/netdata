@@ -7,16 +7,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
+	"math"
 	"net"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
@@ -54,7 +58,7 @@ func Test_testDataIsValid(t *testing.T) {
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
@@ -184,142 +188,6 @@ func TestCollector_Init_HandleNonExistentConfig(t *testing.T) {
 	assert.NoError(t, collr.Init(context.Background()))
 }
 
-func TestCollector_Check(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{data: dataCommonStats, err: false}
-
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Check_ErrorDuringScrapingUnbound(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{err: true}
-
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(context.Background())
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
-}
-
-func TestCollector_Collect(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{data: dataCommonStats, err: false}
-
-	mx := collr.Collect(context.Background())
-	assert.Equal(t, expectedCommon, mx)
-	testCharts(t, collr, mx)
-}
-
-func TestCollector_Collect_ExtendedStats(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{data: dataExtendedStats, err: false}
-
-	mx := collr.Collect(context.Background())
-	assert.Equal(t, expectedExtended, mx)
-	testCharts(t, collr, mx)
-}
-
-func TestCollector_Collect_LifeCycleCumulativeExtendedStats(t *testing.T) {
-	tests := []struct {
-		input    []byte
-		expected map[string]int64
-	}{
-		{input: dataLifeCycleCumulative1, expected: expectedCumulative1},
-		{input: dataLifeCycleCumulative2, expected: expectedCumulative2},
-		{input: dataLifeCycleCumulative3, expected: expectedCumulative3},
-	}
-
-	collr := prepareNonTLSUnbound()
-	collr.Cumulative = true
-	require.NoError(t, collr.Init(context.Background()))
-	ubClient := &mockUnboundClient{err: false}
-	collr.client = ubClient
-
-	var mx map[string]int64
-	for i, test := range tests {
-		t.Run(fmt.Sprintf("run %d", i+1), func(t *testing.T) {
-			ubClient.data = test.input
-			mx = collr.Collect(context.Background())
-			assert.Equal(t, test.expected, mx)
-		})
-	}
-
-	testCharts(t, collr, mx)
-}
-
-func TestCollector_Collect_LifeCycleResetExtendedStats(t *testing.T) {
-	tests := []struct {
-		input    []byte
-		expected map[string]int64
-	}{
-		{input: dataLifeCycleReset1, expected: expectedReset1},
-		{input: dataLifeCycleReset2, expected: expectedReset2},
-		{input: dataLifeCycleReset3, expected: expectedReset3},
-	}
-
-	collr := prepareNonTLSUnbound()
-	collr.Cumulative = false
-	require.NoError(t, collr.Init(context.Background()))
-	ubClient := &mockUnboundClient{err: false}
-	collr.client = ubClient
-
-	var mx map[string]int64
-	for i, test := range tests {
-		t.Run(fmt.Sprintf("run %d", i+1), func(t *testing.T) {
-			ubClient.data = test.input
-			mx = collr.Collect(context.Background())
-			assert.Equal(t, test.expected, mx)
-		})
-	}
-
-	testCharts(t, collr, mx)
-}
-
-func TestCollector_Collect_EmptyResponse(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{data: []byte{}, err: false}
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-func TestCollector_Collect_ErrorResponse(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{data: []byte("error unknown command 'unknown'"), err: false}
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-func TestCollector_Collect_ErrorOnSend(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = mockUnboundClient{err: true}
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-func TestCollector_Collect_ErrorOnParseBadSyntax(t *testing.T) {
-	collr := prepareNonTLSUnbound()
-	require.NoError(t, collr.Init(context.Background()))
-	data := strings.Repeat("zk_avg_latency	0\nzk_min_latency	0\nzk_mix_latency	0\n", 10)
-	collr.client = mockUnboundClient{data: []byte(data), err: false}
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
 func prepareNonTLSUnbound() *Collector {
 	collr := New()
 	collr.ConfPath = ""
@@ -329,1029 +197,360 @@ func prepareNonTLSUnbound() *Collector {
 }
 
 type mockUnboundClient struct {
-	data []byte
-	err  bool
+	data                   []byte
+	connectErr, commandErr error
+	command                string
+	disconnects            int
+	onCommand              func()
 }
 
-func (m mockUnboundClient) Connect() error {
+func (m *mockUnboundClient) Connect() error { return m.connectErr }
+
+func (m *mockUnboundClient) Disconnect() error {
+	m.disconnects++
 	return nil
 }
 
-func (m mockUnboundClient) Disconnect() error {
-	return nil
-}
-
-func (m mockUnboundClient) Command(_ string, process socket.Processor) error {
-	if m.err {
-		return errors.New("mock send error")
+func (m *mockUnboundClient) Command(command string, process socket.Processor) error {
+	m.command = command
+	if m.onCommand != nil {
+		m.onCommand()
 	}
-	s := bufio.NewScanner(bytes.NewReader(m.data))
-	for s.Scan() {
-		process(s.Bytes())
+	sc := bufio.NewScanner(bytes.NewReader(m.data))
+	for sc.Scan() {
+		more, err := process(sc.Bytes())
+		if err != nil || !more {
+			return err
+		}
 	}
-	return nil
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return m.commandErr
 }
 
-func testCharts(t *testing.T, collr *Collector, mx map[string]int64) {
+func newTestCollector(t *testing.T, cumulative bool, client *mockUnboundClient) *Collector {
 	t.Helper()
-	ensureChartsCreatedForEveryThread(t, collr)
-	ensureExtendedChartsCreated(t, collr)
-	collecttest.TestMetricsHasAllChartsDimsSkip(t, collr.Charts(), mx, func(_ *collectorapi.Chart, dim *collectorapi.Dim) bool {
-		return dim.ID == "mem.mod.ipsecmod"
-	})
+	c := prepareNonTLSUnbound()
+	c.Cumulative = cumulative
+	require.NoError(t, c.Init(t.Context()))
+	c.client = client
+	return c
 }
 
-func ensureChartsCreatedForEveryThread(t *testing.T, u *Collector) {
-	for thread := range u.cache.threads {
-		for _, chart := range *threadCharts(thread, u.Cumulative) {
-			assert.Truef(t, u.Charts().Has(chart.ID), "chart '%s' is not created for '%s' thread", chart.ID, thread)
-		}
-	}
+func TestCollector_Cleanup(t *testing.T) {
+	c := prepareNonTLSUnbound()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
-func ensureExtendedChartsCreated(t *testing.T, u *Collector) {
-	if len(u.cache.answerRCode) == 0 {
-		return
-	}
-	for _, chart := range *extendedCharts(u.Cumulative) {
-		assert.Truef(t, u.Charts().Has(chart.ID), "chart '%s' is not added", chart.ID)
-	}
+func TestCollector_Check(t *testing.T) {
+	for name, cumulative := range map[string]bool{"reset": false, "cumulative": true} {
+		t.Run(name, func(t *testing.T) {
+			client := &mockUnboundClient{data: dataExtendedStats}
+			c := newTestCollector(t, cumulative, client)
+			require.NoError(t, c.Check(t.Context()))
+			assert.Equal(t, "UBCT1 stats_noreset\n", client.command)
+			assert.Equal(t, 1, client.disconnects)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-	if chart := u.Charts().Get(queryTypeChart.ID); chart != nil {
-		for typ := range u.cache.queryType {
-			dimID := "num.query.type." + typ
-			assert.Truef(t, chart.HasDim(dimID), "chart '%s' has no dim for '%s' type, expected '%s'", chart.ID, typ, dimID)
-		}
-	}
-	if chart := u.Charts().Get(queryClassChart.ID); chart != nil {
-		for class := range u.cache.queryClass {
-			dimID := "num.query.class." + class
-			assert.Truef(t, chart.HasDim(dimID), "chart '%s' has no dim for '%s' class, expected '%s'", chart.ID, class, dimID)
-		}
-	}
-	if chart := u.Charts().Get(queryOpCodeChart.ID); chart != nil {
-		for opcode := range u.cache.queryOpCode {
-			dimID := "num.query.opcode." + opcode
-			assert.Truef(t, chart.HasDim(dimID), "chart '%s' has no dim for '%s' opcode, expected '%s'", chart.ID, opcode, dimID)
-		}
-	}
-	if chart := u.Charts().Get(answerRCodeChart.ID); chart != nil {
-		for rcode := range u.cache.answerRCode {
-			dimID := "num.answer.rcode." + rcode
-			assert.Truef(t, chart.HasDim(dimID), "chart '%s' has no dim for '%s' rcode, expected '%s'", chart.ID, rcode, dimID)
-		}
+			// A category known only from detection is zero after a reset and unknown in a cumulative reply.
+			client.data = dataCommonStats
+			poll := newPoller(t, c)
+			poll()
+			reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+			queries := categoryValue(t, reader, "query_type", "A")
+			if cumulative {
+				assert.True(t, math.IsNaN(queries))
+				assert.Zero(t, fieldValue(t, reader, "total", "recursion.time.avg"))
+			} else {
+				assert.Zero(t, queries)
+				assert.Equal(t, 907.0, fieldValue(t, reader, "total", "recursion.time.avg"))
+			}
+			assert.True(t, math.IsNaN(fieldValue(t, reader, "extended", "mem.cache.message")))
+		})
 	}
 }
 
-var (
-	expectedCommon = map[string]int64{
-		"thread0.num.cachehits":              21,
-		"thread0.num.cachemiss":              7,
-		"thread0.num.dnscrypt.cert":          0,
-		"thread0.num.dnscrypt.cleartext":     0,
-		"thread0.num.dnscrypt.crypted":       0,
-		"thread0.num.dnscrypt.malformed":     0,
-		"thread0.num.expired":                0,
-		"thread0.num.prefetch":               0,
-		"thread0.num.queries":                28,
-		"thread0.num.queries_ip_ratelimited": 0,
-		"thread0.num.recursivereplies":       7,
-		"thread0.num.zero_ttl":               0,
-		"thread0.recursion.time.avg":         1255,
-		"thread0.recursion.time.median":      480,
-		"thread0.requestlist.avg":            857,
-		"thread0.requestlist.current.all":    0,
-		"thread0.requestlist.current.user":   0,
-		"thread0.requestlist.exceeded":       0,
-		"thread0.requestlist.max":            6,
-		"thread0.requestlist.overwritten":    0,
-		"thread0.tcpusage":                   0,
-		"thread1.num.cachehits":              13,
-		"thread1.num.cachemiss":              3,
-		"thread1.num.dnscrypt.cert":          0,
-		"thread1.num.dnscrypt.cleartext":     0,
-		"thread1.num.dnscrypt.crypted":       0,
-		"thread1.num.dnscrypt.malformed":     0,
-		"thread1.num.prefetch":               0,
-		"thread1.num.expired":                0,
-		"thread1.num.queries":                16,
-		"thread1.num.queries_ip_ratelimited": 0,
-		"thread1.num.recursivereplies":       3,
-		"thread1.num.zero_ttl":               0,
-		"thread1.recursion.time.avg":         93,
-		"thread1.recursion.time.median":      0,
-		"thread1.requestlist.avg":            0,
-		"thread1.requestlist.current.all":    0,
-		"thread1.requestlist.current.user":   0,
-		"thread1.requestlist.exceeded":       0,
-		"thread1.requestlist.max":            0,
-		"thread1.requestlist.overwritten":    0,
-		"thread1.tcpusage":                   0,
-		"time.elapsed":                       88,
-		"time.now":                           1574094836,
-		"time.up":                            88,
-		"total.num.cachehits":                34,
-		"total.num.cachemiss":                10,
-		"total.num.dnscrypt.cert":            0,
-		"total.num.dnscrypt.cleartext":       0,
-		"total.num.dnscrypt.crypted":         0,
-		"total.num.dnscrypt.malformed":       0,
-		"total.num.prefetch":                 0,
-		"total.num.expired":                  0,
-		"total.num.queries":                  44,
-		"total.num.queries_ip_ratelimited":   0,
-		"total.num.recursivereplies":         10,
-		"total.num.zero_ttl":                 0,
-		"total.recursion.time.avg":           907,
-		"total.recursion.time.median":        240,
-		"total.requestlist.avg":              600,
-		"total.requestlist.current.all":      0,
-		"total.requestlist.current.user":     0,
-		"total.requestlist.exceeded":         0,
-		"total.requestlist.max":              6,
-		"total.requestlist.overwritten":      0,
-		"total.tcpusage":                     0,
+func TestCollector_Collect(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data     []byte
+		extended bool
+	}{
+		"common":   {data: dataCommonStats},
+		"extended": {data: dataExtendedStats, extended: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &mockUnboundClient{data: tc.data}
+			c := newTestCollector(t, false, client)
+			newPoller(t, c)()
+			assert.Equal(t, "UBCT1 stats\n", client.command)
+			assert.Equal(t, 1, client.disconnects)
+			r := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+			assert.Equal(t, 44.0, fieldValue(t, r, "total", "num.queries"))
+			assert.Equal(t, 28.0, fieldValue(t, r, "thread0", "num.queries"))
+			assert.Equal(t, 16.0, fieldValue(t, r, "thread1", "num.queries"))
+			assert.Equal(t, 857.0, fieldValue(t, r, "thread0", "requestlist.avg"))
+			assert.Equal(t, 88.0, fieldValue(t, r, "uptime", "seconds"))
+			_, ok := c.MetricStore().Read().MeasureSet("extended", nil)
+			assert.Equal(t, tc.extended, ok)
+			if tc.extended {
+				assert.Equal(t, 90357.0, fieldValue(t, r, "extended", "mem.cache.message"))
+				assert.True(t, math.IsNaN(fieldValue(t, r, "extended", "mem.mod.ipsecmod")))
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			}
+		})
 	}
+}
 
-	expectedExtended = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          205,
-		"key.cache.count":                            9,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          90357,
-		"mem.cache.rrset":                            178642,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          81059,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            81,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   40,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  4,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               2,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         44,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         44,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             39,
-		"num.query.opcode.QUERY":                     44,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           1,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           13,
-		"num.query.type.AAAA":                        13,
-		"num.query.type.MX":                          13,
-		"num.query.type.PTR":                         5,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          314,
-		"thread0.num.cachehits":                      21,
-		"thread0.num.cachemiss":                      7,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        28,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               7,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 1255,
-		"thread0.recursion.time.median":              480,
-		"thread0.requestlist.avg":                    857,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    6,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      13,
-		"thread1.num.cachemiss":                      3,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        16,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               3,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 93,
-		"thread1.recursion.time.median":              0,
-		"thread1.requestlist.avg":                    0,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    0,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               88,
-		"time.now":                                   1574094836,
-		"time.up":                                    88,
-		"total.num.cachehits":                        34,
-		"total.num.cachemiss":                        10,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          44,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 10,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   907,
-		"total.recursion.time.median":                240,
-		"total.requestlist.avg":                      600,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      6,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
+func TestCollector_StatisticsModes(t *testing.T) {
+	type readings struct {
+		queries, avg, median, requestList float64
+		a, classIN, opcodeQuery, noError  float64
 	}
-)
+	for name, tc := range map[string]struct {
+		cumulative bool
+		command    string
+		replies    [][]byte
+		want       []readings
+	}{
+		"reset fills suppressed categories with zero": {
+			command: "UBCT1 stats\n",
+			replies: [][]byte{dataLifeCycleReset1, dataLifeCycleReset2, dataLifeCycleReset3},
+			want: []readings{
+				{100, 730, 28, 0, 30, 100, 100, 90},
+				{},
+				{70, 336, 49, 714, 20, 70, 70, 60},
+			},
+		},
+		"cumulative suppresses stale timings when cache misses do not advance": {
+			cumulative: true,
+			command:    "UBCT1 stats_noreset\n",
+			replies:    [][]byte{dataLifeCycleCumulative1, dataLifeCycleCumulative2, dataLifeCycleCumulative3},
+			want: []readings{
+				{200, 516, 348, 157, 60, 200, 200, 184},
+				{290, 0, 0, 0, 90, 290, 290, 274},
+				{360, 450, 306, 192, 120, 360, 360, 334},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &mockUnboundClient{}
+			c := newTestCollector(t, tc.cumulative, client)
+			poll := newPoller(t, c)
+			for i, data := range tc.replies {
+				client.data = data
+				poll()
+				assert.Equal(t, tc.command, client.command)
+				r := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+				got := readings{
+					queries:     fieldValue(t, r, "total", "num.queries"),
+					avg:         fieldValue(t, r, "total", "recursion.time.avg"),
+					median:      fieldValue(t, r, "total", "recursion.time.median"),
+					requestList: fieldValue(t, r, "total", "requestlist.avg"),
+					a:           categoryValue(t, r, "query_type", "A"),
+					classIN:     categoryValue(t, r, "query_class", "IN"),
+					opcodeQuery: categoryValue(t, r, "query_opcode", "QUERY"),
+					noError:     categoryValue(t, r, "answer_rcode", "NOERROR"),
+				}
+				assert.Equal(t, tc.want[i], got, "poll %d", i+1)
+				if i == 1 && tc.cumulative {
+					assert.Zero(t, fieldValue(t, r, "thread0", "recursion.time.avg"))
+				}
+				if !tc.cumulative {
+					assert.Equal(t, []float64{10, 0, 10}[i], categoryValue(t, r, "answer_rcode", "nodata"))
+				}
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			}
+		})
+	}
+}
 
-var (
-	expectedCumulative1 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          192,
-		"key.cache.count":                            11,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          93392,
-		"mem.cache.rrset":                            175745,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          81479,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            94,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   184,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  16,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               1,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         200,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         200,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     200,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           0,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           60,
-		"num.query.type.AAAA":                        60,
-		"num.query.type.MX":                          60,
-		"num.query.type.PTR":                         20,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          304,
-		"thread0.num.cachehits":                      80,
-		"thread0.num.cachemiss":                      10,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        90,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               10,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 222,
-		"thread0.recursion.time.median":              337,
-		"thread0.requestlist.avg":                    100,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    1,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      101,
-		"thread1.num.cachemiss":                      9,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.expired":                        0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.queries":                        110,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               9,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 844,
-		"thread1.recursion.time.median":              360,
-		"thread1.requestlist.avg":                    222,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    1,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               122,
-		"time.now":                                   1574103378,
-		"time.up":                                    122,
-		"total.num.cachehits":                        181,
-		"total.num.cachemiss":                        19,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.expired":                          0,
-		"total.num.prefetch":                         0,
-		"total.num.queries":                          200,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 19,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   516,
-		"total.recursion.time.median":                348,
-		"total.requestlist.avg":                      157,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      1,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
-	}
+func fieldValue(t *testing.T, r metrix.Reader, metric, field string) float64 {
+	t.Helper()
+	v, ok := r.Value(metric+"_"+field, metrix.Labels{metrix.MeasureSetFieldLabel: field})
+	require.True(t, ok, "%s %s", metric, field)
+	return v
+}
 
-	expectedCumulative2 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          192,
-		"key.cache.count":                            11,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          93392,
-		"mem.cache.rrset":                            175745,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          81479,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            94,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   274,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  16,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               1,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         290,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         290,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     290,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           0,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           90,
-		"num.query.type.AAAA":                        90,
-		"num.query.type.MX":                          90,
-		"num.query.type.PTR":                         20,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          304,
-		"thread0.num.cachehits":                      123,
-		"thread0.num.cachemiss":                      10,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        133,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               10,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 0,
-		"thread0.recursion.time.median":              0,
-		"thread0.requestlist.avg":                    0,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    1,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      148,
-		"thread1.num.cachemiss":                      9,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        157,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               9,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 0,
-		"thread1.recursion.time.median":              0,
-		"thread1.requestlist.avg":                    0,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    1,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               82,
-		"time.now":                                   1574103461,
-		"time.up":                                    205,
-		"total.num.cachehits":                        271,
-		"total.num.cachemiss":                        19,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          290,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 19,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   0,
-		"total.recursion.time.median":                0,
-		"total.requestlist.avg":                      0,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      1,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
-	}
+func categoryValue(t *testing.T, r metrix.Reader, metric, name string) float64 {
+	t.Helper()
+	v, ok := r.Value(metric+"_count", metrix.Labels{metrix.MeasureSetFieldLabel: "count", "name": name})
+	require.True(t, ok, "%s %s", metric, name)
+	return v
+}
 
-	expectedCumulative3 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          232,
-		"key.cache.count":                            14,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          101198,
-		"mem.cache.rrset":                            208839,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          85725,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            119,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   334,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  16,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  10,
-		"num.answer.rcode.nodata":                    20,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               1,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         360,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         360,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     360,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           0,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           120,
-		"num.query.type.AAAA":                        110,
-		"num.query.type.MX":                          110,
-		"num.query.type.PTR":                         20,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          401,
-		"thread0.num.cachehits":                      150,
-		"thread0.num.cachemiss":                      15,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        165,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               15,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 261,
-		"thread0.recursion.time.median":              318,
-		"thread0.requestlist.avg":                    66,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    1,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      184,
-		"thread1.num.cachemiss":                      11,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        195,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               11,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 709,
-		"thread1.recursion.time.median":              294,
-		"thread1.requestlist.avg":                    363,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    2,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               82,
-		"time.now":                                   1574103543,
-		"time.up":                                    288,
-		"total.num.cachehits":                        334,
-		"total.num.cachemiss":                        26,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          360,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 26,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   450,
-		"total.recursion.time.median":                306,
-		"total.requestlist.avg":                      192,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      2,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
+// Use one planner for the job so new thread templates and sparse replies exercise the live transition path.
+func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
+	t.Helper()
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	source, err := collectorapi.NewChartTemplateSource(c)
+	require.NoError(t, err)
+	_, err = source.Capture()
+	require.NoError(t, err)
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	return func() chartengine.Plan {
+		t.Helper()
+		cycle.BeginCycle()
+		require.NoError(t, c.Collect(t.Context()))
+		set, err := source.Capture()
+		require.NoError(t, err)
+		require.NoError(t, cycle.CommitCycleSuccess())
+		r := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+		attempt, err := engine.PreparePlanWithOptions(r, chartengine.PlanOptions{TemplateSet: set})
+		require.NoError(t, err)
+		plan := attempt.Plan()
+		require.NoError(t, attempt.Commit())
+		return plan
 	}
-)
+}
 
-var (
-	expectedReset1 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          181,
-		"key.cache.count":                            10,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          86064,
-		"mem.cache.rrset":                            172757,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          79979,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            67,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   90,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  10,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.rcode.nodata":                    10,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               2,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         100,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         100,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     100,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           1,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           30,
-		"num.query.type.AAAA":                        30,
-		"num.query.type.MX":                          30,
-		"num.query.type.PTR":                         10,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          303,
-		"thread0.num.cachehits":                      44,
-		"thread0.num.cachemiss":                      7,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        51,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               7,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 365,
-		"thread0.recursion.time.median":              57,
-		"thread0.requestlist.avg":                    0,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    0,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      46,
-		"thread1.num.cachemiss":                      3,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        49,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               3,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 1582,
-		"thread1.recursion.time.median":              0,
-		"thread1.requestlist.avg":                    0,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    0,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               45,
-		"time.now":                                   1574103644,
-		"time.up":                                    45,
-		"total.num.cachehits":                        90,
-		"total.num.cachemiss":                        10,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          100,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 10,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   730,
-		"total.recursion.time.median":                28,
-		"total.requestlist.avg":                      0,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      0,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
+func TestCollector_FailedPoll(t *testing.T) {
+	for name, client := range map[string]*mockUnboundClient{
+		"connect":                     {connectErr: errors.New("connection failed")},
+		"read after partial response": {data: dataExtendedStats, commandErr: errors.New("read failed")},
+		"empty":                       {},
+		"error response":              {data: []byte("error unknown command")},
+		"bad syntax":                  {data: []byte("total.num.queries=1\nmalformed\n")},
+		"bad value":                   {data: []byte("total.num.queries=1\nnum.answer.rcode.A=invalid\n")},
+		"nonfinite":                   {data: []byte("total.num.queries=1\ntotal.requestlist.avg=Inf\n")},
+		"scaled average overflows":    {data: []byte("total.num.queries=1\ntotal.requestlist.avg=1e308\n")},
+		"histogram only":              {data: []byte("histogram.0=1\nhistogram.1=2\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, false, client)
+			initial := c.ChartTemplateSet()
+			require.Error(t, c.Check(t.Context()))
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			assert.Same(t, initial, c.ChartTemplateSet())
+			if client.connectErr == nil {
+				assert.Equal(t, 2, client.disconnects)
+			}
+			*client = mockUnboundClient{data: dataCommonStats}
+			newPoller(t, c)()
+			_, hasExtended := c.MetricStore().Read().MeasureSet("extended", nil)
+			assert.False(t, hasExtended)
+		})
 	}
-	expectedReset2 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          181,
-		"key.cache.count":                            10,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          86064,
-		"mem.cache.rrset":                            172757,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          79979,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            67,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   0,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  0,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.rcode.nodata":                    0,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               0,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         0,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         0,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     0,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           0,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           0,
-		"num.query.type.AAAA":                        0,
-		"num.query.type.MX":                          0,
-		"num.query.type.PTR":                         0,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          303,
-		"thread0.num.cachehits":                      0,
-		"thread0.num.cachemiss":                      0,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        0,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               0,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 0,
-		"thread0.recursion.time.median":              0,
-		"thread0.requestlist.avg":                    0,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    0,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      0,
-		"thread1.num.cachemiss":                      0,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        0,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               0,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 0,
-		"thread1.recursion.time.median":              0,
-		"thread1.requestlist.avg":                    0,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    0,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               26,
-		"time.now":                                   1574103671,
-		"time.up":                                    71,
-		"total.num.cachehits":                        0,
-		"total.num.cachemiss":                        0,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          0,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 0,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   0,
-		"total.recursion.time.median":                0,
-		"total.requestlist.avg":                      0,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      0,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
-	}
+}
 
-	expectedReset3 = map[string]int64{
-		"dnscrypt_nonce.cache.count":                 0,
-		"dnscrypt_shared_secret.cache.count":         0,
-		"infra.cache.count":                          303,
-		"key.cache.count":                            15,
-		"mem.cache.dnscrypt_nonce":                   0,
-		"mem.cache.dnscrypt_shared_secret":           0,
-		"mem.cache.message":                          105471,
-		"mem.cache.rrset":                            235917,
-		"mem.mod.iterator":                           16588,
-		"mem.mod.respip":                             0,
-		"mem.mod.subnet":                             74504,
-		"mem.mod.validator":                          87270,
-		"mem.streamwait":                             0,
-		"msg.cache.count":                            127,
-		"num.answer.bogus":                           0,
-		"num.answer.rcode.FORMERR":                   0,
-		"num.answer.rcode.NOERROR":                   60,
-		"num.answer.rcode.NOTIMPL":                   0,
-		"num.answer.rcode.NXDOMAIN":                  10,
-		"num.answer.rcode.REFUSED":                   0,
-		"num.answer.rcode.SERVFAIL":                  0,
-		"num.answer.rcode.nodata":                    10,
-		"num.answer.secure":                          0,
-		"num.query.aggressive.NOERROR":               2,
-		"num.query.aggressive.NXDOMAIN":              0,
-		"num.query.authzone.down":                    0,
-		"num.query.authzone.up":                      0,
-		"num.query.class.IN":                         70,
-		"num.query.dnscrypt.replay":                  0,
-		"num.query.dnscrypt.shared_secret.cachemiss": 0,
-		"num.query.edns.DO":                          0,
-		"num.query.edns.present":                     0,
-		"num.query.flags.AA":                         0,
-		"num.query.flags.AD":                         0,
-		"num.query.flags.CD":                         0,
-		"num.query.flags.QR":                         0,
-		"num.query.flags.RA":                         0,
-		"num.query.flags.RD":                         70,
-		"num.query.flags.TC":                         0,
-		"num.query.flags.Z":                          0,
-		"num.query.ipv6":                             0,
-		"num.query.opcode.QUERY":                     70,
-		"num.query.ratelimited":                      0,
-		"num.query.subnet":                           0,
-		"num.query.subnet_cache":                     0,
-		"num.query.tcp":                              0,
-		"num.query.tcpout":                           0,
-		"num.query.tls":                              0,
-		"num.query.tls.resume":                       0,
-		"num.query.type.A":                           20,
-		"num.query.type.AAAA":                        20,
-		"num.query.type.MX":                          20,
-		"num.query.type.PTR":                         10,
-		"num.rrset.bogus":                            0,
-		"rrset.cache.count":                          501,
-		"thread0.num.cachehits":                      30,
-		"thread0.num.cachemiss":                      4,
-		"thread0.num.dnscrypt.cert":                  0,
-		"thread0.num.dnscrypt.cleartext":             0,
-		"thread0.num.dnscrypt.crypted":               0,
-		"thread0.num.dnscrypt.malformed":             0,
-		"thread0.num.expired":                        0,
-		"thread0.num.prefetch":                       0,
-		"thread0.num.queries":                        34,
-		"thread0.num.queries_ip_ratelimited":         0,
-		"thread0.num.recursivereplies":               4,
-		"thread0.num.zero_ttl":                       0,
-		"thread0.recursion.time.avg":                 541,
-		"thread0.recursion.time.median":              98,
-		"thread0.requestlist.avg":                    0,
-		"thread0.requestlist.current.all":            0,
-		"thread0.requestlist.current.user":           0,
-		"thread0.requestlist.exceeded":               0,
-		"thread0.requestlist.max":                    0,
-		"thread0.requestlist.overwritten":            0,
-		"thread0.tcpusage":                           0,
-		"thread1.num.cachehits":                      33,
-		"thread1.num.cachemiss":                      3,
-		"thread1.num.dnscrypt.cert":                  0,
-		"thread1.num.dnscrypt.cleartext":             0,
-		"thread1.num.dnscrypt.crypted":               0,
-		"thread1.num.dnscrypt.malformed":             0,
-		"thread1.num.prefetch":                       0,
-		"thread1.num.expired":                        0,
-		"thread1.num.queries":                        36,
-		"thread1.num.queries_ip_ratelimited":         0,
-		"thread1.num.recursivereplies":               3,
-		"thread1.num.zero_ttl":                       0,
-		"thread1.recursion.time.avg":                 62,
-		"thread1.recursion.time.median":              0,
-		"thread1.requestlist.avg":                    1666,
-		"thread1.requestlist.current.all":            0,
-		"thread1.requestlist.current.user":           0,
-		"thread1.requestlist.exceeded":               0,
-		"thread1.requestlist.max":                    5,
-		"thread1.requestlist.overwritten":            0,
-		"thread1.tcpusage":                           0,
-		"time.elapsed":                               59,
-		"time.now":                                   1574103731,
-		"time.up":                                    131,
-		"total.num.cachehits":                        63,
-		"total.num.cachemiss":                        7,
-		"total.num.dnscrypt.cert":                    0,
-		"total.num.dnscrypt.cleartext":               0,
-		"total.num.dnscrypt.crypted":                 0,
-		"total.num.dnscrypt.malformed":               0,
-		"total.num.prefetch":                         0,
-		"total.num.expired":                          0,
-		"total.num.queries":                          70,
-		"total.num.queries_ip_ratelimited":           0,
-		"total.num.recursivereplies":                 7,
-		"total.num.zero_ttl":                         0,
-		"total.recursion.time.avg":                   336,
-		"total.recursion.time.median":                49,
-		"total.requestlist.avg":                      714,
-		"total.requestlist.current.all":              0,
-		"total.requestlist.current.user":             0,
-		"total.requestlist.exceeded":                 0,
-		"total.requestlist.max":                      5,
-		"total.requestlist.overwritten":              0,
-		"total.tcpusage":                             0,
-		"unwanted.queries":                           0,
-		"unwanted.replies":                           0,
+func TestCollector_Cancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &mockUnboundClient{data: dataExtendedStats, onCommand: cancel}
+	c := newTestCollector(t, false, client)
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	cycle.BeginCycle()
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	cycle.AbortCycle()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.Equal(t, 1, client.disconnects)
+}
+
+func TestCollector_ThreadLifecycle(t *testing.T) {
+	// A single worker would duplicate the totals. Discover the second one on a subsequent poll.
+	single := []byte("thread0.num.queries=7\ntotal.num.queries=7\n")
+	client := &mockUnboundClient{data: single}
+	c := newTestCollector(t, false, client)
+	require.NoError(t, c.Check(t.Context()))
+	poll := newPoller(t, c)
+	poll()
+	_, ok := c.MetricStore().Read().MeasureSet("thread0", nil)
+	require.False(t, ok)
+
+	client.data = dataCommonStats
+	first := poll()
+	templates := c.ChartTemplateSet()
+	var created []string
+	for _, action := range first.Actions {
+		if create, ok := action.(chartengine.CreateChartAction); ok {
+			created = append(created, create.ChartID)
+		}
 	}
-)
+	require.NotEmpty(t, created)
+	client.data = single
+	// A worker missing beyond store retention must keep its charts, with gaps instead of old readings.
+	for range 25 {
+		for _, action := range poll().Actions {
+			require.IsType(t, chartengine.UpdateChartAction{}, action)
+		}
+	}
+	r := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	assert.Equal(t, 7.0, fieldValue(t, r, "thread0", "num.queries"))
+	assert.True(t, math.IsNaN(fieldValue(t, r, "thread1", "num.queries")))
+	client.data = dataCommonStats
+	var resumed []string
+	for _, action := range poll().Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		require.True(t, ok)
+		if slices.Contains(created, update.ChartID) {
+			resumed = append(resumed, update.ChartID)
+		}
+	}
+	assert.ElementsMatch(t, created, resumed)
+	assert.Same(t, templates, c.ChartTemplateSet())
+	r = c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	assert.Equal(t, 16.0, fieldValue(t, r, "thread1", "num.queries"))
+}
+
+func TestCollector_FailedFirstPollKeepsProbeBaseline(t *testing.T) {
+	client := &mockUnboundClient{data: dataLifeCycleCumulative1}
+	c := newTestCollector(t, true, client)
+	require.NoError(t, c.Check(t.Context()))
+	templates := c.ChartTemplateSet()
+	client.data = dataLifeCycleCumulative3
+	client.commandErr = errors.New("connection dropped")
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, client.commandErr)
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+	client.commandErr = nil
+	client.data = dataLifeCycleCumulative2
+	newPoller(t, c)()
+	assert.Same(t, templates, c.ChartTemplateSet())
+	r := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	assert.Zero(t, fieldValue(t, r, "total", "recursion.time.avg"))
+	_, ok := r.Value("answer_rcode_count", metrix.Labels{metrix.MeasureSetFieldLabel: "count", "name": "nodata"})
+	assert.False(t, ok, "a category from a failed reply must not appear")
+}
+
+func TestCollector_CategoryNames(t *testing.T) {
+	client := &mockUnboundClient{data: dataExtendedStats}
+	c := newTestCollector(t, false, client)
+	poll := newPoller(t, c)
+	// Query types, classes, opcodes and reply codes supply dimension names straight from the remote reply.
+	expected := make(map[string]float64)
+	for line := range strings.Lines(string(client.data)) {
+		key, text, _ := strings.Cut(strings.TrimSpace(line), "=")
+		for _, prefix := range []string{"num.query.type.", "num.query.class.", "num.query.opcode.", "num.answer.rcode."} {
+			if name, ok := strings.CutPrefix(key, prefix); ok {
+				value, err := strconv.ParseFloat(text, 64)
+				require.NoError(t, err)
+				expected[name] = value
+			}
+		}
+	}
+	require.NotEmpty(t, expected)
+	got := make(map[string]float64)
+	for _, action := range poll().Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if !ok {
+			continue
+		}
+		for _, v := range update.Values {
+			if _, wanted := expected[v.Name]; wanted {
+				assert.False(t, v.IsEmpty)
+				got[v.Name] = float64(v.Int64)
+			}
+		}
+	}
+	assert.Equal(t, expected, got)
+}

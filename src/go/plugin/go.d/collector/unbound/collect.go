@@ -3,207 +3,182 @@
 package unbound
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// https://github.com/NLnetLabs/unbound/blob/master/daemon/remote.c (do_stats: print_stats, print_thread_stats, print_mem, print_uptime, print_ext)
-// https://github.com/NLnetLabs/unbound/blob/master/libunbound/unbound.h (structs: ub_server_stats, ub_shm_stat_info)
-// https://docs.datadoghq.com/integrations/unbound/#metrics (stats description)
-// https://docs.menandmice.com/display/MM/Unbound+request-list+demystified (request lists explanation)
-
-func (c *Collector) collect() (map[string]int64, error) {
-	stats, err := c.scrapeUnboundStats()
-	if err != nil {
+// One reply is a snapshot. A malformed line or a failed read must not advance discovery or the cache-miss baseline.
+func (c *Collector) readStats(ctx context.Context, command string) (*statistics, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.client.Connect(); err != nil {
+		return nil, fmt.Errorf("connect to Unbound: %w", err)
+	}
+	defer func() { _ = c.client.Disconnect() }()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	mx := c.collectStats(stats)
-	c.updateCharts()
-	return mx, nil
-}
-
-func (c *Collector) scrapeUnboundStats() ([]entry, error) {
-	var output []string
-	var command = "UBCT1 stats"
-	if c.Cumulative {
-		command = "UBCT1 stats_noreset"
+	stats := &statistics{
+		total:      newFields(workerFields),
+		threads:    make(map[string]fields),
+		extended:   newFields(extendedFields),
+		categories: make(map[category]float64),
+		uptime:     math.NaN(),
 	}
-
-	if err := c.client.Connect(); err != nil {
-		return nil, fmt.Errorf("failed to connect: %v", err)
-	}
-	defer func() { _ = c.client.Disconnect() }()
-
-	err := c.client.Command(command+"\n", func(bytes []byte) (bool, error) {
-		output = append(output, string(bytes))
+	var lines int
+	var found bool
+	err := c.client.Command("UBCT1 "+command+"\n", func(line []byte) (bool, error) {
+		lines++
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		key, text, ok := strings.Cut(string(line), "=")
+		if !ok || key == "" {
+			return false, fmt.Errorf("invalid statistics at line %d", lines)
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		// Send recursion times in milliseconds and request list averages in thousandths of a query.
+		if strings.HasSuffix(key, ".avg") || strings.HasSuffix(key, ".median") {
+			value *= 1000
+		}
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			return false, fmt.Errorf("invalid statistic value at line %d", lines)
+		}
+		if stats.set(key, math.Trunc(value)) {
+			found = true
+		}
 		return true, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("send command '%s': %w", command, err)
+		return nil, fmt.Errorf("Unbound %s: %w", command, err)
 	}
-
-	switch len(output) {
-	case 0:
-		return nil, fmt.Errorf("command '%s': empty resopnse", command)
-	case 1:
-		// 	in case of error the first line of the response is: error <descriptive text possible> \n
-		return nil, fmt.Errorf("command '%s': '%s'", command, output[0])
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return parseStatsOutput(output)
+	if lines < 2 || !found {
+		return nil, errors.New("no usable Unbound statistics")
+	}
+	return stats, nil
 }
 
-func (c *Collector) collectStats(stats []entry) map[string]int64 {
-	if c.Cumulative {
-		return c.collectCumulativeStats(stats)
-	}
-	return c.collectNonCumulativeStats(stats)
+// Unbound prints total and threadN fields with the same suffixes, followed by server-wide statistics.
+type statistics struct {
+	total      fields
+	threads    map[string]fields
+	uptime     float64
+	extended   fields
+	categories map[category]float64
+	hasRCode   bool
 }
 
-func (c *Collector) collectCumulativeStats(stats []entry) map[string]int64 {
-	mul := float64(1000)
-	// following stats change only on cachemiss event in cumulative mode
-	// - *.requestlist.avg,
-	// - *.recursion.time.avg
-	// - *.recursion.time.median
-	v := findEntry("total.num.cachemiss", stats)
-	if v == c.prevCacheMiss {
-		// so we need to reset them if there is no such event
-		mul = 0
-	}
-	c.prevCacheMiss = v
-	return c.processStats(stats, mul)
+type category struct {
+	metric string
+	name   string
 }
 
-func (c *Collector) collectNonCumulativeStats(stats []entry) map[string]int64 {
-	mul := float64(1000)
-	mx := c.processStats(stats, mul)
+type fields map[string]float64
 
-	// see 'static int print_ext(RES* ssl, struct ub_stats_info* s)' in
-	// https://github.com/NLnetLabs/unbound/blob/master/daemon/remote.c
-	// - zero value queries type not included
-	// - zero value queries class not included
-	// - zero value queries opcode not included
-	// - only 0-6 rcodes answers always included, other zero value rcodes not included
-	for k := range c.cache.queryType {
-		if _, ok := c.curCache.queryType[k]; !ok {
-			mx["num.query.type."+k] = 0
-		}
+func newFields(names []string) fields {
+	f := make(fields, len(names))
+	for _, name := range names {
+		f[name] = math.NaN()
 	}
-	for k := range c.cache.queryClass {
-		if _, ok := c.curCache.queryClass[k]; !ok {
-			mx["num.query.class."+k] = 0
-		}
-	}
-	for k := range c.cache.queryOpCode {
-		if _, ok := c.curCache.queryOpCode[k]; !ok {
-			mx["num.query.opcode."+k] = 0
-		}
-	}
-	for k := range c.cache.answerRCode {
-		if _, ok := c.curCache.answerRCode[k]; !ok {
-			mx["num.answer.rcode."+k] = 0
-		}
-	}
-	return mx
+	return f
 }
 
-func (c *Collector) processStats(stats []entry, mul float64) map[string]int64 {
-	c.curCache.clear()
-	mx := make(map[string]int64, len(stats))
-	for _, e := range stats {
-		switch {
-		// 	*.requestlist.avg, *.recursion.time.avg, *.recursion.time.median
-		case e.hasSuffix(".avg"), e.hasSuffix(".median"):
-			e.value *= mul
-		case e.hasPrefix("thread") && e.hasSuffix("num.queries"):
-			v := extractThread(e.key)
-			c.curCache.threads[v] = true
-		case e.hasPrefix("num.query.type"):
-			v := extractQueryType(e.key)
-			c.curCache.queryType[v] = true
-		case e.hasPrefix("num.query.class"):
-			v := extractQueryClass(e.key)
-			c.curCache.queryClass[v] = true
-		case e.hasPrefix("num.query.opcode"):
-			v := extractQueryOpCode(e.key)
-			c.curCache.queryOpCode[v] = true
-		case e.hasPrefix("num.answer.rcode"):
-			v := extractAnswerRCode(e.key)
-			c.curCache.answerRCode[v] = true
-		}
-		mx[e.key] = int64(e.value)
+func (f fields) set(key string, value float64) bool {
+	if _, ok := f[key]; !ok {
+		return false
 	}
-	return mx
+	f[key] = value
+	return true
 }
 
-func extractThread(key string) string      { before, _, _ := strings.Cut(key, "."); return before }
-func extractQueryType(key string) string   { i := len("num.query.type."); return key[i:] }
-func extractQueryClass(key string) string  { i := len("num.query.class."); return key[i:] }
-func extractQueryOpCode(key string) string { i := len("num.query.opcode."); return key[i:] }
-func extractAnswerRCode(key string) string { i := len("num.answer.rcode."); return key[i:] }
-
-type entry struct {
-	key   string
-	value float64
-}
-
-func (e entry) hasPrefix(prefix string) bool { return strings.HasPrefix(e.key, prefix) }
-func (e entry) hasSuffix(suffix string) bool { return strings.HasSuffix(e.key, suffix) }
-
-func findEntry(key string, entries []entry) float64 {
-	for _, e := range entries {
-		if e.key == key {
-			return e.value
+func (s *statistics) set(key string, value float64) bool {
+	prefix, field, _ := strings.Cut(key, ".")
+	switch {
+	case prefix == "total":
+		return s.total.set(field, value)
+	case strings.HasPrefix(prefix, "thread"):
+		if _, err := strconv.ParseUint(prefix[len("thread"):], 10, 32); err != nil {
+			return false
 		}
+		if s.threads[prefix] == nil {
+			s.threads[prefix] = newFields(workerFields)
+		}
+		return s.threads[prefix].set(field, value)
+	case key == "time.up":
+		s.uptime = value
+		return true
 	}
-	return -1
-}
+	if s.extended.set(key, value) {
+		return true
+	}
 
-func parseStatsOutput(output []string) ([]entry, error) {
-	var es []entry
-	for _, v := range output {
-		e, err := parseStatsLine(v)
-		if err != nil {
-			return nil, err
-		}
-		if e.hasPrefix("histogram") {
+	// The four sparse categories are the only statistics with input-defined dimension names.
+	for _, group := range categoryPrefixes {
+		name, ok := strings.CutPrefix(key, group.prefix)
+		if !ok {
 			continue
 		}
-		es = append(es, e)
+		if name == "" || strings.ContainsAny(name, " \t\r\n") {
+			return false
+		}
+		s.categories[category{metric: group.metric, name: name}] = value
+		if group.metric == "answer_rcode" {
+			s.hasRCode = true
+		}
+		return true
 	}
-	return es, nil
+	return false
 }
 
-func parseStatsLine(line string) (entry, error) {
-	// 'stats' output is a list of [key]=[value] lines.
-	parts := strings.Split(line, "=")
-	if len(parts) != 2 {
-		return entry{}, fmt.Errorf("bad line syntax: %s", line)
+var categoryPrefixes = []struct{ prefix, metric string }{
+	{"num.query.type.", "query_type"},
+	{"num.query.class.", "query_class"},
+	{"num.query.opcode.", "query_opcode"},
+	{"num.answer.rcode.", "answer_rcode"},
+}
+
+// Both the probe and scheduled reads can discover charts. Once discovered they stay for the life of the job.
+func (c *Collector) discover(s *statistics) error {
+	var newThreads []string
+	var workers int
+	for name, stats := range s.threads {
+		if math.IsNaN(stats["num.queries"]) {
+			continue
+		}
+		workers++
+		if c.metrics.threads[name] == nil {
+			newThreads = append(newThreads, name)
+		}
 	}
-	f, err := strconv.ParseFloat(parts[1], 64)
-	return entry{key: parts[0], value: f}, err
-}
-
-func newCollectCache() collectCache {
-	return collectCache{
-		threads:     make(map[string]bool),
-		queryType:   make(map[string]bool),
-		queryClass:  make(map[string]bool),
-		queryOpCode: make(map[string]bool),
-		answerRCode: make(map[string]bool),
+	if workers > 1 && len(newThreads) > 0 {
+		slices.Sort(newThreads)
+		entries := c.templates.Entries()
+		for _, name := range newThreads {
+			entries = append(entries, threadTemplate(entries[0].Groups[0], name))
+		}
+		if err := c.setCharts(entries); err != nil {
+			return err
+		}
+		for _, name := range newThreads {
+			c.metrics.addThread(name)
+		}
 	}
-}
-
-type collectCache struct {
-	threads     map[string]bool
-	queryType   map[string]bool
-	queryClass  map[string]bool
-	queryOpCode map[string]bool
-	answerRCode map[string]bool
-}
-
-func (c *collectCache) clear() {
-	*c = newCollectCache()
+	// Even an idle server prints the standard response codes with extended statistics enabled.
+	if s.hasRCode {
+		c.extended = true
+		for key := range s.categories {
+			c.metrics.addCategory(key)
+		}
+	}
+	return nil
 }

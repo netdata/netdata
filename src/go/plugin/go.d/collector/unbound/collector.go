@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
@@ -22,12 +24,13 @@ var configSchema string
 func init() {
 	collectorapi.Register("unbound", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address:    "127.0.0.1:8953",
@@ -41,8 +44,8 @@ func New() *Collector {
 				InsecureSkipVerify: true,
 			},
 		},
-		curCache:       newCollectCache(),
-		cache:          newCollectCache(),
+		store:          store,
+		metrics:        newMetrics(store),
 		interfaceAddrs: net.InterfaceAddrs,
 	}
 }
@@ -63,16 +66,16 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store     metrix.CollectorStore
+	metrics   *metrics
+	templates *chartengine.TemplateSet
 
 	client socket.Client
 
 	interfaceAddrs func() ([]net.Addr, error) // this host's interface addresses, for the 'conf_path' locality check
 
-	cache            collectCache
-	curCache         collectCache
-	prevCacheMiss    float64 // needed for cumulative mode
-	extChartsCreated bool
+	prevCacheMiss float64
+	extended      bool
 }
 
 func (c *Collector) Configuration() any {
@@ -88,7 +91,9 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("creating client: %v", err)
 	}
 
-	c.charts = charts(c.Cumulative)
+	if err := c.initCharts(); err != nil {
+		return err
+	}
 
 	c.Debugf("using address: %s, cumulative: %v, use_tls: %v, timeout: %s", c.Address, c.Cumulative, c.UseTLS, c.Timeout)
 	if c.UseTLS {
@@ -98,31 +103,37 @@ func (c *Collector) Init(ctx context.Context) error {
 	return nil
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
+
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect()
+	// A job test or discovery probe must leave the running server's counters intact.
+	stats, err := c.readStats(ctx, "stats_noreset")
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	if err := c.discover(stats); err != nil {
+		return err
 	}
+	c.prevCacheMiss = stats.total["num.cachemiss"]
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	command := "stats"
+	if c.Cumulative {
+		command = "stats_noreset"
+	}
+	stats, err := c.readStats(ctx, command)
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
+	if err := c.discover(stats); err != nil {
+		return err
 	}
-	return mx
+	c.writeStats(stats)
+	return nil
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

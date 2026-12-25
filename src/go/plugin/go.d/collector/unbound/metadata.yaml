@@ -22,8 +22,13 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Unbound servers.
-        method_description: ""
+          Monitor Unbound queries, cache activity, recursion times, request lists, uptime, and memory.
+        method_description: |
+          Netdata connects to the Unbound remote control interface over TCP or a Unix socket. It uses `stats_noreset` to test the connection without clearing counters.
+
+          By default, each scheduled poll uses `stats` to read and reset the counters. The first poll can include traffic from before the job started. If other tools read the same counters, a reset affects their results too.
+
+          With `cumulative_stats` enabled, Netdata uses `stats_noreset` for every poll and charts event counts as rates per second.
       supported_platforms:
         include: []
         exclude: []
@@ -32,7 +37,8 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The `net_listeners` discoverer automatically creates a local job when it finds an `unbound` process listening on port `8953`. You can edit the rule in `go.d/sd/net_listeners.conf`.
         limits:
           description: ""
         performance_impact:
@@ -74,7 +80,7 @@ modules:
           list:
             - name: update_every
               description: Data collection interval, in seconds.
-              default_value: 5
+              default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
@@ -82,6 +88,8 @@ modules:
               default_value: 0
               required: false
               group: Collection
+              detailed_description: |
+                File-based jobs have retries disabled by default. The dashboard form sets a 60-second retry interval for new jobs.
 
             - name: address
               description: Address of the Unbound remote control interface, as `IP:PORT`, `HOST:PORT` or the path of a Unix socket.

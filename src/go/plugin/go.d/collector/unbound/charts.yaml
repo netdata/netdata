@@ -1,0 +1,406 @@
+version: v1
+context_namespace: unbound
+
+# IDs and priorities preserve existing charts. The template describes cumulative statistics.
+# In reset mode the collector changes rates to interval counts and computes cache shares from those counts.
+groups:
+  # Totals. Each worker uses this group in the same order.
+  - metrics:
+      - total_num.queries
+      - total_num.queries_ip_ratelimited
+      - total_num.cachehits
+      - total_num.cachemiss
+      - total_num.prefetch
+      - total_num.expired
+      - total_num.zero_ttl
+      - total_num.dnscrypt.crypted
+      - total_num.dnscrypt.cert
+      - total_num.dnscrypt.cleartext
+      - total_num.dnscrypt.malformed
+      - total_num.recursivereplies
+      - total_recursion.time.avg
+      - total_recursion.time.median
+      - total_requestlist.avg
+      - total_requestlist.max
+      - total_requestlist.current.all
+      - total_requestlist.current.user
+      - total_requestlist.overwritten
+      - total_requestlist.exceeded
+      - total_tcpusage
+    charts:
+      - id: queries
+        context: queries
+        title: Received Queries
+        family: queries
+        units: queries/s
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.queries
+            name: queries
+
+      - id: queries_ip_ratelimited
+        context: queries_ip_ratelimited
+        title: Rate Limited Queries
+        family: queries
+        units: queries/s
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.queries_ip_ratelimited
+            name: ratelimited
+
+      - id: cache
+        context: cache
+        title: Cache Statistics
+        family: cache
+        units: events/s
+        type: stacked
+        priority: 70010
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.cachehits
+            name: hits
+          - selector: total_num.cachemiss
+            name: miss
+
+      - id: cache_percentage
+        context: cache_percentage
+        title: Cache Statistics Percentage
+        family: cache
+        units: percentage
+        type: stacked
+        priority: 70011
+        algorithm: percentage-of-incremental-row
+        dimensions:
+          - selector: total_num.cachehits
+            name: hits
+          - selector: total_num.cachemiss
+            name: miss
+
+      - id: cache_prefetch
+        context: prefetch
+        title: Cache Prefetches
+        family: cache
+        units: prefetches/s
+        priority: 70012
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.prefetch
+            name: prefetches
+
+      - id: cache_expired
+        context: expired
+        title: Replies Served From Expired Cache
+        family: cache
+        units: replies/s
+        priority: 70013
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.expired
+            name: expired
+
+      - id: zero_ttl_replies
+        context: zero_ttl_replies
+        title: Replies Served From Expired Cache
+        family: cache
+        units: replies/s
+        priority: 70014
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.zero_ttl
+            name: zero_ttl
+
+      - id: dnscrypt_queries
+        context: dnscrypt_queries
+        title: DNSCrypt Queries
+        family: queries
+        units: queries/s
+        priority: 70006
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.dnscrypt.crypted
+            name: crypted
+          - selector: total_num.dnscrypt.cert
+            name: cert
+          - selector: total_num.dnscrypt.cleartext
+            name: cleartext
+          - selector: total_num.dnscrypt.malformed
+            name: malformed
+
+      - id: recursive_replies
+        context: recursive_replies
+        title: Replies That Needed Recursive Processing
+        family: replies
+        units: replies/s
+        priority: 70007
+        algorithm: incremental
+        dimensions:
+          - selector: total_num.recursivereplies
+            name: recursive
+
+      - id: recursion_time
+        context: recursion_time
+        title: Time Spent On Recursive Processing
+        family: recursion timings
+        units: milliseconds
+        priority: 70009
+        dimensions:
+          - selector: total_recursion.time.avg
+            name: avg
+          - selector: total_recursion.time.median
+            name: median
+
+      - id: request_list_usage
+        context: request_list_usage
+        title: Request List Usage
+        family: request list
+        units: queries
+        priority: 70016
+        dimensions:
+          - selector: total_requestlist.avg
+            name: avg
+            options:
+              divisor: 1000
+          - selector: total_requestlist.max
+            name: max
+
+      - id: current_request_list_usage
+        context: current_request_list_usage
+        title: Current Request List Usage
+        family: request list
+        units: queries
+        type: area
+        priority: 70017
+        dimensions:
+          - selector: total_requestlist.current.all
+            name: all
+          - selector: total_requestlist.current.user
+            name: user
+
+      - id: request_list_jostle_list
+        context: request_list_jostle_list
+        title: Request List Jostle List Events
+        family: request list
+        units: queries/s
+        priority: 70018
+        algorithm: incremental
+        dimensions:
+          - selector: total_requestlist.overwritten
+            name: overwritten
+          - selector: total_requestlist.exceeded
+            name: dropped
+
+      - id: tcpusage
+        context: tcpusage
+        title: TCP Handler Buffers
+        family: tcp buffers
+        units: buffers
+        priority: 70019
+        dimensions:
+          - selector: total_tcpusage
+            name: usage
+
+  # Server-wide statistics. DNS categories supply dimension names only.
+  - metrics:
+      - uptime_seconds
+      - extended_mem.cache.message
+      - extended_mem.cache.rrset
+      - extended_mem.cache.dnscrypt_nonce
+      - extended_mem.cache.dnscrypt_shared_secret
+      - extended_mem.mod.iterator
+      - extended_mem.mod.respip
+      - extended_mem.mod.validator
+      - extended_mem.mod.subnet
+      - extended_mem.mod.ipsecmod
+      - extended_mem.streamwait
+      - extended_infra.cache.count
+      - extended_key.cache.count
+      - extended_msg.cache.count
+      - extended_rrset.cache.count
+      - extended_dnscrypt_nonce.cache.count
+      - extended_dnscrypt_shared_secret.cache.count
+      - query_type_count
+      - query_class_count
+      - query_opcode_count
+      - extended_num.query.flags.QR
+      - extended_num.query.flags.AA
+      - extended_num.query.flags.TC
+      - extended_num.query.flags.RD
+      - extended_num.query.flags.RA
+      - extended_num.query.flags.Z
+      - extended_num.query.flags.AD
+      - extended_num.query.flags.CD
+      - answer_rcode_count
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        family: uptime
+        units: seconds
+        priority: 70023
+        dimensions:
+          - selector: uptime_seconds
+            name: time
+
+      - id: cache_memory
+        context: cache_memory
+        title: Cache Memory
+        family: mem
+        units: KB
+        type: stacked
+        priority: 70020
+        dimensions:
+          - selector: extended_mem.cache.message
+            name: message
+            options:
+              divisor: 1024
+          - selector: extended_mem.cache.rrset
+            name: rrset
+            options:
+              divisor: 1024
+          - selector: extended_mem.cache.dnscrypt_nonce
+            name: dnscrypt_nonce
+            options:
+              divisor: 1024
+          - selector: extended_mem.cache.dnscrypt_shared_secret
+            name: dnscrypt_shared_secret
+            options:
+              divisor: 1024
+
+      - id: mod_memory
+        context: mod_memory
+        title: Module Memory
+        family: mem
+        units: KB
+        type: stacked
+        priority: 70021
+        dimensions:
+          - selector: extended_mem.mod.iterator
+            name: iterator
+            options:
+              divisor: 1024
+          - selector: extended_mem.mod.respip
+            name: respip
+            options:
+              divisor: 1024
+          - selector: extended_mem.mod.validator
+            name: validator
+            options:
+              divisor: 1024
+          - selector: extended_mem.mod.subnet
+            name: subnet
+            options:
+              divisor: 1024
+          - selector: extended_mem.mod.ipsecmod
+            name: ipsec
+            options:
+              divisor: 1024
+
+      - id: mem_stream_wait
+        context: mem_streamwait
+        title: TCP and TLS Stream Waif Buffer Memory
+        family: mem
+        units: KB
+        priority: 70022
+        dimensions:
+          - selector: extended_mem.streamwait
+            name: streamwait
+            options:
+              divisor: 1024
+
+      - id: cache_count
+        context: cache_count
+        title: Cache Items Count
+        family: cache
+        units: items
+        type: stacked
+        priority: 70015
+        dimensions:
+          - selector: extended_infra.cache.count
+            name: infra
+          - selector: extended_key.cache.count
+            name: key
+          - selector: extended_msg.cache.count
+            name: msg
+          - selector: extended_rrset.cache.count
+            name: rrset
+          - selector: extended_dnscrypt_nonce.cache.count
+            name: dnscrypt_nonce
+          - selector: extended_dnscrypt_shared_secret.cache.count
+            name: shared_secret
+
+      - id: queries_by_type
+        context: type_queries
+        title: Queries By Type
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: query_type_count
+            name_from_label: name
+
+      - id: queries_by_class
+        context: class_queries
+        title: Queries By Class
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: query_class_count
+            name_from_label: name
+
+      - id: queries_by_opcode
+        context: opcode_queries
+        title: Queries By OpCode
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: query_opcode_count
+            name_from_label: name
+
+      - id: queries_by_flag
+        context: flag_queries
+        title: Queries By Flag
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70005
+        algorithm: incremental
+        dimensions:
+          - selector: extended_num.query.flags.QR
+            name: QR
+          - selector: extended_num.query.flags.AA
+            name: AA
+          - selector: extended_num.query.flags.TC
+            name: TC
+          - selector: extended_num.query.flags.RD
+            name: RD
+          - selector: extended_num.query.flags.RA
+            name: RA
+          - selector: extended_num.query.flags.Z
+            name: Z
+          - selector: extended_num.query.flags.AD
+            name: AD
+          - selector: extended_num.query.flags.CD
+            name: CD
+
+      - id: replies_by_rcode
+        context: rcode_answers
+        title: Replies By RCode
+        family: replies
+        units: replies/s
+        type: stacked
+        priority: 70008
+        algorithm: incremental
+        dimensions:
+          - selector: answer_rcode_count
+            name_from_label: name
