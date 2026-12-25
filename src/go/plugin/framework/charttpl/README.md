@@ -630,7 +630,9 @@ The Agent interprets the values after the chart engine aggregates each dimension
 | `percentage-of-incremental-row` | Cumulative counter | Percentage of the total increase across updated dimensions |
 
 For either percentage algorithm, send the raw parts of a single total and set the chart units to `percent`.
-The Agent handles counter resets and returns zero for a zero denominator. Missing dimensions remain gaps.
+The Agent handles counter resets and returns zero for a zero denominator. If a reading is missing in an
+update between storage boundaries, the Agent can still interpolate that dimension's share when readings
+resume. The stored percentages can then add up to more than 100%.
 
 Histogram `_bucket` dimensions receive non-overlapping range bucket totals from
 `metrix.ReadFlatten()`. The `le` label remains the bucket upper bound, but the

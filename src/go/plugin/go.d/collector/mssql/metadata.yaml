@@ -117,8 +117,8 @@ modules:
               When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
               across a restart or server switch is discarded.
             - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
-              the collector sends empty values when that query fails and other queries still succeed. A measured zero
-              remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
+              the collector sends empty values when that query fails and other queries still succeed. When readings
+              resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as

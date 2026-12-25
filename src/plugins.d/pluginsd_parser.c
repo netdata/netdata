@@ -1392,6 +1392,7 @@ static ALWAYS_INLINE PARSER_RC pluginsd_set_v2(char **words, size_t num_words, P
         rrddim_set_last_collected_int(rd, collected_value);
     rd->collector.last_stored_value = value;
     rd->collector.last_calculated_value = value;
+    rrddim_option_clear(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING);
     rd->collector.counter++;
     rrddim_set_updated(rd);
 
