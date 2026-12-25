@@ -53,7 +53,9 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Netdata does not find ActiveMQ by itself, so add a job to `go.d/activemq.conf`. The stock configuration defines no jobs, and the rule for ActiveMQ in `go.d/sd/net_listeners.conf` creates a job only when a process named `activemq` listens on port 8161. ActiveMQ usually runs as a process named `java`.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one for ActiveMQ on the same host: the `net_listeners` discoverer matches an ActiveMQ Classic process that listens on port 8161, and creates a job named `local` with the discovered address. The rule is in `go.d/sd/net_listeners.conf`.
+
+            The discovered job has no login, so it fails until you add one: create a job named `local` in `go.d/activemq.conf`, with `url`, `username`, and `password`. It replaces the discovered job. Add a job also if the Web Console uses another port or HTTPS, or if ActiveMQ runs on another host or in a container.
         limits:
           description: |
             - Netdata supports ActiveMQ Classic. ActiveMQ Artemis does not have these pages.
@@ -270,6 +272,8 @@ modules:
               detailed_description: |
                 Set a retry if ActiveMQ can start later than Netdata, or if it has no queues and topics yet. Without retries, a job that fails to start stays failed until you restart it.
 
+                Jobs that service discovery creates never retry. The job that you add to give one a login replaces it, and can have `autodetection_retry` too.
+
             - name: vnode
               description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
@@ -347,11 +351,11 @@ modules:
         list:
           - error: "ActiveMQ rejected the login; check the username and password: GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 401"
             cause: |
-              - `username` and `password` are missing or wrong.
+              - `username` and `password` are missing or wrong. A job from service discovery has no login, so it fails with this error.
               - The user is new, and ActiveMQ was not restarted since you added it.
               - The user is in the file of another ActiveMQ version: ActiveMQ 6 reads `users.properties`, ActiveMQ 5 reads `jetty-realm.properties`.
             fix: |
-              Set `username` and `password` to the user from Prerequisites, and check the login with the `curl` command there.
+              Set `username` and `password` to the user from Prerequisites, and check the login with the `curl` command there. For a discovered ActiveMQ, add a job named `local` to `go.d/activemq.conf`.
           - error: "ActiveMQ denied access; check that the user has a role for the Web Console: GET '`url`/admin/xml/queues.jsp' returned HTTP status code: 403"
             cause: |
               The login is correct, but the user has no role that can open the Web Console.
