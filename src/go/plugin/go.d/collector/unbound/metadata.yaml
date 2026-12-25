@@ -184,7 +184,7 @@ modules:
 
                 With `control-enable: no` in the file, the job does not start.
 
-                An address is on this host if it is a Unix socket, `localhost`, a loopback address, or the IP address of a network interface of this host. With any other address, Netdata does not read the file. This includes all other host names, even the name of this host.
+                An address is on this host if it is a Unix socket, `localhost`, a loopback address, `0.0.0.0`, `::`, a port without a host such as `:8953`, or the IP address of a network interface of this host. With any other address, Netdata does not read the file. This includes all other host names, even the name of this host.
 
                 To use only the options of the job, set `conf_path` to an empty string.
 
@@ -201,7 +201,7 @@ modules:
               required: false
               group: TLS
               detailed_description: |
-                The certificate that `unbound-control-setup` creates is self-signed, for a server named `unbound`. To verify it, copy `unbound_server.pem` from the Unbound host, set `tls_ca` to the copy, and connect to the name `unbound`, for example `unbound:8953`. The Netdata host must resolve this name to the address of Unbound.
+                The certificate that `unbound-control-setup` creates is self-signed, for a server named `unbound`. To verify it, set this option to `no`, copy `unbound_server.pem` from the Unbound host, set `tls_ca` to the copy, and connect to the name `unbound`, for example `unbound:8953`. The Netdata host must resolve this name to the address of Unbound.
             - name: tls_ca
               description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
@@ -305,13 +305,14 @@ modules:
               - Unbound does not run.
               - Its remote control is not enabled, which is the default of Unbound.
               - Its remote control interface is a Unix socket. This is the default in many Linux packages.
-            fix: Run `sudo unbound-control stats_noreset` on the Unbound host. If it fails, enable remote control as Prerequisites shows. If it works, run `sudo unbound-checkconf -o control-interface`, and set `address` to the path that it prints.
+              - Its remote control uses another address or port.
+            fix: Run `sudo unbound-control stats_noreset` on the Unbound host. If it fails, enable remote control as Prerequisites shows. If it works, run `sudo unbound-checkconf -o control-interface`. If this prints a path, set `address` to the path. Otherwise, set `address` to the IP address and port of the interface, for example `127.0.0.1:8953`. To see the port, run `sudo unbound-checkconf -o control-port`.
           - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: permission denied"
             cause: The `netdata` user has no access to the socket. Usually, only root and the `unbound` group have it.
             fix: Add the `netdata` user to the group with `sudo usermod -aG unbound netdata`, and restart Netdata.
           - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: no such file or directory"
             cause: Unbound does not run, or its socket has another path.
-            fix: Start Unbound, and set `address` to the path that `sudo unbound-checkconf -o control-interface` prints.
+            fix: Start Unbound, and run `sudo unbound-checkconf -o control-interface`. If this prints a path, set `address` to the path. Otherwise, Unbound uses a port. Set `address` to the IP address and port, for example `127.0.0.1:8953`.
           - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: connection refused"
             cause: The socket is there, but Unbound does not run. It can leave the socket behind when it stops.
             fix: Start Unbound.
