@@ -20,6 +20,8 @@ import (
 const (
 	errorEventName = "error_reported"
 	errorListLimit = 1000
+	// SQL Server records a failed login twice. So many events fill the list even when all of them are failed logins.
+	errorEventLimit = 2 * errorListLimit
 
 	errorNumberLoginFailed = 18456
 )
@@ -187,22 +189,27 @@ func (r *errorReader) readFiles(
 			return nil
 		},
 		queryErrorEvents,
-		sql.Named("limit", errorListLimit+1),
+		sql.Named("limit", errorEventLimit+1),
 		sql.Named("filePath", session.target.filePath),
 		sql.Named("files", session.target.likePattern()),
 		sql.Named("from", from),
 		sql.Named("to", to),
 	)
-	if err == nil {
-		err = files.readOldest(ctx, reader)
-	}
 	if err != nil {
 		if eventReadAborted(ctx, err) || isPermissionError(err) {
 			return nil, "", err
 		}
 		return nil, r.readFailure("files", name, err), nil
 	}
-	history.more = events > errorListLimit
+	if err = files.readOldest(ctx, reader); err != nil {
+		if eventReadAborted(ctx, err) || isPermissionError(err) {
+			return nil, "", err
+		}
+		// Keep the errors. Only how far back the files go is unknown.
+		r.log.Debugf("error-info: cannot read the oldest file of the event session %q: %v", name, err)
+		files.oldest = time.Time{}
+	}
+	history.more = events > errorEventLimit
 	history.source = newRecordingSource(name, session, files.oldest, recordedErrors)
 	return history, "", nil
 }

@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func (s errorServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 		mock.ExpectQuery("sys.server_event_session_actions").WithArgs("netdata_errors").WillReturnRows(rows)
 		return
 	}
-	if s.configured.err == nil {
+	if s.configured.err == nil && s.configured.oldestErr == nil {
 		s.expectSource(mock, healthSessionName, s.health, s.healthEvents, s.healthRing, useRingBuffer)
 	}
 }
@@ -78,15 +79,20 @@ func (s errorServer) expectSource(
 	}
 	if !useRingBuffer && !session.noFile {
 		query := mock.ExpectQuery("sys.fn_xe_file_target_read_file").WithArgs(
-			errorListLimit+1, "/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg())
+			2*errorListLimit+1, "/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg())
 		if session.filesErr == nil {
 			rows := sqlmock.NewRows([]string{"file_name", "event_data"})
 			for _, event := range events {
 				rows.AddRow(deadlockFileName(name, session.files[len(session.files)-1]), event)
 			}
 			query.WillReturnRows(rows)
-			mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel").
-				WillReturnRows(sqlmock.NewRows([]string{"file_name"}).AddRow(deadlockFileName(name, session.files[0])))
+			oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+			if session.oldestErr != nil {
+				oldest.WillReturnError(session.oldestErr)
+				return !errors.Is(session.oldestErr, context.DeadlineExceeded)
+			}
+			oldest.WillReturnRows(
+				sqlmock.NewRows([]string{"file_name"}).AddRow(deadlockFileName(name, session.files[0])))
 			return true
 		}
 		query.WillReturnError(session.filesErr)
@@ -258,6 +264,51 @@ func TestErrorInfo_MoreErrorsThanTheListHolds(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("error %d", errorListLimit-1), oldest[1])
 	assert.Equal(t, oldest[0], rows[0][0])
 	assert.Contains(t, rows[0][1], "More errors. The list shows the newest 1000 errors.")
+}
+
+// SQL Server records each failed login twice. The list must not get shorter for that.
+func TestErrorInfo_FailedLoginsLeaveRoomForOtherErrors(t *testing.T) {
+	tests := map[string]struct {
+		logins, others int
+		wantMore       bool
+	}{
+		"all errors fit": {
+			logins: errorListLimit - 200,
+			others: 200,
+		},
+		"more errors than the list holds": {
+			logins:   errorListLimit,
+			others:   1,
+			wantMore: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := errorServer{
+				configured: runningSession(10 * time.Hour),
+			}
+			for i := range tc.logins {
+				at, login := -time.Duration(i)*time.Second, fmt.Sprintf("Login failed for user 'user%d'.", i)
+				server.configuredEvents = append(
+					server.configuredEvents,
+					errorEvent(at, errorNumberLoginFailed, 14, login),
+					errorEvent(at, errorNumberLoginFailed, 14, login+" Reason: Could not find a login."),
+				)
+			}
+			for range tc.others {
+				server.configuredEvents = append(server.configuredEvents, errorEvent(-30*time.Minute, 208, 16, "other"))
+			}
+
+			rows := tableRows(t, server.request(t, false, -time.Hour), "Message")
+
+			if tc.wantMore {
+				assert.Contains(t, rows[0][0], "More errors.")
+				rows = rows[1:]
+			}
+			assert.Len(t, rows, errorListLimit)
+			assert.Contains(t, rows[0][0], "Reason:")
+		})
+	}
 }
 
 func TestErrorInfo_Notices(t *testing.T) {
@@ -440,6 +491,24 @@ func TestErrorInfo_Notices(t *testing.T) {
 					"Errors may be missing.",
 			},
 		},
+		"SQL Server cannot read the oldest file": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:  true,
+					started: -day,
+					files:   []time.Duration{-day},
+					oldestErr: mssqlDriver.Error{
+						Number: 25718,
+					},
+				},
+				configuredEvents: []string{newError},
+			},
+			after: -time.Hour,
+			want: []any{
+				`May be incomplete. For 1h 0m from this time: The start of the retained history of "netdata_errors" is unknown.`,
+				"new",
+			},
+		},
 		"the filter of the integration page": {
 			server: errorServer{
 				configured: eventSessionState{
@@ -501,6 +570,18 @@ func TestErrorInfo_Failures(t *testing.T) {
 			},
 			wantStatus: 499,
 			want:       "canceled",
+		},
+		"timeout after the errors are read": {
+			server: errorServer{
+				configured: eventSessionState{
+					exists:    true,
+					started:   -time.Hour,
+					files:     []time.Duration{-time.Hour},
+					oldestErr: context.DeadlineExceeded,
+				},
+			},
+			wantStatus: 504,
+			want:       "functions.error_info.timeout",
 		},
 		"permission": {
 			server: errorServer{
