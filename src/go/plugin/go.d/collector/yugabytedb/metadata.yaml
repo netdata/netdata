@@ -498,23 +498,27 @@ modules:
               Netdata cannot connect, and a part of the password is probably in the place of the host in `functions.dsn`. Netdata hides the original message, because it could contain the password.
             fix: |
               Percent-encode special characters in the user name and password. Most often it is `@`, which becomes `%40`.
-          - error: "the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user"
+          - error: "the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements')"
             when: |
               Someone opens Top Queries.
             cause: |
-              The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default, or the user cannot find it because it is in a schema of its own.
+              The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default.
             fix: |
               Connect to that database as an administrator, and run:
 
               ```sql
               CREATE EXTENSION pg_stat_statements;
               ```
-
-              If YSQL answers that the extension already exists, add its schema to the search path of the user, here `monitoring`:
+          - error: "ERROR: permission denied for schema `schema` (SQLSTATE 42501)"
+            when: |
+              Someone opens Top Queries.
+            cause: |
+              An administrator created the `pg_stat_statements` extension in a schema of its own, and the user in `functions.dsn` has no access to that schema.
+            fix: |
+              Connect to the database in `functions.dsn` as an administrator, and run this with the schema from the message, here `monitoring`:
 
               ```sql
               GRANT USAGE ON SCHEMA monitoring TO netdata;
-              ALTER ROLE netdata SET search_path = "$user", public, monitoring;
               ```
           - error: "query timed out"
             when: |

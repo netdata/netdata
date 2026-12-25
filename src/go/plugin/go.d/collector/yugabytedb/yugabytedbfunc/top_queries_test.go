@@ -42,9 +42,19 @@ func TestTopQueries_TimeColumnsOfTheServerVersion(t *testing.T) {
 	}
 }
 
+func TestTopQueries_ExtensionInAnotherSchema(t *testing.T) {
+	router, mock, _ := newTestRouter(t, FunctionsConfig{})
+	expectStatementsView(mock, `my "schema"`, "total_exec_time")
+	mock.ExpectQuery(`FROM "my ""schema"""."pg_stat_statements" s JOIN`).WillReturnRows(sqlmock.NewRows(nil))
+
+	resp := router.Handle(t.Context(), topQueriesMethodID, nil)
+
+	assert.Equal(t, 200, resp.Status, resp.Message)
+}
+
 func TestTopQueries_ExtensionIsNotInstalled(t *testing.T) {
 	router, mock, _ := newTestRouter(t, FunctionsConfig{})
-	mock.ExpectQuery("FROM pg_attribute").WillReturnRows(sqlmock.NewRows([]string{"attname"}))
+	mock.ExpectQuery(statementsViewQuery).WillReturnRows(sqlmock.NewRows([]string{"nspname", "attname"}))
 
 	resp := router.Handle(t.Context(), topQueriesMethodID, nil)
 
