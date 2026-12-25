@@ -1,7 +1,7 @@
 version: v1
 context_namespace: logstash
 
-# Preserve node chart IDs and the display order of all charts.
+# The explicit IDs of the node charts keep existing references to them valid. The priorities keep the order of all charts.
 groups:
   - family: threads
     metrics:
@@ -20,12 +20,12 @@ groups:
       - jvm_heap_used_percent
       - jvm_heap_committed_bytes
       - jvm_heap_used_bytes
-      - jvm_eden_committed_bytes
-      - jvm_eden_used_bytes
-      - jvm_survivor_committed_bytes
-      - jvm_survivor_used_bytes
-      - jvm_old_committed_bytes
-      - jvm_old_used_bytes
+      - jvm_pool_eden_committed_bytes
+      - jvm_pool_eden_used_bytes
+      - jvm_pool_survivor_committed_bytes
+      - jvm_pool_survivor_used_bytes
+      - jvm_pool_old_committed_bytes
+      - jvm_pool_old_used_bytes
     charts:
       - id: jvm_mem_heap_used
         context: jvm_mem_heap_used
@@ -57,11 +57,11 @@ groups:
         type: area
         priority: 70003
         dimensions:
-          - selector: jvm_eden_committed_bytes
+          - selector: jvm_pool_eden_committed_bytes
             name: committed
             options:
               divisor: 1024
-          - selector: jvm_eden_used_bytes
+          - selector: jvm_pool_eden_used_bytes
             name: used
             options:
               divisor: 1024
@@ -72,11 +72,11 @@ groups:
         type: area
         priority: 70004
         dimensions:
-          - selector: jvm_survivor_committed_bytes
+          - selector: jvm_pool_survivor_committed_bytes
             name: committed
             options:
               divisor: 1024
-          - selector: jvm_survivor_used_bytes
+          - selector: jvm_pool_survivor_used_bytes
             name: used
             options:
               divisor: 1024
@@ -87,11 +87,11 @@ groups:
         type: area
         priority: 70005
         dimensions:
-          - selector: jvm_old_committed_bytes
+          - selector: jvm_pool_old_committed_bytes
             name: committed
             options:
               divisor: 1024
-          - selector: jvm_old_used_bytes
+          - selector: jvm_pool_old_used_bytes
             name: used
             options:
               divisor: 1024
@@ -100,8 +100,8 @@ groups:
     metrics:
       - jvm_gc_eden_collections_total
       - jvm_gc_old_collections_total
-      - jvm_gc_eden_collection_milliseconds_total
-      - jvm_gc_old_collection_milliseconds_total
+      - jvm_gc_eden_duration_milliseconds_total
+      - jvm_gc_old_duration_milliseconds_total
     charts:
       - id: jvm_gc_collector_count
         context: jvm_gc_collector_count
@@ -119,9 +119,9 @@ groups:
         units: ms
         priority: 70007
         dimensions:
-          - selector: jvm_gc_eden_collection_milliseconds_total
+          - selector: jvm_gc_eden_duration_milliseconds_total
             name: eden
-          - selector: jvm_gc_old_collection_milliseconds_total
+          - selector: jvm_gc_old_duration_milliseconds_total
             name: old
 
   - family: processes
@@ -172,21 +172,7 @@ groups:
             options:
               divisor: 1000
 
-  - family: uptime
-    metrics:
-      - jvm_uptime_milliseconds
-    charts:
-      - id: uptime
-        context: uptime
-        title: Uptime
-        units: seconds
-        priority: 70013
-        dimensions:
-          - selector: jvm_uptime_milliseconds
-            name: uptime
-            options:
-              divisor: 1000
-
+  # Every response lists all pipelines, so the charts of a removed pipeline go away at once.
   - family: pipeline events
     metrics:
       - pipeline_events_in_total
@@ -214,9 +200,9 @@ groups:
       - pipeline_events_duration_milliseconds_total
       - pipeline_events_queue_push_duration_milliseconds_total
     charts:
-      # A pipeline named duration_main would otherwise share an ID with main's duration chart.
-      - id: logstash_pipeline_duration
-        context: pipeline_event_duration
+      - context: pipeline_event_duration
+        # The derived ID would collide with the events of a pipeline named duration_<name>.
+        id: logstash_pipeline_duration
         title: Pipeline Events Duration
         units: seconds
         priority: 70012
@@ -231,5 +217,20 @@ groups:
               divisor: 1000
           - selector: pipeline_events_queue_push_duration_milliseconds_total
             name: queue
+            options:
+              divisor: 1000
+
+  - family: uptime
+    metrics:
+      - jvm_uptime_milliseconds
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70013
+        dimensions:
+          - selector: jvm_uptime_milliseconds
+            name: uptime
             options:
               divisor: 1000

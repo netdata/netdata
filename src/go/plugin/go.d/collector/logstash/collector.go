@@ -5,7 +5,6 @@ package logstash
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -41,16 +40,17 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
+	store   metrix.CollectorStore
+	metrics collectorMetrics
+
 	httpClient *http.Client
-	store      metrix.CollectorStore
-	metrics    collectorMetrics
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("config: 'url' cannot be empty")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
@@ -58,20 +58,22 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.queryNodeStats(ctx)
+	_, err := c.fetchNodeStats(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.queryNodeStats(ctx)
+	stats, err := c.fetchNodeStats(ctx)
 	if err != nil {
 		return err
 	}
-	c.metrics.observe(stats)
+	c.metrics.write(stats)
+
 	return nil
 }
 
