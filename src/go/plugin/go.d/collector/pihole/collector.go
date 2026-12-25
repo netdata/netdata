@@ -76,9 +76,12 @@ func (c *Collector) Collect(ctx context.Context) error {
 	return nil
 }
 
-func (c *Collector) Cleanup(context.Context) {
-	if c.client != nil {
-		c.client.httpClient.CloseIdleConnections()
+func (c *Collector) Cleanup(ctx context.Context) {
+	if c.client == nil {
+		return
+	}
+	if err := c.client.close(ctx); err != nil {
+		c.Warning(err)
 	}
 }
 

@@ -70,6 +70,63 @@ func TestAPIClient_Session(t *testing.T) {
 	}
 }
 
+func TestAPIClient_Close(t *testing.T) {
+	const logout = "DELETE /api/auth"
+	tests := map[string]struct {
+		pihole       fakePihole
+		login        bool
+		beforeClose  func(*fakePihole)
+		wantRequests []string
+		wantErr      string
+	}{
+		"logs out": {
+			login:        true,
+			wantRequests: []string{logout},
+		},
+		"session that Pi-hole already ended": {
+			login:        true,
+			beforeClose:  func(p *fakePihole) { p.sessionID = "" },
+			wantRequests: []string{logout},
+		},
+		"Pi-hole without a password": {
+			pihole: fakePihole{noPassword: true},
+			login:  true,
+		},
+		"without a login": {},
+		"failed logout": {
+			login:        true,
+			beforeClose:  func(p *fakePihole) { p.requiredHeader = "X-Proxy-Token" },
+			wantRequests: []string{logout},
+			wantErr:      "log out: DELETE",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			pihole := &test.pihole
+			pihole.summary = emptySummary
+			c := newTestClient(t, pihole, web.RequestConfig{})
+			if test.login {
+				_, err := c.fetchSummary(t.Context())
+				require.NoError(t, err)
+			}
+			if test.beforeClose != nil {
+				test.beforeClose(pihole)
+			}
+			pihole.requests = nil
+
+			err := c.close(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.NoError(t, c.close(t.Context()), "a job can clean up more than once")
+			assert.Equal(t, test.wantRequests, pihole.requests)
+		})
+	}
+}
+
 func TestAPIClient_KeepsSessionAfterFailedCheck(t *testing.T) {
 	pihole := &fakePihole{
 		summary: emptySummary,
@@ -238,6 +295,9 @@ func (p *fakePihole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch request {
 	case "GET /api/auth":
 		_, _ = io.WriteString(w, `{"session":{"valid":true},"took":0}`)
+	case "DELETE /api/auth":
+		p.sessionID = ""
+		w.WriteHeader(http.StatusNoContent)
 	case "GET /api/stats/summary":
 		_, _ = io.WriteString(w, p.summary)
 	default:
@@ -273,6 +333,6 @@ func newTestClient(t *testing.T, handler http.Handler, cfg web.RequestConfig) *a
 		RequestConfig: cfg,
 	})
 	require.NoError(t, err)
-	t.Cleanup(c.httpClient.CloseIdleConnections)
+	t.Cleanup(func() { _ = c.close(context.Background()) })
 	return c
 }

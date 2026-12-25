@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
@@ -19,6 +20,9 @@ const (
 	urlPathSummary = "/api/stats/summary"
 
 	sessionIDHeader = "X-FTL-SID"
+
+	// logoutTimeout limits how long a job that stops waits for Pi-hole.
+	logoutTimeout = 2 * time.Second
 )
 
 const notPiholeMessage = "the response is not from the Pi-hole v6 API; check 'url' and the Pi-hole version"
@@ -28,7 +32,7 @@ var errNotPihole = dyncfg.NewPublicError(notPiholeMessage, errors.New(notPiholeM
 // apiClient reads the statistics of one Pi-hole from its API (https://ftl.pi-hole.net/master/docs/).
 //
 // A login with the password creates a session. The other requests send the session ID in a header. Pi-hole ends a session
-// that nobody uses for some time.
+// at logout, or when nobody uses it for some time.
 type apiClient struct {
 	httpClient *http.Client
 	request    web.RequestConfig
@@ -98,6 +102,26 @@ func (c *apiClient) login(ctx context.Context) (string, error) {
 	return auth.Session.ID, nil
 }
 
+// close logs out and closes the connections to Pi-hole, even if it returns an error. Pi-hole allows a limited number of
+// sessions, 16 by default. Without a logout, the session would occupy one of them until it times out.
+func (c *apiClient) close(ctx context.Context) error {
+	defer c.httpClient.CloseIdleConnections()
+
+	if c.sessionID == "" {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, logoutTimeout)
+	defer cancel()
+
+	err := c.do(ctx, http.MethodDelete, urlPathAuth, "", nil)
+	c.sessionID = ""
+	if err != nil && !hasStatus(err, http.StatusUnauthorized) { // 401: Pi-hole already ended the session
+		return fmt.Errorf("log out: %w", err)
+	}
+	return nil
+}
+
 // do sends a request in the current session, if there is one, and decodes the reply into dst, unless dst is nil.
 func (c *apiClient) do(ctx context.Context, method, urlPath, body string, dst any) error {
 	cfg := c.request
@@ -111,7 +135,7 @@ func (c *apiClient) do(ctx context.Context, method, urlPath, body string, dst an
 		req.Header.Set(sessionIDHeader, c.sessionID)
 	}
 
-	client := web.DoHTTP(c.httpClient).OnNokCode(readStatusError)
+	client := web.DoHTTP(c.httpClient).OnNokCode(checkStatus)
 	if dst == nil {
 		return client.Request(req, nil)
 	}
@@ -131,7 +155,11 @@ func hasStatus(err error, code int) bool {
 	return ok && statusErr.code == code
 }
 
-func readStatusError(resp *http.Response) (bool, error) {
+func checkStatus(resp *http.Response) (bool, error) {
+	if resp.StatusCode == http.StatusNoContent { // the reply to a logout
+		return true, nil
+	}
+
 	var body errorResponse
 	_ = json.NewDecoder(resp.Body).Decode(&body) // a proxy can answer with something else
 	return false, &statusError{

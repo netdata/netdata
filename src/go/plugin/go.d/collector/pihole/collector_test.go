@@ -143,6 +143,18 @@ func TestCollector_CollectError(t *testing.T) {
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 }
 
+func TestCollector_Cleanup(t *testing.T) {
+	New().Cleanup(t.Context()) // a job can fail before Init
+
+	pihole := &fakePihole{summary: emptySummary}
+	c := newTestCollector(t, pihole)
+	require.NoError(t, c.Check(t.Context()))
+	require.NotEmpty(t, pihole.sessionID)
+
+	c.Cleanup(t.Context())
+	assert.Empty(t, pihole.sessionID)
+}
+
 func newTestCollector(t *testing.T, pihole *fakePihole) *Collector {
 	t.Helper()
 	srv := httptest.NewServer(pihole)
