@@ -265,13 +265,13 @@ The listing endpoint reports them when the collector is enabled.
 
 `mssql:top-queries` ranks queries over a fixed period, 7 days by default, and ignores `after` and `before`. Its `help`
 and sort choices name the period. When its first row says that the numbers come from the plan cache, they cover only
-what is cached now. `mssql:query-history` has the same columns for a timeframe: it estimates which SQL Server queries
-overlapped `after` to `before` (the last hour by default). Use `__sort` with `totalCpu`, `totalReads` or
-`totalLockWait` in both. Totals cover whole Query Store intervals, 1 hour by default. Check `Interval Start` and
-`Interval End`. For late finishes, the earliest finish minus the longest duration must precede `before` by more than
-1% of the window, capped at 1 minute. Skip leading rows with `rowOptions` severity `warning` when ranking queries.
-Their `Query` names affected databases and explains the missing data. Treat `null` as unavailable. Wait totals can be
-partial, and turning off wait capture preserves earlier samples.
+what is cached now. `mssql:query-history` has the same columns and a few more for a timeframe: it estimates which SQL
+Server queries overlapped `after` to `before` (the last hour by default). Use `__sort` with `totalCpu`, `totalReads` or
+`totalLockWait` in both. Totals cover whole Query Store intervals, 1 hour by default. In Query History, check
+`Interval Start` and `Interval End`. For late finishes, the earliest finish minus the longest duration must precede
+`before` by more than 1% of the window, capped at 1 minute. Skip leading rows with `rowOptions` severity `warning` when
+ranking queries. Their `Query` names affected databases and explains the missing data. Treat `null` as unavailable.
+Wait totals can be partial, and turning off wait capture preserves earlier samples.
 
 `mssql:query-plan` shows one Query Store plan. Use `function=mssql:query-plan%20info` to list jobs, then repeat
 with `{"selections":{"__job":["<job-id>"]}}` to list queries for `statement`. A `statementId` from
