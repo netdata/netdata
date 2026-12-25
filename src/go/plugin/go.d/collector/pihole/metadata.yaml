@@ -408,7 +408,7 @@ modules:
               Start `url` with `http://` or `https://`: `http://pi.hole:8080`.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a missing `password`, a missing or malformed `url`, a login that Pi-hole refuses, and a response that is not from the Pi-hole v6 API.
             fix: |
               To see the full message, copy the job to `go.d/pihole.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 

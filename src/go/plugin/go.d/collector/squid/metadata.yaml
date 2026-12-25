@@ -413,7 +413,7 @@ modules:
               Start `url` with `http://`: `http://localhost:3128`.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed or logged a problem, and it uses a secret reference such as `${env:SQUID_MANAGER_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a wrong password, stay visible.
+              The job failed or logged a problem, and it uses a secret reference such as `${env:SQUID_MANAGER_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a missing or wrong cache manager password, a missing or wrong proxy login, access that the rules of Squid deny, and a URL without Squid counters.
             fix: |
               To see the full message, copy the job to `go.d/squid.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
