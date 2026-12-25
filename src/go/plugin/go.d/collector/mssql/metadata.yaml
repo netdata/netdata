@@ -116,9 +116,9 @@ modules:
               happened between two collections. CPU usage is calculated from counters and can span a missed sample.
               When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
               across a restart or server switch is discarded.
-            - If a query for active sessions, waiting tasks, worker threads, tempdb space or backup history fails,
-              the collector skips the affected readings. When collection resumes, the Netdata Agent can fill a short
-              gap by interpolating between readings. This also applies to backup ages while a database is closed.
+            - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
+              the collector sends empty values when that query fails and other queries still succeed. A measured zero
+              remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -153,11 +153,16 @@ modules:
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-              With `AUTO_CLOSE`, the collector skips closed databases and resumes reading backup ages when they open.
+            - If a backup history query fails or times out, the collector sends empty backup ages for databases it
+              has measured and still sees online. This continues during the one-hour pause after a timeout.
+              If a successful query leaves a database out, for example when `AUTO_CLOSE` closes it, the collector
+              sends empty ages twice and stops updating the chart on the third consecutive omission. An offline
+              or missing database also counts as an omission when the query fails. Readings resume when the database
+              returns to the backup query.
             - `mssql.worker_thread_utilization` divides active workers by the limit at each collection, even when the
               limit changes while the server runs. SQL Server can exceed its configured limit.
               The worker thread alert checks whether all stored values in the last minute exceed 90%.
-              These can include interpolated values.
+              The alert uses the values stored by the Netdata Agent, which can include interpolated values.
               The collector also needs a worker. If blocked sessions take the last workers, collection can fail
               before the alert sees high utilization. A gap does not clear an existing alert. The blocking alert
               can also help identify this condition.
@@ -201,7 +206,7 @@ modules:
 
             The collector normally reads new backups from `msdb` with a short overlap. It reads the full history
             when it first sees a database, when a database returns after missing more than the overlap, or when
-            the latest entries were removed. A backup query that exceeds `timeout` pauses backup collection for
+            the latest entries were removed. A backup query that exceeds `timeout` pauses backup queries for
             an hour. If a cleanup locks the history, the collector retries at the next collection.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,

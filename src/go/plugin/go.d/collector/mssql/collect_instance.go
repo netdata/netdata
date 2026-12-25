@@ -44,8 +44,8 @@ func (c *Collector) collectSessions(ctx context.Context) error {
 	return nil
 }
 
-// forgetOtherServer drops what earlier collections remember when the server was restarted or the job
-// now reaches another one.
+// forgetOtherServer resets I/O baselines and backup history after a restart or server change.
+// Backup chart membership follows database names and can survive the change.
 func (c *Collector) forgetOtherServer(start time.Time) {
 	if start.Equal(c.serverStart) {
 		return

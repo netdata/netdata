@@ -9,8 +9,8 @@ import (
 
 // collect reads every metric area. A failure in the instance, database, lock or wait views
 // fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance. Failures there or in the load, tempdb and backup reads
-// omit the affected readings without failing the cycle.
+// not exist on the instance. Load, tempdb and backup history are also optional.
+// After a successful reading, failures in these queries can produce empty chart updates.
 func (c *Collector) collect(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
 		return err
