@@ -149,29 +149,39 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 		fills = append(fills, fill)
 	}
 
+	if err := reader.checkCoverage(ctx, source, fills); err != nil {
+		return nil, err
+	}
+	return fills, nil
+}
+
+// checkCoverage marks fills as incomplete when the event files do not go back to the start of their gap. The name of the
+// current file is known, so only a gap that began before it needs another read.
+func (f *reportReader) checkCoverage(ctx context.Context, source *reportSource, fills []GapFill) error {
 	currentFileFrom := eventFileCreated(source.currentFile)
 	needsCoverage := func(fill GapFill) bool {
 		return fill.Result == sessionhistory.GapComplete && currentFileFrom.After(fill.ServerFrom)
 	}
-	if slices.ContainsFunc(fills, needsCoverage) {
-		filesFrom, err := reader.readCoverage(ctx, source.target, currentFileFrom)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	if !slices.ContainsFunc(fills, needsCoverage) {
+		return nil
+	}
+	filesFrom, err := f.readCoverage(ctx, source.target, currentFileFrom)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	for i := range fills {
+		fill := &fills[i]
+		if !needsCoverage(*fill) {
+			continue
 		}
-		for i := range fills {
-			fill := &fills[i]
-			if !needsCoverage(*fill) {
-				continue
-			}
-			switch {
-			case err != nil:
-				fill.Result = sessionhistory.GapIncomplete
-				fill.Reason = "the coverage of the event files could not be verified"
-			case filesFrom.After(fill.ServerFrom):
-				fill.Result = sessionhistory.GapIncomplete
-				fill.Reason = "the event files go back only to " + filesFrom.Format(time.DateTime) + " UTC"
-			}
+		switch {
+		case err != nil:
+			fill.Result = sessionhistory.GapIncomplete
+			fill.Reason = "the coverage of the event files could not be verified"
+		case filesFrom.After(fill.ServerFrom):
+			fill.Result = sessionhistory.GapIncomplete
+			fill.Reason = "the event files go back only to " + filesFrom.Format(time.DateTime) + " UTC"
 		}
 	}
-	return fills, nil
+	return nil
 }

@@ -174,6 +174,35 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 			r.noAccess = restrictedConnect(first.login)
 		}
 	}
+	if err := r.classifyDatabases(ctx, states, serverPermission, selected); err != nil {
+		return nil, err
+	}
+	// A saved link describes one database. Its absence, disabled store or denial
+	// takes precedence over failures in the rest of the catalog.
+	if selected != nil {
+		if _, err := r.database(selected.database); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case len(r.databases) > 0:
+		return r, nil
+	case len(r.missing) > 0:
+		return nil, &unreadableError{
+			missing: r.missing,
+		}
+	default:
+		return nil, errQueryStoreNotEnabled
+	}
+}
+
+// classifyDatabases keeps the databases that can be read, and the names of the others with the reason.
+func (r *queryStoreReader) classifyDatabases(
+	ctx context.Context,
+	states []databaseState,
+	serverPermission string,
+	selected *queryStoreStatement,
+) error {
 	for _, d := range states {
 		switch {
 		case !d.on:
@@ -197,32 +226,16 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 				r.missing.add(d.missingPermission(), d.name)
 				continue
 			}
-			reason, err := d.denial(ctx, store.deps.DB())
+			reason, err := d.denial(ctx, r.store.deps.DB())
 			if err != nil {
-				return nil, err
+				return err
 			}
 			r.missing.add(reason, d.name)
 		default:
 			r.databases = append(r.databases, queryStoreDatabase{name: d.name, prefix: databasePrefix(d.name)})
 		}
 	}
-	// A saved link describes one database. Its absence, disabled store or denial
-	// takes precedence over failures in the rest of the catalog.
-	if selected != nil {
-		if _, err := r.database(selected.database); err != nil {
-			return nil, err
-		}
-	}
-	switch {
-	case len(r.databases) > 0:
-		return r, nil
-	case len(r.missing) > 0:
-		return nil, &unreadableError{
-			missing: r.missing,
-		}
-	default:
-		return nil, errQueryStoreNotEnabled
-	}
+	return nil
 }
 
 // Finish the catalog read before looking up a database user on the single-connection pool.

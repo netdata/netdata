@@ -111,11 +111,8 @@ type gapReports struct {
 	stopped string          // which read limit was reached
 }
 
-func (f *reportReader) readReports(
-	ctx context.Context,
-	target eventFileTarget,
-	gaps []ReportGap,
-) (*gapReports, error) {
+// gapReportsQuery returns the statement that reads the reports of all gaps, and its parameters.
+func gapReportsQuery(target eventFileTarget, gaps []ReportGap) (string, []any) {
 	query := &strings.Builder{}
 	query.WriteString(`
 SELECT file_name, CAST(timestamp_utc AS datetime2(7)), event_data
@@ -135,7 +132,15 @@ WHERE object_name = N'blocked_process_report' AND (`)
 		)
 	}
 	query.WriteString(");")
+	return query.String(), args
+}
 
+func (f *reportReader) readReports(
+	ctx context.Context,
+	target eventFileTarget,
+	gaps []ReportGap,
+) (*gapReports, error) {
+	query, args := gapReportsQuery(target, gaps)
 	read := &gapReports{damaged: make(map[string]bool)}
 	parser := reportParser{
 		texts: make(map[string]string),
@@ -172,7 +177,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 			read.reports = append(read.reports, report)
 		}
 		return nil
-	}, query.String(), args...)
+	}, query, args...)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
