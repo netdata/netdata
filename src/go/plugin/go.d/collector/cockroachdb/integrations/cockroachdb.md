@@ -503,7 +503,7 @@ Find the SQL statements that load the cluster, and the ones that run right now, 
 
 Lists the SQL statements that used the most time in the cluster, with the number of executions, times, and rows. Use it to find slow or frequent statements, and statements that read many more rows than they return.
 
-The numbers cover the time since CockroachDB last moved its statistics to a system table, which it does every 10 minutes by default. Statement text is cut at 4096 bytes.
+The numbers cover the time since the last flush: every 10 minutes by default, CockroachDB moves its statistics from memory to a system table, and the numbers start again at zero. The time picker of the dashboard does not change this period. Statement text is cut at 4096 bytes.
 
 
 | Aspect | Description |
@@ -527,7 +527,7 @@ The numbers cover the time since CockroachDB last moved its statistics to a syst
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the CockroachDB collection job. | no | First available job |  |
-| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Executions, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Rows Read, Top queries by Rows Written, Top queries by Rows Returned, Top queries by Bytes Read |
+| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. The choices name the period. | yes | totalTime | Executions, since last flush, Total Time, since last flush (default), Mean Time, since last flush, Rows Read, since last flush, Rows Written, since last flush, Rows Returned, since last flush, Bytes Read, since last flush |
 
 #### Returns
 

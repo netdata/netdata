@@ -474,8 +474,11 @@ sessions of the database or container the job connects to.
 
 Lists the SQL statements in the shared pool with the highest totals, from
 [V$SQLSTATS](https://docs.oracle.com/en/database/oracle/oracle-database/23/refrn/V-SQLSTATS.html): executions,
-elapsed and CPU time, buffer gets, disk reads, and rows processed since each statement was loaded. Use it to
-find the statements that cost the most time or I/O, and those run so often that small savings add up.
+elapsed and CPU time, buffer gets, disk reads, and rows processed. Use it to find the statements that cost the
+most time or I/O, and those run so often that small savings add up.
+
+Each row counts since Oracle loaded that statement into the shared pool, so the start differs from row to row,
+and `V$SQLSTATS` does not tell when it was. The time picker of the dashboard does not change it.
 
 
 | Aspect | Description |
