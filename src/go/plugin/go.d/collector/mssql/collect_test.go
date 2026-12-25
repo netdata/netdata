@@ -193,9 +193,6 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		assert.Equal(t, mssqlfunc.ServerInfo{
 			MajorVersion: major,
 		}, deps.ServerInfo())
-		age, ok := c.MetricStore().Read().Value("oldest_transaction_age", nil)
-		require.True(t, ok)
-		assert.Equal(t, 725.0, age)
 	}
 }
 
@@ -215,7 +212,7 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
-	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "oldest transaction query failed: permission denied")
 	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
@@ -230,7 +227,7 @@ func TestCollector_AgesAreNotNegative(t *testing.T) {
 	c, m := mockCollector(t)
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, -3))
-	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
 
 	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {

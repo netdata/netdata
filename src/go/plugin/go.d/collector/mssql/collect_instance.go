@@ -71,8 +71,8 @@ func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
 
 func (c *Collector) collectOldestTransaction(ctx context.Context) error {
 	var age int64
-	query := c.currentServerInfo().forDiagnostics().OldestTransactionQuery()
-	if err := c.queryRow(ctx, query, "oldest transaction", &age); err != nil {
+	err := c.queryRow(ctx, mssqlfunc.QueryOldestTransaction, "oldest transaction", &age)
+	if err != nil {
 		return err
 	}
 

@@ -135,13 +135,10 @@ func expectInstance(mock sqlmock.Sqlmock, version string) {
 }
 
 func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Time) {
-	server := serverInfo{
-		majorVersion: parseMajorVersion(version),
-	}.forDiagnostics()
 	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(started, 15, 26, version, 3))
 	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
-	mock.ExpectQuery(server.OldestTransactionQuery()).
+	mock.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(725))
 	mock.ExpectQuery(queryBatchRequests).WillReturnRows(sqlmock.NewRows([]string{"requests"}).AddRow(502))
 	mock.ExpectQuery(queryCompilations).WillReturnRows(sqlmock.NewRows([]string{"counter", "value"}).

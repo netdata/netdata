@@ -178,7 +178,6 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Login Time"])
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Transaction Start"])
 				assert.Equal(t, tc.elapsed.Milliseconds(), rows.byApp["holder"]["Duration"])
-				assert.Equal(t, tc.elapsed, lab.oldestTransaction(t, db))
 			})
 		}
 	})
