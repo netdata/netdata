@@ -40,6 +40,8 @@ If the save fails, the previous record stays in place. The Agent refuses the sav
 the record, create a file in the record's directory, or keep the record's owner, group and permission
 bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
 startup scan ignores. A first save writes the record directly and removes it if the write fails.
+A crash during a first save can leave an incomplete record, which can block changes to that ID after
+a restart until you repair or remove the file and restart the Agent.
 
 The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
 lets the Agent send settings and enabledness in one decision. The node owner serializes changes
