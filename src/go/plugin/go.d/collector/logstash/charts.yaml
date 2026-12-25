@@ -1,0 +1,235 @@
+version: v1
+context_namespace: logstash
+
+# Preserve node chart IDs and the display order of all charts.
+groups:
+  - family: threads
+    metrics:
+      - jvm_threads
+    charts:
+      - id: jvm_threads
+        context: jvm_threads
+        title: JVM Threads
+        units: count
+        dimensions:
+          - selector: jvm_threads
+            name: threads
+
+  - family: memory
+    metrics:
+      - jvm_heap_used_percent
+      - jvm_heap_committed_bytes
+      - jvm_heap_used_bytes
+      - jvm_eden_committed_bytes
+      - jvm_eden_used_bytes
+      - jvm_survivor_committed_bytes
+      - jvm_survivor_used_bytes
+      - jvm_old_committed_bytes
+      - jvm_old_used_bytes
+    charts:
+      - id: jvm_mem_heap_used
+        context: jvm_mem_heap_used
+        title: JVM Heap Memory Percentage
+        units: percentage
+        priority: 70001
+        dimensions:
+          - selector: jvm_heap_used_percent
+            name: in use
+      - id: jvm_mem_heap
+        context: jvm_mem_heap
+        title: JVM Heap Memory
+        units: KiB
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: jvm_heap_committed_bytes
+            name: committed
+            options:
+              divisor: 1024
+          - selector: jvm_heap_used_bytes
+            name: used
+            options:
+              divisor: 1024
+      - id: jvm_mem_pools_eden
+        context: jvm_mem_pools_eden
+        title: JVM Pool Eden Memory
+        units: KiB
+        type: area
+        priority: 70003
+        dimensions:
+          - selector: jvm_eden_committed_bytes
+            name: committed
+            options:
+              divisor: 1024
+          - selector: jvm_eden_used_bytes
+            name: used
+            options:
+              divisor: 1024
+      - id: jvm_mem_pools_survivor
+        context: jvm_mem_pools_survivor
+        title: JVM Pool Survivor Memory
+        units: KiB
+        type: area
+        priority: 70004
+        dimensions:
+          - selector: jvm_survivor_committed_bytes
+            name: committed
+            options:
+              divisor: 1024
+          - selector: jvm_survivor_used_bytes
+            name: used
+            options:
+              divisor: 1024
+      - id: jvm_mem_pools_old
+        context: jvm_mem_pools_old
+        title: JVM Pool Old Memory
+        units: KiB
+        type: area
+        priority: 70005
+        dimensions:
+          - selector: jvm_old_committed_bytes
+            name: committed
+            options:
+              divisor: 1024
+          - selector: jvm_old_used_bytes
+            name: used
+            options:
+              divisor: 1024
+
+  - family: garbage collection
+    metrics:
+      - jvm_gc_eden_collections_total
+      - jvm_gc_old_collections_total
+      - jvm_gc_eden_collection_milliseconds_total
+      - jvm_gc_old_collection_milliseconds_total
+    charts:
+      - id: jvm_gc_collector_count
+        context: jvm_gc_collector_count
+        title: Garbage Collection Count
+        units: counts/s
+        priority: 70006
+        dimensions:
+          - selector: jvm_gc_eden_collections_total
+            name: eden
+          - selector: jvm_gc_old_collections_total
+            name: old
+      - id: jvm_gc_collector_time
+        context: jvm_gc_collector_time
+        title: Time Spent On Garbage Collection
+        units: ms
+        priority: 70007
+        dimensions:
+          - selector: jvm_gc_eden_collection_milliseconds_total
+            name: eden
+          - selector: jvm_gc_old_collection_milliseconds_total
+            name: old
+
+  - family: processes
+    metrics:
+      - open_file_descriptors
+    charts:
+      - id: open_file_descriptors
+        context: open_file_descriptors
+        title: Open File Descriptors
+        units: fd
+        priority: 70008
+        dimensions:
+          - selector: open_file_descriptors
+            name: open
+
+  - family: events
+    metrics:
+      - events_in_total
+      - events_filtered_total
+      - events_out_total
+      - events_duration_milliseconds_total
+      - events_queue_push_duration_milliseconds_total
+    charts:
+      - id: event
+        context: event
+        title: Events Overview
+        units: events/s
+        priority: 70009
+        dimensions:
+          - selector: events_in_total
+            name: in
+          - selector: events_filtered_total
+            name: filtered
+          - selector: events_out_total
+            name: out
+      - id: event_duration
+        context: event_duration
+        title: Events Duration
+        units: seconds
+        priority: 70010
+        dimensions:
+          - selector: events_duration_milliseconds_total
+            name: event
+            options:
+              divisor: 1000
+          - selector: events_queue_push_duration_milliseconds_total
+            name: queue
+            options:
+              divisor: 1000
+
+  - family: uptime
+    metrics:
+      - jvm_uptime_milliseconds
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70013
+        dimensions:
+          - selector: jvm_uptime_milliseconds
+            name: uptime
+            options:
+              divisor: 1000
+
+  - family: pipeline events
+    metrics:
+      - pipeline_events_in_total
+      - pipeline_events_filtered_total
+      - pipeline_events_out_total
+    charts:
+      - context: pipeline_event
+        title: Pipeline Events
+        units: events/s
+        priority: 70011
+        instances:
+          by_labels: [pipeline]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: pipeline_events_in_total
+            name: in
+          - selector: pipeline_events_filtered_total
+            name: filtered
+          - selector: pipeline_events_out_total
+            name: out
+
+  - family: pipeline events duration
+    metrics:
+      - pipeline_events_duration_milliseconds_total
+      - pipeline_events_queue_push_duration_milliseconds_total
+    charts:
+      # A pipeline named duration_main would otherwise share an ID with main's duration chart.
+      - id: logstash_pipeline_duration
+        context: pipeline_event_duration
+        title: Pipeline Events Duration
+        units: seconds
+        priority: 70012
+        instances:
+          by_labels: [pipeline]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: pipeline_events_duration_milliseconds_total
+            name: event
+            options:
+              divisor: 1000
+          - selector: pipeline_events_queue_push_duration_milliseconds_total
+            name: queue
+            options:
+              divisor: 1000

@@ -22,7 +22,8 @@ modules:
       data_collection:
         metrics_description: |
           This collector monitors Logstash instances.
-        method_description: ""
+        method_description: |
+          The collector queries the Logstash Node Stats API at `/_node/stats` once per collection interval.
       supported_platforms:
         include: []
         exclude: []
@@ -31,9 +32,13 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The `net_listeners` discoverer creates a local job when a process with `logstash` in its command line
+            listens on port 9600. You can edit the rule in `go.d/sd/net_listeners.conf`.
         limits:
-          description: ""
+          description: |
+            Use distinct pipeline names after replacing dots, spaces, and backslashes with underscores and removing
+            apostrophes. Names such as `logs.eu` and `logs_eu` share a chart ID, so their counters are added together.
         performance_impact:
           description: ""
     setup:
@@ -41,7 +46,7 @@ modules:
         list: []
       configuration:
         file:
-          name: go.d/logstatsh.conf
+          name: go.d/logstash.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
@@ -225,7 +230,7 @@ modules:
               unit: percentage
               chart_type: line
               dimensions:
-                - name: in_use
+                - name: in use
             - name: logstash.jvm_mem_heap
               description: JVM Heap Memory
               unit: KiB

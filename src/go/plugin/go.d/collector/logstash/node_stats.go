@@ -2,64 +2,63 @@
 
 package logstash
 
-// https://www.elastic.co/guide/en/logstash/current/node-stats-api.html
-
+// https://www.elastic.co/docs/api/logstash/operation/operation-nodestats
 type nodeStats struct {
-	JVM       jvmStats                 `json:"jvm" stm:"jvm"`
-	Process   processStats             `json:"process" stm:"process"`
-	Event     eventsStats              `json:"event" stm:"event"`
-	Pipelines map[string]pipelineStats `json:"pipelines" stm:"pipelines"`
+	JVM       jvmStats                 `json:"jvm"`
+	Process   processStats             `json:"process"`
+	Events    eventsStats              `json:"events"`
+	Pipelines map[string]pipelineStats `json:"pipelines"`
 }
 
 type pipelineStats struct {
-	Event eventsStats `json:"events" stm:"event"`
+	Events eventsStats `json:"events"`
 }
 
 type eventsStats struct {
-	In                        int `json:"in" stm:"in"`
-	Filtered                  int `json:"filtered" stm:"filtered"`
-	Out                       int `json:"out" stm:"out"`
-	DurationInMillis          int `json:"duration_in_millis" stm:"duration_in_millis"`
-	QueuePushDurationInMillis int `json:"queue_push_duration_in_millis" stm:"queue_push_duration_in_millis"`
+	In                        int64 `json:"in"`
+	Filtered                  int64 `json:"filtered"`
+	Out                       int64 `json:"out"`
+	DurationInMillis          int64 `json:"duration_in_millis"`
+	QueuePushDurationInMillis int64 `json:"queue_push_duration_in_millis"`
 }
 
 type processStats struct {
-	OpenFileDescriptors int `json:"open_file_descriptors" stm:"open_file_descriptors"`
+	OpenFileDescriptors int64 `json:"open_file_descriptors"`
 }
 
 type jvmStats struct {
 	Threads struct {
-		Count int `stm:"count"`
-	} `stm:"threads"`
-	Mem            jvmMemStats `stm:"mem"`
-	GC             jvmGCStats  `stm:"gc"`
-	UptimeInMillis int         `json:"uptime_in_millis" stm:"uptime_in_millis"`
+		Count int64 `json:"count"`
+	} `json:"threads"`
+	Mem            jvmMemStats `json:"mem"`
+	GC             jvmGCStats  `json:"gc"`
+	UptimeInMillis int64       `json:"uptime_in_millis"`
 }
 
 type jvmMemStats struct {
-	HeapUsedPercent      int `json:"heap_used_percent" stm:"heap_used_percent"`
-	HeapCommittedInBytes int `json:"heap_committed_in_bytes" stm:"heap_committed_in_bytes"`
-	HeapUsedInBytes      int `json:"heap_used_in_bytes" stm:"heap_used_in_bytes"`
+	HeapUsedPercent      int64 `json:"heap_used_percent"`
+	HeapCommittedInBytes int64 `json:"heap_committed_in_bytes"`
+	HeapUsedInBytes      int64 `json:"heap_used_in_bytes"`
 	Pools                struct {
-		Survivor jvmPoolStats `stm:"survivor"`
-		Old      jvmPoolStats `stm:"old"`
-		Young    jvmPoolStats `stm:"eden"`
-	} `stm:"pools"`
+		Survivor jvmPoolStats `json:"survivor"`
+		Old      jvmPoolStats `json:"old"`
+		Young    jvmPoolStats `json:"young"`
+	} `json:"pools"`
 }
 
 type jvmPoolStats struct {
-	UsedInBytes      int `json:"used_in_bytes" stm:"used_in_bytes"`
-	CommittedInBytes int `json:"committed_in_bytes" stm:"committed_in_bytes"`
+	UsedInBytes      int64 `json:"used_in_bytes"`
+	CommittedInBytes int64 `json:"committed_in_bytes"`
 }
 
 type jvmGCStats struct {
 	Collectors struct {
-		Old   gcCollectorStats `stm:"old"`
-		Young gcCollectorStats `stm:"eden"`
-	} `stm:"collectors"`
+		Old   gcCollectorStats `json:"old"`
+		Young gcCollectorStats `json:"young"`
+	} `json:"collectors"`
 }
 
 type gcCollectorStats struct {
-	CollectionTimeInMillis int `json:"collection_time_in_millis" stm:"collection_time_in_millis"`
-	CollectionCount        int `json:"collection_count" stm:"collection_count"`
+	CollectionTimeInMillis int64 `json:"collection_time_in_millis"`
+	CollectionCount        int64 `json:"collection_count"`
 }
