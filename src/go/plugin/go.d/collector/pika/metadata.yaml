@@ -64,7 +64,10 @@ modules:
             - Pika 4 also has streams. The key charts do not include them.
             - A job monitors only the server it connects to. To monitor a master and its replicas, create one job per server.
         performance_impact:
-          description: ""
+          description: |
+            Netdata sends one `INFO ALL` command per data collection. It costs little on Pika 3.5.2 and later.
+
+            Older versions measure the size of the database and log directories for every `INFO ALL`, by default every second. On a server with many files, raise `update_every`, for example to 10 seconds.
     setup:
       prerequisites:
         list:
@@ -99,13 +102,15 @@ modules:
 
               :::
 
-              For example, this line in the crontab of the Pika host starts a count every day at 03:00:
+              For example, this line in the crontab of the Pika host starts a count every day at 05:00:
 
               ```text
-              0 3 * * * redis-cli -p 9221 INFO keyspace 1
+              0 5 * * * redis-cli -p 9221 INFO keyspace 1
               ```
 
               If the server requires a password, `redis-cli` reads it from the `REDISCLI_AUTH` environment variable. The user from the previous step can run the count: add `--user netdata`.
+
+              Pika refuses the count while it compacts its data. If `pika.conf` has a `compact-cron`, choose a time outside of it.
 
               Do this on every server that you monitor. A replica does not get the count from its master.
       configuration:
@@ -239,8 +244,8 @@ modules:
             cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
             fix: Allow the Pika port from the Netdata host in the firewall of the Pika host, and check that the host is up.
           - error: "command 'INFO all': i/o timeout"
-            cause: The server accepted the connection, but did not answer within `timeout`, which is 1 second by default. It is overloaded, or is not Pika.
-            fix: Check that `address` is the address of Pika. If it is, raise `timeout`, for example to 5 seconds, and check the load of the server.
+            cause: The server accepted the connection, but did not answer within `timeout`, which is 1 second by default. It is overloaded, or is not Pika. Before version 3.5.2, a large database directory also makes the answer slow.
+            fix: Check that `address` is the address of Pika. If it is, raise `timeout`, for example to 5 seconds, and check the load of the server. For an old version, also raise `update_every`.
           - error: "command 'INFO all': ERR NOAUTH Authentication required."
             when: Often the first message for an automatically detected server, because detected jobs have no password.
             cause: The server requires a password, and the job has none.
@@ -248,6 +253,14 @@ modules:
           - error: "command 'INFO all': WRONGPASS invalid username-password pair or user is disabled."
             cause: The user name or the password in `address` is wrong, or the user is turned off. A user also disappears when the server restarts, if it was not saved.
             fix: "Check the credentials with `redis-cli -p 9221 --user netdata --askpass INFO server`, without `--user netdata` if the server has only passwords. If the user is gone, create it again and save it: [Create a monitoring user](#create-a-monitoring-user)."
+          - error: "command 'INFO all': ERR invalid password"
+            when: Pika is older than 3.5.3.
+            cause: The password in `address` is wrong.
+            fix: Check the password with `redis-cli -p 9221 --askpass INFO server`.
+          - error: "command 'INFO all': ERR Client sent AUTH, but no password is set"
+            when: Pika is older than 3.5.3.
+            cause: The job has a password, but the server requires none.
+            fix: Remove the password from `address`, for example `redis://127.0.0.1:9221`.
           - error: "command 'INFO all': NOPERM this user has no permissions to run the 'info' command"
             cause: The user of the job cannot run `INFO`. If the job uses the password in `userpass`, the `userblacklist` setting of the server contains `info`.
             fix: "Use a user with the permission from [Create a monitoring user](#create-a-monitoring-user), or remove `info` from `userblacklist`."
@@ -272,9 +285,15 @@ modules:
               `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the password.
 
               :::
-          - error: "command 'INFO all': the reply has no pika_version, so the server is not Pika"
-            cause: Another server that uses the Redis protocol, such as Redis, answers at `address`.
-            fix: Set `address` to the address of Pika. For Redis, use the [Redis](/src/go/plugin/go.d/collector/redis/integrations/redis.md) collector.
+          - error: "command 'INFO all': the reply has no pika_version"
+            cause: |
+              One of these:
+
+              - The job has a password, but the server requires none. From version 3.5.3, Pika then sends a reply that Netdata cannot read.
+              - Another server that uses the Redis protocol, such as Redis, answers at `address`.
+            fix: |
+              - If the server requires no password, remove it from `address`, for example `redis://127.0.0.1:9221`.
+              - If it is not Pika, set `address` to the address of Pika. For Redis, use the [Redis](/src/go/plugin/go.d/collector/redis/integrations/redis.md) collector.
           - error: "command 'INFO all': redis: can't parse `type` reply: \"`reply`\""
             cause: The server at `address` does not use the Redis protocol, so it is not Pika.
             fix: Set `address` to the address of Pika.
@@ -290,8 +309,8 @@ modules:
             fix: "Start a count with `redis-cli -p 9221 INFO keyspace 1`. To repeat it, see [Schedule the key count](#schedule-the-key-count)."
           - error: The key charts do not change
             when: The number of keys changes.
-            cause: The charts show the last key count of Pika, which is old.
-            fix: "Count the keys more often: see [Schedule the key count](#schedule-the-key-count). The command `redis-cli -p 9221 INFO keyspace` shows the time of the last count."
+            cause: The charts show the last key count of Pika, which is old. No count ran since, or Pika refused it with `ERR The compact operation is executing, Try again later`.
+            fix: "Count the keys more often, and not during a compaction: see [Schedule the key count](#schedule-the-key-count). The command `redis-cli -p 9221 INFO keyspace` shows the time of the last count."
     metrics:
       folding:
         title: Metrics

@@ -67,7 +67,7 @@ func parseInfo(reply string) *serverInfo {
 		name, value, ok := strings.Cut(line, ":")
 		switch {
 		case !ok:
-			// Only the key counts have no colon. An empty line follows the ones of each database.
+			// Of the lines without a colon, only the key counts are used. An empty line follows the ones of each database.
 			if counts, ok := parseKeyCounts(line); ok {
 				info.keys = append(info.keys, counts)
 			}

@@ -27,7 +27,7 @@ func (c *Collector) queryInfo(ctx context.Context) (*serverInfo, error) {
 
 	info := parseInfo(reply)
 	if info.version == "" {
-		return nil, errors.New("command 'INFO all': the reply has no pika_version, so the server is not Pika")
+		return nil, errors.New("command 'INFO all': the reply has no pika_version")
 	}
 	return info, nil
 }

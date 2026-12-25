@@ -88,6 +88,7 @@ func TestNewClient_InvalidAddress(t *testing.T) {
 		"password with a percent sign":   "redis://:pa%ss@127.0.0.1:9221",
 		"password with a slash":          "redis://:pa/ss@127.0.0.1:9221",
 		"password of digits and a slash": "redis://:12/34@127.0.0.1:9221",
+		"password of digits and a hash":  "redis://:12#34@127.0.0.1:9221",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := newClient(t.Context(), Config{

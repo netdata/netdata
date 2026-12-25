@@ -228,6 +228,19 @@ func TestCollector_Canceled(t *testing.T) {
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
+// The deadline of the caller ends a command before the timeout of the job does.
+func TestCollector_Deadline(t *testing.T) {
+	srv := newTestServer(t, "")
+	srv.onInfo = func() { <-t.Context().Done() }
+	c := newTestCollector(t, srv.address)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	assert.ErrorIs(t, c.Check(ctx), context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), c.Timeout.Duration())
+}
+
 // A replica does not report the number of its replicas. After a failover the chart waits for the next one.
 func TestCollector_ReplicasChartAfterFailover(t *testing.T) {
 	const replica = "pika_version:3.5.6\nrole:slave\n"

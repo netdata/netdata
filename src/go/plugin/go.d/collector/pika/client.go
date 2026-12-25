@@ -5,6 +5,7 @@ package pika
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 
@@ -20,7 +21,8 @@ var errInvalidAddress = errors.New(
 // Redis.
 func newClient(ctx context.Context, cfg Config) (*redis.Client, error) {
 	opts, err := redis.ParseURL(cfg.Address)
-	if err != nil {
+	// A "#" in the password starts a URL fragment. A part of the password can then become the port.
+	if err != nil || strings.Contains(cfg.Address, "#") {
 		return nil, errInvalidAddress
 	}
 
