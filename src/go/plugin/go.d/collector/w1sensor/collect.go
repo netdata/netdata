@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const precision = 10
@@ -32,9 +33,6 @@ func (c *Collector) readSensors(ctx context.Context) (map[string]float64, error)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !de.IsDir() {
-			continue
-		}
 		if !isW1sensorDir(de.Name()) {
 			c.Debugf("'%s' is not a w1sensor directory, skipping it", filepath.Join(c.SensorsPath, de.Name()))
 			continue
@@ -44,7 +42,8 @@ func (c *Collector) readSensors(ctx context.Context) (map[string]float64, error)
 
 		temp, err := readW1sensorTemperature(filename)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+			// ENOTDIR: the entry is a file. Its type is not checked in advance because sysfs lists sensors as symlinks.
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				c.Debugf("'%s' doesn't have 'w1_slave', skipping it", filepath.Join(c.SensorsPath, de.Name()))
 				continue
 			}

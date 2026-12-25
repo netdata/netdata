@@ -85,6 +85,19 @@ func TestCollector_Collect(t *testing.T) {
 	}, temps)
 }
 
+// The kernel lists the devices of a bus as symlinks.
+func TestCollector_SymlinkedSensors(t *testing.T) {
+	devices, bus := t.TempDir(), t.TempDir()
+	writeSensor(t, devices, "28-01204e9d2fa0", "12435")
+	require.NoError(t, os.Symlink(filepath.Join(devices, "28-01204e9d2fa0"), filepath.Join(bus, "28-01204e9d2fa0")))
+	require.NoError(t, os.Symlink(filepath.Join(devices, "removed"), filepath.Join(bus, "28-01204e9d2fa1")))
+	require.NoError(t, os.WriteFile(filepath.Join(bus, "28-file"), nil, 0600))
+
+	c := newTestCollector(t, bus)
+	require.NoError(t, c.Check(t.Context()))
+	assert.Equal(t, map[string]int64{"28-01204e9d2fa0": 124}, chartTemperatures(t, newPoller(t, c)(), map[string]string{}))
+}
+
 func TestCollector_NoSensors(t *testing.T) {
 	root := t.TempDir()
 	writeSensor(t, root, "01-ignored", "bad")
