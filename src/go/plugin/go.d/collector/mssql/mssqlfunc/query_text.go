@@ -11,8 +11,8 @@ import (
 
 const (
 	maxQueryTextLength = 4096
-	// maxParameterListLength is enough for 2100 parameters, the most that SQL Server allows, with names and types of
-	// usual length.
+	// maxParameterListLength is the longest list that is left out. It is enough for 2100 parameters, the most that SQL
+	// Server allows, with names and types of usual length.
 	maxParameterListLength = 64 * 1024
 )
 
@@ -20,7 +20,13 @@ const (
 // text: Query Store writes its own, a batch has the one of the client, and a running statement has none. Without it a
 // query looks the same everywhere.
 func tableQueryText(text string) string {
-	return strmutil.TruncateText(showplan.WithoutParameters(text), maxQueryTextLength)
+	statement := showplan.WithoutParameters(text)
+	// SQL cuts long texts, see queryTextSQL. After a longer list so little of the statement can be left that nothing
+	// would show the cut.
+	if len(text)-len(statement) > maxParameterListLength {
+		statement = text
+	}
+	return strmutil.TruncateText(statement, maxQueryTextLength)
 }
 
 // queryTextSQL returns SQL for as much of a query text as tableQueryText needs. One extra character tells a text that
