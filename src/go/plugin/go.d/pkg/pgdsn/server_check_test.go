@@ -18,9 +18,11 @@ import (
 
 func TestServerCheck_UsesBuiltInFunctions(t *testing.T) {
 	const (
-		begin    = "BEGIN; SET LOCAL search_path = pg_catalog, pg_temp"
-		recovery = "select pg_is_in_recovery()"
-		commit   = "COMMIT"
+		recovery       = "select pg_catalog.pg_is_in_recovery()"
+		readOnly       = "show transaction_read_only"
+		begin          = "BEGIN; SET LOCAL search_path = pg_catalog, pg_temp"
+		driverRecovery = "select pg_is_in_recovery()"
+		commit         = "COMMIT"
 	)
 	for name, test := range map[string]struct {
 		target   string
@@ -30,34 +32,70 @@ func TestServerCheck_UsesBuiltInFunctions(t *testing.T) {
 		wantErr  error
 		wantCode string
 	}{
-		"no check": {
+		"any": {
 			target: "any",
 		},
-		"primary wanted and found": {
+		"primary, found": {
 			target:   "primary",
-			wantSent: []string{begin, recovery, commit},
+			wantSent: []string{recovery},
 		},
-		"primary wanted, standby found": {
+		"primary, standby found": {
 			target:   "primary",
 			standby:  true,
-			wantSent: []string{begin, recovery, commit},
+			wantSent: []string{recovery},
 			wantErr:  pgconn.ErrStandbyConnection,
 		},
-		"standby preferred, primary found": {
+		"primary, the check fails": {
+			target:   "primary",
+			refused:  "pg_is_in_recovery",
+			wantSent: []string{recovery},
+			wantCode: "08P01",
+		},
+		"standby, found": {
+			target:   "standby",
+			standby:  true,
+			wantSent: []string{recovery},
+		},
+		"standby, primary found": {
+			target:   "standby",
+			wantSent: []string{recovery},
+			wantErr:  pgconn.ErrPrimaryConnection,
+		},
+		"read-write": {
+			target:   "read-write",
+			wantSent: []string{readOnly},
+		},
+		"read-only": {
+			target:   "read-only",
+			wantSent: []string{readOnly},
+			wantErr:  pgconn.ErrReadWriteConnection,
+		},
+		"prefer-standby, found": {
+			target:   "prefer-standby",
+			standby:  true,
+			wantSent: []string{begin, driverRecovery, commit},
+		},
+		"prefer-standby, only a primary found": {
 			target: "prefer-standby",
 			// The driver tries every server first, and then takes one that it does not prefer.
-			wantSent: []string{begin, recovery, commit, begin, recovery, commit},
+			wantSent: []string{begin, driverRecovery, commit, begin, driverRecovery, commit},
 		},
-		"the path cannot be set": {
-			target:   "primary",
+		"prefer-standby, the path cannot be set": {
+			target:   "prefer-standby",
 			refused:  "BEGIN",
 			wantSent: []string{begin},
 			wantCode: "08P01",
 		},
-		"the check fails": {
-			target:   "primary",
+		"prefer-standby, the check fails": {
+			target:   "prefer-standby",
 			refused:  "pg_is_in_recovery",
-			wantSent: []string{begin, recovery, commit},
+			wantSent: []string{begin, driverRecovery, commit},
+			wantCode: "08P01",
+		},
+		"prefer-standby, the transaction cannot end": {
+			target:   "prefer-standby",
+			refused:  "COMMIT",
+			wantSent: []string{begin, driverRecovery, commit, begin, driverRecovery, commit},
 			wantCode: "08P01",
 		},
 	} {
@@ -98,7 +136,7 @@ func TestParseConfig_ServerCheckUsesBuiltInFunctions(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NoError(t, conn.Close(t.Context()))
-	assert.Contains(t, server.statements()[0], "SET LOCAL search_path = pg_catalog")
+	assert.Equal(t, []string{"select pg_catalog.pg_is_in_recovery()"}, server.statements())
 }
 
 // fakeServer accepts every login and records the statements it gets.
@@ -191,7 +229,10 @@ func (s *fakeServer) answer(backend *pgproto3.Backend, query string, status byte
 		return 'I'
 	default:
 		value := "f"
-		if s.standby {
+		switch {
+		case strings.HasPrefix(query, "show"):
+			value = "off"
+		case s.standby:
 			value = "t"
 		}
 		backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{Name: []byte("value"), DataTypeOID: 16}}})
