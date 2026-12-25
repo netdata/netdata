@@ -148,8 +148,8 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 		assert.Equal(t, 1, got.blockedSessions)
 		// Between two tries nothing is blocked for some milliseconds, and a sample can hit that.
 		assert.InDelta(t, 12, got.blockingTime.Seconds(), 3)
-		// One try waits for 3 seconds and all of them for 12. A busy server ends a try later.
-		assert.Less(t, got.longestWait, 6*time.Second, "every wait of the client is short")
+		// One try waits for 3 seconds, two would be 6. A busy server ends a try a little later.
+		assert.Less(t, got.longestWait, 5*time.Second, "every wait of the client is short")
 	})
 
 	t.Run("a gap filled from reports", func(t *testing.T) {
