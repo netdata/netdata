@@ -12,6 +12,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,11 +21,12 @@ import (
 func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 	const interval = 10 * time.Second
 	counted := func(q *sqlmock.ExpectedQuery) {
-		q.WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 32))
+		q.WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 32).AddRow("PAGE", 6))
 	}
 
 	tests := map[string]struct {
 		fail        func(*sqlmock.ExpectedQuery)
+		timeout     time.Duration
 		wantTime    time.Duration // of a cycle that tries
 		wantSkipped int           // cycles that do not try after a failure
 		wantLog     string
@@ -33,12 +35,33 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 			fail:    func(q *sqlmock.ExpectedQuery) { q.WillReturnError(errors.New("permission denied")) },
 			wantLog: "locks by resource query failed: permission denied",
 		},
+		"failure after a count": {
+			fail: func(q *sqlmock.ExpectedQuery) {
+				q.WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).
+					AddRow("OBJECT", 99).AddRow("KEY", 7).AddRow("PAGE", 3).RowError(2, errors.New("read interrupted")))
+			},
+			wantLog: "locks by resource query failed: read interrupted",
+		},
+		"unreadable count": {
+			fail: func(q *sqlmock.ExpectedQuery) {
+				q.WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).
+					AddRow("OBJECT", 99).AddRow("KEY", nil))
+			},
+			wantLog: "locks by resource query failed:",
+		},
 		// Like the driver, when the server is slow to cancel, the mock returns an error that does not name the deadline.
 		"slow query": {
 			fail:        func(q *sqlmock.ExpectedQuery) { counted(q.WillDelayFor(4 * time.Second)) },
 			wantTime:    time.Second,
 			wantSkipped: 6,
 			wantLog:     "counting the current locks took longer than 1s, next attempt in 1m0s",
+		},
+		"shorter job timeout": {
+			fail:        func(q *sqlmock.ExpectedQuery) { counted(q.WillDelayFor(time.Second)) },
+			timeout:     500 * time.Millisecond,
+			wantTime:    500 * time.Millisecond,
+			wantSkipped: 6,
+			wantLog:     "counting the current locks took longer than 500ms, next attempt in 1m0s",
 		},
 	}
 
@@ -47,12 +70,15 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var log bytes.Buffer
 				c, m := mockCollector(t)
+				if test.timeout != 0 {
+					c.Timeout = confopt.Duration(test.timeout)
+				}
 				c.Logger = logger.NewWithWriter(&log)
 				expectHadrEnabled(m, 0)
 				engine := collecttest.NewChartEngine(t, c)
 				now := int64(0)
-				// cycle returns the lock chart as it is sent to the Agent, and the duration of the collection.
-				cycle := func(expect func(*sqlmock.ExpectedQuery)) (string, time.Duration) {
+				cycle := func(expect func(*sqlmock.ExpectedQuery), success bool) time.Duration {
+					t.Helper()
 					expectRequired(m)
 					expectOptional(m)
 					expectJobInventory(m).WillReturnRows(jobRows())
@@ -67,23 +93,25 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 					time.Sleep(interval - took)
 					assert.Equal(t, "SET 'requests' = 301\n", charts["lock_stats_requests_OBJECT"])
 					assert.Contains(t, charts["user_connections"], "= 15\n")
-					return charts["locks_by_resource_OBJECT"], took
+					assert.NotContains(t, charts, "locks_by_resource_KEY")
+					if success {
+						require.Equal(t, "SET 'locks' = 32\n", charts["locks_by_resource_OBJECT"])
+						require.Equal(t, "SET 'locks' = 6\n", charts["locks_by_resource_PAGE"])
+					} else {
+						assert.Equal(t, "SET 'locks' = \n", charts["locks_by_resource_OBJECT"])
+						assert.Equal(t, "SET 'locks' = \n", charts["locks_by_resource_PAGE"])
+					}
+					return took
 				}
 
-				chart, _ := cycle(counted)
-				require.Equal(t, "SET 'locks' = 32\n", chart)
+				cycle(counted, true)
 				for range 2 {
-					chart, took := cycle(test.fail)
-					assert.Empty(t, chart)
-					assert.Equal(t, test.wantTime, took)
+					assert.Equal(t, test.wantTime, cycle(test.fail, false))
 					for range test.wantSkipped {
-						chart, took = cycle(nil)
-						assert.Empty(t, chart)
-						assert.Zero(t, took)
+						assert.Zero(t, cycle(nil, false))
 					}
 				}
-				chart, _ = cycle(counted)
-				assert.Equal(t, "SET 'locks' = 32\n", chart)
+				cycle(counted, true)
 				assert.Equal(t, 1, strings.Count(log.String(), test.wantLog), log.String())
 			})
 		})

@@ -179,7 +179,7 @@ func backupSamples(t *testing.T, limit int) func(backupPoll) map[string]string {
 			if err := c.collectSessions(ctx); err != nil {
 				return err
 			}
-			if err := c.collectDatabaseStatus(ctx); err != nil {
+			if _, err := c.collectDatabaseStatus(ctx); err != nil {
 				return err
 			}
 			c.collectBackups(ctx)

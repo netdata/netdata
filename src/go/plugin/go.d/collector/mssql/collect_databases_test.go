@@ -16,7 +16,7 @@ func TestCollector_CounterDatabases(t *testing.T) {
 	c, m := mockCollector(t)
 	rows := requiredCounterRows()
 	for _, database := range []string{
-		"_Total", "mssqlsystemresource", "master", "AppDB", "Offline",
+		"master", "AppDB", "Offline",
 		"model_AppDB",  // a user database with the prefix of internal ones
 		"model_msdb",   // SQL Server does not list its internal databases
 		"BeingCreated", // not listed before CREATE DATABASE ends
@@ -56,6 +56,54 @@ func TestCollector_CounterDatabases(t *testing.T) {
 	}, databasesByMetric(c))
 }
 
+// Database charts keep trimmed labels. Log counters must first match the actual catalog name.
+func TestCollector_DatabaseCounterIdentity(t *testing.T) {
+	for name, test := range map[string]struct {
+		other string
+		user  string
+	}{
+		"system database":   {"master", " master"},
+		"internal database": {"model_msdb", " model_msdb"},
+		"hidden database":   {"AppDB", " AppDB"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			// Interleave the rows so a match on the label would combine two different files.
+			rows := requiredCounterRows().
+				AddRow("SQLServer:Databases", "Log File(s) Size (KB)", test.user, 16376).
+				AddRow("SQLServer:Databases", "Log File(s) Size (KB)", test.other, 2040).
+				AddRow("SQLServer:Databases", "Log File(s) Used Size (KB)", test.other, 20).
+				AddRow("SQLServer:Databases", "Log File(s) Used Size (KB)", test.user, 100).
+				AddRow("SQLServer:Databases", "Log Truncations", test.user, 5).
+				AddRow("SQLServer:Databases", "Log Truncations", test.other, 7).
+				AddRow("SQLServer:Databases", "Log Shrinks", test.other, 3)
+			m.ExpectQuery(queryPerformanceCounters).WillReturnRows(rows)
+			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().
+				AddRow(1, "master", 0, false).AddRow(5, test.user, 0, false))
+
+			require.NoError(t, runCycle(t, c, t.Context(), databaseCounters(c)))
+			assert.Equal(t, map[string]float64{
+				"database_log_size_used":    100 * 1024,
+				"database_log_size_free":    (16376 - 100) * 1024,
+				"database_log_percent_used": 61,
+				"database_log_truncations":  5,
+			}, databaseMetricValues(t, c, test.other))
+		})
+	}
+}
+
+func databaseMetricValues(t *testing.T, c *Collector, wantDatabase string) map[string]float64 {
+	t.Helper()
+	got := make(map[string]float64)
+	c.MetricStore().Read().ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
+		if database, ok := labels.Get("database"); ok {
+			assert.Equal(t, wantDatabase, database)
+			got[metric] = value
+		}
+	})
+	return got
+}
+
 // databaseCounters runs the part of a cycle that the counters of databases depend on.
 func databaseCounters(c *Collector) func(context.Context) error {
 	return func(ctx context.Context) error {
@@ -63,11 +111,11 @@ func databaseCounters(c *Collector) func(context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := c.collectDatabaseStatus(ctx); err != nil {
+		userDatabases, err := c.collectDatabaseStatus(ctx)
+		if err != nil {
 			return err
 		}
-		c.writeDatabaseCounters(counters)
-		c.writeDatabaseLogCounters(counters)
+		c.writePerformanceCounters(counters, userDatabases)
 		return nil
 	}
 }
@@ -164,14 +212,7 @@ func TestCollector_DatabaseLogCounters(t *testing.T) {
 
 			require.NoError(t, runCycle(t, c, t.Context(), databaseCounters(c)))
 
-			got := make(map[string]float64)
-			c.MetricStore().Read().ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
-				if database, ok := labels.Get("database"); ok {
-					assert.Equal(t, "AppDB", database)
-					got[metric] = value
-				}
-			})
-			assert.Equal(t, test.want, got)
+			assert.Equal(t, test.want, databaseMetricValues(t, c, "AppDB"))
 		})
 	}
 }

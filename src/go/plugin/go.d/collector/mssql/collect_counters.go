@@ -6,8 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"slices"
 	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 // Objects of the performance counters, without the server prefix. Some counters exist in more than one object:
@@ -30,31 +31,42 @@ const (
 	totalInstance = "_Total" // the sum of the other instances of a counter
 )
 
-// performanceCounter is one row of sys.dm_os_performance_counters.
-type performanceCounter struct {
-	name     string
-	instance string // a database or a lock resource type, empty when the object has a single instance
-	value    int64
+// Performance counters are identified by object, instance and counter name.
+// Instance is empty for single-instance objects. Database names retain leading spaces.
+type counterInstance struct {
+	object string
+	name   string
 }
 
-// performanceCounters holds one reading of the view, by object.
-type performanceCounters map[string][]performanceCounter
+type counterGroup struct {
+	counterInstance
+	values counterValues
+}
+
+type counterValues map[string]int64
 
 // readPerformanceCounters fails when a counter that every SQL Server has is missing. Other counters can be
 // missing in old versions and leave a gap.
-func (c *Collector) readPerformanceCounters(ctx context.Context) (performanceCounters, error) {
-	counters := make(performanceCounters)
+func (c *Collector) readPerformanceCounters(ctx context.Context) ([]counterGroup, error) {
+	var groups []counterGroup
+	byInstance := make(map[counterInstance]counterValues)
+	var object, name, instance string
+	var value int64
 	err := c.queryRows(ctx, queryPerformanceCounters, "performance counters", func(rows *sql.Rows) error {
-		var object string
-		var pc performanceCounter
-		if err := rows.Scan(&object, &pc.name, &pc.instance, &pc.value); err != nil {
+		if err := rows.Scan(&object, &name, &instance, &value); err != nil {
 			return err
 		}
 		// The prefix is "SQLServer:" for the default instance and "MSSQL$NAME:" for a named one.
 		object = strings.TrimSpace(object[strings.LastIndexByte(object, ':')+1:])
-		pc.name = strings.TrimSpace(pc.name)
-		pc.instance = strings.TrimSpace(pc.instance)
-		counters[object] = append(counters[object], pc)
+		key := counterInstance{object: object, name: instance}
+		values := byInstance[key]
+		if values == nil {
+			// Keep the first-seen order when distinct SQL names render as the same chart label.
+			values = make(counterValues)
+			byInstance[key] = values
+			groups = append(groups, counterGroup{counterInstance: key, values: values})
+		}
+		values[strings.TrimSpace(name)] = value
 		return nil
 	})
 	if err != nil {
@@ -66,20 +78,44 @@ func (c *Collector) readPerformanceCounters(ctx context.Context) (performanceCou
 		{objectSQLErrors, counterSQLErrors, totalInstance},
 		{objectAccessMethods, counterPageSplits, ""},
 	} {
-		if !slices.ContainsFunc(counters[required.object], func(pc performanceCounter) bool {
-			return pc.name == required.name && pc.instance == required.instance
-		}) {
+		key := counterInstance{object: required.object, name: required.instance}
+		if _, ok := byInstance[key][required.name]; !ok {
 			return nil, fmt.Errorf("performance counter '%s:%s' not found", required.object, required.name)
 		}
 	}
-	return counters, nil
+	return groups, nil
 }
 
-func (c *Collector) writeInstanceCounters(counters performanceCounters) {
+func (c *Collector) writePerformanceCounters(groups []counterGroup, userDatabases map[string]bool) {
+	for _, group := range groups {
+		switch group.object {
+		case objectDatabases:
+			c.writeDatabaseCounters(group.name, group.values, userDatabases[group.name])
+		case objectLocks:
+			c.writeLockCounters(group.name, group.values)
+		case objectSQLStatistics:
+			c.writeSQLStatistics(group.values)
+		case objectSQLErrors:
+			if group.name == totalInstance {
+				c.metrics.instance.sqlErrors.ObserveTotal(float64(group.values[counterSQLErrors]))
+			}
+		case objectAccessMethods:
+			if group.name == "" {
+				c.metrics.instance.pageSplits.ObserveTotal(float64(group.values[counterPageSplits]))
+			}
+		case objectMemoryManager:
+			c.writeMemoryManager(group.values)
+		case objectBufferManager:
+			c.writeBufferManager(group.values)
+		}
+	}
+}
+
+func (c *Collector) writeSQLStatistics(counters counterValues) {
 	m := &c.metrics.instance
-	for _, pc := range counters[objectSQLStatistics] {
-		value := float64(pc.value)
-		switch pc.name {
+	for name, n := range counters {
+		value := float64(n)
+		switch name {
 		case counterBatchRequests:
 			m.batchRequests.ObserveTotal(value)
 		case "SQL Compilations/sec":
@@ -94,45 +130,33 @@ func (c *Collector) writeInstanceCounters(counters performanceCounters) {
 			m.autoParamFailed.ObserveTotal(value)
 		}
 	}
-	for _, pc := range counters[objectSQLErrors] {
-		if pc.name == counterSQLErrors && pc.instance == totalInstance {
-			m.sqlErrors.ObserveTotal(float64(pc.value))
-		}
-	}
-	for _, pc := range counters[objectAccessMethods] {
-		if pc.name == counterPageSplits {
-			m.pageSplits.ObserveTotal(float64(pc.value))
-		}
-	}
-	for _, pc := range counters[objectMemoryManager] {
-		switch pc.name {
-		case "Total Server Memory (KB)":
-			m.memoryTotal.Observe(float64(pc.value * 1024))
-		case "Connection Memory (KB)":
-			m.memoryConnection.Observe(float64(pc.value * 1024))
-		case "Memory Grants Pending":
-			m.memoryPendingGrants.Observe(float64(pc.value))
-		case "External benefit of memory":
-			m.memoryExternalBenefit.Observe(float64(pc.value))
-		}
-	}
-	c.writeBufferManager(counters[objectBufferManager])
 }
 
-func (c *Collector) writeBufferManager(counters []performanceCounter) {
+func (c *Collector) writeMemoryManager(counters counterValues) {
 	m := &c.metrics.instance
-	var hits, hitsBase int64
-	for _, pc := range counters {
-		value := float64(pc.value)
-		switch pc.name {
+	for name, n := range counters {
+		switch name {
+		case "Total Server Memory (KB)":
+			m.memoryTotal.Observe(float64(n * 1024))
+		case "Connection Memory (KB)":
+			m.memoryConnection.Observe(float64(n * 1024))
+		case "Memory Grants Pending":
+			m.memoryPendingGrants.Observe(float64(n))
+		case "External benefit of memory":
+			m.memoryExternalBenefit.Observe(float64(n))
+		}
+	}
+}
+
+func (c *Collector) writeBufferManager(counters counterValues) {
+	m := &c.metrics.instance
+	for name, n := range counters {
+		value := float64(n)
+		switch name {
 		case "Page reads/sec":
 			m.bufferPageReads.ObserveTotal(value)
 		case "Page writes/sec":
 			m.bufferPageWrites.ObserveTotal(value)
-		case "Buffer cache hit ratio":
-			hits = pc.value
-		case "Buffer cache hit ratio base":
-			hitsBase = pc.value
 		case "Checkpoint pages/sec":
 			m.bufferCheckpointPages.ObserveTotal(value)
 		case "Page life expectancy":
@@ -145,20 +169,32 @@ func (c *Collector) writeBufferManager(counters []performanceCounter) {
 	}
 
 	// The ratio counter is only meaningful relative to its base counter.
-	if hitsBase > 0 {
-		m.bufferCacheHitRatio.Observe(float64(hits * 100 / hitsBase))
+	if base := counters["Buffer cache hit ratio base"]; base > 0 {
+		m.bufferCacheHitRatio.Observe(float64(counters["Buffer cache hit ratio"] * 100 / base))
 	}
 }
 
-func (c *Collector) writeDatabaseCounters(counters performanceCounters) {
+func (c *Collector) writeDatabaseCounters(database string, values counterValues, user bool) {
+	// Workload counters include system databases and can precede catalog visibility
+	// during CREATE DATABASE. Log usage and maintenance need a visible user database.
+	workload := isWorkloadDatabase(database)
+	if !workload && !user {
+		return
+	}
+	labels := c.metrics.databaseLabels(database)
+	if workload {
+		c.writeWorkloadCounters(values, labels)
+	}
+	if user {
+		c.writeDatabaseLogCounters(values, labels)
+	}
+}
+
+func (c *Collector) writeWorkloadCounters(counters counterValues, labels metrix.LabelSet) {
 	m := &c.metrics.database
-	for _, pc := range counters[objectDatabases] {
-		if pc.instance == totalInstance || pc.instance == "mssqlsystemresource" || !isWorkloadDatabase(pc.instance) {
-			continue
-		}
-		labels := c.metrics.databaseLabels(pc.instance)
-		value := float64(pc.value)
-		switch pc.name {
+	for name, n := range counters {
+		value := float64(n)
+		switch name {
 		case "Active Transactions":
 			m.activeTransactions.Observe(value, labels)
 		case "Transactions/sec":
@@ -177,48 +213,32 @@ func (c *Collector) writeDatabaseCounters(counters performanceCounters) {
 	}
 }
 
-// writeDatabaseLogCounters covers the user databases that collectDatabaseStatus found in the same cycle.
-func (c *Collector) writeDatabaseLogCounters(counters performanceCounters) {
+func (c *Collector) writeDatabaseLogCounters(counters counterValues, labels metrix.LabelSet) {
 	m := &c.metrics.database
-	sizeKB, usedKB := make(map[string]int64), make(map[string]int64)
-	for _, pc := range counters[objectDatabases] {
-		if !c.userDatabases[pc.instance] || pc.value < 0 {
-			continue
-		}
-		switch pc.name {
-		case "Log Truncations":
-			m.logTruncations.ObserveTotal(float64(pc.value), c.metrics.databaseLabels(pc.instance))
-		case "Log Shrinks":
-			m.logShrinks.ObserveTotal(float64(pc.value), c.metrics.databaseLabels(pc.instance))
-		case "Log File(s) Size (KB)":
-			sizeKB[pc.instance] = pc.value
-		case "Log File(s) Used Size (KB)":
-			usedKB[pc.instance] = pc.value
-		}
+	if n, ok := counters["Log Truncations"]; ok && n >= 0 {
+		m.logTruncations.ObserveTotal(float64(n), labels)
+	}
+	if n, ok := counters["Log Shrinks"]; ok && n >= 0 {
+		m.logShrinks.ObserveTotal(float64(n), labels)
 	}
 
-	for database, used := range usedKB {
-		size := sizeKB[database]
-		if size == 0 {
-			continue
-		}
-		labels := c.metrics.databaseLabels(database)
-		m.logSizeUsed.Observe(float64(used)*1024, labels)
-		m.logSizeFree.Observe(float64(max(size-used, 0))*1024, labels)
-		m.logPercentUsed.Observe(float64(used*10000/size), labels) // hundredths of a percent
+	size := counters["Log File(s) Size (KB)"]
+	used, ok := counters["Log File(s) Used Size (KB)"]
+	if size <= 0 || !ok || used < 0 {
+		return
 	}
+	m.logSizeUsed.Observe(float64(used)*1024, labels)
+	m.logSizeFree.Observe(float64(max(size-used, 0))*1024, labels)
+	m.logPercentUsed.Observe(float64(used*10000/size), labels) // hundredths of a percent
 }
 
 // writeLockCounters writes the lock activity of each lock resource type.
-func (c *Collector) writeLockCounters(counters performanceCounters) {
+func (c *Collector) writeLockCounters(resource string, values counterValues) {
 	m := &c.metrics.lock
-	for _, pc := range counters[objectLocks] {
-		if pc.instance == totalInstance {
-			continue
-		}
-		labels := c.metrics.lockResourceLabels(pc.instance)
-		value := float64(pc.value)
-		switch pc.name {
+	labels := c.metrics.lockResourceLabels(resource)
+	for name, n := range values {
+		value := float64(n)
+		switch name {
 		case "Number of Deadlocks/sec":
 			m.deadlocks.ObserveTotal(value, labels)
 		case "Lock Waits/sec":

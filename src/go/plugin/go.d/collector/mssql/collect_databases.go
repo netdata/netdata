@@ -8,13 +8,6 @@ import (
 	"strings"
 )
 
-func (c *Collector) collectDatabases(ctx context.Context) error {
-	return runInOrder(ctx,
-		c.collectDatabaseSize,
-		c.collectDatabaseStatus,
-	)
-}
-
 // isWorkloadDatabase reports whether a database gets charts. SQL Server keeps internal
 // databases under the model_ prefix.
 func isWorkloadDatabase(name string) bool {
@@ -36,12 +29,13 @@ func (c *Collector) collectDatabaseSize(ctx context.Context) error {
 	})
 }
 
-func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
+// Return the user database names visible in this poll, including offline databases.
+func (c *Collector) collectDatabaseStatus(ctx context.Context) (map[string]bool, error) {
 	m := &c.metrics.database
 	clear(c.onlineDatabases)
 	c.onlineDatabases = c.onlineDatabases[:0]
-	c.userDatabases = make(map[string]bool)
-	return c.queryRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) error {
+	userDatabases := make(map[string]bool)
+	err := c.queryRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) error {
 		var id, state int64
 		var database string
 		var readOnly bool
@@ -49,7 +43,8 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 			return err
 		}
 		if id > 4 {
-			c.userDatabases[strings.TrimSpace(database)] = true
+			// Match RTRIM(instance_name) before trimming display labels. Leading spaces are significant.
+			userDatabases[strings.TrimRight(database, " ")] = true
 		}
 		if !isWorkloadDatabase(database) {
 			return nil
@@ -67,4 +62,5 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 		m.accessMode.ObserveStateSet(activeState(accessMode), labels)
 		return nil
 	})
+	return userDatabases, err
 }

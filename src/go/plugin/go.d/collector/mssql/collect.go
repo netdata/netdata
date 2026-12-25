@@ -26,7 +26,11 @@ func (c *Collector) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.collectDatabases(ctx); err != nil {
+	if err := c.collectDatabaseSize(ctx); err != nil {
+		return err
+	}
+	userDatabases, err := c.collectDatabaseStatus(ctx)
+	if err != nil {
 		return err
 	}
 	io, err := c.readDatabaseIO(ctx)
@@ -36,10 +40,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	if err := c.collectWaits(ctx); err != nil {
 		return err
 	}
-	c.writeInstanceCounters(counters)
-	c.writeDatabaseCounters(counters)
-	c.writeDatabaseLogCounters(counters)
-	c.writeLockCounters(counters)
+	c.writePerformanceCounters(counters, userDatabases)
 	c.collectLoad(ctx)
 	c.collectTempdb(ctx)
 	c.collectBackups(ctx)

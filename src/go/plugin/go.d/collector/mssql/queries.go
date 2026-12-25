@@ -77,6 +77,7 @@ CROSS JOIN (
 
 // queryPerformanceCounters reads the counters of all charts at once. A filter on object_name would be slow: it
 // compares the text of thousands of rows, more with each database. The caller picks the objects instead.
+// Exclude reserved instances under the server collation. Only Errors/sec needs its total.
 const queryPerformanceCounters = `
 SELECT
   RTRIM(object_name) AS object_name,
@@ -96,7 +97,8 @@ WHERE counter_name IN (
   'Log Bytes Flushed/sec', 'Log Flushes/sec', 'Log Growths', 'Log Truncations', 'Log Shrinks',
   'Log File(s) Size (KB)', 'Log File(s) Used Size (KB)',
   'Number of Deadlocks/sec', 'Lock Waits/sec', 'Lock Timeouts/sec', 'Lock Requests/sec'
-);
+)
+AND (instance_name IS NULL OR instance_name NOT IN ('_Total', 'mssqlsystemresource') OR counter_name = 'Errors/sec');
 `
 
 const queryProcessMemory = `

@@ -54,6 +54,9 @@ func TestCollector_Collect(t *testing.T) {
 	full, ok := reader.MeasureSet("database_time_without_backup", metrix.Labels{"database": "AppDB"})
 	require.True(t, ok)
 	assert.Equal(t, []float64{70}, full.Values)
+	locks, ok := reader.MeasureSet("locks", metrix.Labels{"resource": "OBJECT"})
+	require.True(t, ok)
+	assert.Equal(t, []float64{32}, locks.Values)
 	for name, want := range map[string][]float64{
 		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 		"tasks_waiting":   {6, 11, 4},
@@ -140,7 +143,6 @@ func TestCollector_Collect(t *testing.T) {
 				"lock_stats_waits":     20,
 				"lock_stats_timeouts":  8,
 				"lock_stats_requests":  301,
-				"locks_count":          32,
 			},
 		},
 		{

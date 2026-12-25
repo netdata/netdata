@@ -162,7 +162,7 @@ func requiredCounterRows() *sqlmock.Rows {
 		AddRow("MSSQL$PROD:Access Methods", "Page Splits/sec", "", 161)
 }
 
-// allCounterRows also has rows that belong to no chart: other objects with the same counter, and totals.
+// allCounterRows also has rows from other objects with the same counter.
 func allCounterRows() *sqlmock.Rows {
 	rows := requiredCounterRows()
 	for _, r := range []struct {
@@ -203,7 +203,6 @@ func allCounterRows() *sqlmock.Rows {
 		{"Locks", "Lock Waits/sec", "OBJECT", 20},
 		{"Locks", "Lock Timeouts/sec", "OBJECT", 8},
 		{"Locks", "Lock Requests/sec", "OBJECT", 301},
-		{"Locks", "Lock Requests/sec", "_Total", 302},
 	} {
 		// The server returns only the counters that the query asks for.
 		if strings.Contains(queryPerformanceCounters, "'"+r.name+"'") {
