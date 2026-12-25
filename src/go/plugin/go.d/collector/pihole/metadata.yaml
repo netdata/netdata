@@ -252,7 +252,7 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: A
-                - name: AAA
+                - name: AAAA
                 - name: ANY
                 - name: SRV
                 - name: SOA
@@ -291,8 +291,8 @@ modules:
                 - name: SPECIAL_DOMAIN
                 - name: CACHE_STALE
                 - name: EXTERNAL_BLOCKED_EDE15
-            - name: pihole.dns_replies_by_status
-              description: Pi-hole DNS Replies by Status
+            - name: pihole.dns_replies_by_type
+              description: Pi-hole DNS Replies by Type
               unit: replies/s
               chart_type: stacked
               dimensions:
