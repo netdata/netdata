@@ -461,12 +461,11 @@ the template is:
 
     -   `percentage-of-absolute-row`
 
-        the % of this value compared to the total of all dimensions
+        this value as a percentage of the total across updated dimensions
 
     -   `percentage-of-incremental-row`
 
-        the % of this value compared to the incremental total of
-        all dimensions
+        the increase in this counter as a percentage of the total increase across updated dimensions
 
 -   `multiplier`
 
@@ -878,10 +877,11 @@ data collection is defined as a series of `BEGIN` -> `SET` -> `END` lines
 
   -   `pending` is any non-empty word, for example `1`. With it, Netdata calculates the time since the previous update from `seconds` and `microseconds`, as for its internal collectors, so each update is placed at its collection time even when it arrives late or after missed updates: `END 1700000010 250000 1`. Use it, for example, for data that is aggregated and sent some seconds later. Times must increase for each chart: Netdata ignores an update whose time is not after the chart's last collection time, stores nothing for it, and measures the next update's rate from the last update it accepted. When Netdata's own clock is also not after the chart's last collection time (the system clock stepped back), the next update it accepts starts the rates of its `incremental` and `percentage-of-incremental-row` dimensions anew instead: the counter growth while the clock was behind is not stored, and their rates resume from that update. The last collection time of a new chart is its first update's time aligned to the `update_every` boundary, plus half a second without `store_first`. The chart option `store_first` also aligns the chart to whole seconds and keeps the first update, which Netdata otherwise does not store.
 
-For an `absolute` dimension, an accepted update with an empty or omitted `SET` breaks interpolation even
-when no storage slot is due yet. When readings resume, the Agent leaves any intermediate slots empty and
-uses the new reading for the last due slot under the usual storage rules. If the plugin skips the chart
-entirely, the Agent can still interpolate between valid readings.
+For `absolute`, `percentage-of-absolute-row` and `percentage-of-incremental-row` dimensions, an empty or
+omitted `SET` in an accepted update breaks interpolation for that dimension, even between storage boundaries.
+When readings resume, the Agent leaves intermediate slots empty and uses the new value or calculated share
+for the last due slot under the usual storage rules. The Agent can still interpolate between valid readings
+for other dimensions or when the plugin skips the chart entirely.
 
 More `SET` lines may appear to update all the dimensions of the chart.
 All of them in one `BEGIN` -> `END` block.
