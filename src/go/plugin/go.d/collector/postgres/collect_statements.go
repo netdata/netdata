@@ -34,6 +34,9 @@ func statementSourceGone(err error) bool {
 	if errors.Is(err, sql.ErrNoRows) {
 		return true // extension was dropped
 	}
+	if _, ok := errors.AsType[untrustedStatementSource](err); ok {
+		return true
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return false
@@ -46,37 +49,77 @@ func statementSourceGone(err error) bool {
 	return false
 }
 
-const statementSourceColumns = `e.extversion, current_setting('server_version_num')::integer AS server_version,
-       to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started`
+// statementSourceColumns select a statementSourceID from the extension e and its schema n.
+const statementSourceColumns = `n.nspname,
+       ` + pgfunc.UntrustedOwnerSQL + ` AS untrusted_owner,
+       e.extversion,
+       pg_catalog.current_setting('server_version_num')::integer AS server_version,
+       pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started`
 
 // queryStatementExtension finds the extension when the monitoring role may execute its function: revoking EXECUTE
 // turns query statistics off.
+//
+// Any user who may create objects in the extension's schema can take the name of a view that the installed version
+// does not have, and PostgreSQL runs the functions of a view with the rights of the user who reads it. So has_info
+// requires that the extension owns the view.
+//
+// A grant on the two columns the collector reads is enough. They are looked up in pg_attribute, because
+// has_column_privilege fails for the name of a column that another user's view does not have.
 func queryStatementExtension() string {
 	return `
-SELECT n.nspname,
-       coalesce(current_setting('pg_stat_statements.max', true), '') AS max,
-       current_setting('block_size') AS block_size,
+SELECT coalesce(pg_catalog.current_setting('pg_stat_statements.max', true), '') AS max,
+       pg_catalog.current_setting('block_size') AS block_size,
+       EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) c.oid
+         WHERE c.relnamespace OPERATOR(pg_catalog.=) n.oid
+           AND c.relname OPERATOR(pg_catalog.=) 'pg_stat_statements_info'
+           AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+           AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+           AND d.refobjid OPERATOR(pg_catalog.=) e.oid
+           AND d.deptype OPERATOR(pg_catalog.=) 'e'
+           AND (
+             SELECT pg_catalog.count(*)
+             FROM pg_catalog.pg_attribute a
+             WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+               AND a.attname OPERATOR(pg_catalog.=) ANY (ARRAY['dealloc', 'stats_reset']::pg_catalog.name[])
+               AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+           ) OPERATOR(pg_catalog.=) 2
+       ) AS has_info,
        ` + statementSourceColumns + `
-FROM pg_extension e
-         JOIN pg_namespace n ON n.oid = e.extnamespace
-         JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'pg_stat_statements' AND p.pronargs = 1
-WHERE e.extname = 'pg_stat_statements'
-  AND has_function_privilege(p.oid, 'EXECUTE');
+FROM pg_catalog.pg_extension e
+         JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
+         JOIN pg_catalog.pg_proc p ON p.pronamespace OPERATOR(pg_catalog.=) n.oid
+    AND p.proname OPERATOR(pg_catalog.=) 'pg_stat_statements' AND p.pronargs OPERATOR(pg_catalog.=) 1
+WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements'
+  AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE');
 `
 }
 
-// statementSourceID identifies the capabilities used to interpret a snapshot.
+// statementSourceID identifies the capabilities used to interpret a snapshot, and the schema of the extension: after
+// ALTER EXTENSION ... SET SCHEMA the old names are free for other users' objects.
 type statementSourceID struct {
-	version       string // installed SQL extension version
-	serverVersion int    // PostgreSQL server_version_num
-	started       string // UTC postmaster start with microsecond precision, independent of session formatting
+	schema         string
+	untrustedOwner string // see pgfunc.UntrustedOwnerSQL; empty in every source that is read
+	version        string // installed SQL extension version
+	serverVersion  int    // PostgreSQL server_version_num
+	started        string // UTC postmaster start with microsecond precision, independent of session formatting
+}
+
+// untrustedStatementSource is the error of an extension with a pgfunc.UntrustedOwnerSQL finding, which it holds.
+type untrustedStatementSource string
+
+func (owner untrustedStatementSource) Error() string {
+	return pgfunc.UntrustedOwnerReason("pg_stat_statements", string(owner))
 }
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
 type statementSource struct {
 	statementSourceID
 	function   string // schema-qualified pg_stat_statements function, quoted
-	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
+	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty without a readable one
 	execTime   string // total_exec_time (1.8+) or total_time
 	planning   bool   // plans and total_plan_time (1.8+)
 	toplevel   bool   // 1.9+
@@ -94,9 +137,11 @@ func (s *statementSource) entriesOnly() bool {
 // detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database, its library is
 // not preloaded (the setting exists only then) or the monitoring role may not execute it.
 func (c *Collector) detectStatementSource() (*statementSource, error) {
-	var schema, maxEntries, blockSize string
+	var maxEntries, blockSize string
+	var hasInfo bool
 	var id statementSourceID
-	err := c.queryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &id.version, &id.serverVersion, &id.started)
+	err := c.queryRow(queryStatementExtension(),
+		&maxEntries, &blockSize, &hasInfo, &id.schema, &id.untrustedOwner, &id.version, &id.serverVersion, &id.started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -106,25 +151,23 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	if maxEntries == "" {
 		return nil, nil
 	}
+	if id.untrustedOwner != "" {
+		return nil, untrustedStatementSource(id.untrustedOwner)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
 	defer cancel()
-	cols, err := sqlquery.FetchTableColumns(ctx, c.db, schema, "pg_stat_statements", sqlquery.PlaceholderDollar, nil)
+	cols, err := sqlquery.FetchTableColumns(ctx, c.db, id.schema, "pg_stat_statements", sqlquery.PlaceholderDollar, nil)
 	if err != nil {
 		return nil, err
 	}
 	if len(cols) == 0 {
 		return nil, nil
 	}
-	infoCols, err := sqlquery.FetchTableColumns(ctx, c.db, schema, "pg_stat_statements_info",
-		sqlquery.PlaceholderDollar, nil)
-	if err != nil {
-		return nil, err
-	}
 
 	src := &statementSource{
 		statementSourceID: id,
-		function:          pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
+		function:          pgx.Identifier{id.schema, "pg_stat_statements"}.Sanitize(),
 		execTime:          "total_time",
 		planning:          cols["plans"] && cols["total_plan_time"],
 		toplevel:          cols["toplevel"],
@@ -135,8 +178,8 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	if cols["total_exec_time"] {
 		src.execTime = "total_exec_time"
 	}
-	if infoCols["dealloc"] && infoCols["stats_reset"] {
-		src.info = pgx.Identifier{schema, "pg_stat_statements_info"}.Sanitize()
+	if hasInfo {
+		src.info = pgx.Identifier{id.schema, "pg_stat_statements_info"}.Sanitize()
 	}
 	for _, col := range []string{"userid", "dbid", "queryid", "calls", "rows", src.execTime,
 		"shared_blks_hit", "shared_blks_read", "temp_blks_read", "temp_blks_written"} {
@@ -171,37 +214,48 @@ func (f statementFacts) sameScan(other statementFacts) bool {
 
 // queryStatementFacts reads what decides how the next snapshot is interpreted. pg_has_role covers superusers.
 func queryStatementFacts(src *statementSource) string {
-	dealloc, deallocReset, join := "NULL::bigint", "NULL::float8", ""
-	if src.info != "" {
-		dealloc, deallocReset, join = "i.dealloc", "extract(epoch from i.stats_reset)::float8", "\nCROSS JOIN "+src.info+" i"
-	}
 	// Older backends check membership, including NOINHERIT memberships. PostgreSQL 15+ checks inherited privileges.
 	readAllStats := "MEMBER"
 	if src.serverVersion >= pgVersion15 {
 		readAllStats = "USAGE"
 	}
 	return `
-SELECT current_setting('pg_stat_statements.track') AS track,
-       coalesce(current_setting('pg_stat_statements.track_planning', true), 'off') AS track_planning,
-       extract(epoch from now())::float8 AS now,
-       pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
-       ` + dealloc + ` AS dealloc,
-       ` + deallocReset + ` AS dealloc_reset,
-       r.oid::int8 AS role_oid,
+SELECT pg_catalog.current_setting('pg_stat_statements.track') AS track,
+       coalesce(pg_catalog.current_setting('pg_stat_statements.track_planning', true), 'off') AS track_planning,
+       extract(epoch from pg_catalog.now())::double precision AS now,
+       pg_catalog.pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
+       r.oid::bigint AS role_oid,
        ` + statementSourceColumns + `
 FROM pg_catalog.pg_extension e
-JOIN pg_catalog.pg_roles r ON r.rolname = current_user` + join + `
-WHERE e.extname = 'pg_stat_statements';
+JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
+JOIN pg_catalog.pg_roles r ON r.rolname OPERATOR(pg_catalog.=) current_user
+WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements';
 `
 }
 
+func queryStatementEvictions(src *statementSource) string {
+	return `
+SELECT dealloc, extract(epoch from stats_reset)::double precision AS dealloc_reset
+FROM ` + src.info + `;
+`
+}
+
+// readStatementFacts reads the info view only when the facts show that src still describes the extension. The view is
+// not part of the facts query, because PostgreSQL can already run its functions while it plans a query.
 func (c *Collector) readStatementFacts(src *statementSource) (statementFacts, error) {
 	var f statementFacts
 	var trackPlanning string
 	err := c.queryRow(queryStatementFacts(src),
-		&f.track, &trackPlanning, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset, &f.roleOID,
-		&f.version, &f.serverVersion, &f.started)
+		&f.track, &trackPlanning, &f.now, &f.readAllStats, &f.roleOID,
+		&f.schema, &f.untrustedOwner, &f.version, &f.serverVersion, &f.started)
+	if err != nil {
+		return f, err
+	}
 	f.trackPlanning = trackPlanning == "on"
+	if src.info == "" || f.statementSourceID != src.statementSourceID {
+		return f, nil
+	}
+	err = c.queryRow(queryStatementEvictions(src), &f.dealloc, &f.deallocReset)
 	return f, err
 }
 
