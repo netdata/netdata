@@ -28,6 +28,8 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 	db := openAdmin(t)
 	existing := createTestDatabase(t, db, "existing")
 	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
+	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL'")
+	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL' WITH DIFFERENTIAL")
 	created, running := holdCreateDatabase(t, db)
 
 	newCollector := func(t *testing.T) *Collector {
@@ -52,9 +54,19 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 			"database": existing,
 		})
 		assert.True(t, ok, "log size of the existing database")
+		_, ok = c.MetricStore().Read().MeasureSet("database_time_without_backup", metrix.Labels{
+			"database": existing,
+		})
+		assert.True(t, ok, "time without a backup of the existing database")
+		// A full backup can fall back to creation age. Only matching msdb history
+		// can produce the differential dimension.
+		_, ok = c.MetricStore().Read().Value("database_time_without_backup_differential", metrix.Labels{
+			"database": existing,
+		})
+		assert.True(t, ok, "the existing database's backup must remain visible during CREATE DATABASE")
 	})
 	t.Run("top-queries", func(t *testing.T) {
-		response := newCollector(t).funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
+		response := callFunction(t.Context(), newCollector(t).funcRouter, "top-queries")
 		assert.Equal(t, 200, response.Status, response.Message)
 	})
 	t.Run("query-history", func(t *testing.T) {
@@ -66,6 +78,64 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 	})
 
 	assert.True(t, running(), "CREATE DATABASE must still run, otherwise nothing above was tested")
+}
+
+func TestIntegration_BackupHistory(t *testing.T) {
+	db := openAdmin(t)
+	name := createTestDatabase(t, db, "history")
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
+	c := New()
+	c.DSN = getDSN(t)
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(context.Background())
+	require.NoError(t, c.ensureConnection(t.Context()))
+
+	// Model cleanup holding a lock, without modifying any backup history.
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var lockedID int
+	require.NoError(t, tx.QueryRowContext(t.Context(), `
+SELECT backup_set_id FROM msdb.dbo.backupset WITH (XLOCK, ROWLOCK)
+WHERE database_name = @p1 AND type = 'I'`, name).Scan(&lockedID))
+	assert.Empty(t, timesWithoutBackup(t, c))
+	require.NoError(t, tx.Rollback())
+	require.Contains(t, timesWithoutBackup(t, c), name+" differential")
+
+	// A rapid rename can leave both the GUID and the whole creation second unchanged.
+	renamed := name + "_new"
+	mustExec(t, db, "ALTER DATABASE "+name+" MODIFY NAME = "+renamed)
+	defer mustExec(t, db, "ALTER DATABASE "+renamed+" MODIFY NAME = "+name)
+	got := timesWithoutBackup(t, c)
+	assert.Contains(t, got, renamed+" full")
+	assert.NotContains(t, got, renamed+" differential")
+}
+
+func TestIntegration_ClosedDatabase(t *testing.T) {
+	db := openAdmin(t)
+	name := createTestDatabase(t, db, "autoclose")
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
+	mustExec(t, db, "ALTER DATABASE "+name+" SET AUTO_CLOSE ON")
+	mustExec(t, db, "USE "+name+"; SELECT DB_NAME()")
+	closed := func() bool {
+		var isClosed bool
+		err := db.QueryRowContext(t.Context(),
+			"SELECT CASE WHEN collation_name IS NULL THEN 1 ELSE 0 END FROM sys.databases WHERE name=@p1",
+			name).Scan(&isClosed)
+		return err == nil && isClosed
+	}
+	require.Eventually(t, closed, 15*time.Second, 100*time.Millisecond)
+	c := New()
+	c.DSN = getDSN(t)
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(context.Background())
+	require.NoError(t, c.ensureConnection(t.Context()))
+	assert.NotContains(t, timesWithoutBackup(t, c), name+" full")
+	assert.True(t, closed(), "reading backup ages must not reopen an idle database")
+	mustExec(t, db, "ALTER DATABASE "+name+" SET AUTO_CLOSE OFF")
+	assert.Contains(t, timesWithoutBackup(t, c), name+" differential")
 }
 
 func TestIntegration_RestoringDatabase(t *testing.T) {
@@ -115,12 +185,17 @@ func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
 func holdCreateDatabase(t *testing.T, db *sql.DB) (name string, running func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// The backup history knows the name from an earlier database.
+	name = fmt.Sprintf("nd_created_%d", time.Now().UnixNano())
+	mustExec(t, db, "CREATE DATABASE "+name)
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
+	mustExec(t, db, "DROP DATABASE "+name)
+
 	model, err := db.Conn(ctx)
 	require.NoError(t, err)
 	_, err = model.ExecContext(ctx, "USE model")
 	require.NoError(t, err)
 
-	name = fmt.Sprintf("nd_created_%d", time.Now().UnixNano())
 	done := make(chan error, 1)
 	go func() {
 		_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)

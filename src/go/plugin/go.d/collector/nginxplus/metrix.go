@@ -4,27 +4,26 @@ package nginxplus
 
 import (
 	"maps"
-	"math"
 	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 type metrics struct {
-	nginx        readings
-	connections  readings
-	ssl          readings
-	httpRequests readings
+	nginx        metrix.SnapshotMeasureSetGauge
+	connections  metrix.SnapshotMeasureSetGauge
+	ssl          metrix.SnapshotMeasureSetGauge
+	httpRequests metrix.SnapshotMeasureSetGauge
 
-	httpServerZones   entityGroup
-	httpLocationZones entityGroup
-	httpUpstreams     entityGroup
-	httpPeers         entityGroup
-	httpCaches        entityGroup
-	streamServerZones entityGroup
-	streamUpstreams   entityGroup
-	streamPeers       entityGroup
-	resolverZones     entityGroup
+	httpServerZones   *entityGroup
+	httpLocationZones *entityGroup
+	httpUpstreams     *entityGroup
+	httpPeers         *entityGroup
+	httpCaches        *entityGroup
+	streamServerZones *entityGroup
+	streamUpstreams   *entityGroup
+	streamPeers       *entityGroup
+	resolverZones     *entityGroup
 }
 
 func newMetrics(store metrix.CollectorStore) metrics {
@@ -49,30 +48,15 @@ func newMetrics(store metrix.CollectorStore) metrics {
 
 func (m *metrics) entityGroups() [9]*entityGroup {
 	return [...]*entityGroup{
-		&m.httpServerZones, &m.httpLocationZones, &m.httpUpstreams, &m.httpPeers, &m.httpCaches,
-		&m.streamServerZones, &m.streamUpstreams, &m.streamPeers, &m.resolverZones,
+		m.httpServerZones, m.httpLocationZones, m.httpUpstreams, m.httpPeers, m.httpCaches,
+		m.streamServerZones, m.streamUpstreams, m.streamPeers, m.resolverZones,
 	}
 }
 
-// readings is a snapshot measure set gauge: the only instrument that can keep the charts of a missing answer with
-// gaps. The chart template marks the cumulative fields as incremental.
-type readings struct {
-	metrix.SnapshotMeasureSetGauge
-	gap metrix.MeasureSetPoint // NaN in every field
-}
-
-// newReadings declares the fields of a write map, which ObserveFields then requires exactly.
-func newReadings(meter metrix.SnapshotMeter, name string, fields map[string]metrix.SampleValue) readings {
+func newReadings(m metrix.SnapshotMeter, name string, fields map[string]float64) metrix.SnapshotMeasureSetGauge {
 	specs := make([]metrix.MeasureFieldSpec, 0, len(fields))
-	gap := make([]metrix.SampleValue, 0, len(fields))
-	for _, field := range slices.Sorted(maps.Keys(fields)) {
-		specs = append(specs, metrix.MeasureFieldSpec{Name: field})
-		gap = append(gap, math.NaN())
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		specs = append(specs, metrix.MeasureFieldSpec{Name: key})
 	}
-	return readings{
-		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...)),
-		gap:                     metrix.MeasureSetPoint{Values: gap},
-	}
+	return m.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...))
 }
-
-func (r readings) observeGap(labels ...metrix.LabelSet) { r.ObservePoint(r.gap, labels...) }

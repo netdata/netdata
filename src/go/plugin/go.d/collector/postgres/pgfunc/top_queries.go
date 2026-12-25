@@ -54,7 +54,7 @@ func (c *statsViewCache) forget() {
 // detectStatsView detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. It returns a zero statsView when neither is installed.
 func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
-	const query = `SELECT extname, nspname, EXISTS (
+	const query = `SELECT extname, nspname, untrusted_owner, EXISTS (
 	SELECT 1 FROM pg_catalog.pg_class c
 	JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) c.oid
 	WHERE c.relnamespace OPERATOR(pg_catalog.=) provider.extnamespace
@@ -68,7 +68,7 @@ func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 FROM (` + preferredStatsProviderSQL + `) provider`
 
 	var found statsView
-	err := db.QueryRowContext(ctx, query).Scan(&found.name, &found.schema, &found.hasInfo)
+	err := db.QueryRowContext(ctx, query).Scan(&found.name, &found.schema, &found.untrustedOwner, &found.hasInfo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return statsView{}, nil
 	}
@@ -183,6 +183,10 @@ func (f *funcTopQueries) resolveColumns(
 	if !src.found() {
 		f.views.forget()
 		return detectedStats{}, nil, noQueryStatsResponse()
+	}
+	if resp := src.refusal(); resp != nil {
+		f.views.forget()
+		return detectedStats{}, nil, resp
 	}
 
 	viewCols, err := readViewColumns(ctx, db, src)

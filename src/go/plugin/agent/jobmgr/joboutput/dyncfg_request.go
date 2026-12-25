@@ -28,6 +28,10 @@ func (dcjc *DynCfgJobController) resolveRequest(request DynCfgJobRequest) (dynCf
 		return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, "invalid config ID format.")
 	}
 	command := dyncfg.CommandFromArgs(request.Args)
+	wire, failure := dcjc.parseRestoreCommand(&request, command)
+	if failure.valid {
+		return dynCfgTarget{}, failure
+	}
 	target := strings.TrimPrefix(id, dcjc.prefix)
 	module, name, hasName := strings.Cut(target, ":")
 	if module == "" {
@@ -40,7 +44,15 @@ func (dcjc *DynCfgJobController) resolveRequest(request DynCfgJobRequest) (dynCf
 			fmt.Sprintf("The specified module '%s' is not registered.", module),
 		)
 	}
-	if command == dyncfg.CommandAdd {
+	if wire.child {
+		if hasName || creator.InstancePolicy == collectorapi.InstancePolicySingle {
+			return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, "invalid restore template.")
+		}
+		name, hasName = request.Args[6], true
+	} else if command == dyncfg.CommandAdd {
+		if dcjc.templates != nil && (hasName || len(request.Args) != 3) {
+			return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, "invalid add arguments.")
+		}
 		if len(request.Args) < 3 {
 			return dynCfgTarget{}, newDynCfgFailure(
 				failureBadRequest,
@@ -50,9 +62,6 @@ func (dcjc *DynCfgJobController) resolveRequest(request DynCfgJobRequest) (dynCf
 		// The daemon saves an added job under the name it sent, so the name is
 		// validated as sent: rewriting it would adopt a different job.
 		name = request.Args[2]
-		if name == "" {
-			return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, "invalid or missing job name.")
-		}
 		hasName = true
 	} else if creator.InstancePolicy == collectorapi.InstancePolicySingle {
 		if id != dcjc.prefix+module {
@@ -78,6 +87,9 @@ func (dcjc *DynCfgJobController) resolveRequest(request DynCfgJobRequest) (dynCf
 			name = module
 		}
 	}
+	if name == "" {
+		return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, "invalid or missing job name.")
+	}
 	if err := dyncfg.JobNameRuleStrict(name); err != nil {
 		return dynCfgTarget{}, newDynCfgFailure(failureBadRequest, fmt.Sprintf("Unacceptable job name '%s': %v.", name, err))
 	}
@@ -93,6 +105,7 @@ func (dcjc *DynCfgJobController) resolveRequest(request DynCfgJobRequest) (dynCf
 	}
 	return dynCfgTarget{
 		command:    command,
+		wire:       wire,
 		module:     module,
 		name:       name,
 		resourceID: resourceID,

@@ -109,10 +109,11 @@ modules:
 
           <details><summary>Netdata's own statements</summary>
 
-          Every statement Netdata sends starts with the comment `/* netdata */`, which shows in `pg_stat_activity`, the
-          server log and the statement texts the statistics extensions record. The one exception is the check that
-          `target_session_attrs` in the DSN makes on each new connection, which the driver sends without it. The comment
-          tells Netdata's statements apart from those of applications that share the monitoring role:
+          Every statement Netdata sends has the comment `/* netdata */` after its first word, as in
+          `SELECT /* netdata */ ...`. It shows in `pg_stat_activity`, the server log and the statement texts the
+          statistics extensions record. The one exception is the check that `target_session_attrs` in the DSN makes on
+          each new connection, which the driver sends without it. The comment tells Netdata's statements apart from those
+          of applications that share the monitoring role:
 
           - They get no per-statement charts and no Plan Changes events. Query Plan opens on one of them only when no
             other statement can show a plan.
@@ -122,8 +123,8 @@ modules:
           example because a text holds a character the DSN database's encoding lacks, it warns and keeps the last list
           it read; until one read succeeds, Netdata's statements can take chart slots.
 
-          A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version lack the
-          comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
+          A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version can lack
+          the comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
           (PostgreSQL 12 and later), to clear the monitoring role's entries, and with them those of applications that
           use the role, run this in the database where `pg_stat_statements` is installed, as a superuser or a role
           granted `EXECUTE` on the function, replacing `netdata` with the monitoring role:
@@ -205,7 +206,7 @@ modules:
           |:---|:---|
           | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
           | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
-          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
+          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. The extension also needs [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). |
           | `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan Changes. Reading a recorded plan needs no separate connection or table grants. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
           | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
@@ -246,6 +247,20 @@ modules:
                  ```sql
                  CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
                  ```
+
+              3. Check who owns the extension, its schema, view and functions. Each owner can make the view run other
+                 code with the monitoring role's rights, so Netdata reads the extension only when all of them are
+                 superusers or roles that can become the monitoring role anyway. In databases created on PostgreSQL 15 or
+                 later, the `public` schema belongs to the owner of the database. If an application role owns the DSN
+                 database, move the extension to a schema of its own as an administrator:
+
+                 ```sql
+                 CREATE SCHEMA query_stats;
+                 GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+                 ALTER EXTENSION pg_stat_statements SET SCHEMA query_stats;
+                 ```
+
+                 Other users of the view then need `query_stats` in their `search_path` or in the view's name.
 
               The collector detects the extension within five minutes; the job needs no restart.
 
@@ -387,7 +402,7 @@ modules:
               group: Limits
               detailed_description: |
                 The collector charts the statements that spent the most execution and planning time, chosen again about
-                every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
+                every five minutes. Netdata's own statements, marked with `/* netdata */`, take no slot. Unlike the
                 table and index limits, 0 does not mean unlimited. Plan Changes records the plans of these statements.
             - name: transaction_time_histogram
               description: "Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket."
@@ -603,6 +618,32 @@ modules:
             when: The server is slow or blocked, for example by lock waits or heavy load.
             cause: Two queries of one data collection exceeded `timeout`, so Netdata failed the collection instead of making every remaining query wait. A timeout of a table, index, bloat or column statistics query fails only that query in its database and does not count.
             fix: Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
+          - error: "pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights"
+            when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
+            cause: The named role owns the extension, its schema, its view or one of its functions, but is neither a superuser nor a role that can become the monitoring role. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
+            fix: |
+              As a superuser, create the extension again in a schema of its own. If the error names `pg_stat_monitor`, use that name in these commands:
+
+              ```sql
+              BEGIN;
+              DROP EXTENSION pg_stat_statements;
+              CREATE SCHEMA query_stats;
+              GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+              CREATE EXTENSION pg_stat_statements SCHEMA query_stats;
+              COMMIT;
+              ```
+
+              This keeps the collected statistics, but removes privileges that you granted on the view. `DROP EXTENSION` fails if other objects, such as your own views, use the extension: drop those first and create them again afterwards.
+
+              Do not only change the owner of the view or function with `ALTER ... OWNER TO`. That keeps its definition, which the previous owner may have changed.
+
+              If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, you can grant them instead:
+
+              ```sql
+              GRANT netdata TO admin_role;
+              ```
+
+              You can also set `dsn` to a database where the extension has such owners. It collects statistics for the whole server.
           - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
             when: Query Plan explains a statement.
             cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.
@@ -763,7 +804,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices name the period and follow the statistics source.
               type: select
               required: true
@@ -1056,7 +1097,7 @@ modules:
 
                   Turn on `track_io_timing` on the server to fill the block read and write time columns.
           availability: |
-            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema; without either, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
+            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema, with [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional); otherwise, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -1077,7 +1118,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the sessions, highest first. Query duration shows the longest-running statements first.
               type: select
               required: true
@@ -1289,7 +1330,7 @@ modules:
               options: []
             - id: statement
               name: Statement
-              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed.
+              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, marked with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed.
               type: select
               required: true
               default: ""
@@ -1439,7 +1480,9 @@ modules:
                   Query Plan lists statements from `pg_stat_monitor` when it is installed in the DSN database, otherwise
                   from `pg_stat_statements` (see [Top Queries](#top-queries)). `pg_stat_monitor` must be version 2.4 or
                   later; older versions serve only Top Queries. The monitoring role needs `USAGE` on the extension's
-                  schema and `SELECT` on its whole view. For example, for `pg_stat_statements` in the `extensions` schema:
+                  schema and `SELECT` on its whole view, and the extension needs
+                  [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). For example, for
+                  `pg_stat_statements` in the `extensions` schema:
 
                   ```sql
                   GRANT USAGE ON SCHEMA extensions TO netdata;

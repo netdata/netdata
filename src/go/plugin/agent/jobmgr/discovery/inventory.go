@@ -3,6 +3,7 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,14 +38,28 @@ type InventoryIndex struct {
 	commands    PreparedCommandPort
 	diagnostics jobmgr.DiagnosticObserver
 
-	sources          map[string]map[uint64]SourceCandidate
-	sourceNames      map[string]map[string]uint64
-	presence         map[string]map[string]uint64
-	candidates       map[string]map[inventoryCandidateKey]SourceCandidate
+	sources          map[string]map[observedConfig]SourceCandidate
+	sourceNames      map[string]map[inventoryJob]uint64
+	presence         map[inventoryJob]map[string]uint64
+	candidates       map[inventoryJob]map[inventoryCandidateKey]SourceCandidate
 	versions         map[string]uint64
 	pending          map[string][]SourceInventoryBatch
 	incarnation      uint64
 	deliverySequence uint64
+}
+
+// FullName orders and serializes output changes. The pair owns source history.
+type inventoryJob struct {
+	module, name, fullName string
+}
+
+func inventoryIdentity(config confgroup.Config) inventoryJob {
+	return inventoryJob{module: config.Module(), name: config.Name(), fullName: config.FullName()}
+}
+
+type observedConfig struct {
+	job  inventoryJob
+	hash uint64
 }
 
 type inventoryCandidateKey struct {
@@ -70,10 +85,10 @@ func NewInventoryIndex(config InventoryConfig) (*InventoryIndex, error) {
 		plan:        config.Plan,
 		commands:    config.Commands,
 		diagnostics: config.Diagnostics,
-		sources:     make(map[string]map[uint64]SourceCandidate),
-		sourceNames: make(map[string]map[string]uint64),
-		presence:    make(map[string]map[string]uint64),
-		candidates:  make(map[string]map[inventoryCandidateKey]SourceCandidate),
+		sources:     make(map[string]map[observedConfig]SourceCandidate),
+		sourceNames: make(map[string]map[inventoryJob]uint64),
+		presence:    make(map[inventoryJob]map[string]uint64),
+		candidates:  make(map[inventoryJob]map[inventoryCandidateKey]SourceCandidate),
 		versions:    make(map[string]uint64),
 		pending:     make(map[string][]SourceInventoryBatch),
 	}, nil
@@ -105,28 +120,33 @@ func (ii *InventoryIndex) Apply(ctx context.Context, batch []*confgroup.Group) e
 
 func (ii *InventoryIndex) applyGroup(group *confgroup.Group, observations map[string][]SourceInventory) error {
 	previous := ii.sources[group.Source]
-	next := make(map[uint64]SourceCandidate, len(group.Configs))
-	rejected := make(map[string]error)
-	validNames := make(map[string]struct{})
-	observedNames := make(map[string]struct{})
+	next := make(map[observedConfig]SourceCandidate, len(group.Configs))
+	rejected := make(map[inventoryJob]error)
+	validNames := make(map[inventoryJob]struct{})
+	observedNames := make(map[inventoryJob]struct{})
 	for _, config := range group.Configs {
 		if config == nil || !ii.allowed(config) {
 			continue
 		}
-		observedNames[config.FullName()] = struct{}{}
+		identity := inventoryIdentity(config)
+		if identity.module == "" || identity.name == "" {
+			ii.observe(group.Source, "invalid identity", errors.New("discovered job has no module or name"))
+			continue
+		}
+		observedNames[identity] = struct{}{}
 		cloned, err := config.Clone()
 		if err != nil {
 			name := config.FullName()
 			cloneErr := fmt.Errorf("jobmgr discovery: clone config %q: %w", name, err)
 			if name != "" {
-				rejected[name] = cloneErr
+				rejected[identity] = cloneErr
 			} else {
 				ii.observe(group.Source, "invalid identity", cloneErr)
 			}
 			continue
 		}
-		hash := cloned.Hash()
-		candidate := previous[hash]
+		key := observedConfig{job: identity, hash: cloned.Hash()}
+		candidate := previous[key]
 		if !reflect.DeepEqual(candidate.Config, cloned) {
 			if ii.incarnation == ^uint64(0) {
 				return errors.New("jobmgr discovery: candidate incarnation wrapped")
@@ -138,25 +158,25 @@ func (ii *InventoryIndex) applyGroup(group *confgroup.Group, observations map[st
 				Incarnation: ii.incarnation,
 			}
 		}
-		next[hash] = candidate
-		validNames[cloned.FullName()] = struct{}{}
+		next[key] = candidate
+		validNames[identity] = struct{}{}
 	}
 	for name, err := range rejected {
-		ii.observe(name, "invalid source config", err)
+		ii.observe(name.fullName, "invalid source config", err)
 		if _, valid := validNames[name]; valid {
 			continue
 		}
 		// A malformed replacement is not an authoritative source removal.
-		for hash, candidate := range previous {
-			if candidate.Config.FullName() == name {
-				next[hash] = candidate
+		for key, candidate := range previous {
+			if key.job == name {
+				next[key] = candidate
 			}
 		}
 	}
 
-	affected := make(map[string]struct{})
+	affected := make(map[inventoryJob]struct{})
 	previousNames := ii.sourceNames[group.Source]
-	nextNames := make(map[string]uint64, len(observedNames))
+	nextNames := make(map[inventoryJob]uint64, len(observedNames))
 	for name := range observedNames {
 		lifetime := previousNames[name]
 		if lifetime == 0 {
@@ -187,32 +207,32 @@ func (ii *InventoryIndex) applyGroup(group *confgroup.Group, observations map[st
 	} else {
 		ii.sourceNames[group.Source] = nextNames
 	}
-	for hash, candidate := range previous {
-		if replacement, ok := next[hash]; ok && replacement.Incarnation == candidate.Incarnation {
+	for key, candidate := range previous {
+		if replacement, ok := next[key]; ok && replacement.Incarnation == candidate.Incarnation {
 			continue
 		}
-		name := candidate.Config.FullName()
+		name := key.job
 		affected[name] = struct{}{}
 		delete(ii.candidates[name], inventoryCandidateKey{
 			source: group.Source,
-			hash:   hash,
+			hash:   key.hash,
 		})
 		if len(ii.candidates[name]) == 0 {
 			delete(ii.candidates, name)
 		}
 	}
-	for hash, candidate := range next {
-		if old, ok := previous[hash]; ok && old.Incarnation == candidate.Incarnation {
+	for key, candidate := range next {
+		if old, ok := previous[key]; ok && old.Incarnation == candidate.Incarnation {
 			continue
 		}
-		name := candidate.Config.FullName()
+		name := key.job
 		affected[name] = struct{}{}
 		if ii.candidates[name] == nil {
 			ii.candidates[name] = make(map[inventoryCandidateKey]SourceCandidate)
 		}
 		ii.candidates[name][inventoryCandidateKey{
 			source: group.Source,
-			hash:   hash,
+			hash:   key.hash,
 		}] = candidate
 	}
 	if len(next) == 0 {
@@ -220,17 +240,22 @@ func (ii *InventoryIndex) applyGroup(group *confgroup.Group, observations map[st
 	} else {
 		ii.sources[group.Source] = next
 	}
-	for _, name := range slices.Sorted(maps.Keys(affected)) {
+	for _, job := range slices.SortedFunc(maps.Keys(affected), func(a, b inventoryJob) int {
+		return cmp.Or(strings.Compare(a.fullName, b.fullName), strings.Compare(a.module, b.module), strings.Compare(a.name, b.name))
+	}) {
+		name := job.fullName
 		if ii.versions[name] == ^uint64(0) {
 			return errors.New("jobmgr discovery: inventory version wrapped")
 		}
 		ii.versions[name]++
 		inventory := SourceInventory{
 			FullName:   name,
+			Module:     job.module,
+			Name:       job.name,
 			Version:    ii.versions[name],
 			AutoEnable: ii.autoEnable,
-			Candidates: slices.Collect(maps.Values(ii.candidates[name])),
-			Sources:    maps.Clone(ii.presence[name]),
+			Candidates: slices.Collect(maps.Values(ii.candidates[job])),
+			Sources:    maps.Clone(ii.presence[job]),
 		}
 		// This is a stable wire order, not runtime source arbitration.
 		slices.SortFunc(inventory.Candidates, func(a, b SourceCandidate) int {

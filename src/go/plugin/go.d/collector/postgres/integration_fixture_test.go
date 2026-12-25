@@ -48,14 +48,20 @@ func newTestCollector(t *testing.T, dsn string) *Collector {
 
 func openQueryPlanTestCluster(t *testing.T, dsnEnv string) testCluster {
 	t.Helper()
+	cluster := openTestCluster(t, dsnEnv)
+	if cluster.version < 120000 {
+		t.Skip("Query Plan requires PostgreSQL 12 or later")
+	}
+	return cluster
+}
+
+func openTestCluster(t *testing.T, dsnEnv string) testCluster {
+	t.Helper()
 	dsn := testDSN(t, dsnEnv)
 	cluster := testCluster{dsn: dsn, admin: openTestDB(t, dsn, "")}
 	require.NoError(t, cluster.admin.QueryRowContext(t.Context(),
 		`SELECT current_database(), current_setting('server_version_num')::int`,
 	).Scan(&cluster.database, &cluster.version))
-	if cluster.version < 120000 {
-		t.Skip("Query Plan requires PostgreSQL 12 or later")
-	}
 	return cluster
 }
 

@@ -4,23 +4,16 @@
     "title": "OpenVPN status log collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
       "log_path": {
-        "title": "Log file",
-        "description": "Path to the status log file.",
+        "title": "Status file",
+        "description": "Path of the status file that OpenVPN writes.",
         "type": "string",
         "default": "/var/log/openvpn/status.log",
-        "pattern": "^$|^/"
+        "pattern": "^/"
       },
       "per_user_stats": {
-        "title": "User selector",
-        "description": "Configuration for monitoring specific users. If left empty, no user stats will be collected.",
+        "title": "Users",
+        "description": "Users to collect traffic and connection time for. Leave empty to collect only the totals of the server.",
         "type": [
           "object",
           "null"
@@ -28,35 +21,51 @@
         "properties": {
           "includes": {
             "title": "Include",
-            "description": "Include users whose usernames match any of the specified inclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme).",
+            "description": "Users that match any of these patterns are included. Leave empty to include every user that is not excluded.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Username pattern",
+              "title": "Pattern",
+              "description": "A [matcher pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) for common names.",
               "type": "string"
             },
             "uniqueItems": true
           },
           "excludes": {
             "title": "Exclude",
-            "description": "Exclude users whose usernames match any of the specified exclusion [patterns](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme).",
+            "description": "Users that match any of these patterns are excluded, even when they also match an include pattern.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Username pattern",
+              "title": "Pattern",
+              "description": "A [matcher pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) for common names.",
               "type": "string"
             },
             "uniqueItems": true
           }
         }
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial read of the file when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     },
     "required": [
-      "address"
+      "log_path"
     ]
   },
   "uiSchema": {
@@ -64,19 +73,47 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
             "log_path"
           ]
         },
         {
-          "title": "User stats",
+          "title": "Users",
           "fields": [
             "per_user_stats"
           ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
         }
       ]
+    },
+    "log_path": {
+      "ui:help": "OpenVPN writes the file that its `status` option names, for example `status /var/log/openvpn/status.log 1`. The number is how often it rewrites the file, in seconds.\n\nThe systemd service `openvpn-server@server` writes `/run/openvpn-server/status-server.log` if its configuration has no `status` option."
+    },
+    "per_user_stats": {
+      "ui:help": "Each selected user adds two charts. A user is the common name of a connected client: the one in its certificate, or its username if the server has the option `username-as-common-name`.\n\nTo collect all users, add the include pattern `* *`.",
+      "includes": {
+        "items": {
+          "ui:placeholder": "* *"
+        }
+      },
+      "excludes": {
+        "items": {
+          "ui:placeholder": "= alice"
+        }
+      }
+    },
+    "update_every": {
+      "ui:help": "OpenVPN rewrites the file every 60 seconds, unless its `status` option sets another interval. Do not collect more often than that: the traffic charts would show zeros, and a spike after each rewrite."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if OpenVPN can start after Netdata. Without retries, a job that finds no file when Netdata starts stays off until you restart it."
     }
   }
 }

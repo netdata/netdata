@@ -18,7 +18,7 @@ import (
 
 const (
 	blockingHistoryMethodID = "blocking-history"
-	blockingHistoryHelp     = "Root blockers ranked by estimated blocked session time, from retained 10-second samples and SQL Server lock wait reports. " +
+	blockingHistoryHelp     = "Root blockers ranked by the total wait that they caused, estimated from retained 10-second samples and SQL Server lock wait reports. " +
 		"Not recorded rows flag gaps or missing blockers. SQL Server reports are best effort and can miss waits. " +
 		"Session History shows the individual requests. WARNING: Query text may contain unmasked literals (potential PII)."
 
@@ -404,14 +404,14 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 		),
 		column(
 			durationColumnMeta(
-				"Blocked Session Time",
+				"Total Wait",
 				"Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes",
 			),
 			measured(func(l *blockerLine) any { return l.blockedTime.Milliseconds() }),
 		),
 		column(
 			countColumnMeta(
-				"Blocked Sessions",
+				"Most Blocked",
 				"Highest number of sessions that waited for the blocker at one time, directly or through another session",
 			),
 			measured(func(l *blockerLine) any { return l.blockedSessions }),

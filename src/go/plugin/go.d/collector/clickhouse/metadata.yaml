@@ -390,7 +390,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. With the results, the choices name the oldest day in the query log, such as `Total Execution Time, since 2026-12-20`.
               type: select
               required: true

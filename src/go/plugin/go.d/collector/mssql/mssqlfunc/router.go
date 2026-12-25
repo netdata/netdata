@@ -67,10 +67,6 @@ func (t mssqlFunctionTimeout) serverInfoError(ctx context.Context, err error) *f
 	return funcapi.ErrorResponse(500, "failed to detect SQL engine edition: %v", err)
 }
 
-func (r *router) serverStatePermission() string {
-	return r.deps.ServerInfo().serverStatePermission()
-}
-
 // serverStatePermission is the grant that server-wide views and Extended Events targets need.
 func (s ServerInfo) serverStatePermission() string {
 	if s.AzureSQLDatabase {

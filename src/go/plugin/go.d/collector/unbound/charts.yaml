@@ -1,0 +1,455 @@
+version: v1
+context_namespace: unbound
+
+# Metrics have the names of the Unbound statistics.
+# Counters are cumulative here. When each poll resets them, the collector charts their values instead of rates.
+# Charts stay until the job stops, with gaps for the statistics that Unbound no longer reports.
+groups:
+  # Totals. Each thread gets the same charts in the same order.
+  - metrics:
+      - total.num.queries
+      - total.num.queries_ip_ratelimited
+      - total.num.cachehits
+      - total.num.cachemiss
+      - total.num.prefetch
+      - total.num.expired
+      - total.num.zero_ttl
+      - total.num.dnscrypt.crypted
+      - total.num.dnscrypt.cert
+      - total.num.dnscrypt.cleartext
+      - total.num.dnscrypt.malformed
+      - total.num.recursivereplies
+      - total.recursion.time.avg
+      - total.recursion.time.median
+      - total.requestlist.avg
+      - total.requestlist.max
+      - total.requestlist.current.all
+      - total.requestlist.current.user
+      - total.requestlist.overwritten
+      - total.requestlist.exceeded
+      - total.tcpusage
+    charts:
+      - id: queries
+        context: queries
+        title: Received Queries
+        family: queries
+        units: queries/s
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.queries
+            name: queries
+
+      - id: queries_ip_ratelimited
+        context: queries_ip_ratelimited
+        title: Rate Limited Queries
+        family: queries
+        units: queries/s
+        priority: 70001
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.queries_ip_ratelimited
+            name: ratelimited
+
+      - id: cache
+        context: cache
+        title: Cache Statistics
+        family: cache
+        units: events/s
+        type: stacked
+        priority: 70010
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.cachehits
+            name: hits
+          - selector: total.num.cachemiss
+            name: miss
+
+      - id: cache_percentage
+        context: cache_percentage
+        title: Cache Statistics Percentage
+        family: cache
+        units: percentage
+        type: stacked
+        priority: 70011
+        algorithm: percentage-of-incremental-row
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.cachehits
+            name: hits
+          - selector: total.num.cachemiss
+            name: miss
+
+      - id: cache_prefetch
+        context: prefetch
+        title: Cache Prefetches
+        family: cache
+        units: prefetches/s
+        priority: 70012
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.prefetch
+            name: prefetches
+
+      - id: cache_expired
+        context: expired
+        title: Replies Served From Expired Cache
+        family: cache
+        units: replies/s
+        priority: 70013
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.expired
+            name: expired
+
+      - id: zero_ttl_replies
+        context: zero_ttl_replies
+        title: Replies Served From Expired Cache
+        family: cache
+        units: replies/s
+        priority: 70014
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.zero_ttl
+            name: zero_ttl
+
+      - id: dnscrypt_queries
+        context: dnscrypt_queries
+        title: DNSCrypt Queries
+        family: queries
+        units: queries/s
+        priority: 70006
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.dnscrypt.crypted
+            name: crypted
+          - selector: total.num.dnscrypt.cert
+            name: cert
+          - selector: total.num.dnscrypt.cleartext
+            name: cleartext
+          - selector: total.num.dnscrypt.malformed
+            name: malformed
+
+      - id: recursive_replies
+        context: recursive_replies
+        title: Replies That Needed Recursive Processing
+        family: replies
+        units: replies/s
+        priority: 70007
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.num.recursivereplies
+            name: recursive
+
+      - id: recursion_time
+        context: recursion_time
+        title: Time Spent On Recursive Processing
+        family: recursion timings
+        units: milliseconds
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.recursion.time.avg
+            name: avg
+          - selector: total.recursion.time.median
+            name: median
+
+      - id: request_list_usage
+        context: request_list_usage
+        title: Request List Usage
+        family: request list
+        units: queries
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.requestlist.avg
+            name: avg
+            options:
+              divisor: 1000
+          - selector: total.requestlist.max
+            name: max
+
+      - id: current_request_list_usage
+        context: current_request_list_usage
+        title: Current Request List Usage
+        family: request list
+        units: queries
+        type: area
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.requestlist.current.all
+            name: all
+          - selector: total.requestlist.current.user
+            name: user
+
+      - id: request_list_jostle_list
+        context: request_list_jostle_list
+        title: Request List Jostle List Events
+        family: request list
+        units: queries/s
+        priority: 70018
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.requestlist.overwritten
+            name: overwritten
+          - selector: total.requestlist.exceeded
+            name: dropped
+
+      - id: tcpusage
+        context: tcpusage
+        title: TCP Handler Buffers
+        family: tcp buffers
+        units: buffers
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total.tcpusage
+            name: usage
+
+  # The whole server. All but the uptime need "extended-statistics: yes" in unbound.conf.
+  - metrics:
+      - time.up
+      - mem.cache.message
+      - mem.cache.rrset
+      - mem.cache.dnscrypt_nonce
+      - mem.cache.dnscrypt_shared_secret
+      - mem.mod.iterator
+      - mem.mod.respip
+      - mem.mod.validator
+      - mem.mod.subnet
+      - mem.mod.ipsecmod
+      - mem.streamwait
+      - infra.cache.count
+      - key.cache.count
+      - msg.cache.count
+      - rrset.cache.count
+      - dnscrypt_nonce.cache.count
+      - dnscrypt_shared_secret.cache.count
+      - num.query.type
+      - num.query.class
+      - num.query.opcode
+      - num.query.flags.QR
+      - num.query.flags.AA
+      - num.query.flags.TC
+      - num.query.flags.RD
+      - num.query.flags.RA
+      - num.query.flags.Z
+      - num.query.flags.AD
+      - num.query.flags.CD
+      - num.answer.rcode
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        family: uptime
+        units: seconds
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: time.up
+            name: time
+
+      - id: cache_memory
+        context: cache_memory
+        title: Cache Memory
+        family: mem
+        units: KB
+        type: stacked
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mem.cache.message
+            name: message
+            options:
+              divisor: 1024
+          - selector: mem.cache.rrset
+            name: rrset
+            options:
+              divisor: 1024
+          - selector: mem.cache.dnscrypt_nonce
+            name: dnscrypt_nonce
+            options:
+              divisor: 1024
+          - selector: mem.cache.dnscrypt_shared_secret
+            name: dnscrypt_shared_secret
+            options:
+              divisor: 1024
+
+      - id: mod_memory
+        context: mod_memory
+        title: Module Memory
+        family: mem
+        units: KB
+        type: stacked
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mem.mod.iterator
+            name: iterator
+            options:
+              divisor: 1024
+          - selector: mem.mod.respip
+            name: respip
+            options:
+              divisor: 1024
+          - selector: mem.mod.validator
+            name: validator
+            options:
+              divisor: 1024
+          - selector: mem.mod.subnet
+            name: subnet
+            options:
+              divisor: 1024
+          - selector: mem.mod.ipsecmod
+            name: ipsec
+            options:
+              divisor: 1024
+
+      - id: mem_stream_wait
+        context: mem_streamwait
+        title: TCP and TLS Stream Wait Buffer Memory
+        family: mem
+        units: KB
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mem.streamwait
+            name: streamwait
+            options:
+              divisor: 1024
+
+      - id: cache_count
+        context: cache_count
+        title: Cache Items Count
+        family: cache
+        units: items
+        type: stacked
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: infra.cache.count
+            name: infra
+          - selector: key.cache.count
+            name: key
+          - selector: msg.cache.count
+            name: msg
+          - selector: rrset.cache.count
+            name: rrset
+          - selector: dnscrypt_nonce.cache.count
+            name: dnscrypt_nonce
+          - selector: dnscrypt_shared_secret.cache.count
+            name: shared_secret
+
+      - id: queries_by_type
+        context: type_queries
+        title: Queries By Type
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70002
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: num.query.type
+            name_from_label: name
+
+      - id: queries_by_class
+        context: class_queries
+        title: Queries By Class
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70003
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: num.query.class
+            name_from_label: name
+
+      - id: queries_by_opcode
+        context: opcode_queries
+        title: Queries By OpCode
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70004
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: num.query.opcode
+            name_from_label: name
+
+      - id: queries_by_flag
+        context: flag_queries
+        title: Queries By Flag
+        family: queries
+        units: queries/s
+        type: stacked
+        priority: 70005
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: num.query.flags.QR
+            name: QR
+          - selector: num.query.flags.AA
+            name: AA
+          - selector: num.query.flags.TC
+            name: TC
+          - selector: num.query.flags.RD
+            name: RD
+          - selector: num.query.flags.RA
+            name: RA
+          - selector: num.query.flags.Z
+            name: Z
+          - selector: num.query.flags.AD
+            name: AD
+          - selector: num.query.flags.CD
+            name: CD
+
+      - id: replies_by_rcode
+        context: rcode_answers
+        title: Replies By RCode
+        family: replies
+        units: replies/s
+        type: stacked
+        priority: 70008
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: num.answer.rcode
+            name_from_label: name

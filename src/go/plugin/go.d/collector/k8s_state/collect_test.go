@@ -78,11 +78,15 @@ func TestCollector_Collect(t *testing.T) {
 				"container_state:running":         1,
 			},
 		},
-		"pod with a large init container": {
+		"pod with large init containers": {
 			objects: func() []runtime.Object {
 				pod := newPod("web", "worker", corev1.PodPending)
 				pod.Spec.Containers = []corev1.Container{newContainer("100m", "1", "100", "1000")}
-				pod.Spec.InitContainers = []corev1.Container{newContainer("500m", "2", "500", "2000")}
+				// They run one after the other, so only the larger one counts.
+				pod.Spec.InitContainers = []corev1.Container{
+					newContainer("500m", "2", "500", "2000"),
+					newContainer("400m", "1500m", "400", "1500"),
+				}
 				pod.Status.ContainerStatuses = nil
 				return []runtime.Object{pod}
 			},
@@ -91,6 +95,48 @@ func TestCollector_Collect(t *testing.T) {
 				"pod_cpu_limits_used":     2000,
 				"pod_mem_requests_used":   500,
 				"pod_mem_limits_used":     2000,
+				"pod_phase_state:pending": 1,
+			},
+		},
+		"pod with sidecars": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodPending)
+				pod.Spec.Containers = []corev1.Container{newContainer("100m", "1", "100", "1000")}
+				// The sidecars run together with the container.
+				pod.Spec.InitContainers = []corev1.Container{
+					newSidecar("10m", "20m", "10", "20"),
+					newContainer("50m", "500m", "50", "500"),
+					newSidecar("30m", "40m", "30", "40"),
+				}
+				pod.Status.ContainerStatuses = nil
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{
+				"pod_cpu_requests_used":   140,
+				"pod_cpu_limits_used":     1060,
+				"pod_mem_requests_used":   140,
+				"pod_mem_limits_used":     1060,
+				"pod_phase_state:pending": 1,
+			},
+		},
+		"pod with a large init container between sidecars": {
+			objects: func() []runtime.Object {
+				pod := newPod("web", "worker", corev1.PodPending)
+				pod.Spec.Containers = []corev1.Container{newContainer("100m", "1", "100", "1000")}
+				// Only the first sidecar runs together with the init container.
+				pod.Spec.InitContainers = []corev1.Container{
+					newSidecar("10m", "20m", "10", "20"),
+					newContainer("500m", "2", "500", "2000"),
+					newSidecar("30m", "40m", "30", "40"),
+				}
+				pod.Status.ContainerStatuses = nil
+				return []runtime.Object{pod}
+			},
+			want: map[string]float64{
+				"pod_cpu_requests_used":   510,
+				"pod_cpu_limits_used":     2020,
+				"pod_mem_requests_used":   510,
+				"pod_mem_limits_used":     2020,
 				"pod_phase_state:pending": 1,
 			},
 		},
@@ -130,8 +176,9 @@ func TestCollector_Collect(t *testing.T) {
 			objects: func() []runtime.Object {
 				deploy := newDeployment("web")
 				deploy.CreationTimestamp = *ago(time.Hour)
+				deploy.Spec.Replicas = new(int32(5))
 				deploy.Status = appsv1.DeploymentStatus{
-					Replicas:          4,
+					Replicas:          4, // a quota does not allow the fifth pod
 					AvailableReplicas: 2,
 					ReadyReplicas:     3,
 					Conditions: []appsv1.DeploymentCondition{
@@ -144,7 +191,7 @@ func TestCollector_Collect(t *testing.T) {
 			want: map[string]float64{
 				"deployment_age":              3600,
 				"deployment_progressing":      1,
-				"deployment_replicas_desired": 4,
+				"deployment_replicas_desired": 5,
 				"deployment_replicas_current": 2,
 				"deployment_replicas_ready":   3,
 			},
@@ -159,8 +206,9 @@ func TestCollector_Collect(t *testing.T) {
 				return []runtime.Object{deploy}
 			},
 			want: map[string]float64{
-				"deployment_available":       1,
-				"deployment_replica_failure": 1,
+				"deployment_available":        1,
+				"deployment_replica_failure":  1,
+				"deployment_replicas_desired": 1,
 			},
 		},
 		"cronjob": {
@@ -365,9 +413,9 @@ func TestCollector_Collect_NodePods(t *testing.T) {
 			"node_mem_requests_used":                1000,
 			"node_mem_limits_utilization":           25 * precision,
 			"node_mem_limits_used":                  2000,
-			"node_pods_utilization":                 50 * precision,
-			"node_pods_available":                   5,
-			"node_pods_allocated":                   5,
+			"node_pods_utilization":                 40 * precision,
+			"node_pods_available":                   6,
+			"node_pods_allocated":                   4,
 			"node_pods_readiness":                   20 * precision,
 			"node_pods_ready":                       1,
 			"node_pods_unready":                     4,
@@ -386,6 +434,49 @@ func TestCollector_Collect_NodePods(t *testing.T) {
 			"node_init_containers_terminated":       2,
 		}, collectSeries(t, c, "k8s_pod_name", ""))
 	})
+}
+
+func TestCollector_Collect_NodeAllocationByPodPhase(t *testing.T) {
+	allocated := map[string]float64{
+		"node_cpu_requests_used": 200,
+		"node_cpu_limits_used":   500,
+		"node_mem_requests_used": 600,
+		"node_mem_limits_used":   1500,
+		"node_pods_allocated":    1,
+		"node_pods_available":    9,
+	}
+	free := map[string]float64{
+		"node_cpu_requests_used": 0,
+		"node_cpu_limits_used":   0,
+		"node_mem_requests_used": 0,
+		"node_mem_limits_used":   0,
+		"node_pods_allocated":    0,
+		"node_pods_available":    10,
+	}
+	// A finished pod stays in the API until it is deleted, but the node no longer reserves anything for it.
+	tests := map[corev1.PodPhase]map[string]float64{
+		corev1.PodPending:   allocated,
+		corev1.PodRunning:   allocated,
+		corev1.PodUnknown:   allocated,
+		corev1.PodSucceeded: free,
+		corev1.PodFailed:    free,
+	}
+	for phase, want := range tests {
+		t.Run(string(phase), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pod := newPod("web", "worker", phase)
+				pod.Spec.Containers = []corev1.Container{newContainer("200m", "500m", "600", "1500")}
+				c := runCollector(t, fake.NewClientset(newNode("worker"), pod))
+
+				series := collectSeries(t, c, "k8s_pod_name", "")
+				got := make(map[string]float64, len(want))
+				for name := range want {
+					got[name] = series[name]
+				}
+				assert.Equal(t, want, got)
+			})
+		})
+	}
 }
 
 func TestCollector_Collect_Containers(t *testing.T) {

@@ -48,9 +48,7 @@ modules:
         limits:
           description: |
             - Netdata cannot monitor a server that requires authentication (`-S` or `-Y`), or that accepts only the binary protocol (`-B binary`). A server with TLS (`-Z`) needs an extra listener without TLS for Netdata, as Troubleshooting shows.
-            - The hits and misses show the shares since Memcached started, not those of the last seconds. On a server that has run for a long time, they change slowly.
-            - The total, evicted and reclaimed items also count from the start of Memcached.
-            - The `current` line of the Connections chart shows how fast the number of open connections grows, not the number itself. With a stable number of clients it is zero.
+            - The hits and misses are shares of the requests in one collection interval. An interval without requests shows 0% for both. On a server with few requests, this lowers the average over a longer time.
             - With flash storage (`ext_path`), the used cache size includes the items on flash. Netdata then does not show the available size, and the alerts on the cache size do not work.
             - A failed collection leaves a gap in all charts, not a zero.
         performance_impact:
@@ -253,26 +251,36 @@ modules:
               unit: "connections/s"
               chart_type: line
               dimensions:
-                - name: current
                 - name: rejected
                 - name: total
+            - name: memcached.current_connections
+              description: Current Connections
+              unit: "connections"
+              chart_type: line
+              dimensions:
+                - name: current
             - name: memcached.items
               description: Items
               unit: "items"
               chart_type: line
               dimensions:
                 - name: current
-                - name: total
+            - name: memcached.stored_items_rate
+              description: Stored Items Rate
+              unit: "items/s"
+              chart_type: line
+              dimensions:
+                - name: rate
             - name: memcached.evicted_reclaimed
               description: Evicted and Reclaimed Items
-              unit: "items"
+              unit: "items/s"
               chart_type: line
               dimensions:
                 - name: reclaimed
                 - name: evicted
             - name: memcached.get
               description: Get Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits
@@ -291,14 +299,14 @@ modules:
                 - name: rate
             - name: memcached.delete
               description: Delete Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits
                 - name: misses
             - name: memcached.cas
               description: Check and Set Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits
@@ -306,21 +314,21 @@ modules:
                 - name: bad value
             - name: memcached.increment
               description: Increment Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits
                 - name: misses
             - name: memcached.decrement
               description: Decrement Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits
                 - name: misses
             - name: memcached.touch
               description: Touch Requests
-              unit: "requests"
+              unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: hits

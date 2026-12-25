@@ -553,8 +553,7 @@ static int dyncfg_unittest_run(const char *cmd, BUFFER *wb, const char *payload,
 
 static void dyncfg_unittest_cleanup_files(void) {
     CLEAN_CHAR_P *escaped_prefix = dyncfg_escape_id_for_filename("unittest:");
-    char path[FILENAME_MAX];
-    snprintfz(path, sizeof(path) - 1, "%s/%s", netdata_configured_varlib_dir, "config");
+    const char *path = dyncfg_globals.dir;
 
     DIR *dir = opendir(path);
     if (!dir) {
@@ -565,8 +564,7 @@ static void dyncfg_unittest_cleanup_files(void) {
     struct dirent *entry;
     char filename[FILENAME_MAX + sizeof(entry->d_name)];
     while ((entry = readdir(dir)) != NULL) {
-        if ((entry->d_type == DT_REG || entry->d_type == DT_LNK) &&
-            (strstartswith(entry->d_name, "unittest:") || strstartswith(entry->d_name, escaped_prefix)) &&
+        if ((strstartswith(entry->d_name, "unittest:") || strstartswith(entry->d_name, escaped_prefix)) &&
             strendswith(entry->d_name, ".dyncfg")) {
             snprintf(filename, sizeof(filename), "%s/%s", path, entry->d_name);
             nd_log(NDLS_DAEMON, NDLP_INFO, "DYNCFG UNITTEST: deleting file '%s'", filename);
@@ -648,14 +646,154 @@ static void dyncfg_file_unittest_remove(const char *id) {
     dyncfg_file_delete(id);
 }
 
+static void dyncfg_file_unittest_reload(void) {
+    dyncfg_files_shutdown();
+    dyncfg_load_all();
+}
+
 static void dyncfg_file_unittest_load_text(const char *test, const char *d_name, const char *text) {
     if(!dyncfg_file_unittest_write(d_name, text, strlen(text))) {
         dyncfg_file_unittest_check(false, test);
         return;
     }
 
-    dyncfg_file_load(d_name);
+    dyncfg_file_unittest_reload();
     dyncfg_file_unittest_unlink(d_name);
+}
+
+static bool dyncfg_file_unittest_matches(const char *name, const char *expected) {
+    char filename[PATH_MAX];
+    snprintfz(filename, sizeof(filename), "%s/%s", dyncfg_globals.dir, name);
+    FILE *fp = fopen(filename, "rb");
+    if(!fp)
+        return false;
+    size_t len = strlen(expected);
+    CLEAN_CHAR_P *data = mallocz(len + 1);
+    bool match = fread(data, 1, len + 1, fp) == len && !ferror(fp) && !memcmp(data, expected, len);
+    fclose(fp);
+    return match;
+}
+
+static void dyncfg_saved_state_unittest(void) {
+    const char *id = "unittest:state";
+    const char *name = "unittest%3Astate.dyncfg";
+    const char *alias = "unittest%3Aother.dyncfg";
+    const char *other = "unittest:other";
+    const char *flags = "id=unittest:state\nuser_disabled=true\nsource_type=internal\n";
+    const char *replacement = "id=unittest:state\nuser_disabled=false\nsource_type=dyncfg\n"
+                              "content_type=application/json\ncontent_length=2\n---\n{}";
+    const struct {
+        const char *description;
+        const char *fields;
+        bool unsafe;
+        bool invalid_payload;
+    } cases[] = {
+        { "valid flag-only record", "user_disabled=true\nsource_type=internal\nfuture=value\n", false, false },
+        { "flag-only with no override", "user_disabled=true\nsource_type=none\n", false, false },
+        { "missing disabled flag", "source_type=internal\n", true, false },
+        { "malformed disabled flag", "user_disabled=1\n", true, false },
+        { "duplicated disabled flag", "user_disabled=true\nuser_disabled=false\n", true, false },
+        { "conflicting template", "type=job\ntemplate=wrong\nuser_disabled=true\n", true, false },
+        { "missing replacement", "user_disabled=true\nsource_type=dyncfg\n", false, true },
+        { "missing separator", "user_disabled=true\ncontent_length=2\n", false, true },
+        { "empty replacement", "user_disabled=true\nsource_type=dyncfg\ncontent_type=application/json\n"
+                               "content_length=0\n---\n", false, true },
+        { "mismatched length", "user_disabled=true\nsource_type=dyncfg\ncontent_type=application/json\n"
+                               "content_length=3\n---\n{}", false, true },
+        { "malformed length", "user_disabled=true\nsource_type=dyncfg\ncontent_type=application/json\n"
+                              "content_length=2junk\n---\n{}", false, true },
+        { "ambiguous source", "user_disabled=true\nsource_type=dyncfg\nsource_type=internal\n", true, false },
+    };
+
+    for(size_t i = 0; i < _countof(cases); i++) {
+        char text[512];
+        snprintfz(text, sizeof(text), "id=%s\n%s", id, cases[i].fields);
+        dyncfg_file_unittest_check(dyncfg_file_unittest_write(name, text, strlen(text)), cases[i].description);
+        dyncfg_file_unittest_reload();
+        DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
+        dyncfg_file_unittest_check(loaded && dyncfg_file_present(id) && !dyncfg_file_present(other) &&
+                                   dyncfg_file_unsafe(id) == cases[i].unsafe &&
+                                   loaded->dyncfg.invalid_payload == cases[i].invalid_payload &&
+                                   (cases[i].unsafe || loaded->dyncfg.user_disabled) && !dyncfg_file_unsafe(other),
+                                   cases[i].description);
+        if(loaded && loaded->type == DYNCFG_TYPE_JOB)
+            dyncfg_file_unittest_check(!string_strcmp(loaded->template, "unittest"),
+                                       "job template follows the guarded ID");
+        if(loaded && (cases[i].unsafe || cases[i].invalid_payload))
+            dyncfg_file_unittest_check(!dyncfg_file_save(id, loaded) && dyncfg_file_unittest_matches(name, text),
+                                       "flag-only saves preserve damaged records");
+        if(cases[i].unsafe)
+            dyncfg_file_unittest_check(!dyncfg_file_delete(id), "unsafe storage cannot be deleted");
+        dictionary_del(dyncfg_globals.nodes, id);
+        dyncfg_file_unittest_unlink(name);
+    }
+
+    DYNCFG candidate = {0};
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(name, flags, strlen(flags)) &&
+                               dyncfg_file_unittest_write(alias, replacement, strlen(replacement)), "duplicate fixtures");
+    dyncfg_file_unittest_reload();
+    dyncfg_file_unittest_check(dyncfg_file_unsafe(id) && dyncfg_file_unsafe(other) &&
+                               !dyncfg_file_save(id, &candidate) && !dyncfg_file_delete(id) &&
+                               dyncfg_file_unittest_matches(name, flags) && dyncfg_file_unittest_matches(alias, replacement),
+                               "duplicate identity preserves both records before any rename");
+    dictionary_del(dyncfg_globals.nodes, id);
+    dyncfg_file_unittest_unlink(name);
+
+    // Repair leaves a unique record at a historical path. A flag-only save
+    // must keep its payload and must not manufacture a duplicate.
+    dyncfg_file_unittest_reload();
+    DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
+    dyncfg_file_unittest_check(loaded && !dyncfg_file_unsafe(id) && dyncfg_file_unsafe(other) &&
+                               !dyncfg_file_unsafe("unittest:unrelated") && !loaded->dyncfg.invalid_payload,
+                               "repaired record has an unambiguous owner");
+    if(loaded) {
+        loaded->dyncfg.user_disabled = true;
+        dyncfg_file_unittest_check(dyncfg_file_save(id, loaded), "save through original path");
+        dictionary_del(dyncfg_globals.nodes, id);
+        dyncfg_file_unittest_reload();
+        loaded = dictionary_get(dyncfg_globals.nodes, id);
+        dyncfg_file_unittest_check(loaded && !dyncfg_file_unsafe(id) && loaded->dyncfg.user_disabled &&
+                                   loaded->dyncfg.payload && !strcmp(buffer_tostring(loaded->dyncfg.payload), "{}"),
+                                   "reloaded flags retain replacement");
+    }
+    dyncfg_file_unittest_remove(id);
+    dyncfg_file_unittest_check(!dyncfg_file_unsafe(other) && !dyncfg_file_present(id),
+                               "removal releases the original path");
+
+    const char *collision = "id=unittest%3Astate\nuser_disabled=true\n";
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(alias, collision, strlen(collision)) &&
+                               dyncfg_file_unittest_write(name, flags, strlen(flags)), "escaped collision fixtures");
+    dyncfg_file_unittest_reload();
+    dyncfg_file_unittest_check(dyncfg_file_unsafe(id) && dyncfg_file_unsafe("unittest%3Astate") &&
+                               !dyncfg_file_delete(id) && !dyncfg_file_save("unittest%3Astate", &candidate) &&
+                               dyncfg_file_unittest_matches(name, flags) && dyncfg_file_unittest_matches(alias, collision),
+                               "canonical path conflict blocks both IDs");
+    dictionary_del(dyncfg_globals.nodes, id);
+    dictionary_del(dyncfg_globals.nodes, "unittest%3Astate");
+    dyncfg_file_unittest_unlink(name);
+    dyncfg_file_unittest_unlink(alias);
+
+    char path[PATH_MAX];
+    const char *dir = dyncfg_globals.dir;
+    snprintfz(path, sizeof(path), "%s/%s", dir, name);
+    dyncfg_file_unittest_check(mkdir(path, 0700) == 0, "create nonregular entry");
+    dyncfg_file_unittest_reload();
+    dyncfg_file_unittest_check(dyncfg_file_unsafe(id) && !dyncfg_file_unsafe(other) &&
+                               !dyncfg_file_save(id, &candidate), "unreadable entry blocks only its path");
+    dyncfg_file_unittest_check(rmdir(path) == 0, "remove nonregular entry");
+
+    dyncfg_globals.dir = path;
+    dyncfg_file_unittest_reload();
+    dyncfg_globals.dir = dir;
+    dyncfg_file_unittest_check(dyncfg_file_unsafe(id) && dyncfg_file_unsafe(other) &&
+                               !dyncfg_file_save(id, &candidate), "failed scan cannot prove absence");
+    dyncfg_file_unittest_reload();
+    dyncfg_file_unittest_check(!dyncfg_file_unsafe(id) && !dyncfg_file_unsafe(other),
+                               "a complete scan restores absence");
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(name, flags, strlen(flags)) &&
+                               !dyncfg_file_save(id, &candidate) && !dyncfg_file_delete(id) &&
+                               dyncfg_file_unittest_matches(name, flags), "do not replace an unseen record");
+    dyncfg_file_unittest_unlink(name);
 }
 
 static void dyncfg_file_unittest(void) {
@@ -696,15 +834,14 @@ static void dyncfg_file_unittest(void) {
     buffer_memcat(saved.dyncfg.payload, payload, sizeof(payload));
     saved.dyncfg.payload->content_type = CT_APPLICATION_JSON;
 
-    dyncfg_file_save(writer_id, &saved);
-    CLEAN_CHAR_P *escaped_writer_id = dyncfg_escape_id_for_filename(writer_id);
-    char writer_d_name[FILENAME_MAX];
-    snprintfz(writer_d_name, sizeof(writer_d_name), "%s.dyncfg", escaped_writer_id);
-    dyncfg_file_load(writer_d_name);
+    dyncfg_file_unittest_check(dyncfg_file_save(writer_id, &saved), "production writer succeeds");
+    dyncfg_file_unittest_reload();
 
     DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, writer_id);
     dyncfg_file_unittest_check(loaded != NULL, "production writer artifact is accepted");
     if(loaded) {
+        dyncfg_file_unittest_check(!dyncfg_file_unsafe(writer_id) && !loaded->dyncfg.invalid_payload,
+                                   "writer metadata and payload framing are valid");
         dyncfg_file_unittest_check(loaded->type == DYNCFG_TYPE_JOB, "writer type is preserved");
         dyncfg_file_unittest_check(loaded->dyncfg.saves == 1, "writer save count is preserved");
         dyncfg_file_unittest_check(loaded->dyncfg.user_disabled, "writer disabled state is preserved");
@@ -895,6 +1032,726 @@ static bool dyncfg_unittest_tree_entry(const char *id, DYNCFG_STATUS *status, bo
     return true;
 }
 
+struct inline_test_state {
+    size_t calls;
+    int result;
+    size_t replies;
+};
+
+static int inline_test_handler(const char *transaction __maybe_unused, const char *id __maybe_unused,
+                               DYNCFG_CMDS cmd, const char *name __maybe_unused, BUFFER *payload __maybe_unused,
+                               usec_t *stop __maybe_unused, bool *cancelled __maybe_unused, BUFFER *wb,
+                               HTTP_ACCESS access __maybe_unused, const char *source __maybe_unused, void *data) {
+    struct inline_test_state *state = data;
+    state->calls++;
+    return dyncfg_default_response(wb, cmd == DYNCFG_CMD_UPDATE ? DYNCFG_RESP_ACCEPTED : HTTP_RESP_OK, "");
+}
+
+static void inline_test_result(BUFFER *wb __maybe_unused, int code, void *data) {
+    struct inline_test_state *state = data;
+    state->replies++;
+    state->result = code;
+}
+
+static void inline_test_call(struct inline_test_state *state, const char *cmd, BUFFER *payload,
+                             int expected, size_t calls) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    *state = (struct inline_test_state){0};
+    int code = nrpc_call(&(struct nrpc_call_spec){
+        .owner = rrdhost_nrpc_owner(localhost), .cmd = cmd, .payload = payload,
+        .source = "fixture", .user_access = HTTP_ACCESS_ALL, .timeout_s = 10, .wait = true,
+        .result_wb = wb, .result.cb = inline_test_result, .result.data = state,
+    });
+    CLEAN_JSON_OBJECT *doc = json_tokener_parse(buffer_tostring(wb));
+    struct json_object *status = NULL;
+    dyncfg_status_unittest_check(doc && json_object_object_get_ex(doc, "status", &status) &&
+                                 json_object_get_int(status) == expected && code == expected &&
+                                 state->replies == 1 && state->result == expected && state->calls == calls,
+                                 cmd, "inline dispatch count, return code, callback and body");
+}
+
+static void dyncfg_inline_save_unittest(void) {
+    const char *id = "unittest:inline";
+    const char *file = "unittest%3Ainline.dyncfg";
+    const char damaged[] = "id=unittest:inline\ntype=single\nuser_disabled=false\nsource_type=dyncfg\n"
+                           "content_type=application/json\ncontent_length=2\n---\n{}\n";
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(file, damaged, sizeof(damaged) - 1), "inline fixture");
+    dyncfg_file_unittest_reload();
+
+    struct inline_test_state state = {0};
+    dyncfg_add(&(struct dyncfg_add_inline_spec){
+        .host = localhost, .id = id, .path = "/unittests", .status = DYNCFG_STATUS_RUNNING,
+        .type = DYNCFG_TYPE_SINGLE, .source_type = DYNCFG_SOURCE_TYPE_INTERNAL, .source = "fixture",
+        .cmds = DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
+        .view_access = HTTP_ACCESS_NONE, .edit_access = HTTP_ACCESS_NONE,
+        .cb = inline_test_handler, .data = &state,
+    });
+
+    // A flag-only save cannot repair a damaged payload. Reject before changing live state.
+    inline_test_call(&state, "config unittest:inline disable", NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    dyncfg_file_unittest_check(dyncfg_file_unittest_matches(file, damaged), "keep the damaged record for repair");
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    inline_test_call(&state, "config unittest:inline update", payload, DYNCFG_RESP_ACCEPTED, 1);
+    inline_test_call(&state, "config unittest:inline disable", NULL, HTTP_RESP_OK, 1);
+
+    // The scan succeeded, but an I/O failure after dispatch must still reach a synchronous caller.
+    const char *dir = dyncfg_globals.dir;
+    char path[PATH_MAX];
+    snprintfz(path, sizeof(path), "%s/%s", dir, file);
+    dyncfg_globals.dir = path;
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    // Once the scan itself fails, even a replacement cannot safely overwrite an unknown record.
+    dyncfg_file_unittest_reload();
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
+    dyncfg_globals.dir = dir;
+    dyncfg_file_unittest_reload();
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_OK, 1);
+
+    dyncfg_del(localhost, id);
+    dyncfg_file_unittest_remove(id);
+}
+
+// Hold real nRPC completions at the plugin boundary. These tests can reorder
+// registration, health and results without relying on scheduler timing.
+struct restore_test_reply {
+    nrpc_result_cb_t cb;
+    void *data;
+    BUFFER *wb;
+    char command[512];
+    char payload[128];
+};
+
+struct restore_test_plugin {
+    struct restore_test_reply calls[16];
+    size_t count;
+};
+
+static int restore_test_handler(struct nrpc_request *req, void *data) {
+    struct restore_test_plugin *plugin = data;
+    if(plugin->count == _countof(plugin->calls)) {
+        dyncfg_unittest_register_error("restore", "unexpected replay loop");
+        req->result.cb(req->result.wb, 500, req->result.data);
+        return 500;
+    }
+    struct restore_test_reply *reply = &plugin->calls[plugin->count++];
+    reply->cb = req->result.cb;
+    reply->data = req->result.data;
+    reply->wb = req->result.wb;
+    strncpyz(reply->command, req->function, sizeof(reply->command) - 1);
+    if(req->payload)
+        strncpyz(reply->payload, buffer_tostring(req->payload), sizeof(reply->payload) - 1);
+    return HTTP_RESP_OK;
+}
+
+static void restore_test_answer(struct restore_test_reply *reply, int code) {
+    if(!reply->cb) {
+        dyncfg_unittest_register_error("restore", "missing or repeated callback");
+        return;
+    }
+    dyncfg_default_response(reply->wb, code, "");
+    reply->cb(reply->wb, code, reply->data);
+    reply->cb = NULL;
+}
+
+static struct dyncfg_add_spec restore_test_spec(struct restore_test_plugin *plugin, const char *id,
+                                                const char *generation, DYNCFG_TYPE type) {
+    return (struct dyncfg_add_spec) {
+        .host = localhost, .id = id, .path = "/unittests",
+        .status = DYNCFG_STATUS_ACCEPTED, .type = type,
+        .source_type = DYNCFG_SOURCE_TYPE_USER, .source = "fixture",
+        .cmds = DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_UPDATE | DYNCFG_CMD_RESTART | DYNCFG_CMD_GET,
+        .sync = false, .view_access = HTTP_ACCESS_NONE, .edit_access = HTTP_ACCESS_NONE,
+        .handler = restore_test_handler, .handler_data = plugin,
+        .generation = generation, .restore_role = type == DYNCFG_TYPE_TEMPLATE ? "template" : "request",
+    };
+}
+
+static int restore_test_call(const char *cmd, BUFFER *wb, BUFFER *payload) {
+    return nrpc_call(&(struct nrpc_call_spec){
+        .owner = rrdhost_nrpc_owner(localhost),
+        .result_wb = wb, .cmd = cmd, .source = "fixture", .user_access = HTTP_ACCESS_ALL,
+        .timeout_s = 10, .wait = false, .payload = payload,
+    });
+}
+
+// Reenter the config API on the first template delivery. The other saved
+// child is still on disk only, independent of dictionary traversal order.
+static int restore_test_inspect_during_scan(struct nrpc_request *req, void *data) {
+    struct restore_test_plugin *plugin = data;
+    int rc = restore_test_handler(req, plugin);
+    if(plugin->count != 1)
+        return rc;
+
+    DYNCFG *one = dyncfg_lookup("unittest:scan:one");
+    if(!one) {
+        dyncfg_unittest_register_error("unittest:scan:one", "missing saved child");
+        return rc;
+    }
+    const char *child = one->registration.parent ? "unittest:scan:two" : "unittest:scan:one";
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    char command[128];
+    const struct {
+        const char *action;
+        BUFFER *payload;
+        int expected;
+    } actions[] = {
+        { "get", NULL, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "test candidate", payload, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "userconfig candidate", payload, HTTP_RESP_SERVICE_UNAVAILABLE },
+        { "remove", NULL, HTTP_RESP_NOT_FOUND },
+    };
+    for(size_t i = 0; i < _countof(actions); i++) {
+        snprintfz(command, sizeof(command), "config %s %s", child, actions[i].action);
+        int status = restore_test_call(command, wb, actions[i].payload);
+        dyncfg_status_unittest_check(status == actions[i].expected && plugin->count == 1, child, command);
+    }
+    dyncfg_status_unittest_check(dyncfg_lookup(child) && dyncfg_file_present(child), child,
+                                 "inspection cannot remove the child awaiting registration");
+    return rc;
+}
+
+static void dyncfg_restore_scan_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:scan";
+    const char *names[] = { "one", "two" };
+    for(size_t i = 0; i < _countof(names); i++) {
+        char file[128], record[512];
+        snprintfz(file, sizeof(file), "unittest%%3Ascan%%3A%s.dyncfg", names[i]);
+        int len = snprintfz(record, sizeof(record),
+                            "id=%s:%s\ntype=job\nuser_disabled=false\nsource_type=dyncfg\n"
+                            "cmds=get test userconfig remove\ncontent_type=application/json\ncontent_length=2\n---\n{}",
+                            id, names[i]);
+        dyncfg_file_unittest_check(dyncfg_file_unittest_write(file, record, len), "saved scan child");
+    }
+    dyncfg_file_unittest_reload();
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    parent.handler = restore_test_inspect_during_scan;
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(plugin.count == 2, id, "one restore per child after inspection");
+    for(size_t i = 0; i < _countof(names); i++)
+        restore_test_answer(&plugin.calls[i], 202);
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    for(size_t i = 0; i < _countof(names); i++) {
+        char child[128], command[160], generation[DYNCFG_GENERATION_SIZE];
+        snprintfz(child, sizeof(child), "%s:%s", id, names[i]);
+        DYNCFG *df = dyncfg_lookup(child);
+        if(!df) {
+            dyncfg_unittest_register_error(child, "saved child lost during registration");
+            continue;
+        }
+        strncpyz(generation, df->registration.generation, sizeof(generation) - 1);
+        struct dyncfg_add_spec job = restore_test_spec(&plugin, child, generation, DYNCFG_TYPE_JOB);
+        job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+        job.restore_role = "publish";
+        dyncfg_add_low_level(&job);
+        snprintfz(command, sizeof(command), "config %s get", child);
+        size_t n = plugin.count;
+        int status = restore_test_call(command, wb, NULL);
+        dyncfg_status_unittest_check(status == HTTP_RESP_OK && plugin.count == n + 1 &&
+                                     strstr(plugin.calls[n].command, " get restore-v1 "), child,
+                                     "published job handles inspection");
+        if(plugin.count == n + 1)
+            restore_test_answer(&plugin.calls[n], 200);
+        dyncfg_plugin_delete(localhost, child, NULL, generation);
+        dyncfg_file_unittest_remove(child);
+    }
+    dyncfg_plugin_delete(localhost, id, NULL, "t1");
+}
+
+// Match the unnegotiated monitored-directories registration. This owner is
+// already running and only wants an Update when a replacement exists.
+static void dyncfg_legacy_single_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "systemd-journal:monitored-directories";
+    struct dyncfg_add_spec s = restore_test_spec(&plugin, id, NULL, DYNCFG_TYPE_SINGLE);
+    s.restore_role = NULL;
+    s.cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE;
+    s.path = "/logs/systemd-journal";
+    s.status = DYNCFG_STATUS_RUNNING;
+    s.source_type = DYNCFG_SOURCE_TYPE_INTERNAL;
+    dyncfg_add_low_level(&s);
+    dyncfg_status_unittest_check(plugin.count == 0, id, "nonparticipant gets no activation request");
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    const char *update = "config systemd-journal:monitored-directories update";
+    restore_test_call(update, wb, payload);
+    restore_test_answer(&plugin.calls[0], 200);
+    dyncfg_add_low_level(&s);
+    dyncfg_status_unittest_check(plugin.count == 2 && !strcmp(plugin.calls[1].command, update) &&
+                                 !strcmp(plugin.calls[1].payload, "{}"), id, "legacy replay sends only Update");
+    restore_test_answer(&plugin.calls[1], 200);
+    dyncfg_del_low_level(localhost, id);
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_single_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:restore:single";
+    struct dyncfg_add_spec s = restore_test_spec(&plugin, id, "g1", DYNCFG_TYPE_SINGLE);
+    dyncfg_add_low_level(&s);
+    dyncfg_status_unittest_check(plugin.count == 1 && strstr(plugin.calls[0].command, " restore g1 ") &&
+                                 strstr(plugin.calls[0].command, " enabled file"), id, "one private decision");
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    restore_test_call("config unittest:restore:single restore g1 1 enabled file", wb, NULL);
+    restore_test_call("config unittest:restore:single enable restore-v1 g1 1", wb, NULL);
+    restore_test_call("config unittest:restore:single restart", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 1, id, "public requests cannot supply authority or start pending job");
+
+    s.generation = "g2";
+    dyncfg_add_low_level(&s);
+    dyncfg_plugin_status(id, DYNCFG_STATUS_RUNNING, NULL, "g2");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1");
+    dyncfg_plugin_status(id, DYNCFG_STATUS_FAILED, NULL, "g1");
+    restore_test_answer(&plugin.calls[0], 422);
+    restore_test_answer(&plugin.calls[1], 202);
+
+    DYNCFG_STATUS status;
+    bool disabled, degraded;
+    dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(id, &status, &disabled, &degraded) &&
+                                 status == DYNCFG_STATUS_RUNNING && !disabled && !degraded,
+                                 id, "late decisions and previous registration frames cannot replace health");
+    s.restore_role = "publish";
+    s.status = DYNCFG_STATUS_RUNNING;
+    dyncfg_add_low_level(&s);
+    dyncfg_status_unittest_check(plugin.count == 2, id, "metadata refresh does not replay");
+
+    s.generation = "g3";
+    s.restore_role = "request";
+    dyncfg_add_low_level(&s);
+    DYNCFG *df = dyncfg_lookup(id);
+    df->registration.deadline = 1; // expire without another request driving transport GC
+    dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(id, &status, &disabled, &degraded) &&
+                                 status == DYNCFG_STATUS_INCOMPLETE, id, "inspection checks decision deadline");
+    restore_test_call("config unittest:restore:single enable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 4 && !strcmp(plugin.calls[2].command, plugin.calls[3].command),
+                                 id, "retry keeps the exact decision");
+    restore_test_call("config unittest:restore:single disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 5 && strstr(plugin.calls[4].command, " disabled file"),
+                                 id, "new Disable supersedes a lost reply");
+    // Drop the superseding Disable itself. A new Disable must never retry
+    // with the pre-existing enabled flag, even if neither reply arrived.
+    df->registration.deadline = df->registration.edit_deadline = 1;
+    CLEAN_BUFFER *second = buffer_create(0, NULL);
+    restore_test_call("config unittest:restore:single disable", second, NULL);
+    dyncfg_status_unittest_check(plugin.count == 6 && strstr(plugin.calls[5].command, " disabled file") &&
+                                 strcmp(plugin.calls[4].command, plugin.calls[5].command), id, "Disable retries cannot enable");
+    restore_test_answer(&plugin.calls[5], 298);
+    restore_test_answer(&plugin.calls[4], 503);
+    restore_test_answer(&plugin.calls[2], 202);
+    restore_test_answer(&plugin.calls[3], 202);
+    dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(id, &status, &disabled, &degraded) && disabled,
+                                 id, "old replies cannot undo disable");
+    const char *path = dyncfg_globals.dir;
+    char missing[PATH_MAX];
+    snprintfz(missing, sizeof(missing), "%s/missing", path);
+    dyncfg_globals.dir = missing;
+    restore_test_call("config unittest:restore:single enable", wb, NULL);
+    restore_test_answer(&plugin.calls[6], 202);
+    dyncfg_globals.dir = path;
+    restore_test_call("config unittest:restore:single enable", wb, NULL);
+    restore_test_answer(&plugin.calls[7], 200);
+    dyncfg_status_unittest_check(df->dyncfg.saves == 2, id, "a retry after failed persistence writes the flag");
+    dyncfg_plugin_delete(localhost, id, NULL, "g3");
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_policy_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:policy";
+    const char *child = "unittest:policy:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "g1t", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *edit = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_file_unittest_load_text("sparse saved child", "unittest%3Apolicy%3Ajob.dyncfg",
+                                    "id=unittest:policy:job\nuser_disabled=false\nsource_type=none\n");
+    dyncfg_add_low_level(&parent);
+    restore_test_call("config unittest:policy disable", wb, NULL);
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 1 && strstr(plugin.calls[0].command, " disabled file"),
+                                 child, "sparse saved child inherits template policy");
+    restore_test_answer(&plugin.calls[0], 298);
+    restore_test_call("config unittest:policy enable", wb, NULL);
+    restore_test_answer(&plugin.calls[1], 202);
+    restore_test_call("config unittest:policy:job update", edit, payload);
+    restore_test_call("config unittest:policy disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 4 && strstr(plugin.calls[3].command, " disable restore-v1 "),
+                                 child, "a stalled edit cannot stall template Disable");
+    restore_test_call("config unittest:policy:job update", wb, payload);
+    dyncfg_status_unittest_check(plugin.count == 4, child, "a racing edit cannot supersede template Disable");
+    restore_test_answer(&plugin.calls[3], 200);
+    restore_test_answer(&plugin.calls[2], 202);
+    dyncfg_status_unittest_check(dyncfg_lookup(child)->dyncfg.source_type == DYNCFG_SOURCE_TYPE_DYNCFG,
+                                 child, "a committed edit remains persisted across template policy");
+    dyncfg_plugin_delete(localhost, child, NULL, "g1b");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1t");
+    dyncfg_file_unittest_remove(child);
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_policy_retry_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:policy_retry";
+    const char *child = "unittest:policy_retry:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "g1t", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    dyncfg_add_low_level(&parent);
+    restore_test_call("config unittest:policy_retry disable", wb, NULL);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 298);
+    restore_test_call("config unittest:policy_retry enable", wb, NULL);
+    restore_test_answer(&plugin.calls[1], 503);
+    restore_test_call("config unittest:policy_retry:job disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 g1b "),
+                                 child, "direct Disable supersedes a failed template Enable");
+    restore_test_answer(&plugin.calls[2], 200);
+    dyncfg_status_unittest_check(dyncfg_lookup(child)->dyncfg.user_disabled, child, "confirmed child intent is saved");
+
+    dyncfg_plugin_delete(localhost, child, NULL, "g1b");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1t");
+    dyncfg_file_unittest_remove(child);
+    dyncfg_file_unittest_remove(id);
+}
+
+enum repair_outcome { REPAIR_FIRST, POLICY_FIRST, REPAIR_SAVE_FAILED };
+
+static void dyncfg_restore_crossing_repair_unittest(enum repair_outcome order) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:repair";
+    const char *child = "unittest:repair:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, NULL, DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *edit = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_file_unittest_load_text("blocked child", "unittest%3Arepair%3Ajob.dyncfg",
+        "id=unittest:repair:job\ntype=job\nuser_disabled=false\nsource_type=dyncfg\n");
+    dyncfg_add_low_level(&parent);
+    DYNCFG *df = dyncfg_lookup(child);
+    char generation[DYNCFG_GENERATION_SIZE];
+    strncpyz(generation, df->registration.generation, sizeof(generation) - 1);
+    job.generation = generation;
+    job.restore_role = "publish";
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 422);
+    restore_test_call("config unittest:repair:job update", edit, payload);
+    if(order == REPAIR_SAVE_FAILED) {
+        const char *path = dyncfg_globals.dir;
+        char missing[PATH_MAX];
+        snprintfz(missing, sizeof(missing), "%s/missing", path);
+        dyncfg_globals.dir = missing;
+        restore_test_answer(&plugin.calls[1], 202);
+        dyncfg_globals.dir = path;
+        restore_test_call("config unittest:repair:job disable", wb, NULL);
+        dyncfg_status_unittest_check(plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 "),
+                                     child, "Disable reaches a live correction after a failed save");
+        if(plugin.count == 3)
+            restore_test_answer(&plugin.calls[2], 200);
+        dyncfg_status_unittest_check(df->dyncfg.invalid_payload && !df->dyncfg.user_disabled && !df->dyncfg.saves &&
+                                     strstr(buffer_tostring(wb), "could not save"), child,
+                                     "failed flag persistence is reported without replacing damaged settings");
+        goto cleanup;
+    }
+    // The correction committed, but its result has not reached the daemon.
+    restore_test_call("config unittest:repair disable", wb, NULL);
+    bool wrapped = plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 ");
+    dyncfg_status_unittest_check(wrapped, child, "template Disable reaches an already corrected binding");
+    if(order == POLICY_FIRST)
+        restore_test_answer(&plugin.calls[2], wrapped ? 200 : 503);
+    restore_test_answer(&plugin.calls[1], 202);
+    if(order == REPAIR_FIRST)
+        restore_test_answer(&plugin.calls[2], wrapped ? 200 : 503);
+    if(plugin.count == 4) {
+        dyncfg_status_unittest_check(strstr(plugin.calls[3].command, " disable restore-v1 ") != NULL,
+                                     child, "reconciliation respects the disabled template");
+        restore_test_answer(&plugin.calls[3], 200);
+    }
+    dyncfg_status_unittest_check(df->registration.phase == DYNCFG_ADOPTED && !dyncfg_registration_busy(df) &&
+                                 !df->dyncfg.invalid_payload && df->dyncfg.saves == 1, child,
+                                 "late replies leave a saved correction under template policy");
+cleanup:
+    dyncfg_plugin_delete(localhost, child, NULL, generation);
+    dyncfg_plugin_delete(localhost, id, NULL, "t1");
+    dyncfg_file_unittest_remove(child);
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_hidden_add_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:stock_add";
+    const char *child = "unittest:stock_add:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    job.source_type = DYNCFG_SOURCE_TYPE_STOCK;
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_add_low_level(&parent);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_plugin_unlist(child, NULL, "g1b");
+    restore_test_call("config unittest:stock_add add job", wb, payload);
+    dyncfg_status_unittest_check(plugin.count == 2, child, "an unsaved hidden job allows Add");
+    if(plugin.count == 2)
+        restore_test_answer(&plugin.calls[1], 422);
+    DYNCFG *df = dyncfg_lookup(child);
+    dyncfg_status_unittest_check(df && df->registration.hidden && dyncfg_registration_matches(df, NULL, "g1b"),
+                                 child, "rejected Add preserves the stock retry");
+    parent.generation = "t2";
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(!dyncfg_lookup(child), child, "new template releases obsolete hidden job");
+
+    job.generation = "g2b";
+    size_t n = plugin.count;
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[n], 202);
+    dyncfg_plugin_unlist(child, NULL, "g2b");
+    parent.generation = parent.restore_role = NULL;
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(!dyncfg_lookup(child), child, "legacy template releases obsolete hidden job");
+    dyncfg_del_low_level(localhost, id);
+}
+
+static void dyncfg_restore_hidden_discovery_unittest(bool accepted) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:stock_race";
+    const char *child = "unittest:stock_race:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    job.source_type = DYNCFG_SOURCE_TYPE_STOCK;
+    dyncfg_add_low_level(&parent);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_plugin_unlist(child, NULL, "g1b");
+    restore_test_call("config unittest:stock_race add job", wb, payload);
+    char added[DYNCFG_GENERATION_SIZE];
+    snprintfz(added, sizeof(added), "a%" PRIu64, dyncfg_lookup(child)->registration.stock_add);
+    job.source_type = DYNCFG_SOURCE_TYPE_USER;
+    job.generation = "g2b";
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 2, child, "crossing discovery waits for the stock Add");
+    restore_test_answer(&plugin.calls[1], accepted ? 202 : 422);
+    if(accepted) {
+        job.generation = added;
+        job.restore_role = "added";
+        job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+    }
+    // On rejection Go restates the passive registration.
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 3 &&
+                                 strstr(plugin.calls[2].command, accepted ? " enabled current" : " enabled file") &&
+                                 dyncfg_file_present(child) == accepted, child, "one decision for the winner");
+    if(plugin.count >= 3)
+        restore_test_answer(&plugin.calls[2], 202);
+    dyncfg_plugin_delete(localhost, child, NULL, job.generation);
+    dyncfg_plugin_delete(localhost, id, NULL, "t1");
+    dyncfg_file_unittest_remove(child);
+}
+
+static void dyncfg_restore_failed_add_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:failed_add";
+    const char *child = "unittest:failed_add:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, NULL, DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_add_low_level(&parent);
+    restore_test_call("config unittest:failed_add add job", wb, payload);
+    char generation[DYNCFG_GENERATION_SIZE];
+    strncpyz(generation, dyncfg_lookup(child)->registration.generation, sizeof(generation) - 1);
+    job.generation = generation;
+    job.restore_role = "added";
+    job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+    dyncfg_add_low_level(&job);
+    const char *path = dyncfg_globals.dir;
+    char missing[PATH_MAX];
+    snprintfz(missing, sizeof(missing), "%s/missing", path);
+    dyncfg_globals.dir = missing;
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_globals.dir = path;
+    dyncfg_lookup(child)->registration.deadline = 1;
+    restore_test_call("config unittest:failed_add:job enable", wb, NULL);
+    restore_test_call("config unittest:failed_add enable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 1, child, "an unsaved Add has no policy to replay");
+    parent.generation = "t2";
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(plugin.count == 1 && !dyncfg_lookup(child), child,
+                                 "failed Add cannot replay on plugin-only restart");
+    if(plugin.count > 1)
+        restore_test_answer(&plugin.calls[1], 503);
+    dyncfg_plugin_delete(localhost, id, NULL, "t2");
+    dyncfg_file_unittest_remove(child);
+}
+
+static void dyncfg_restore_hidden_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:hidden";
+    const char *child = "unittest:hidden:stock";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "g1t", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1b", DYNCFG_TYPE_JOB);
+    job.source_type = DYNCFG_SOURCE_TYPE_STOCK;
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    DYNCFG_STATUS status;
+    bool disabled, degraded;
+    dyncfg_add_low_level(&parent);
+    dyncfg_add_low_level(&job);
+    restore_test_answer(&plugin.calls[0], 202);
+    dyncfg_plugin_unlist(child, NULL, job.generation);
+    dyncfg_status_unittest_check(!dyncfg_unittest_tree_entry(child, &status, &disabled, &degraded),
+                                 child, "stock retry is absent from the tree");
+    restore_test_call("config unittest:hidden:stock restart", wb, NULL);
+    restore_test_call("config unittest:hidden disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 2 && strstr(plugin.calls[1].command, " disabled current"),
+                                 child, "hidden owner accepts only template policy");
+    // The failed stock probe recovered while the Disable was on the wire.
+    job.generation = "g2b";
+    job.restore_role = "publish";
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == 3 && strstr(plugin.calls[2].command, " disable restore-v1 g2b "),
+                                 child, "relist reconciles pending template policy");
+    restore_test_answer(&plugin.calls[2], 200);
+    restore_test_answer(&plugin.calls[1], 503);
+    dyncfg_plugin_unlist(child, NULL, "g1b");
+    dyncfg_plugin_status(child, DYNCFG_STATUS_DISABLED, NULL, "g2b");
+    dyncfg_status_unittest_check(dyncfg_unittest_tree_entry(child, &status, &disabled, &degraded) &&
+                                 status == DYNCFG_STATUS_DISABLED && !disabled,
+                                 child, "old unlist and reply cannot retire relisted job");
+    restore_test_call("config unittest:hidden enable", wb, NULL);
+    restore_test_answer(&plugin.calls[3], 202);
+    restore_test_call("config unittest:hidden disable", wb, NULL);
+    dyncfg_plugin_unlist(child, NULL, "g2b");
+    dyncfg_status_unittest_check(plugin.count == 6 && strstr(plugin.calls[5].command, " disabled current"),
+                                 child, "unlist supersedes a racing visible Disable");
+    restore_test_answer(&plugin.calls[4], 503);
+    restore_test_answer(&plugin.calls[5], 298);
+    dyncfg_plugin_delete(localhost, child, NULL, "g2b");
+    dyncfg_plugin_delete(localhost, id, NULL, "g1t");
+    dyncfg_file_unittest_remove(id);
+}
+
+static void dyncfg_restore_named_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:restore:template";
+    const char *child = "unittest:restore:template:job";
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    struct dyncfg_add_spec job = restore_test_spec(&plugin, child, "g1", DYNCFG_TYPE_JOB);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{\"value\":1}");
+    payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_add_low_level(&parent);
+
+    for(size_t order = 0; order < 2; order++) {
+        size_t n = plugin.count;
+        restore_test_call("config unittest:restore:template add job", wb, payload);
+        DYNCFG *df = dyncfg_lookup(child);
+        if(!df) {
+            dyncfg_unittest_register_error(child, "Add did not reserve the child");
+            return;
+        }
+        char generation[DYNCFG_GENERATION_SIZE];
+        strncpyz(generation, df->registration.generation, sizeof(generation) - 1);
+        job.generation = generation;
+        job.restore_role = "added";
+        job.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+        if(order)
+            restore_test_answer(&plugin.calls[n], 202);
+        else
+            dyncfg_add_low_level(&job);
+        dyncfg_status_unittest_check(plugin.count == n + 1, child, "Add waits for both halves");
+        if(order)
+            dyncfg_add_low_level(&job);
+        else
+            restore_test_answer(&plugin.calls[n], 202);
+
+        dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " enabled current") &&
+                                     !plugin.calls[n + 1].payload[0], child, "no reapplication of an interactive Add");
+        restore_test_answer(&plugin.calls[n + 1], 202);
+        if(!order) {
+            restore_test_call("config unittest:restore:template:job remove", wb, NULL);
+            dyncfg_plugin_delete(localhost, child, NULL, generation);
+            restore_test_answer(&plugin.calls[n + 2], 200);
+            dyncfg_status_unittest_check(!dyncfg_lookup(child), child, "Delete before Remove result releases reservation");
+            job.restore_role = "publish";
+            dyncfg_add_low_level(&job);
+            dyncfg_status_unittest_check(!dyncfg_lookup(child), child, "late publish cannot resurrect removed job");
+        }
+        else
+            dyncfg_plugin_delete(localhost, child, NULL, generation);
+    }
+
+    parent.generation = "t2";
+    size_t n = plugin.count;
+    dyncfg_add_low_level(&parent);
+    job = restore_test_spec(&plugin, child, "crossing", DYNCFG_TYPE_JOB);
+    dyncfg_add_low_level(&job);
+    dyncfg_status_unittest_check(plugin.count == n + 1 && strstr(plugin.calls[n].command, " restore t2 ") &&
+                                 strstr(plugin.calls[n].command, " enabled saved job") &&
+                                 !strcmp(plugin.calls[n].payload, buffer_tostring(payload)), child,
+                                 "template owns one decision even if a passive file arrives");
+    restore_test_call("config unittest:restore:template:job remove", wb, NULL);
+    dyncfg_status_unittest_check(dyncfg_file_present(child), child, "pending saved job cannot be removed as an orphan");
+
+    uint64_t previous = dyncfg_lookup(child)->registration.revision;
+    restore_test_answer(&plugin.calls[n], 404);
+    dyncfg_resume_child(child, NULL, "t1", previous);
+    dyncfg_resume_child(child, NULL, "t2", previous);
+    dyncfg_resume_child(child, NULL, "t2", previous);
+    dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " enabled saved job") &&
+                                 dyncfg_lookup(child)->registration.revision > previous, child,
+                                 "a sole claimant gets fresh policy once from its current template");
+    n++;
+    restore_test_call("config unittest:restore:template disable", wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " disabled saved job"),
+                                 child, "template Disable supersedes pending adoption");
+    restore_test_answer(&plugin.calls[n + 1], 298);
+    restore_test_answer(&plugin.calls[n], 202);
+    dyncfg_status_unittest_check(dyncfg_lookup(child)->dyncfg.status == DYNCFG_STATUS_DISABLED &&
+                                 !dyncfg_lookup(child)->dyncfg.user_disabled, child, "template policy is separate");
+    dyncfg_plugin_delete(localhost, id, NULL, "t2");
+    // A plugin-only rollback must replay a dynamic-only child even though
+    // its last registration belonged to a negotiated template.
+    n = plugin.count;
+    parent.generation = NULL;
+    parent.restore_role = NULL;
+    dyncfg_add_low_level(&parent);
+    dyncfg_status_unittest_check(plugin.count == n + 1 &&
+                                 !strcmp(plugin.calls[n].command, "config unittest:restore:template add job") &&
+                                 !strcmp(plugin.calls[n].payload, buffer_tostring(payload)), child,
+                                 "older plugin receives saved child without daemon restart");
+    if(plugin.count == n + 1)
+        restore_test_answer(&plugin.calls[n], 202);
+    dyncfg_del_low_level(localhost, id);
+    dyncfg_file_unittest_remove(child);
+    dyncfg_file_unittest_remove(id);
+}
+
 static void dyncfg_unittest_tree_is_standby(const char *id, const char *when) {
     DYNCFG_STATUS status = DYNCFG_STATUS_NONE;
     bool user_disabled = true, degraded = true;
@@ -953,10 +1810,7 @@ static void dyncfg_standby_unittest(void) {
     dictionary_del(dyncfg_globals.nodes, id);
     dictionary_garbage_collect(dyncfg_globals.nodes);
 
-    CLEAN_CHAR_P *escaped_id = dyncfg_escape_id_for_filename(id);
-    char d_name[FILENAME_MAX];
-    snprintfz(d_name, sizeof(d_name), "%s.dyncfg", escaped_id);
-    dyncfg_file_load(d_name);
+    dyncfg_file_unittest_reload();
 
     DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
     dyncfg_status_unittest_check(loaded != NULL, id, "the saved standby job loads");
@@ -1079,11 +1933,41 @@ int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
 
-    dyncfg_unittest_cleanup_files();
     nrpc_inflight_calls_create();
     dyncfg_init(false);
+
+    // All reloads exercise the production directory scanner, isolated from
+    // real saved configurations and concurrent invocations of this test.
+    const char *config_dir = dyncfg_globals.dir;
+    ND_UUID run;
+    uuid_generate(run.uuid);
+    char uuid[UUID_COMPACT_STR_LEN], directory[PATH_MAX];
+    uuid_unparse_lower_compact(run.uuid, uuid);
+    int len = snprintf(directory, sizeof(directory), "%s/unittest-%s", config_dir, uuid);
+    if(len < 0 || (size_t)len >= sizeof(directory) || mkdir(directory, 0700) != 0) {
+        dictionary_destroy(dyncfg_unittest_data.nodes);
+        return 1;
+    }
+    dyncfg_globals.dir = directory;
+    dyncfg_load_all();
     dyncfg_file_unittest();
+    dyncfg_saved_state_unittest();
     dyncfg_status_unittest();
+    dyncfg_inline_save_unittest();
+    dyncfg_legacy_single_unittest();
+    dyncfg_restore_scan_unittest();
+    dyncfg_restore_single_unittest();
+    dyncfg_restore_policy_unittest();
+    dyncfg_restore_policy_retry_unittest();
+    dyncfg_restore_crossing_repair_unittest(REPAIR_FIRST);
+    dyncfg_restore_crossing_repair_unittest(POLICY_FIRST);
+    dyncfg_restore_crossing_repair_unittest(REPAIR_SAVE_FAILED);
+    dyncfg_restore_hidden_add_unittest();
+    dyncfg_restore_hidden_discovery_unittest(true);
+    dyncfg_restore_hidden_discovery_unittest(false);
+    dyncfg_restore_failed_add_unittest();
+    dyncfg_restore_hidden_unittest();
+    dyncfg_restore_named_unittest();
 
     // ------------------------------------------------------------------------
     // create the thread for testing async communication
@@ -1137,6 +2021,9 @@ int dyncfg_unittest(void) {
         .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
     }); (void)template1;
+
+    // Replay the standby file before the other tests create saved jobs.
+    dyncfg_standby_unittest();
 
     TEST *template2 = dyncfg_unittest_add((TEST){
         .id = strdupz("unittest:async:template2"),
@@ -1245,11 +2132,6 @@ int dyncfg_unittest(void) {
     dyncfg_command_words_unittest();
 
     // ------------------------------------------------------------------------
-    // standby
-
-    dyncfg_standby_unittest();
-
-    // ------------------------------------------------------------------------
     // disabling template
 
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:sync:template1 disable", wb, NULL, LINE_FILE_STR);
@@ -1343,6 +2225,9 @@ int dyncfg_unittest(void) {
     nd_thread_signal_cancel(thread);
     nd_thread_join(thread);
     dyncfg_unittest_cleanup_files();
+    dyncfg_files_shutdown();
+    dyncfg_globals.dir = config_dir;
+    dyncfg_file_unittest_check(rmdir(directory) == 0, "test directory is empty after cleanup");
     dictionary_destroy(dyncfg_unittest_data.nodes);
     buffer_free(wb);
     return __atomic_load_n(&dyncfg_unittest_data.errors, __ATOMIC_RELAXED) > 0 ? 1 : 0;

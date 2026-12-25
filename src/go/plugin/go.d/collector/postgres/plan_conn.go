@@ -11,7 +11,7 @@ import (
 )
 
 // planConn runs plan requests on the wire protocol directly, which decides whether a text may hold several
-// statements. Like the pools' sessions, it starts every statement it sends with the marker (markStatement).
+// statements. Like the pools' sessions, it marks every statement it sends (markStatement).
 type planConn struct {
 	conn *pgconn.PgConn
 }

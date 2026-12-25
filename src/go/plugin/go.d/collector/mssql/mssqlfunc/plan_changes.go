@@ -60,26 +60,38 @@ func (u *planUse) add(other planUse) {
 
 // planChange is one or more changes of a query from one plan to another.
 type planChange struct {
-	database  string
-	queryID   int64
-	hash      string
-	query     planQueryText
-	procedure string
-	changes   int64
-	last      time.Time // when the first run after the latest change ended
-	old, new  planUse   // the uses before and after the changes, added up
+	database    string
+	queryID     int64
+	statementID int64 // group of queries with the same hash and full SQL text
+	hash        string
+	query       planQueryText
+	procedure   string
+	changes     int64
+	last        time.Time // when the first run after the latest change ended
+	old, new    planUse   // the uses before and after the changes, added up
+}
+
+func (c planChange) statement() queryStoreStatement {
+	return queryStoreStatement{
+		database: c.database,
+		queryID:  c.queryID,
+	}
 }
 
 func (c planChange) mixed() bool { return c.old.mixed || c.new.mixed }
 
-// extra tells how much longer the runs with the new plan took than the same number of runs with the old plan, in
-// milliseconds.
-func (c planChange) extra() sql.Null[float64] {
+func (c planChange) extraCPU() sql.Null[float64]   { return c.extra(c.old.cpu, c.new.cpu) }
+func (c planChange) extraTime() sql.Null[float64]  { return c.extra(c.old.duration, c.new.duration) }
+func (c planChange) extraReads() sql.Null[float64] { return c.extra(c.old.reads, c.new.reads) }
+
+// extra tells how much more all runs with the new plan needed than the same number of runs with the old plan. The
+// arguments are the totals of the runs with each plan.
+func (c planChange) extra(oldTotal, newTotal float64) sql.Null[float64] {
 	if c.old.runs == 0 || c.new.runs == 0 {
 		return sql.Null[float64]{}
 	}
 	return sql.Null[float64]{
-		V:     c.new.duration - c.old.duration/float64(c.old.runs)*float64(c.new.runs),
+		V:     newTotal - oldTotal/float64(c.old.runs)*float64(c.new.runs),
 		Valid: true,
 	}
 }

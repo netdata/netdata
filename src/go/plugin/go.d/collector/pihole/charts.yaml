@@ -1,0 +1,247 @@
+version: v1
+context_namespace: pihole
+
+# Keep the existing chart IDs and display order.
+groups:
+  - family: queries
+    metrics:
+      - queries_total
+      - queries_percent_blocked
+      - queries_cached
+      - queries_blocked
+      - queries_forwarded
+      - queries_types_A
+      - queries_types_AAAA
+      - queries_types_ANY
+      - queries_types_SRV
+      - queries_types_SOA
+      - queries_types_PTR
+      - queries_types_TXT
+      - queries_types_NAPTR
+      - queries_types_MX
+      - queries_types_DS
+      - queries_types_RRSIG
+      - queries_types_DNSKEY
+      - queries_types_NS
+      - queries_types_SVCB
+      - queries_types_HTTPS
+      - queries_types_OTHER
+      - queries_status_UNKNOWN
+      - queries_status_GRAVITY
+      - queries_status_FORWARDED
+      - queries_status_CACHE
+      - queries_status_REGEX
+      - queries_status_DENYLIST
+      - queries_status_EXTERNAL_BLOCKED_IP
+      - queries_status_EXTERNAL_BLOCKED_NULL
+      - queries_status_EXTERNAL_BLOCKED_NXRA
+      - queries_status_GRAVITY_CNAME
+      - queries_status_REGEX_CNAME
+      - queries_status_DENYLIST_CNAME
+      - queries_status_RETRIED
+      - queries_status_RETRIED_DNSSEC
+      - queries_status_IN_PROGRESS
+      - queries_status_DBBUSY
+      - queries_status_SPECIAL_DOMAIN
+      - queries_status_CACHE_STALE
+      - queries_status_EXTERNAL_BLOCKED_EDE15
+    charts:
+      - id: dns_queries_total
+        context: dns_queries_total
+        title: Pi-hole DNS Queries Total (Cached, Blocked and Forwarded)
+        units: queries/s
+        dimensions:
+          - selector: queries_total
+            name: queries
+      - id: dns_queries_blocked_percent
+        context: dns_queries_blocked_percent
+        title: Pi-hole DNS Queries Blocked Percent
+        units: percent
+        priority: 70001
+        dimensions:
+          - selector: queries_percent_blocked
+            name: blocked
+            options:
+              divisor: 1000
+      - id: dns_queries_by_destination
+        context: dns_queries_by_destination
+        title: Pi-hole DNS Queries by Destination
+        units: queries/s
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: queries_cached
+            name: cached
+          - selector: queries_blocked
+            name: blocked
+          - selector: queries_forwarded
+            name: forwarded
+      - id: dns_queries_by_type
+        context: dns_queries_by_type
+        title: Pi-hole DNS Queries by Type
+        units: queries/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: queries_types_A
+            name: A
+          - selector: queries_types_AAAA
+            name: AAAA
+          - selector: queries_types_ANY
+            name: ANY
+          - selector: queries_types_SRV
+            name: SRV
+          - selector: queries_types_SOA
+            name: SOA
+          - selector: queries_types_PTR
+            name: PTR
+          - selector: queries_types_TXT
+            name: TXT
+          - selector: queries_types_NAPTR
+            name: NAPTR
+          - selector: queries_types_MX
+            name: MX
+          - selector: queries_types_DS
+            name: DS
+          - selector: queries_types_RRSIG
+            name: RRSIG
+          - selector: queries_types_DNSKEY
+            name: DNSKEY
+          - selector: queries_types_NS
+            name: NS
+          - selector: queries_types_SVCB
+            name: SVCB
+          - selector: queries_types_HTTPS
+            name: HTTPS
+          - selector: queries_types_OTHER
+            name: OTHER
+      - id: dns_queries_by_status
+        context: dns_queries_by_status
+        title: Pi-hole DNS Queries by Status
+        units: queries/s
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: queries_status_UNKNOWN
+            name: UNKNOWN
+          - selector: queries_status_GRAVITY
+            name: GRAVITY
+          - selector: queries_status_FORWARDED
+            name: FORWARDED
+          - selector: queries_status_CACHE
+            name: CACHE
+          - selector: queries_status_REGEX
+            name: REGEX
+          - selector: queries_status_DENYLIST
+            name: DENYLIST
+          - selector: queries_status_EXTERNAL_BLOCKED_IP
+            name: EXTERNAL_BLOCKED_IP
+          - selector: queries_status_EXTERNAL_BLOCKED_NULL
+            name: EXTERNAL_BLOCKED_NULL
+          - selector: queries_status_EXTERNAL_BLOCKED_NXRA
+            name: EXTERNAL_BLOCKED_NXRA
+          - selector: queries_status_GRAVITY_CNAME
+            name: GRAVITY_CNAME
+          - selector: queries_status_REGEX_CNAME
+            name: REGEX_CNAME
+          - selector: queries_status_DENYLIST_CNAME
+            name: DENYLIST_CNAME
+          - selector: queries_status_RETRIED
+            name: RETRIED
+          - selector: queries_status_RETRIED_DNSSEC
+            name: RETRIED_DNSSEC
+          - selector: queries_status_IN_PROGRESS
+            name: IN_PROGRESS
+          - selector: queries_status_DBBUSY
+            name: DBBUSY
+          - selector: queries_status_SPECIAL_DOMAIN
+            name: SPECIAL_DOMAIN
+          - selector: queries_status_CACHE_STALE
+            name: CACHE_STALE
+          - selector: queries_status_EXTERNAL_BLOCKED_EDE15
+            name: EXTERNAL_BLOCKED_EDE15
+
+  - family: replies
+    metrics:
+      - queries_replies_UNKNOWN
+      - queries_replies_NODATA
+      - queries_replies_NXDOMAIN
+      - queries_replies_CNAME
+      - queries_replies_IP
+      - queries_replies_DOMAIN
+      - queries_replies_RRNAME
+      - queries_replies_SERVFAIL
+      - queries_replies_REFUSED
+      - queries_replies_NOTIMP
+      - queries_replies_DNSSEC
+      - queries_replies_NONE
+      - queries_replies_OTHER
+    charts:
+      - id: dns_replies_by_type
+        context: dns_replies_by_type
+        title: Pi-hole DNS Replies by Type
+        units: replies/s
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: queries_replies_UNKNOWN
+            name: UNKNOWN
+          - selector: queries_replies_NODATA
+            name: NODATA
+          - selector: queries_replies_NXDOMAIN
+            name: NXDOMAIN
+          - selector: queries_replies_CNAME
+            name: CNAME
+          - selector: queries_replies_IP
+            name: IP
+          - selector: queries_replies_DOMAIN
+            name: DOMAIN
+          - selector: queries_replies_RRNAME
+            name: RRNAME
+          - selector: queries_replies_SERVFAIL
+            name: SERVFAIL
+          - selector: queries_replies_REFUSED
+            name: REFUSED
+          - selector: queries_replies_NOTIMP
+            name: NOTIMP
+          - selector: queries_replies_DNSSEC
+            name: DNSSEC
+          - selector: queries_replies_NONE
+            name: NONE
+          - selector: queries_replies_OTHER
+            name: OTHER
+
+  - family: clients
+    metrics:
+      - clients_active
+    charts:
+      - id: active_clients
+        context: active_clients
+        title: Pi-hole Active Clients (Seen in the Last 24 Hours)
+        units: clients
+        priority: 70006
+        dimensions:
+          - selector: clients_active
+            name: active
+
+  - family: blocklist
+    metrics:
+      - gravity_domains_being_blocked
+      - gravity_last_update_seconds_ago
+    charts:
+      - id: gravity_list_blocked_domains
+        context: gravity_list_blocked_domains
+        title: Pi-hole Gravity List Blocked Domains
+        units: domains
+        priority: 70007
+        dimensions:
+          - selector: gravity_domains_being_blocked
+            name: blocked
+      - id: gravity_list_last_update_time_ago
+        context: gravity_list_last_update_time_ago
+        title: Pi-hole Gravity List Time Since Last Update
+        units: seconds
+        priority: 70008
+        dimensions:
+          - selector: gravity_last_update_seconds_ago
+            name: last_update_ago

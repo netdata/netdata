@@ -6,26 +6,34 @@ modules:
       module_name: openvpn_status_log
       monitored_instance:
         name: OpenVPN status log
-        description: "Monitor OpenVPN client connections, traffic, and session duration by parsing server status logs."
+        description: "Monitor OpenVPN client connections, traffic, and session duration by reading its status file."
         link: https://openvpn.net/
         icon_filename: openvpn.svg
         categories:
           - data-collection.networking
       keywords:
         - openvpn
+        - openvpn status file
+        - openvpn-status.log
         - vpn
+        - vpn clients
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: openvpn
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors OpenVPN server.
+          Monitor an OpenVPN server: how many clients are connected, and how much data it receives and sends.
 
-          It parses server log files and provides summary and per user metrics.
-        method_description: ""
+          For the users that you select, Netdata also charts the traffic and connection time of each one.
+        method_description: |
+          Netdata reads the status file that OpenVPN writes on the same host. It does not connect to OpenVPN.
+
+          All formats are supported: `status-version` 1, which is the default, 2 and 3. The status file of an OpenVPN client or of a point-to-point tunnel has no list of clients. For these, Netdata charts the traffic of the tunnel, and the number of active clients is always 0.
       supported_platforms:
         include: []
         exclude: []
@@ -34,14 +42,49 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration, `go.d/openvpn_status_log.conf`, has a job named `local` that reads `/var/log/openvpn/status.log`. The job starts if it can read the file when Netdata starts.
+
+            OpenVPN does not write this file by default. Set it up as Prerequisites shows, or point the job to the status file that OpenVPN already writes.
         limits:
-          description: ""
+          description: |
+            - The traffic and the list of clients change only when OpenVPN rewrites the file: every 60 seconds, unless its `status` option sets another interval.
+            - OpenVPN lists only the clients that are connected now. When one disconnects, its traffic leaves the totals, so for that interval the Traffic chart shows zero or too little.
+            - A client without a common name, which the file lists as `UNDEF`, adds to the traffic, but it is not counted as an active client and has no charts. This is every client that logs in with a username and no certificate, unless the server has the option `username-as-common-name`.
+            - Several clients can connect with the same common name. The charts of that user then show only one of the connections, the last one in the file.
+            - Users whose names differ only in dots, spaces, backslashes, underscores or apostrophes, such as `john.doe` and `john_doe`, share their charts. These charts show the sum of their values, under the name of one of them.
+            - The charts of a user disappear soon after the user disconnects, and come back with the next connection.
+            - With `status-version` 1, the connection times in the file have no time zone. They are wrong or missing if OpenVPN and Netdata use different time zones, for example when one of them runs in a container. Use `status-version 2` in this case.
+            - OpenVPN does not remove the file when it stops. While the file exists, the charts keep showing the last clients, and their connection times keep growing.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible with the default settings. Each user that `per_user_stats` selects adds two charts, so on a server with many users select only those you need.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Set up the status file
+            description: |
+              You can skip this if OpenVPN already writes a status file, and set `log_path` to it. For example, the systemd service `openvpn-server@server` writes `/run/openvpn-server/status-server.log` every 60 seconds if its configuration has no `status` option.
+
+              To get data every second:
+
+              1. Create the directory of the file, if it does not exist:
+
+                 ```bash
+                 sudo mkdir -p /var/log/openvpn
+                 ```
+
+              2. Add the status file to the configuration of the server, for example `/etc/openvpn/server/server.conf`. The number at the end is how often OpenVPN rewrites the file, in seconds:
+
+                 ```text
+                 status /var/log/openvpn/status.log 1
+                 ```
+
+              3. Restart OpenVPN. This disconnects its clients for a moment. The name of the service depends on the name of the configuration file:
+
+                 ```bash
+                 sudo systemctl restart openvpn-server@server
+                 ```
       configuration:
         file:
           name: go.d/openvpn_status_log.conf
@@ -52,83 +95,171 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection frequency.
-              default_value: 1
-              required: false
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
             - name: log_path
-              description: Path to status log.
+              description: Path of the status file that OpenVPN writes.
               default_value: /var/log/openvpn/status.log
               required: true
+              group: Target
+              detailed_description: |
+                It is the file in the `status` option of the OpenVPN configuration, not the one in `log` or `log-append`. Use a separate job for each file.
+
+                If Netdata runs in a container, mount the directory of the file into the container, and set `log_path` to the path inside the container.
             - name: per_user_stats
-              description: User selector. Determines which user metrics will be collected.
+              description: Users to collect traffic and connection time for. Leave empty to collect only the totals of the server.
               default_value: ""
               required: false
+              group: Users
               detailed_description: |
-                Metrics of users matching the selector will be collected. When unset, no per-user metrics are collected.
+                A user is the common name of a connected client: the one in its certificate, or its username if the server has the option `username-as-common-name`. It is collected when it matches any pattern in `includes` and no pattern in `excludes`. Without `includes`, every user that is not excluded is collected.
 
-                - Logic: (pattern1 OR pattern2) AND !(pattern3 OR pattern4)
-                - Pattern syntax: [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).
-                - Syntax:
+                Patterns use the [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) syntax: `* *` matches every user, `* *@example.com` names that end with `@example.com`, and `= alice` the exact name.
 
-                  ```yaml
-                  per_user_stats:
-                    includes:
-                      - pattern1
-                      - pattern2
-                    excludes:
-                      - pattern3
-                      - pattern4
-                  ```
+                ```yaml
+                per_user_stats:
+                  includes:
+                    - "* *@example.com"
+                  excludes:
+                    - "= alice@example.com"
+                ```
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+              detailed_description: |
+                Do not collect more often than OpenVPN rewrites the file. Otherwise the traffic charts show zeros, and a spike after each rewrite.
+            - name: autodetection_retry
+              description: How often to retry the initial read of the file when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if OpenVPN can start after Netdata. Without retries, a job that finds no file when Netdata starts stays off until you restart Netdata.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: With user metrics
-              description: Collect metrics of all users.
+            - name: Basic
+              description: OpenVPN writes the file every second, as Prerequisites shows. Only the totals of the server.
               config: |
                 jobs:
                   - name: local
+                    log_path: /var/log/openvpn/status.log
+            - name: Default file of the systemd service
+              description: The file that `openvpn-server@server` writes every 60 seconds if its configuration has no `status` option.
+              config: |
+                jobs:
+                  - name: local
+                    log_path: /run/openvpn-server/status-server.log
+                    update_every: 60
+            - name: All users
+              description: The totals of the server, and the traffic and connection time of every user.
+              config: |
+                jobs:
+                  - name: local
+                    log_path: /var/log/openvpn/status.log
                     per_user_stats:
                       includes:
                         - "* *"
+            - name: Multi-instance
+              description: Two servers on the same host. Job names must be unique.
+              config: |
+                jobs:
+                  - name: office
+                    log_path: /var/log/openvpn/office-status.log
+
+                  - name: remote
+                    log_path: /var/log/openvpn/remote-status.log
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: log_path is not set"
+            cause: The job has an empty `log_path`.
+            fix: Set `log_path` to the status file of OpenVPN, for example `/var/log/openvpn/status.log`.
+          - error: "per_user_stats: parse matcher \"`pattern`\" error: invalid syntax"
+            cause: A pattern in `per_user_stats` has no format in front of it.
+            fix: "Start the pattern with its format and a space: `= alice` for the exact name, `* alice*` for a wildcard."
+          - error: "open `log_path`: no such file or directory"
+            cause: |
+              Usually one of these:
+
+              - The configuration of OpenVPN has no `status` option, or the option has another path.
+              - OpenVPN has not started since the option was added.
+              - Netdata runs in a container that does not have the directory of the file mounted.
+            fix: Set up the status file as Prerequisites shows, and set `log_path` to it. If OpenVPN starts after Netdata, also set `autodetection_retry`.
+          - error: "open `log_path`: permission denied"
+            cause: |
+              OpenVPN creates the file with read permission only for its owner, usually root. `go.d.plugin` reads it with the `CAP_DAC_READ_SEARCH` capability, which the Netdata installer grants, and this capability is missing.
+            fix: |
+              Re-run the Netdata installer to restore the capability.
+
+              Changing the permissions of the file lasts only until something deletes the file, because OpenVPN then creates it again with the original ones.
+          - error: "parse `log_path`: the file is empty"
+            cause: |
+              One of these:
+
+              - OpenVPN has just started, or it is a client that cannot connect to its server yet.
+              - OpenVPN could not write to the file, usually because the disk was full. It then leaves the file empty until it restarts, even when the disk has free space again.
+            fix: |
+              If OpenVPN can start or connect after Netdata starts, set `autodetection_retry`.
+
+              If the file stays empty while OpenVPN is connected, check the free space on the disk, and restart OpenVPN.
+          - error: "parse `log_path`: not an OpenVPN status file"
+            cause: The file does not start like a status file. Often `log_path` is the file in the `log` or `log-append` option of OpenVPN, which has its messages.
+            fix: |
+              Set `log_path` to the file in the `status` option. Its first line starts with `OpenVPN CLIENT LIST`, `TITLE` or `OpenVPN STATISTICS`:
+
+              ```bash
+              sudo head -n 1 /var/log/openvpn/status.log
+              ```
+          - error: "parse `log_path`: the file is incomplete, it has no END line"
+            cause: The end of the file is missing, so clients can be missing too. The file is an incomplete copy, or the disk was full when OpenVPN wrote it.
+            fix: Set `log_path` to the file that OpenVPN itself writes. If the disk is full, free some space and restart OpenVPN.
+          - error: "Traffic is zero most of the time, with a regular spike"
+            cause: Netdata collects more often than OpenVPN rewrites the file. The traffic of the whole interval appears in one collection.
+            fix: Add an interval of 1 second to the `status` option of OpenVPN, as Prerequisites shows, or raise `update_every` to the interval that OpenVPN uses, 60 seconds by default.
+          - error: "Clients are connected, but the number of active clients is 0"
+            cause: |
+              One of these:
+
+              - The clients have no common name, so the file lists them as `UNDEF`. They log in with a username and no certificate.
+              - The file belongs to an OpenVPN client or a point-to-point tunnel, which has no list of clients. The number is then always 0.
+            fix: |
+              If the file lists clients as `UNDEF`, add `username-as-common-name` to the configuration of the OpenVPN server and restart it. The file then lists them by username.
+
+              If the first line of the file is `OpenVPN STATISTICS`, it is not the file of a server. Set `log_path` to the status file of the server to get the number of its clients.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the traffic charts, `in` is the data that OpenVPN received from the other side of the tunnel. `out` is the data that it sent, drawn below zero.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The OpenVPN server, client or tunnel that writes the status file.
           labels: []
           metrics:
             - name: openvpn.active_clients
-              description: Total Number Of Active Clients
-              unit: clients
+              description: Active Clients
+              unit: active clients
               chart_type: line
               dimensions:
                 - name: clients
             - name: openvpn.total_traffic
-              description: Total Traffic
+              description: Traffic
               unit: kilobits/s
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
         - name: user
-          description: These metrics refer to the VPN user.
+          description: A connected user that `per_user_stats` selects.
           labels:
             - name: username
-              description: VPN username
+              description: |
+                Common name of the client: the one in its certificate, or its username if the server has the option `username-as-common-name`. A comma appears as a dot, and punctuation such as `!`, `#` or `$` appears as `_`. The patterns in `per_user_stats` match the original name.
           metrics:
             - name: openvpn.user_traffic
               description: User Traffic

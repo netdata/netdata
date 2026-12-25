@@ -14,15 +14,16 @@ var errNotFullStatus = errors.New("the response has no 'idle' or 'busy' workers,
 
 // fullStatus is the reply of the FullStatus application, which the user adds to phpDaemon as metadata.yaml shows:
 // the result of Daemon::getStateOfWorkers and the uptime of the daemon.
+//
+// Two of its values are not used: "alive" counts a worker twice while a graceful restart replaces it, and "reloading"
+// is always zero, because only the master process of phpDaemon counts it.
 type fullStatus struct {
-	Alive     int64  `json:"alive"`
-	Shutdown  int64  `json:"shutdown"`
-	Idle      *int64 `json:"idle"` // Includes the workers in Preinit and Init.
-	Busy      *int64 `json:"busy"`
-	Reloading int64  `json:"reloading"`
-	Preinit   int64  `json:"preinit"`
-	Init      int64  `json:"init"`
-	Uptime    *int64 `json:"uptime"`
+	Shutdown int64  `json:"shutdown"`
+	Idle     *int64 `json:"idle"` // Includes the workers in Preinit and Init.
+	Busy     *int64 `json:"busy"`
+	Preinit  int64  `json:"preinit"`
+	Init     int64  `json:"init"`
+	Uptime   *int64 `json:"uptime"`
 }
 
 func (c *Collector) fetchFullStatus(ctx context.Context) (*fullStatus, error) {

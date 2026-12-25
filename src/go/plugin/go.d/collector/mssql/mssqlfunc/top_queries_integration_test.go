@@ -7,6 +7,7 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,70 +27,84 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 	defer cancel()
 	require.NoError(t, db.PingContext(ctx))
 
-	for name, source := range map[string]statsSource{
-		"plan cache":  statsSourcePlanCache,
-		"query store": statsSourceQueryStore,
-	} {
-		t.Run(name, func(t *testing.T) {
-			router := newTestRouter(nil)
-			// This selects the database-local Query Store SQL without changing its aggregation.
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     12,
-				AzureSQLDatabase: true,
-			}
-			h := newFuncTopQueries(router)
-			wanted := map[string]float64{
-				"calls": 4, "totalTime": 930, "avgTime": 232.5,
-				"lastTime": 10, "minTime": 5, "maxTime": 900,
-				"avgCpu": 103, "lastCpu": 4,
-				"avgRows": 4.75, "lastRows": 3,
-				"avgDop": 2.75, "lastDop": 3,
-			}
-			if source == statsSourceQueryStore {
-				wanted["stdevTime"] = 385.39688
-				wanted["stdevRows"] = 3.15238
-			}
-			var cols []queryColumn
-			for _, col := range queryColumns {
-				if _, ok := wanted[col.Name]; ok || col.Name == "query" || col.Name == "queryHash" {
-					cols = append(cols, col)
-				}
-			}
-			query := h.buildTopQueriesSQL(source, cols, "totalTime", 0, 10)
-			fixtures := topQueriesPlanCacheSQLFixture
-			if source == statsSourcePlanCache {
-				query = strings.NewReplacer(
-					"sys.dm_exec_query_stats", "fixture_stats",
-					"sys.dm_exec_sql_text(qs.sql_handle)", "(SELECT text, dbid FROM fixture_text WHERE sql_handle = qs.sql_handle)",
-				).Replace(query)
-			} else {
-				fixtures = topQueriesQueryStoreSQLFixture
-				query = strings.NewReplacer(
-					"sys.query_store_runtime_stats_interval", "fixture_intervals",
-					"sys.query_store_runtime_stats", "fixture_stats",
-					"sys.query_store_query_text", "fixture_text",
-					"sys.query_store_query", "fixture_queries",
-					"sys.query_store_plan", "fixture_plans",
-				).Replace(query)
-			}
-			rows, err := db.QueryContext(ctx, fixtures+query)
-			require.NoError(t, err)
-			defer rows.Close()
-			data, err := scanQueryRows(rows, cols)
-			require.NoError(t, err)
-			require.Len(t, data, 1)
-			for i, col := range cols {
-				switch col.Name {
-				case "query":
-					assert.Equal(t, "SELECT value FROM sample", data[0][i])
-				case "queryHash":
-					assert.Equal(t, "0x1122334455667788", data[0][i])
-				default:
-					assert.InDelta(t, wanted[col.Name], data[0][i], 0.00001, col.Name)
-				}
-			}
-		})
+	wanted := map[string]any{
+		"queryHash": "0x1122334455667788", "query": "SELECT value FROM sample",
+		"calls": 4, "totalTime": 930, "totalCpu": 412, "totalReads": 160,
+		"avgTime": 232.5, "lastTime": 10, "minTime": 5, "maxTime": 900,
+		"avgCpu": 103, "lastCpu": 4,
+		"avgReads": 40,
+		"avgRows":  4.75, "lastRows": 3,
+		"avgDop": 2.75, "lastDop": 3,
 	}
+	check := func(t *testing.T, cols []queryColumn, values []any) {
+		t.Helper()
+		for i, col := range cols {
+			if text, ok := wanted[col.id].(string); ok {
+				assert.Equal(t, text, values[i])
+				continue
+			}
+			assert.InDelta(t, wanted[col.id], values[i], 0.00001, col.id)
+		}
+	}
+	columns := func() []queryColumn {
+		return slices.DeleteFunc(slices.Clone(queryColumns), func(c queryColumn) bool { return wanted[c.id] == nil })
+	}
+
+	t.Run("plan cache", func(t *testing.T) {
+		cache := newPlanCache(&testDeps{
+			db: planCacheFixture{
+				DB: db,
+			},
+		})
+
+		rows, err := cache.read(ctx, columns(), "totalTime", 0, 10)
+
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		check(t, columns(), rows[0].values)
+	})
+
+	t.Run("Query Store", func(t *testing.T) {
+		wanted["stdevTime"], wanted["stdevRows"] = 385.39688, 3.15238
+		reader := &queryHistoryReader{
+			queryStoreReader: &queryStoreReader{
+				store: newQueryStore(&testDeps{
+					db: queryStoreFixture{
+						DB:   db,
+						rows: topQueriesQueryStoreSQLFixture,
+					},
+				}),
+				databases: []queryStoreDatabase{
+					{
+						name: "shop",
+					},
+				},
+			},
+		}
+
+		rows, err := reader.read(ctx, queryHistoryQuery{
+			sort:   "totalTime",
+			after:  time.Unix(0, 0),
+			before: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+		}, columns(), 10)
+
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		check(t, columns(), rows[0].values)
+	})
+}
+
+type planCacheFixture struct {
+	*sql.DB
+}
+
+func (f planCacheFixture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	query = strings.NewReplacer(
+		"sys.dm_exec_query_stats", "fixture_stats",
+		"sys.dm_exec_sql_text(qs.sql_handle)",
+		"(SELECT text, dbid FROM fixture_text WHERE sql_handle = qs.sql_handle)",
+	).Replace(query)
+	return f.DB.QueryContext(ctx, topQueriesPlanCacheSQLFixture+query, args...)
 }
 
 // The latest row has smaller last values but three executions. Totals must include both
@@ -105,15 +120,16 @@ WITH fixture_stats AS (
          CAST(900000 AS bigint) AS total_elapsed_time, CAST(900000 AS bigint) AS last_elapsed_time,
          CAST(900000 AS bigint) AS min_elapsed_time, CAST(900000 AS bigint) AS max_elapsed_time,
          CAST(400000 AS bigint) AS total_worker_time, CAST(400000 AS bigint) AS last_worker_time,
+         CAST(100 AS bigint) AS total_logical_reads,
          CAST(10 AS bigint) AS total_rows, CAST(10 AS bigint) AS last_rows,
          CAST(2 AS bigint) AS total_dop, CAST(2 AS bigint) AS last_dop
   UNION ALL
   SELECT 0x1122334455667788, 0x01, 0x02, DATALENGTH(N'/*😀*/ '), -1, '2026-01-01T11:00:00',
-         3, 30000, 10000, 5000, 15000, 12000, 4000, 9, 3, 9, 3
+         3, 30000, 10000, 5000, 15000, 12000, 4000, 60, 9, 3, 9, 3
   UNION ALL
   -- A newer system-database row must be excluded before ranking or aggregation.
   SELECT 0x1122334455667788, 0x02, 0x03, 0, -1, '2026-01-01T12:00:00',
-         1, 800000, 800000, 800000, 800000, 300000, 300000, 8, 8, 8, 8
+         1, 800000, 800000, 800000, 800000, 300000, 300000, 80, 8, 8, 8, 8
 ), fixture_text AS (
   SELECT CAST(0x01 AS varbinary(64)) AS sql_handle,
          CAST(N'/*😀*/ SELECT value FROM sample' AS nvarchar(max)) COLLATE Latin1_General_100_CI_AS_SC AS text, CAST(NULL AS smallint) AS dbid
@@ -133,18 +149,21 @@ WITH fixture_queries AS (
 ), fixture_plans AS (
   SELECT 1 AS query_id, 1 AS plan_id UNION ALL SELECT 2, 2
 ), fixture_intervals AS (
-  SELECT 1 AS runtime_stats_interval_id, CAST('2026-01-01T00:00:00+00:00' AS datetimeoffset) AS start_time
+  SELECT 1 AS runtime_stats_interval_id, CAST('2026-01-01T00:00:00+00:00' AS datetimeoffset) AS start_time,
+         CAST('2026-01-02T00:00:00+00:00' AS datetimeoffset) AS end_time
 ), fixture_stats AS (
   SELECT 1 AS plan_id, 1 AS runtime_stats_id, 1 AS runtime_stats_interval_id, 0 AS execution_type,
+         CAST('2026-01-01T10:00:00+00:00' AS datetimeoffset) AS first_execution_time,
          CAST('2026-01-01T10:00:00+00:00' AS datetimeoffset) AS last_execution_time,
          CAST(1 AS bigint) AS count_executions,
          CAST(900000 AS float) AS avg_duration, CAST(900000 AS bigint) AS last_duration,
          CAST(900000 AS bigint) AS min_duration, CAST(900000 AS bigint) AS max_duration, CAST(0 AS float) AS stdev_duration,
          CAST(400000 AS float) AS avg_cpu_time, CAST(400000 AS bigint) AS last_cpu_time,
+         CAST(100 AS float) AS avg_logical_io_reads,
          CAST(10 AS float) AS avg_rowcount, CAST(10 AS bigint) AS last_rowcount, CAST(0 AS float) AS stdev_rowcount,
          CAST(2 AS float) AS avg_dop, CAST(2 AS bigint) AS last_dop
   UNION ALL
-  SELECT 2, 2, 1, 0, '2026-01-01T11:00:00+00:00',
-         3, 10000, 10000, 5000, 15000, 4000, 4000, 4000, 3, 3, 1, 3, 3
+  SELECT 2, 2, 1, 0, '2026-01-01T10:30:00+00:00', '2026-01-01T11:00:00+00:00',
+         3, 10000, 10000, 5000, 15000, 4000, 4000, 4000, 20, 3, 3, 1, 3, 3
 )
 `

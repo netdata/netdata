@@ -93,6 +93,13 @@ func newContainer(cpuRequest, cpuLimit, memRequest, memLimit string) corev1.Cont
 	}
 }
 
+// newSidecar is an init container that keeps running next to the containers.
+func newSidecar(cpuRequest, cpuLimit, memRequest, memLimit string) corev1.Container {
+	sidecar := newContainer(cpuRequest, cpuLimit, memRequest, memLimit)
+	sidecar.RestartPolicy = new(corev1.ContainerRestartPolicyAlways)
+	return sidecar
+}
+
 func running() corev1.ContainerState {
 	return corev1.ContainerState{
 		Running: &corev1.ContainerStateRunning{},
@@ -130,6 +137,9 @@ func inStates(states ...corev1.ContainerState) []corev1.ContainerStatus {
 func newDeployment(name string) *appsv1.Deployment {
 	return &appsv1.Deployment{
 		ObjectMeta: newObjectMeta("default", name),
+		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32(1)), // the API server sets it when it is left out
+		},
 	}
 }
 

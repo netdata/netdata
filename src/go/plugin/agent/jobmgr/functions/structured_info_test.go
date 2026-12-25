@@ -132,7 +132,7 @@ func TestStructuredInfoRoutingAndErrors(t *testing.T) {
 		"repeated job arguments":    {args: []string{"info", "__job:missing", "__job:alpha"}, status: 400, message: "single value"},
 		"repeated equals arguments": {args: []string{"info", "__job=missing", "__job=alpha"}, status: 400, message: "single value"},
 		"source failure":            {args: []string{"info", "__job:alpha"}, failure: "source", status: 503, message: "source unavailable", calls: 1},
-		"panic":                     {args: []string{"info", "__job:alpha"}, failure: "panic", status: 503, message: "Function handler is unavailable", calls: 1},
+		"panic":                     {args: []string{"info", "__job:alpha"}, failure: "panic", status: 503, message: "a request crashed, restart the job", calls: 1},
 		"job stopped":               {args: []string{"info", "__job:alpha"}, failure: "stop", status: 503, message: "stopped during request", calls: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
