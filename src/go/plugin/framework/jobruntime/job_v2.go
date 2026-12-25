@@ -50,7 +50,7 @@ type JobV2Config struct {
 	Publication             *hostoutput.Publisher
 	FunctionOnly            bool
 	StoreFirst              bool
-	UseTickTime             bool // timestamp collector charts with the scheduled tick, leaving self metrics at run start
+	UseTickTime             bool // stamp completed intervals at the whole second of the tick
 	RuntimeService          runtimecomp.Service
 	LifecycleErrorSanitizer func(error) error
 }
@@ -583,7 +583,9 @@ func (j *JobV2) runOnceAt(tick time.Time) {
 	start := netdataapi.NewSampleTime(curTime)
 	sample := start
 	if j.useTickTime {
-		sample = netdataapi.NewSampleTime(tick)
+		// The Agent scheduler wakes on second boundaries. Drop wake-up jitter
+		// so adjacent completed intervals occupy distinct storage slots.
+		sample = netdataapi.NewSampleTime(tick.Truncate(time.Second))
 	}
 	prepared, ok := j.collectAndEmit(sample)
 	elapsed := int64(durationTo(time.Since(curTime), time.Millisecond))

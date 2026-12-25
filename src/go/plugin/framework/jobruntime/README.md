@@ -143,9 +143,9 @@ scrapes slower than the update interval, chart redefinitions.
 - V1, ordinary V2 jobs and all job self charts use actual run start after any collection offset, with subsecond
   precision. Each distinct timestamp is rendered once per run (`netdataapi.NewSampleTime`). `chartemit` rejects a
   plan with chart updates and no time.
-- For a job publishing completed intervals, `JobV2Config.UseTickTime` selects the scheduled tick (including any
-  offset) for collector charts only. The scheduler owns the grid. `java.plugin` supplies whole seconds via
-  `TickAt` so a late run followed by a quick one cannot put two counts in the same slot. At the Agent's default
+- For a job publishing completed intervals, `collectorapi.Creator.UseTickTime` sets `JobV2Config.UseTickTime`.
+  It timestamps collector charts at the whole second of the scheduled tick passed to `TickAt`, dropping subsecond
+  wake-up jitter. `java.plugin` uses this grid to keep adjacent counts in separate slots. At the Agent's default
   gap threshold a missed tick then leaves a gap. The job still measures duration and health at actual run time.
   Keep the default for point-in-time scrapes and cumulative counters.
 - Health: a chart's `$last_collected_t` is its last sample time (on a chart's first sample, and after an

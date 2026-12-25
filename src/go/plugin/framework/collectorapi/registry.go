@@ -74,6 +74,10 @@ type (
 		// V1 charts and framework self-metrics retain their own options.
 		StoreFirst bool
 
+		// UseTickTime stamps completed V2 intervals at the whole second of the
+		// scheduled tick. Ordinary scrapes and self metrics use actual start time.
+		UseTickTime bool
+
 		// Optional: SharedFunctions declares static job-backed Functions shared
 		// by all jobs of this module. InstancePolicy controls whether they are
 		// selected through __job or routed to the canonical single instance.

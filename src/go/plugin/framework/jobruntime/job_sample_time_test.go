@@ -140,7 +140,7 @@ func TestJobV2ScheduledSampleTimes(t *testing.T) {
 					synctest.Wait()
 					want := actual
 					if scheduled {
-						want = at
+						want = at.Truncate(time.Second)
 					}
 					samples := sampleTimes(out.String())
 					assert.Equal(t, endAt(want), samples["/test_job.workers_busy"])
