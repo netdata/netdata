@@ -259,11 +259,14 @@ static bool find_record(const char *filename, char target[PATH_MAX], struct stat
     int fd = open(target, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if(fd == -1)
         return false;
-    bool regular = fstat(fd, st) == 0 && S_ISREG(st->st_mode);
+    int error = 0;
+    if(fstat(fd, st) != 0)
+        error = errno;
+    else if(!S_ISREG(st->st_mode))
+        error = EINVAL;
     close(fd);
-    if(!regular)
-        errno = EINVAL;
-    return regular;
+    errno = error;
+    return !error;
 }
 
 // The old record stays intact until the new one is complete.
