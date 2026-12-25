@@ -16,11 +16,11 @@ import (
 // The expected queries are complete: nothing reads or locks a view that its owner could replace.
 func TestFunctions_UntrustedStatsOwner(t *testing.T) {
 	src := pgssSource
-	src.untrustedOwner = "app"
+	src.untrustedOwner = "role app owns schema extensions"
 	assertRefused := func(t *testing.T, resp *funcapi.FunctionResponse) {
 		t.Helper()
 		assert.Equal(t, 503, resp.Status, resp.Message)
-		assert.Contains(t, resp.Message, `role "app" can replace its objects in schema "extensions"`)
+		assert.Contains(t, resp.Message, "pg_stat_statements is not read: role app owns schema extensions and could")
 	}
 
 	t.Run("Top Queries", func(t *testing.T) {

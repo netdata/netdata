@@ -205,7 +205,7 @@ modules:
           |:---|:---|
           | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
           | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
-          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. The schema also needs a [trusted owner](#enable-pg_stat_statements-for-query-statistics-optional). |
+          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. The extension also needs [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). |
           | `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan Changes. Reading a recorded plan needs no separate connection or table grants. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
           | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
@@ -247,11 +247,11 @@ modules:
                  CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
                  ```
 
-              3. Check who owns the extension's schema. The owner can replace the extension's view with one that runs
-                 other code with the monitoring role's rights. Netdata therefore reads the extension only when a
-                 superuser, or a role that already has the monitoring role's rights, owns the extension and its schema.
-                 Since PostgreSQL 15, the `public` schema belongs to the owner of the database. If an application role
-                 owns the DSN database, move the extension to a schema of its own as an administrator:
+              3. Check who owns the extension, its schema, view and functions. Each owner can make the view run other
+                 code with the monitoring role's rights, so Netdata reads the extension only when all of them are
+                 superusers or roles that can use the monitoring role's rights anyway. In databases created on
+                 PostgreSQL 15 or later, the `public` schema belongs to the owner of the database. If an application
+                 role owns the DSN database, move the extension to a schema of its own as an administrator:
 
                  ```sql
                  CREATE SCHEMA query_stats;
@@ -617,11 +617,11 @@ modules:
             when: The server is slow or blocked, for example by lock waits or heavy load.
             cause: Two queries of one data collection exceeded `timeout`, so Netdata failed the collection instead of making every remaining query wait. A timeout of a table, index, bloat or column statistics query fails only that query in its database and does not count.
             fix: Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
-          - error: "pg_stat_statements is not read: role `role` can replace its objects in schema `schema`"
+          - error: "pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights"
             when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
-            cause: The named role owns the extension's schema or the extension, but is not a superuser and does not have the monitoring role's rights. It could replace the extension's view with one that runs its own code with those rights. Since PostgreSQL 15, the `public` schema belongs to the owner of the database.
+            cause: The named role owns the extension, its schema, its view or one of its functions, but is not a superuser and cannot use the monitoring role's rights. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
             fix: |
-              As an administrator, move the extension to a schema owned by a superuser, or by the role that created the monitoring role if your service has no superuser:
+              For a schema, move the extension to one that an administrator creates and owns:
 
               ```sql
               CREATE SCHEMA query_stats;
@@ -629,7 +629,15 @@ modules:
               ALTER EXTENSION pg_stat_statements SET SCHEMA query_stats;
               ```
 
-              Or set `dsn` to a database where the extension already is in such a schema. Both extensions collect statistics for the whole server.
+              For a view or function, give it to a superuser with `ALTER VIEW` or `ALTER FUNCTION ... OWNER TO`. An extension keeps its owner, so drop it and create it again as a superuser.
+
+              If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, grant them instead of changing the owner:
+
+              ```sql
+              GRANT netdata TO admin_role;
+              ```
+
+              You can also set `dsn` to a database where the extension has such owners. It collects statistics for the whole server.
           - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
             when: Query Plan explains a statement.
             cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.
@@ -1078,7 +1086,7 @@ modules:
 
                   Turn on `track_io_timing` on the server to fill the block read and write time columns.
           availability: |
-            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema with a [trusted owner](#enable-pg_stat_statements-for-query-statistics-optional); otherwise, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
+            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema, with [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional); otherwise, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -1461,8 +1469,8 @@ modules:
                   Query Plan lists statements from `pg_stat_monitor` when it is installed in the DSN database, otherwise
                   from `pg_stat_statements` (see [Top Queries](#top-queries)). `pg_stat_monitor` must be version 2.4 or
                   later; older versions serve only Top Queries. The monitoring role needs `USAGE` on the extension's
-                  schema and `SELECT` on its whole view, and the schema needs a
-                  [trusted owner](#enable-pg_stat_statements-for-query-statistics-optional). For example, for
+                  schema and `SELECT` on its whole view, and the extension needs
+                  [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). For example, for
                   `pg_stat_statements` in the `extensions` schema:
 
                   ```sql

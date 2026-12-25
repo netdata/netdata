@@ -36,39 +36,60 @@ func (s statsView) refusal() *funcapi.FunctionResponse {
 	if s.untrustedOwner == "" {
 		return nil
 	}
-	return funcapi.UnavailableResponse(UntrustedOwnerReason(string(s.name), s.schema, s.untrustedOwner))
+	return funcapi.UnavailableResponse(UntrustedOwnerReason(string(s.name), s.untrustedOwner))
 }
 
-// UntrustedOwnerSQL returns the name of a role that can replace the objects of extension e in schema n with its own,
-// or an empty string. PostgreSQL runs the functions of such objects with the monitoring role's rights.
+// UntrustedOwnerSQL says which role can put other code behind the names of extension e in schema n, such as
+// "role app owns schema public", or is empty when no role can. PostgreSQL would run that code with the monitoring
+// role's rights.
 //
-// A check of the objects themselves cannot prevent this. The owner of the schema can rename it at any time and create
-// another one with its name, also while a transaction holds a lock on the view, and the owner of the extension can
-// move it. So both owners must be superusers or roles that have the monitoring role's rights anyway: its members, and
-// before PostgreSQL 16 every role with CREATEROLE, which can grant itself any role except a superuser.
+// A check of the objects cannot replace the check of their owners. The owner of the schema can rename it and create
+// another one with its name, also while a transaction holds a lock on the view. The owner of the extension can move it,
+// and the owner of a view or function can redefine it in place. So each of them must be a superuser or a role that can
+// use the monitoring role's rights anyway: a member with those rights or with the ADMIN option, and before PostgreSQL 16
+// every role with CREATEROLE, which can grant itself any role except a superuser.
 const UntrustedOwnerSQL = `coalesce((
-  SELECT o.rolname::pg_catalog.text
-  FROM pg_catalog.pg_roles o
-  WHERE o.oid OPERATOR(pg_catalog.=) ANY (ARRAY[e.extowner, CASE
+  SELECT pg_catalog.format('role %I owns %s', o.rolname, owned.object)
+  FROM (
+    SELECT 1 AS priority, pg_catalog.format('schema %I', n.nspname) AS object, CASE
       WHEN n.nspowner OPERATOR(pg_catalog.=) (
         SELECT b.oid FROM pg_catalog.pg_roles b WHERE b.rolname OPERATOR(pg_catalog.=) 'pg_database_owner'
       ) THEN (
-        SELECT d.datdba FROM pg_catalog.pg_database d
-        WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
+        SELECT db.datdba FROM pg_catalog.pg_database db
+        WHERE db.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
       )
-      ELSE n.nspowner END])
-    AND NOT pg_catalog.pg_has_role(o.oid, current_user, 'MEMBER')
-    AND NOT (o.rolcreaterole
-      AND pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.<) 160000
-      AND pg_catalog.current_setting('is_superuser') OPERATOR(pg_catalog.=) 'off')
+      ELSE n.nspowner END AS owner
+    UNION ALL
+    SELECT 2, pg_catalog.format('extension %I', e.extname), e.extowner
+    UNION ALL
+    SELECT 3, pg_catalog.format('view %I.%I', n.nspname, v.relname), v.relowner
+    FROM pg_catalog.pg_depend m JOIN pg_catalog.pg_class v ON v.oid OPERATOR(pg_catalog.=) m.objid
+    WHERE m.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+      AND m.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+      AND m.refobjid OPERATOR(pg_catalog.=) e.oid AND m.deptype OPERATOR(pg_catalog.=) 'e'
+    UNION ALL
+    SELECT 4, pg_catalog.format('function %I.%I', n.nspname, f.proname), f.proowner
+    FROM pg_catalog.pg_depend m JOIN pg_catalog.pg_proc f ON f.oid OPERATOR(pg_catalog.=) m.objid
+    WHERE m.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+      AND m.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+      AND m.refobjid OPERATOR(pg_catalog.=) e.oid AND m.deptype OPERATOR(pg_catalog.=) 'e'
+  ) owned
+  JOIN pg_catalog.pg_roles o ON o.oid OPERATOR(pg_catalog.=) owned.owner
+  WHERE NOT CASE
+    WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 160000
+    THEN pg_catalog.pg_has_role(o.oid, current_user, 'USAGE, SET, MEMBER WITH ADMIN OPTION')
+    ELSE pg_catalog.pg_has_role(o.oid, current_user, 'MEMBER')
+      OR (o.rolcreaterole AND pg_catalog.current_setting('is_superuser') OPERATOR(pg_catalog.=) 'off')
+    END
+  ORDER BY owned.priority, owned.object
   LIMIT 1
 ), '')`
 
-// UntrustedOwnerReason says why Netdata does not read an extension for which UntrustedOwnerSQL names a role.
-func UntrustedOwnerReason(extension, schema, owner string) string {
-	return fmt.Sprintf("%s is not read: role %q can replace its objects in schema %q, and PostgreSQL would run the "+
-		"replacements with the monitoring role's rights. Move the extension to a schema owned by a superuser or by a "+
-		"member of the monitoring role, or set dsn to a database where it is in one", extension, owner, schema)
+// UntrustedOwnerReason says why Netdata does not read an extension for which UntrustedOwnerSQL is not empty.
+func UntrustedOwnerReason(extension, untrustedOwner string) string {
+	return fmt.Sprintf("%s is not read: %s and could make Netdata run other code with the monitoring role's rights. "+
+		"Change the owner, or grant the monitoring role to this role if you trust it with those rights",
+		extension, untrustedOwner)
 }
 
 // Choose the installed provider before testing its view. An unusable preferred provider must be reported.

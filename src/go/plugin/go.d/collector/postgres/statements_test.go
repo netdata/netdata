@@ -760,10 +760,8 @@ func TestStatementReadFailures(t *testing.T) {
 }
 
 func TestStatementUntrustedOwner(t *testing.T) {
-	expectDetectionOnly := func(h *statementHarness, owner string) {
-		src := statementSourceV17At(h.facts)
-		src.untrustedOwner = owner
-		h.mock.ExpectQuery(queryStatementExtension()).WillReturnRows(statementExtensionRow(src, 5000))
+	expectDetectionOnly := func(h *statementHarness) {
+		h.mock.ExpectQuery(queryStatementExtension()).WillReturnRows(statementExtensionRow(statementSourceV17At(h.facts), 5000))
 	}
 
 	// The expected queries are complete: nothing reads the extension's own objects while its owner is untrusted.
@@ -774,13 +772,13 @@ func TestStatementUntrustedOwner(t *testing.T) {
 	assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second))
 
 	src := h.c.stmts.source
-	h.facts.untrustedOwner = "app"
+	h.facts.untrustedOwner = "role app owns schema public"
 	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
-	expectDetectionOnly(h, "app")
+	expectDetectionOnly(h)
 	assert.Empty(t, h.cycle(statementDetectEvery), "nothing is written: the charts expire")
 	assert.Nil(t, h.c.stmts.source)
 
-	expectDetectionOnly(h, "app")
+	expectDetectionOnly(h)
 	assert.Empty(t, h.cycle(10*time.Second), "the owner is checked again after five minutes")
 	assert.Nil(t, h.c.stmts.source)
 }

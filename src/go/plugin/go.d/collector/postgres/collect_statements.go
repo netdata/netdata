@@ -99,11 +99,11 @@ type statementSourceID struct {
 	started        string // UTC postmaster start with microsecond precision, independent of session formatting
 }
 
-// untrustedStatementSource is the error of an extension whose objects another role can replace.
-type untrustedStatementSource struct{ schema, owner string }
+// untrustedStatementSource is the error of an extension with a pgfunc.UntrustedOwnerSQL finding, which it holds.
+type untrustedStatementSource string
 
-func (e untrustedStatementSource) Error() string {
-	return pgfunc.UntrustedOwnerReason("pg_stat_statements", e.schema, e.owner)
+func (owner untrustedStatementSource) Error() string {
+	return pgfunc.UntrustedOwnerReason("pg_stat_statements", string(owner))
 }
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
@@ -143,7 +143,7 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 		return nil, nil
 	}
 	if id.untrustedOwner != "" {
-		return nil, untrustedStatementSource{schema: id.schema, owner: id.untrustedOwner}
+		return nil, untrustedStatementSource(id.untrustedOwner)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
