@@ -42,7 +42,7 @@ modules:
         description: |
           | Permission | Needed when |
           |---|---|
-          | An app password of Pi-hole, or the password of its web interface | Always. By default, an app password cannot change Pi-hole settings. |
+          | An app password of Pi-hole, or the password of its web interface | Always. An app password cannot change the Pi-hole configuration by default, but it can turn off blocking and edit the domain lists. |
           | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
@@ -71,7 +71,7 @@ modules:
         list:
           - title: Create an app password for Netdata
             description: |
-              Netdata needs a password for the Pi-hole API. An app password works with and without two-factor authentication, and by default it cannot change Pi-hole settings.
+              Netdata needs a password for the Pi-hole API. An app password works with and without two-factor authentication. By default, it cannot change the Pi-hole configuration, but it can turn off blocking and edit the domain lists, so keep it as safe as the main password.
 
               :::caution
 
@@ -282,6 +282,17 @@ modules:
               Set `password` to the current app password, or create a new one as Prerequisites shows.
 
               For a Pi-hole without a password, use its IP address in `url`, or set a password in Pi-hole with `sudo pihole setpassword`.
+          - error: "a redirect dropped the password from the login request; set 'url' to the address that it leads to: POST '`url`/api/auth' returned HTTP status code: 401 (no SID provided)"
+            cause: |
+              A reverse proxy in front of Pi-hole redirects `url` to another address, usually from HTTP to HTTPS, with the HTTP status 301, 302, or 303. The password does not survive such a redirect.
+            fix: |
+              Print the address that the redirect leads to:
+
+              ```bash
+              curl -sS -o /dev/null -w '%{redirect_url}\n' http://pihole.example.com/api/auth
+              ```
+
+              Set `url` to this address without `/api/auth`, for example `https://pihole.example.com`.
           - error: "Pi-hole did not accept the login request; set an app password if it uses two-factor authentication, and leave '/admin' out of 'url': POST '`url`/api/auth' returned HTTP status code: 400 (`reason`)"
             cause: |
               - With the reason `No 2FA token found in JSON payload`, Pi-hole uses two-factor authentication, and `password` is the password of the web interface.
@@ -290,10 +301,10 @@ modules:
               Create an app password as Prerequisites shows, and set it as `password`. Set `url` to the address without a path, for example `http://127.0.0.1`.
           - error: "Pi-hole accepts no login for now: it has too many sessions or login attempts: POST '`url`/api/auth' returned HTTP status code: 429 (`reason`)"
             cause: |
-              - With the reason `API seats exceeded`, all sessions of the Pi-hole API are in use. Its web interface and other applications use them too. Pi-hole ends a session at logout, or 30 minutes after its last request.
+              - With the reason `API seats exceeded`, all sessions of the Pi-hole API are in use. Its web interface and other applications use them too. Pi-hole ends a session at logout, or 30 minutes after its last request. Netdata uses only one, but every login that takes longer than `timeout` leaves one more behind.
               - With the reason `Rate-limiting login attempts`, Pi-hole got more than three logins in one second.
             fix: |
-              Find the application that logs in without logging out. The web interface lists the sessions in **Settings** > **Web interface / API**, in **Expert** mode. If you need more of them, raise the limit on the Pi-hole host:
+              If the log of the job also has `context deadline exceeded` for `/api/auth`, raise `timeout`. Otherwise, find the application that logs in without logging out. The web interface lists the sessions in **Settings** > **Web interface / API**, in **Expert** mode. If you need more of them, raise the limit on the Pi-hole host:
 
               ```bash
               sudo pihole-FTL --config webserver.api.max_sessions 32
@@ -346,7 +357,7 @@ modules:
               - The address in `url` is wrong, or a firewall drops the requests of Netdata.
               - Pi-hole runs on a slow device. The login takes longer than the other requests, because Pi-hole has to check the password.
             fix: |
-              Run the `curl` command from Prerequisites on the Netdata host with the address in `url`. If it is slow, raise `timeout`. If it never finishes, check the address and the firewall.
+              Run the `curl` command from Prerequisites on the Netdata host with the address in `url`. If it is slow, raise `timeout` before you set `autodetection_retry`: each login that Netdata gives up on still uses one of the sessions of Pi-hole for 30 minutes. If it never finishes, check the address and the firewall.
           - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The host name does not resolve on the Netdata host. If the name is `pi.hole` and `url` has another address, Pi-hole redirected the request to HTTPS.
@@ -359,7 +370,7 @@ modules:
               Start `url` with `http://`, or use the HTTPS port, which is 443 by default.
           - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
             cause: |
-              `url` has an IP address, and the certificate of Pi-hole contains only names. The certificate that Pi-hole creates itself contains only `pi.hole`.
+              `url` has an IP address, and the certificate of Pi-hole contains only names. The certificate that Pi-hole creates itself contains only `pi.hole` and the name in `webserver.domain`.
             fix: |
               Give Pi-hole a certificate for its host name (`webserver.tls.cert`), use this name in `url`, and set `tls_ca` if your own certificate authority signed it.
 
@@ -390,6 +401,11 @@ modules:
               The value of `url` has no scheme, for example `192.0.2.10:8080`, or its port is not a number. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://` or `https://`.
+          - error: "error on HTTP request to '`url`': Post \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `pi.hole:8080` or `192.0.2.10`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://pi.hole:8080`.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
               The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
@@ -402,7 +418,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - Destination: `cached` queries got their answer from the cache of Pi-hole, `blocked` ones were blocked, and `forwarded` ones went to an upstream server.
+        - Destination: `cached` queries got their answer from the cache of Pi-hole or from its local DNS records, `blocked` ones were blocked, and `forwarded` ones went to an upstream server.
         - Gravity list: the domains that Pi-hole blocks because of your blocklists. By default, Pi-hole updates the list once a week. The chart with the time since the last update has a gap while Pi-hole does not know this time.
         - Status: why Pi-hole blocked a query, or how it answered it:
 
@@ -412,7 +428,7 @@ modules:
         | `EXTERNAL_BLOCKED_*` | Blocked by the upstream server. |
         | `SPECIAL_DOMAIN` | Blocked because of a Pi-hole setting for special domains, such as the ones of iCloud Private Relay. |
         | `DBBUSY` | The database of Pi-hole was busy. Pi-hole counts these queries as blocked. |
-        | `CACHE`, `CACHE_STALE` | Answered from the cache. A stale answer had already expired. |
+        | `CACHE`, `CACHE_STALE` | Answered from the cache or from local DNS records. A stale answer had already expired. |
         | `FORWARDED`, `RETRIED`, `RETRIED_DNSSEC` | Sent to an upstream server, for the first time or again. |
         | `IN_PROGRESS` | The same query was already on its way to an upstream server. |
         | `UNKNOWN` | Pi-hole does not know the result yet. |

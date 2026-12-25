@@ -256,7 +256,7 @@
     },
     "password": {
       "ui:widget": "password",
-      "ui:help": "Prefer an app password: it also works with two-factor authentication, and by default it cannot change Pi-hole settings. If Pi-hole has no password, enter any text."
+      "ui:help": "Prefer an app password: it also works with two-factor authentication, and by default it cannot change the Pi-hole configuration. If Pi-hole has no password, enter any text."
     },
     "username": {
       "ui:help": "Pi-hole has no usernames. Set this only for a reverse proxy that asks for HTTP basic authentication with the same password."
