@@ -118,7 +118,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 	last.Type = funcapi.FieldTypeTimestamp
 	last.Transform = funcapi.FieldTransformDatetime
 	last.sortChoice = true
-	query := text("Query", "Query text", true, func(c planChange) any { return c.query.display() })
+	query := text("Query", "Query text", true, func(c planChange) any { return tableQueryText(string(c.query)) })
 	query.Transform = funcapi.FieldTransformSQL
 	query.Sticky = true
 	query.FullWidth = true
@@ -335,7 +335,7 @@ func planHistoryOptions(changes []planChange) []funcapi.ParamOption {
 func planHistoryOption(statement queryStoreStatement, text planQueryText) funcapi.ParamOption {
 	return funcapi.ParamOption{
 		ID:   statement.optionID(),
-		Name: statementLabel(text.display(), statement.database, 0, 0, 0),
+		Name: statementLabel(text, statement.database, 0, 0, 0),
 	}
 }
 

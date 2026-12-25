@@ -295,7 +295,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 			"parameterized statement": {
 				statement: "UPDATE dbo.t SET v = @v WHERE id = 30",
 				args:      []any{sql.Named("v", 8)},
-				want:      "(@v bigint)UPDATE dbo.t SET v = @v WHERE id = 30",
+				want:      "UPDATE dbo.t SET v = @v WHERE id = 30",
 			},
 		} {
 			t.Run(name, func(t *testing.T) {

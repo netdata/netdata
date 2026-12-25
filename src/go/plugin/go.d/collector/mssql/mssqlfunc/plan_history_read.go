@@ -282,7 +282,7 @@ func (r *planHistoryReader) readQueryTexts(
 		scope = "q.query_hash IN (SELECT query_hash FROM " + db.prefix + "sys.query_store_query WHERE query_id IN (" + params + "))"
 	}
 	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`
-SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), LEFT(q.query_sql_text, %[2]d),
+SELECT q.query_id, CONVERT(VARCHAR(18), q.query_hash, 1), %[2]s,
   COALESCE(s.name + N'.' + o.name, N''), q.statement_id
 FROM (
   SELECT q.query_id, q.query_hash, q.object_id, t.query_sql_text,
@@ -293,7 +293,7 @@ FROM (
 ) AS q%[3]s
 WHERE q.query_id IN (%[4]s);`,
 		db.prefix,
-		maxQueryTextLength+1,
+		queryTextSQL("q.query_sql_text"),
 		fmt.Sprintf(queryStoreProcedures, db.prefix),
 		params, scope,
 	), args...)

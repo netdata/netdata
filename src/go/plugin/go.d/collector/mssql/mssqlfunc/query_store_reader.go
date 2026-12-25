@@ -244,7 +244,8 @@ func readDatabaseStates(ctx context.Context, db Queryer, serverPermission string
 	return states, rows.Err()
 }
 
-// offText names the databases whose plans Netdata cannot show because their Query Store is off.
+// offText names the databases whose queries are missing because their Query Store is off. It belongs into the help text
+// and not into a warning row, because it is a setting and not a failed read.
 func (r *queryStoreReader) offText() string {
 	const most = 20
 	if len(r.off) == 0 {
@@ -254,7 +255,7 @@ func (r *queryStoreReader) offText() string {
 	if len(r.off) > most {
 		names += fmt.Sprintf(" and %d more", len(r.off)-most)
 	}
-	return "There are no plans from databases where Query Store is off: " + names + "."
+	return "No data from databases where Query Store is off: " + names + "."
 }
 
 // database returns the database of a requested query.

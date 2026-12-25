@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -55,6 +56,10 @@ func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			databaseRow{
 				name:   "closed",
 				closed: true,
+			},
+			databaseRow{
+				name: "old",
+				off:  true,
 			},
 			databaseRow{
 				name: "sales",
@@ -115,6 +120,7 @@ func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		}, response.Data)
 		assertQueryRowKeys(t, response)
 		assert.Equal(t, "Lock Wait", response.DefaultSortColumn)
+		assert.True(t, strings.HasSuffix(response.Help, "\n\nNo data from databases where Query Store is off: old."), response.Help)
 		assert.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
 		assert.Len(t, response.RowLinks, 1)
 		require.NoError(t, mock.ExpectationsWereMet())

@@ -15,10 +15,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// Both readers fetch one extra character so an exact fit is distinguishable from a truncated statement.
+// planQueryText is a text as queryTextSQL returns it, so a text that fits exactly differs from one that was cut.
 // Keep display formatting separate. A cut through a number or an escaped quote can create a different literal.
 type planQueryText string
 
+// display returns the text with its parameter list, for the page of one query.
 func (q planQueryText) display() string {
 	return strmutil.TruncateText(string(q), maxQueryTextLength)
 }
@@ -201,10 +202,7 @@ func linkColumn(index int, name string) map[string]any {
 
 // oneLine returns the start of a text without line breaks.
 func oneLine(text string, limit int) string {
-	return strmutil.TruncateText(
-		strings.Join(strings.Fields(strmutil.TruncateText(text, maxQueryTextLength)), " "),
-		limit,
-	)
+	return strmutil.TruncateText(strings.Join(strings.Fields(text), " "), limit)
 }
 
 func formatShare(share float64) string {

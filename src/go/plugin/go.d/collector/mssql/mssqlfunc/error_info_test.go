@@ -161,7 +161,7 @@ func TestErrorInfo_ListsErrors(t *testing.T) {
 				"database_name",
 				"shop",
 				"sql_text",
-				"INSERT dbo.orders &#x1;VALUES (1)",
+				"(@id int)INSERT dbo.orders &#x1;VALUES (@id)",
 				"query_hash",
 				"13087066542645627366",
 			),
@@ -177,7 +177,7 @@ func TestErrorInfo_ListsErrors(t *testing.T) {
 		[][]any{
 			{
 				deadlockTime(-10 * time.Minute).UnixMilli(), 547, 16, "The INSERT statement conflicted",
-				"shop-web", "shop", "web01", "shop", "INSERT dbo.orders  VALUES (1)", 7, "0xB59E99AEAA4AC9E6",
+				"shop-web", "shop", "web01", "shop", "INSERT dbo.orders  VALUES (@id)", 7, "0xB59E99AEAA4AC9E6",
 			},
 			{
 				deadlockTime(

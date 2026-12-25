@@ -8,12 +8,10 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
-	paramSort          = "__sort"
-	maxQueryTextLength = 4096
+	paramSort = "__sort"
 
 	// queryStoreWaitColumn is the column of sys.query_store_wait_stats that the wait columns need.
 	queryStoreWaitColumn = "total_query_wait_time_ms"
@@ -82,8 +80,9 @@ var queryColumns = slices.Concat(
 		},
 		{
 			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "Query",
-				Tooltip:   "Query",
+				Name: "Query",
+				Tooltip: "Text of the query without its parameter list. Rows with the same text can differ in the types of " +
+					"their parameters. Query Plan shows the text with the list.",
 				Type:      funcapi.FieldTypeString,
 				Visible:   true,
 				Transform: funcapi.FieldTransformSQL,
@@ -372,7 +371,7 @@ func (c queryColumn) scanSpec() sqlquery.ScanColumnSpec {
 		if c.id == queryColumnText {
 			spec.Transform = func(v any) any {
 				s, _ := v.(string)
-				return strmutil.TruncateText(s, maxQueryTextLength)
+				return tableQueryText(s)
 			}
 		}
 	case funcapi.FieldTypeInteger, funcapi.FieldTypeTimestamp:

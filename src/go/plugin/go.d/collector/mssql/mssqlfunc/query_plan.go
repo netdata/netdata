@@ -404,7 +404,7 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 		}
 		options = append(options, funcapi.ParamOption{
 			ID:      displayed.optionID(),
-			Name:    statementLabel(displayed.text.display(), displayed.database, runs, displayed.duration(), 0),
+			Name:    statementLabel(displayed.text, displayed.database, runs, displayed.duration(), 0),
 			Default: true,
 		})
 	}
@@ -412,8 +412,8 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 }
 
 // statementLabel starts with the text, because a selector cuts the end of a long label.
-func statementLabel(text, database string, runs int64, duration, total float64) string {
-	parts := []string{oneLine(text, queryPlanLabelLength)}
+func statementLabel(text planQueryText, database string, runs int64, duration, total float64) string {
+	parts := []string{oneLine(tableQueryText(string(text)), queryPlanLabelLength)}
 	if total > 0 {
 		parts = append(parts, formatShare(duration/total)+" of time")
 	}

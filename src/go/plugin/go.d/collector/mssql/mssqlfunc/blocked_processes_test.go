@@ -461,7 +461,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 		server.restarted = -300
 		server.reports = []serverReport{waits(-500, 52, 51, 12), waits(-200, 52, 51, 12)}
 		server.reports[1].xml = strings.Replace(
-			server.reports[1].xml, "last query of 51", strings.Repeat("x", 2*maxQueryTextLength), 1,
+			server.reports[1].xml, "last query of 51", "(@id int)"+strings.Repeat("x", 2*maxQueryTextLength), 1,
 		)
 		fills, _, err := server.fill(t, openReportGaps(testGap(start, -1000, -100)), reportReadMaxBytes)
 		require.NoError(t, err)
@@ -476,7 +476,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 		}
 		assert.Empty(t, samples[0].Server.Start, "another instance, whose start is not known")
 		assert.NotEmpty(t, samples[1].Server.Start)
-		assert.Len(t, samples[1].Sessions[0].Query, maxQueryTextLength)
+		assert.Equal(t, strings.Repeat("x", maxQueryTextLength-3)+"...", samples[1].Sessions[0].Query)
 		blocked := samples[1].Sessions[1]
 		assert.Equal(t, sessionhistory.Session{
 			ID:            52,

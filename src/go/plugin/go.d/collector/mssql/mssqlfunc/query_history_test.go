@@ -191,6 +191,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			databaseRow{name: "hidden"},
 			databaseRow{name: "idle"},
 			databaseRow{name: "it's ]", reserved: true, onReplica: true},
+			databaseRow{name: "old", off: true},
 			databaseRow{name: "replica"},
 			databaseRow{name: "secret"},
 			databaseRow{name: "shop"},
@@ -261,6 +262,7 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		{"0x01", "third", int64(5), "shop", nil, normal, "query:shop:2", statementID("shop", 20), "2"},
 	}, response.Data)
 	assert.NotContains(t, response.Columns, "Total Wait")
+	assert.Equal(t, queryHistoryHelp+"\n\nNo data from databases where Query Store is off: old.", response.Help)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

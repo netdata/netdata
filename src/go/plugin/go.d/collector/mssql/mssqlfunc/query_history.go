@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -176,7 +177,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			r.log.Debugf("query-history: implicit conversions are incomplete: %v", err)
 		}
 		response := queryTableResponse(cols, sort, sortParam, reader.missing.texts(), queryHistoryTableRows(found))
-		response.Help = queryHistoryHelp
+		response.Help = strings.TrimSpace(queryHistoryHelp + "\n\n" + reader.offText())
 		response.RowLinks = append(
 			r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn),
 			r.planHistoryLink()...,

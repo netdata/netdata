@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -214,7 +215,7 @@ func (f *funcTopQueries) read(
 	}
 	notices := source.history.missing.texts()
 	response := queryTableResponse(source.cols, sort, source.sortParam(), notices, queryHistoryTableRows(found))
-	response.Help = source.help
+	response.Help = strings.TrimSpace(source.help + "\n\n" + source.history.offText())
 	response.RowLinks = r.queryPlanLink("Query Plan", "Show the plans of this query", "")
 	return response, nil
 }

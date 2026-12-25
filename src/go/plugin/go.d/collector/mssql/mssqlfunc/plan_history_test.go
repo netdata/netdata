@@ -228,7 +228,7 @@ func TestPlanHistory(t *testing.T) {
 	assert.Equal(t, noStatementID, rows[0][statementIDColumn])
 	assert.Equal(t, map[string]any{
 		"Last Change":             int64(start + 13000),
-		"Query":                   testPlanQuery,
+		"Query":                   testPlanStatement,
 		"Database":                "shop",
 		"Procedure":               "dbo.find_customer",
 		"Extra CPU":               80.0,
@@ -268,7 +268,7 @@ func TestPlanHistory(t *testing.T) {
 		},
 		{
 			ID:   statementID("shop", 70),
-			Name: oneLine(testPlanQuery, queryPlanLabelLength) + " · shop",
+			Name: testPlanStatement + " · shop",
 		},
 		{
 			ID:   statementID("sales", 1),

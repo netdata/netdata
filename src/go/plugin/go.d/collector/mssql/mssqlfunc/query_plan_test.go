@@ -22,7 +22,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
 )
 
-const testPlanQuery = "(@email nvarchar(100))SELECT id, name FROM dbo.customers WHERE email = @email"
+const (
+	testPlanStatement = "SELECT id, name FROM dbo.customers WHERE email = @email"
+	testPlanQuery     = "(@email nvarchar(100))" + testPlanStatement
+)
 
 func testPlanXML(t *testing.T) string {
 	t.Helper()
@@ -192,6 +195,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 	statements, selected := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70), statementID("sales", 5), statementID("shop", 6)}, statements)
 	assert.Equal(t, statementID("shop", 70), selected)
+	assert.Equal(t, testPlanStatement+" · 80% of time · 20.00 ms mean · shop", response.RequiredParams[0].Options[0].Name)
 	assert.Equal(t, "SELECT 6 · 10% of time · 10.00 ms mean · shop", response.RequiredParams[0].Options[2].Name)
 	plans, selected := planOptionNames(response.RequiredParams[1])
 	assert.Equal(t, []string{"auto", "9", "5"}, plans)
@@ -532,11 +536,11 @@ func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
 		"none": {},
 		"some": {
 			off:  []string{"archive", "sales"},
-			want: "There are no plans from databases where Query Store is off: archive, sales.",
+			want: "No data from databases where Query Store is off: archive, sales.",
 		},
 		"many": {
 			off:  many,
-			want: "There are no plans from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
+			want: "No data from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
