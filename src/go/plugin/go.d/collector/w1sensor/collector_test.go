@@ -5,13 +5,16 @@
 package w1sensor
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -83,14 +86,39 @@ func TestCollector_CollectSkipsEntriesWithoutReading(t *testing.T) {
 	assert.Equal(t, map[string]int64{"28-lab": 225}, newChartFollower(t, c).poll())
 }
 
+func TestCollector_CollectSkipsUnreadableSensors(t *testing.T) {
+	root := t.TempDir()
+	writeSensor(t, root, "10-never", "bad")
+	writeSensor(t, root, "28-fails", "20000")
+	writeSensor(t, root, "28-lab", "22500")
+	c := newTestCollector(t, root)
+	var logs bytes.Buffer
+	c.Logger = logger.NewWithWriter(&logs)
+	charts := newChartFollower(t, c)
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Equal(t, map[string]int64{"28-fails": 200, "28-lab": 225}, charts.poll())
+
+	writeSensor(t, root, "28-fails", "bad")
+	assert.Equal(t, map[string]int64{"28-lab": 225}, charts.poll())
+
+	writeSensor(t, root, "28-fails", "21000")
+	assert.Equal(t, map[string]int64{"28-fails": 210, "28-lab": 225}, charts.poll())
+	assert.Equal(t, []string{"28-fails", "28-lab"}, charts.sensors())
+
+	assert.Equal(t, 1, strings.Count(logs.String(), "skipping sensors"), "the warning is limited: %s", logs.String())
+	assert.Contains(t, logs.String(), "read sensor '10-never': invalid temperature in w1_slave: invalid syntax")
+}
+
 func TestCollector_CheckAndCollectErrors(t *testing.T) {
 	root := t.TempDir()
 	missing := filepath.Join(root, "missing")
 	empty := filepath.Join(root, "empty")
 	require.NoError(t, os.Mkdir(empty, 0700))
 	failed := filepath.Join(root, "failed")
-	writeSensor(t, failed, "28-good", "22500")
-	writeSensor(t, failed, "42-bad", "bad")
+	writeSensor(t, failed, "28-bad", "bad")
+	require.NoError(t, os.Mkdir(filepath.Join(failed, "42-empty"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(failed, "42-empty", "w1_slave"), nil, 0600))
 
 	for name, tc := range map[string]struct {
 		path    string
@@ -104,9 +132,10 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 			path:    empty,
 			wantErr: "no temperature sensors found in '" + empty + "'",
 		},
-		"one unreadable sensor": {
-			path:    failed,
-			wantErr: "read sensor '42-bad': invalid temperature in w1_slave: invalid syntax",
+		"no readable sensor": {
+			path: failed,
+			wantErr: "read sensor '28-bad': invalid temperature in w1_slave: invalid syntax; " +
+				"read sensor '42-empty': no temperature in w1_slave",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -135,16 +164,9 @@ func TestCollector_MissingSensorsKeepTheirCharts(t *testing.T) {
 		assert.Equal(t, []string{"28-gone", "28-lab"}, charts.sensors())
 	}
 
-	// Seen only during a failed collection, which publishes nothing.
-	writeSensor(t, root, "10-new", "20000")
-	writeSensor(t, root, "28-lab", "bad")
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
-	removeSensor(t, root, "10-new")
 	writeSensor(t, root, "28-gone", "-1856")
-	writeSensor(t, root, "28-lab", "22500")
-	assert.Equal(t, map[string]int64{"28-gone": -18, "28-lab": 225}, charts.poll())
-	assert.Equal(t, []string{"10-new", "28-gone", "28-lab"}, charts.sensors())
+	assert.Equal(t, map[string]int64{"28-gone": -18, "28-lab": 0}, charts.poll())
+	assert.Equal(t, []string{"28-gone", "28-lab"}, charts.sensors())
 }
 
 // Chart IDs cannot hold a dot, so these two names give the same one.
@@ -182,7 +204,7 @@ func TestCollector_Canceled(t *testing.T) {
 func TestCollector_CanceledDuringScan(t *testing.T) {
 	root := t.TempDir()
 	writeSensor(t, root, "28-first", "22500")
-	writeSensor(t, root, "28-second", "not read, so not an error")
+	writeSensor(t, root, "28-second", "22500")
 	c := newTestCollector(t, root)
 
 	assert.ErrorIs(t, c.Check(&canceledAfterStart{Context: t.Context()}), context.Canceled)
