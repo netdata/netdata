@@ -161,9 +161,8 @@ modules:
               before the alert sees high utilization. A gap does not clear an existing alert. The blocking alert
               can also help identify this condition.
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
-              between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
-              the age of a transaction that was open during a clock change is off by the size of the change. Later versions
-              show one hour too much for a transaction that starts in the second pass of the repeated hour.
+              between two collections is not seen, and a session that waits again starts from 0. The age of a transaction
+              that was open during a clock change is off by the size of the change.
             - A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
               counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
             - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
