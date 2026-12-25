@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -77,6 +78,34 @@ func parseQueryStoreStatement(optionID string) (queryStoreStatement, bool) {
 	return statement, statement.database != "" && statement.queryID > 0
 }
 
+// requestedStatement returns nil when the request selects no query.
+func requestedStatement(optionID string) (*queryStoreStatement, error) {
+	switch optionID {
+	case "":
+		return nil, nil
+	case noStatementID:
+		return nil, errors.New("this row is a message, so it has no query")
+	}
+	statement, ok := parseQueryStoreStatement(optionID)
+	if !ok {
+		return nil, errors.New("statement is not one of the listed queries")
+	}
+	return &statement, nil
+}
+
+// queryStoreStatementSQL is the condition for all queries that a queryStoreStatement stands for. The parameter @query
+// has the ID of one of them.
+func queryStoreStatementSQL(db queryStoreDatabase) string {
+	return fmt.Sprintf(`query_id IN (
+    SELECT q.query_id
+    FROM %[1]ssys.query_store_query one
+    JOIN %[1]ssys.query_store_query_text one_text ON one_text.query_text_id = one.query_text_id
+    JOIN %[1]ssys.query_store_query q ON q.query_hash = one.query_hash
+    JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
+    WHERE one.query_id = @query AND t.query_sql_text = one_text.query_sql_text
+  )`, db.prefix)
+}
+
 // noStatementID is the statement ID of a row that names databases without data. The dashboard offers the links of a
 // table on every row. Without a value, Query Plan would show its first query, which has nothing to do with the row.
 const noStatementID = "none"
@@ -89,16 +118,12 @@ const (
 	rowIDColumn       = "rowId"
 )
 
-// queryPlanLink opens the query of a row in Query Plan. It returns nil when the operator turned Query Plan off.
-// planColumn is empty for a link that leaves the choice of the plan to Query Plan.
-func (r *router) queryPlanLink(name, help, planColumn string) []funcapi.RowLink {
-	if r.cfg.QueryPlan.Disabled {
-		return nil
-	}
-	link := funcapi.RowLink{
+// statementLink opens the query of a row in another Function.
+func statementLink(name, help, function string) funcapi.RowLink {
+	return funcapi.RowLink{
 		Name:     name,
 		Help:     help,
-		Function: queryPlanFunction,
+		Function: function,
 		Selections: []funcapi.RowLinkSelection{
 			{
 				Param:     funcapi.JobParamID,
@@ -110,6 +135,25 @@ func (r *router) queryPlanLink(name, help, planColumn string) []funcapi.RowLink 
 			},
 		},
 	}
+}
+
+// planHistoryLink opens the query of a row in Plan History. It returns nil when the operator turned Plan History off.
+func (r *router) planHistoryLink() []funcapi.RowLink {
+	if r.cfg.PlanHistory.Disabled {
+		return nil
+	}
+	return []funcapi.RowLink{
+		statementLink("Plan History", "Show when this query got another plan, and what that cost", planHistoryFunction),
+	}
+}
+
+// queryPlanLink opens the query of a row in Query Plan. It returns nil when the operator turned Query Plan off.
+// planColumn is empty for a link that leaves the choice of the plan to Query Plan.
+func (r *router) queryPlanLink(name, help, planColumn string) []funcapi.RowLink {
+	if r.cfg.QueryPlan.Disabled {
+		return nil
+	}
+	link := statementLink(name, help, queryPlanFunction)
 	if planColumn != "" {
 		link.Selections = append(link.Selections, funcapi.RowLinkSelection{
 			Param:  paramPlan,

@@ -50,6 +50,8 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 
 				for range 2 {
 					mock.ExpectQuery(tc.firstRead).WillReturnError(errors.New("permission was denied"))
+					mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs(tc.permission).
+						WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 					response := callFunction(t.Context(), handler, "query-history")
 					assert.Equal(t, 403, response.Status, response.Message)
 					assert.Contains(t, response.Message, tc.permission)

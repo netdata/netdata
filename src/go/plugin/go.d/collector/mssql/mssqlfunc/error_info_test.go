@@ -22,6 +22,7 @@ import (
 
 // errorServer is what SQL Server answers. Times are relative to the request.
 type errorServer struct {
+	missingPermission              bool
 	directHealth                   bool
 	configured, health             eventSessionState
 	configuredEvents, healthEvents []string // in the files, in the order of the answer
@@ -49,6 +50,9 @@ func errorEvent(at time.Duration, number, severity int, message string, actions 
 }
 
 func (s errorServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	if s.missingPermission {
+		defer expectMissingServerPermission(mock)
+	}
 	if s.directHealth {
 		s.expectSource(mock, healthSessionName, s.health, s.healthEvents, s.healthRing, useRingBuffer)
 		return
@@ -730,7 +734,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 			want:       "functions.error_info.timeout",
 		},
 		"permission": {
-			server: errorServer{
+			server: errorServer{missingPermission: true,
 				health: eventSessionState{
 					err: mssqlDriver.Error{
 						Number:  300,
@@ -739,7 +743,7 @@ func TestErrorInfo_Failures(t *testing.T) {
 				},
 			},
 			wantStatus: 403,
-			want:       "GRANT VIEW SERVER PERFORMANCE STATE",
+			want:       missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 	}
 	for name, tc := range tests {
@@ -789,52 +793,4 @@ func TestIsPermissionError_MissingServerState(t *testing.T) {
 		Message: "VIEW SERVER STATE permission was denied",
 	}
 	assert.True(t, isPermissionError(err))
-}
-
-func TestFunctionPermissionMessagesMatchEngineAndVersion(t *testing.T) {
-	tests := map[string]struct {
-		majorVersion  int
-		engineEdition int
-		want          string
-	}{
-		"SQL Server 2022": {
-			majorVersion:  16,
-			engineEdition: 3,
-			want:          "VIEW SERVER PERFORMANCE STATE",
-		},
-		"SQL Server 2019": {
-			majorVersion:  15,
-			engineEdition: 3,
-			want:          "VIEW SERVER STATE",
-		},
-		"Azure SQL Database": {
-			majorVersion:  12,
-			engineEdition: engineEditionAzureSQLDatabase,
-			want:          "VIEW DATABASE PERFORMANCE STATE",
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			router := newTestRouter(nil)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion:     tc.majorVersion,
-				AzureSQLDatabase: tc.engineEdition == engineEditionAzureSQLDatabase,
-			}
-			assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), tc.want)
-			assert.Contains(t, router.deps.ServerInfo().deadlockPermissionMessage(), tc.want)
-			assert.Contains(t, router.topQueriesPermissionMessage(), tc.want)
-		})
-	}
-}
-
-func TestErrorInfoPermissionMessage_AzureSQLDatabaseRingBuffer(t *testing.T) {
-	router := newTestRouter(nil)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
-	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	assert.Contains(t, router.cfg.errorInfoPermissionMessage(router.deps.ServerInfo()), "VIEW DATABASE STATE")
 }

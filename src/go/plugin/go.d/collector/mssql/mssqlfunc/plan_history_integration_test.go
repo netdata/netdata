@@ -196,4 +196,62 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 			{"0x0000000000000028", "A > B, 1 times, 2 runs 1.00 ms, 2 runs 3.00 ms, extra 4.00", 41, 42, 200 * ms},
 		},
 	}, got)
+
+	// Another procedure has the same query. A query with the same hash and another text is another query.
+	exec(`
+INSERT dbo.query_store_query_text VALUES (21, N'equal times'), (22, N'equal  times');
+INSERT dbo.query_store_query VALUES (21, 21, 20, 0), (22, 22, 20, 0);
+INSERT dbo.query_store_plan
+SELECT query_id * 10 + n, query_id, 0, CONVERT(BINARY(8), 10 + n), 0, 0, N'NONE', SYSDATETIMEOFFSET()
+FROM (VALUES (21), (22)) AS queries (query_id) CROSS JOIN (VALUES (1), (2)) AS numbers (n);`)
+	for _, plan := range []int64{211, 212, 221, 222} {
+		end := start.Add(time.Duration(plan%10) * time.Minute)
+		exec("INSERT dbo.query_store_runtime_stats VALUES (@p1, 1, @p2, @p2, 1, 1000, 1000, 1000, 1000, 2, 3)", plan, end)
+	}
+	reader.query.statement = &queryStoreStatement{
+		database: database,
+		queryID:  21,
+	}
+
+	changes, err = reader.read(t.Context())
+
+	require.NoError(t, err)
+	var queries []int64
+	for _, c := range changes {
+		queries = append(queries, c.queryID)
+		assert.Equal(t, "equal times", c.query.display())
+	}
+	assert.ElementsMatch(t, []int64{20, 21}, queries)
+	assert.Len(t, planHistoryOptions(changes), 2, "All queries and one choice for the identical statements")
+
+	// A single shortlist compares only its own texts, even if many other statements share their hash.
+	shortlist, err := reader.addQueryTexts(t.Context(), madeUpQueryStore{admin}, reader.databases[0], []planChange{
+		{database: database, queryID: 21},
+	})
+	require.NoError(t, err)
+	require.Len(t, shortlist, 1)
+	assert.EqualValues(t, 21, shortlist[0].statementID)
+
+	// A shared display prefix cannot stand in for the full text in the selector.
+	exec(`
+UPDATE dbo.query_store_query_text
+SET query_sql_text = REPLICATE(CONVERT(nvarchar(max), N'a'), 4100) + CAST(query_text_id AS nvarchar(10))
+WHERE query_text_id IN (21, 22);`)
+	reader.query.statement = nil
+	changes, err = reader.read(t.Context())
+	require.NoError(t, err)
+	var selected []int64
+	for _, option := range planHistoryOptions(changes)[1:] {
+		id, ok := parseQueryStoreStatement(option.ID)
+		require.True(t, ok)
+		if id.queryID != 21 && id.queryID != 22 {
+			continue
+		}
+		reader.query.statement = &id
+		matches, err := reader.read(t.Context())
+		require.NoError(t, err)
+		require.Len(t, matches, 1)
+		selected = append(selected, matches[0].queryID)
+	}
+	assert.ElementsMatch(t, []int64{21, 22}, selected)
 }

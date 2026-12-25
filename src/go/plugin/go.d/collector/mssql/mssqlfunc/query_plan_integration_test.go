@@ -106,7 +106,7 @@ func (l *planLab) call(
 		db:   db,
 		info: l.info,
 	}, logger.New(), cfg)
-	if method == topQueriesMethodID {
+	if method == runningQueriesMethodID {
 		return router.Handle(t.Context(), method, funcapi.ResolvedParams{})
 	}
 	return router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
@@ -116,12 +116,12 @@ func (l *planLab) call(
 }
 
 // find returns the row of the query whose text has the marker. It waits, because SQL Server records runs with a delay.
-func (l *planLab) find(t *testing.T, db Queryer, method, column, marker string) map[string]any {
+func (l *planLab) find(t *testing.T, db Queryer, method, marker string) map[string]any {
 	t.Helper()
 	var found map[string]any
 	waitFor(t, func() bool {
 		for _, row := range planHistoryRows(t, l.call(t, db, FunctionsConfig{}, method, nil)) {
-			if text, _ := row[column].(string); strings.Contains(text, marker) {
+			if text, _ := row["Query"].(string); strings.Contains(text, marker) {
 				found = row
 				return true
 			}
@@ -164,7 +164,7 @@ WHILE @i < %d BEGIN INSERT @r EXEC dbo.customer_orders %d; SET @i += 1; END`, co
 	orders(6, 1)
 
 	t.Run("a plan change with its cost", func(t *testing.T) {
-		row := lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")
+		row := lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")
 
 		assert.Equal(t, lab.shop, row["Database"])
 		assert.Equal(t, "dbo.customer_orders", row["Procedure"])
@@ -172,8 +172,8 @@ WHILE @i < %d BEGIN INSERT @r EXEC dbo.customer_orders %d; SET @i += 1; END`, co
 		assert.Nil(t, row["Note"])
 		assert.Equal(t, []any{int64(20), int64(6)}, []any{row["Runs Before"], row["Runs After"]})
 		for _, plan := range []struct{ id, runs, duration, reads, rows string }{
-			{"Previous Plan ID", "Runs Before", "Avg Duration Before", "Avg Reads Before", "Avg Rows Before"},
-			{"Plan ID", "Runs After", "Avg Duration After", "Avg Reads After", "Avg Rows After"},
+			{"Previous Plan ID", "Runs Before", "Duration Before", "Reads Before", "Rows Before"},
+			{"Plan ID", "Runs After", "Duration After", "Reads After", "Rows After"},
 		} {
 			var runs int64
 			var duration, reads, rows float64
@@ -189,17 +189,56 @@ FROM %ssys.query_store_runtime_stats WHERE plan_id = @plan`, databasePrefix(lab.
 			assert.InDelta(t, reads, row[plan.reads], 0.001)
 			assert.InDelta(t, rows, row[plan.rows], 0.001)
 		}
-		slower := row["Avg Duration After"].(float64) - row["Avg Duration Before"].(float64)
+		slower := row["Duration After"].(float64) - row["Duration Before"].(float64)
 		assert.InDelta(t, float64(row["Runs After"].(int64))*slower, row["Extra Time"], 0.01)
+		assert.Positive(t, row["Extra CPU"])
+		assert.Positive(t, row["Extra Reads"])
 		assert.NotContains(t, row, "Previous Plan")
 		assert.NotContains(t, row, "Plan")
 	})
 
+	t.Run("a query that only waited is below one that needs more CPU", func(t *testing.T) {
+		waited := func() { lab.run(t, "SELECT MAX(qty) AS only_waited FROM dbo.stock WHERE sku = 1") }
+		lab.run(t, `CREATE TABLE dbo.stock (id INT PRIMARY KEY, sku INT NOT NULL, qty INT NOT NULL);
+INSERT dbo.stock SELECT id, id, 0 FROM dbo.customers WHERE id <= 100;`)
+		waited()
+		lab.run(t, "CREATE INDEX ix_sku ON dbo.stock (sku) INCLUDE (qty)")
+		blocker, err := lab.admin.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		_, err = blocker.ExecContext(t.Context(), "UPDATE "+databasePrefix(lab.shop)+"dbo.stock SET qty += 1")
+		require.NoError(t, err)
+		time.AfterFunc(2*time.Second, func() { _ = blocker.Rollback() })
+		waited()
+		lab.find(t, lab.admin, planHistoryMethodID, "only_waited")
+
+		order := func(sort string) []string {
+			var queries []string
+			for _, row := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, map[string]string{
+				paramSort: sort,
+			})) {
+				for _, marker := range []string{"only_waited", "changed_plan"} {
+					if strings.Contains(row["Query"].(string), marker) {
+						queries = append(queries, marker)
+					}
+				}
+			}
+			return queries
+		}
+		assert.Equal(t, []string{"changed_plan", "only_waited"}, order(""))
+		assert.Equal(t, []string{"only_waited", "changed_plan"}, order(planHistoryExtraTime))
+	})
+
 	t.Run("rows open their query and plan", func(t *testing.T) {
-		change := lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")
-		history := lab.find(t, lab.admin, queryHistoryMethodID, "query", "changed_plan")
-		top := lab.find(t, lab.admin, topQueriesMethodID, "query", "changed_plan")
+		change := lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")
+		history := lab.find(t, lab.admin, queryHistoryMethodID, "changed_plan")
+		top := lab.find(t, lab.admin, topQueriesMethodID, "changed_plan")
 		assert.Equal(t, change[planIDColumn], history[planIDColumn], "the last run used the new plan")
+
+		changes := planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, planHistoryMethodID, map[string]string{
+			paramStatement: history[statementIDColumn].(string),
+		}))
+		require.Len(t, changes, 1)
+		assert.Equal(t, change[rowIDColumn], changes[0][rowIDColumn])
 
 		for name, tc := range map[string]struct {
 			statement, plan any
@@ -293,7 +332,7 @@ EXEC sp_executesql N'SELECT COUNT(*) AS typed_values FROM dbo.typed WHERE c1 = @
   4242.5, 424.2, '42424242-8B86-D011-B42D-00C04FC964FF', @variant, '/42/42/', '2042-04-24T04:24:42.4242', 0x424242, 4.2424E42, 4.24E-4,
   '2042-04-24T04:24:42.42+04:20', '04:24:42.4242', 4242424242, @place`,
 		)
-		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "typed_values")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "typed_values")
 		for _, show := range []bool{false, true} {
 			response := lab.call(t, lab.admin, FunctionsConfig{
 				QueryPlan: QueryPlanConfig{
@@ -331,7 +370,7 @@ DECLARE @val SQL_VARIANT = N'1e-400000', @text SQL_VARIANT = N'1_2e0';
 EXEC sp_executesql N'SELECT COUNT(*) AS numeric_lookalikes FROM dbo.numbers WHERE id = -(7) OR other = @id
  OR variant = @val OR variant = @text OR other = 0 OR id = 12 OPTION (RECOMPILE)',
  N'@id INT, @val SQL_VARIANT, @text SQL_VARIANT', 7, @val, @text`)
-		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "numeric_lookalikes")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "numeric_lookalikes")
 		for _, show := range []bool{false, true} {
 			response := lab.call(t, lab.admin, FunctionsConfig{
 				QueryPlan: QueryPlanConfig{ShowValues: show},
@@ -349,7 +388,7 @@ EXEC sp_executesql N'SELECT COUNT(*) AS numeric_lookalikes FROM dbo.numbers WHER
 
 	t.Run("the condition of IF EXISTS has operators", func(t *testing.T) {
 		lab.run(t, "IF EXISTS (SELECT 1 AS if_exists FROM dbo.customers WHERE id = 7) SELECT 1")
-		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "if_exists")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "if_exists")
 
 		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
 			paramStatement: row[statementIDColumn].(string),
@@ -433,7 +472,7 @@ WHERE t.query_sql_text LIKE N'(@id int)SELECT pad AS two_settings%%'`, databaseP
 			require.NoError(t, rows.Err())
 			return len(plans) == 2
 		}, "the query has no plan for each setting")
-		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "two_settings")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "two_settings")
 		for id, value := range plans {
 			response := lab.call(t, lab.admin, FunctionsConfig{
 				QueryPlan: QueryPlanConfig{
@@ -455,7 +494,7 @@ WHERE t.query_sql_text LIKE N'(@id int)SELECT pad AS two_settings%%'`, databaseP
 			lab.run(t, `DECLARE c CURSOR STATIC FOR SELECT id AS cursor_query FROM dbo.customers WHERE id > 1990;
 DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id; CLOSE c; DEALLOCATE c;`)
 		}
-		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "cursor_query")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "cursor_query")
 
 		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
 			paramStatement: row[statementIDColumn].(string),
@@ -496,7 +535,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 		}, "no variants")
 		seen := 0
 		for _, row := range planHistoryRows(t, lab.call(t, lab.admin, FunctionsConfig{}, queryHistoryMethodID, nil)) {
-			if text, _ := row["query"].(string); strings.Contains(text, "variant_query") &&
+			if text, _ := row["Query"].(string); strings.Contains(text, "variant_query") &&
 				strings.Contains(text, "PLAN PER VALUE") {
 				seen++
 				response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
@@ -517,7 +556,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", lab.info.serverStatePermission(), login.name))
 		lab.run(t, fmt.Sprintf("CREATE USER [%[1]s] FOR LOGIN [%[1]s]", login.name))
 
-		change := lab.find(t, login.db, planHistoryMethodID, "Query", "changed_plan")
+		change := lab.find(t, login.db, planHistoryMethodID, "changed_plan")
 		assert.Nil(t, change["Procedure"], "the login cannot see definitions")
 		var notices []string
 		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, planHistoryMethodID, nil)) {
@@ -525,7 +564,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 				notices = append(notices, row["Query"].(string))
 			}
 		}
-		assert.True(t, hasNotice(notices, missingPermission, lab.hidden), notices)
+		assert.True(t, hasNotice(notices, missingDatabaseAccess(login.name, planHistoryName), lab.hidden), "%v", notices)
 
 		selections := map[string]string{
 			paramStatement: change[statementIDColumn].(string),
@@ -544,10 +583,11 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 			paramStatement: statementID(lab.hidden, 1),
 		})
 		assert.Equal(t, 403, response.Status, response.Message)
+		assert.Contains(t, response.Message, missingDatabaseAccess(login.name, queryPlanName).of(lab.hidden))
 	})
 
 	t.Run("a schema change in an open transaction does not block", func(t *testing.T) {
-		change := lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")
+		change := lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")
 		tx, err := lab.admin.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
@@ -559,7 +599,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 		require.NoError(t, err)
 
 		started := time.Now()
-		assert.Nil(t, lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")["Procedure"])
+		assert.Nil(t, lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")["Procedure"])
 		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
 			paramStatement: change[statementIDColumn].(string),
 		})
@@ -568,7 +608,7 @@ DECLARE @id INT; OPEN c; FETCH NEXT FROM c INTO @id; FETCH NEXT FROM c INTO @id;
 	})
 
 	t.Run("a forced plan that fails", func(t *testing.T) {
-		change := lab.find(t, lab.admin, planHistoryMethodID, "Query", "changed_plan")
+		change := lab.find(t, lab.admin, planHistoryMethodID, "changed_plan")
 		lab.run(t, fmt.Sprintf("EXEC sp_query_store_force_plan %d, %d", change["Query ID"], change["Previous Plan ID"]))
 		lab.run(t, "DROP INDEX ix_customer ON dbo.orders")
 		orders(1, 5)
