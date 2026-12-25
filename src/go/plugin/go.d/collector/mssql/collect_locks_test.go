@@ -33,6 +33,7 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 			fail:    func(q *sqlmock.ExpectedQuery) { q.WillReturnError(errors.New("permission denied")) },
 			wantLog: "locks by resource query failed: permission denied",
 		},
+		// Like the driver, when the server is slow to cancel, the mock returns an error that does not name the deadline.
 		"slow query": {
 			fail:        func(q *sqlmock.ExpectedQuery) { counted(q.WillDelayFor(4 * time.Second)) },
 			wantTime:    time.Second,

@@ -5,7 +5,6 @@ package mssql
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -39,7 +38,7 @@ func (c *Collector) collectCurrentLocks(ctx context.Context) {
 	if err == nil || ctx.Err() != nil {
 		return
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if queryCtx.Err() != nil { // the error does not name the deadline when the server is slow to cancel the query
 		c.currentLocksRetryAt = time.Now().Add(currentLocksRetryDelay)
 		err = fmt.Errorf("counting the current locks took longer than %s, next attempt in %s", limit, currentLocksRetryDelay)
 	}

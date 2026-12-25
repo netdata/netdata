@@ -11,7 +11,7 @@ const serverInfoColumns = `
 const queryServerInfo = "SELECT" + serverInfoColumns + ";"
 
 // queryCheckInstanceViews fails when an instance-level view that collection needs is not
-// readable. It returns no rows.
+// readable. It returns no rows. sys.dm_tran_locks is left out, because collection continues without it.
 const queryCheckInstanceViews = `
 SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;

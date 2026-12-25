@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,9 +77,6 @@ func (m *strictMock) QueryContext(
 	rows, err := m.mockConn.QueryContext(ctx, query, args)
 	if !m.matched {
 		m.t.Errorf("unexpected query: %v", err)
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err() // as the driver does. The mock has an error of its own.
 	}
 	return rows, err
 }
@@ -166,42 +164,53 @@ func requiredCounterRows() *sqlmock.Rows {
 
 // allCounterRows also has rows that belong to no chart: other objects with the same counter, and totals.
 func allCounterRows() *sqlmock.Rows {
-	return requiredCounterRows().
-		AddRow("MSSQL$PROD:SQL Statistics", "SQL Compilations/sec", "", 20).
-		AddRow("MSSQL$PROD:SQL Statistics", "SQL Re-Compilations/sec", "", 9).
-		AddRow("MSSQL$PROD:SQL Statistics", "Auto-Param Attempts/sec", "", 15).
-		AddRow("MSSQL$PROD:SQL Statistics", "Safe Auto-Params/sec", "", 12).
-		AddRow("MSSQL$PROD:SQL Statistics", "Failed Auto-Params/sec", "", 3).
-		AddRow("MSSQL$PROD:SQL Errors", "Errors/sec", "User Errors", 51).
-		AddRow("MSSQL$PROD:Buffer Manager", "Page reads/sec", "", 15).
-		AddRow("MSSQL$PROD:Buffer Manager", "Page writes/sec", "", 22).
-		AddRow("MSSQL$PROD:Buffer Manager", "Buffer cache hit ratio", "", 43).
-		AddRow("MSSQL$PROD:Buffer Manager", "Buffer cache hit ratio base", "", 50).
-		AddRow("MSSQL$PROD:Buffer Manager", "Checkpoint pages/sec", "", 25).
-		AddRow("MSSQL$PROD:Buffer Manager", "Page life expectancy", "", 333).
-		AddRow("MSSQL$PROD:Buffer Node", "Page life expectancy", "000", 111).
-		AddRow("MSSQL$PROD:Buffer Manager", "Lazy writes/sec", "", 17).
-		AddRow("MSSQL$PROD:Buffer Manager", "Page lookups/sec", "", 222).
-		AddRow("MSSQL$PROD:Memory Manager", "Total Server Memory (KB)", "", 1024).
-		AddRow("MSSQL$PROD:Memory Manager", "Connection Memory (KB)", "", 78).
-		AddRow("MSSQL$PROD:Memory Manager", "Memory Grants Pending", "", 5).
-		AddRow("MSSQL$PROD:Memory Manager", "External benefit of memory", "", 7).
-		AddRow("MSSQL$PROD:Databases", "Active Transactions", "AppDB", 13).
-		AddRow("MSSQL$PROD:Databases", "Transactions/sec", "AppDB", 241).
-		AddRow("MSSQL$PROD:Databases", "Write Transactions/sec", "AppDB", 84).
-		AddRow("MSSQL$PROD:Databases", "Backup/Restore Throughput/sec", "AppDB", 555).
-		AddRow("MSSQL$PROD:Databases", "Log Bytes Flushed/sec", "AppDB", 290).
-		AddRow("MSSQL$PROD:Databases", "Log Flushes/sec", "AppDB", 7).
-		AddRow("MSSQL$PROD:Databases", "Log Growths", "AppDB", 94).
-		AddRow("MSSQL$PROD:Databases", "Log Shrinks", "AppDB", 2).
-		AddRow("MSSQL$PROD:Databases", "Log File(s) Used Size (KB)", "AppDB", 257).
-		AddRow("MSSQL$PROD:Databases", "Log Truncations", "AppDB", 3).
-		AddRow("MSSQL$PROD:Databases", "Log File(s) Size (KB)", "AppDB", 1024).
-		AddRow("MSSQL$PROD:Locks", "Number of Deadlocks/sec", "OBJECT", 9).
-		AddRow("MSSQL$PROD:Locks", "Lock Waits/sec", "OBJECT", 20).
-		AddRow("MSSQL$PROD:Locks", "Lock Timeouts/sec", "OBJECT", 8).
-		AddRow("MSSQL$PROD:Locks", "Lock Requests/sec", "OBJECT", 301).
-		AddRow("MSSQL$PROD:Locks", "Lock Requests/sec", "_Total", 302)
+	rows := requiredCounterRows()
+	for _, r := range []struct {
+		object, name, instance string
+		value                  int64
+	}{
+		{"SQL Statistics", "SQL Compilations/sec", "", 20},
+		{"SQL Statistics", "SQL Re-Compilations/sec", "", 9},
+		{"SQL Statistics", "Auto-Param Attempts/sec", "", 15},
+		{"SQL Statistics", "Safe Auto-Params/sec", "", 12},
+		{"SQL Statistics", "Failed Auto-Params/sec", "", 3},
+		{"SQL Errors", "Errors/sec", "User Errors", 51},
+		{"Buffer Manager", "Page reads/sec", "", 15},
+		{"Buffer Manager", "Page writes/sec", "", 22},
+		{"Buffer Manager", "Buffer cache hit ratio", "", 43},
+		{"Buffer Manager", "Buffer cache hit ratio base", "", 50},
+		{"Buffer Manager", "Checkpoint pages/sec", "", 25},
+		{"Buffer Manager", "Page life expectancy", "", 333},
+		{"Buffer Node", "Page life expectancy", "000", 111},
+		{"Buffer Manager", "Lazy writes/sec", "", 17},
+		{"Buffer Manager", "Page lookups/sec", "", 222},
+		{"Memory Manager", "Total Server Memory (KB)", "", 1024},
+		{"Memory Manager", "Connection Memory (KB)", "", 78},
+		{"Memory Manager", "Memory Grants Pending", "", 5},
+		{"Memory Manager", "External benefit of memory", "", 7},
+		{"Databases", "Active Transactions", "AppDB", 13},
+		{"Databases", "Transactions/sec", "AppDB", 241},
+		{"Databases", "Write Transactions/sec", "AppDB", 84},
+		{"Databases", "Backup/Restore Throughput/sec", "AppDB", 555},
+		{"Databases", "Log Bytes Flushed/sec", "AppDB", 290},
+		{"Databases", "Log Flushes/sec", "AppDB", 7},
+		{"Databases", "Log Growths", "AppDB", 94},
+		{"Databases", "Log Shrinks", "AppDB", 2},
+		{"Databases", "Log File(s) Used Size (KB)", "AppDB", 257},
+		{"Databases", "Log Truncations", "AppDB", 3},
+		{"Databases", "Log File(s) Size (KB)", "AppDB", 1024},
+		{"Locks", "Number of Deadlocks/sec", "OBJECT", 9},
+		{"Locks", "Lock Waits/sec", "OBJECT", 20},
+		{"Locks", "Lock Timeouts/sec", "OBJECT", 8},
+		{"Locks", "Lock Requests/sec", "OBJECT", 301},
+		{"Locks", "Lock Requests/sec", "_Total", 302},
+	} {
+		// The server returns only the counters that the query asks for.
+		if strings.Contains(queryPerformanceCounters, "'"+r.name+"'") {
+			rows.AddRow("MSSQL$PROD:"+r.object, r.name, r.instance, r.value)
+		}
+	}
+	return rows
 }
 
 func databaseStatusRows() *sqlmock.Rows {
