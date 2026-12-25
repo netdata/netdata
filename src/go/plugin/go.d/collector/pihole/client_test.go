@@ -181,11 +181,12 @@ func TestAPIClient_Errors(t *testing.T) {
 			wantPublic: "Pi-hole rejected the login; check the password",
 		},
 		"two-factor authentication": {
-			path:       urlPathAuth,
-			status:     http.StatusBadRequest,
-			body:       `{"error":{"key":"bad_request","message":"No 2FA token found in JSON payload","hint":null},"took":0.05}`,
-			wantError:  "/api/auth' returned HTTP status code: 400 (No 2FA token found in JSON payload)",
-			wantPublic: "Pi-hole did not accept the login request; if it uses two-factor authentication, set an app password",
+			path:      urlPathAuth,
+			status:    http.StatusBadRequest,
+			body:      `{"error":{"key":"bad_request","message":"No 2FA token found in JSON payload","hint":null},"took":0.05}`,
+			wantError: "/api/auth' returned HTTP status code: 400 (No 2FA token found in JSON payload)",
+			wantPublic: "Pi-hole did not accept the login request; set an app password if it uses two-factor authentication, " +
+				"and leave '/admin' out of 'url'",
 		},
 		"too many sessions": {
 			path:   urlPathAuth,

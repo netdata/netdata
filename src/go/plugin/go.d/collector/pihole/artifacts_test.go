@@ -12,19 +12,19 @@ import (
 func TestArtifacts(t *testing.T) {
 	metadata := readFile(t, "metadata.yaml")
 	health := readFile(t, "../../../../../health/health.d/pihole.conf")
-	template := New().ChartTemplateYAML()
 
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
 	collecttest.AssertHealthAlertsMatchMetadataWith(t, health, metadata, collecttest.HealthAlertsCheck{
-		ChartTemplate: template,
+		ChartTemplate: chartTemplateYAML,
 	})
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	cfg := New().Config
-	// The form spells out the HTTP port and sets a retry interval for jobs created there.
-	cfg.URL += ":80"
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["pihole"], cfg, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["pihole"], New().Config)
 }

@@ -175,8 +175,9 @@ func explainLoginError(err error) error {
 	switch {
 	case hasStatus(err, http.StatusUnauthorized):
 		message = "Pi-hole rejected the login; check the password"
-	case hasStatus(err, http.StatusBadRequest):
-		message = "Pi-hole did not accept the login request; if it uses two-factor authentication, set an app password"
+	case hasStatus(err, http.StatusBadRequest): // the web interface is at /admin, but the API is not
+		message = "Pi-hole did not accept the login request; set an app password if it uses two-factor authentication, " +
+			"and leave '/admin' out of 'url'"
 	case hasStatus(err, http.StatusTooManyRequests):
 		message = "Pi-hole accepts no login for now: it has too many sessions or login attempts"
 	case hasStatus(err, http.StatusNotFound), isNotJSON(err):
