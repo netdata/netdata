@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The syntax of Go 1.27.1 internal/strconv/atof.go and atoi.go; see NOTICE. The standard library finds the value.
-use std::io::Write;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatError {
@@ -42,130 +41,37 @@ pub fn digit(byte: u8) -> u32 {
     }
 }
 
-/// The nearest value to an unsigned decimal text without underscores.
-fn nearest(text: &str, sign_bits: u64) -> ParsedFloat {
-    let value: f64 = text.parse().expect("a decimal number");
-    ParsedFloat {
-        value: f64::from_bits(value.to_bits() | sign_bits),
-        error: value.is_infinite().then_some(FloatError::Range),
-    }
-}
-
-fn decimal(input: &[u8], sign: usize) -> ParsedFloat {
-    let negative = input.first() == Some(&b'-');
-    let mut position = sign;
-    let mut mantissa = 0u64;
-    let mut stored = 0;
-    let mut digits = 0i128;
-    let mut point = 0i128;
-    let mut saw_digits = false;
-    let mut saw_dot = false;
-    let mut truncated = false;
-    let mut underscores = false;
-    while let Some(&byte) = input.get(position) {
-        if byte == b'_' {
-            underscores = true;
-        } else if byte == b'.' {
-            if saw_dot {
-                break;
-            }
-            saw_dot = true;
-            point = digits;
-        } else if byte.is_ascii_digit() {
-            saw_digits = true;
-            if byte == b'0' && digits == 0 {
-                point -= 1;
-            } else {
-                digits += 1;
-                if stored < 19 {
-                    mantissa = mantissa * 10 + u64::from(byte - b'0');
-                    stored += 1;
-                } else if byte != b'0' {
-                    truncated = true;
-                }
-            }
-        } else {
-            break;
-        }
-        position += 1;
-    }
-    if !saw_digits {
-        return ParsedFloat::syntax();
-    }
-    if !saw_dot {
-        point = digits;
-    }
-    let mantissa_end = position;
-    let mut exponent = 0i128;
-    if matches!(input.get(position), Some(b'e' | b'E')) {
-        position += 1;
-        let negative_exponent = input.get(position) == Some(&b'-');
-        if matches!(input.get(position), Some(b'+' | b'-')) {
-            position += 1;
-        }
-        if !input.get(position).is_some_and(u8::is_ascii_digit) {
-            return ParsedFloat::syntax();
-        }
-        while let Some(&byte) = input.get(position) {
-            if byte == b'_' {
-                underscores = true;
-            } else if byte.is_ascii_digit() {
-                // This freezes a prefix; it does not clamp the final exponent to 10000.
-                if exponent < 10000 {
-                    exponent = exponent * 10 + i128::from(byte - b'0');
-                }
-            } else {
-                break;
-            }
-            position += 1;
-        }
-        if negative_exponent {
-            exponent = -exponent;
-        }
-    }
-    if position != input.len() {
-        return ParsedFloat::syntax();
-    }
-    if underscores {
-        for (index, &byte) in input.iter().enumerate() {
-            if byte == b'_'
-                && (index == 0
-                    || !input[index - 1].is_ascii_digit()
-                    || input.get(index + 1).is_none_or(|b| !b.is_ascii_digit()))
+fn decimal(input: &[u8]) -> ParsedFloat {
+    let is_digit = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_digit);
+    let mut text = String::with_capacity(input.len());
+    let mut exponent = None::<u32>;
+    for (index, &byte) in input.iter().enumerate() {
+        match byte {
+            b'_' if index > 0
+                && is_digit(input.get(index - 1))
+                && is_digit(input.get(index + 1)) =>
             {
-                return ParsedFloat::syntax();
+                continue;
             }
+            b'0'..=b'9' => match &mut exponent {
+                // As in Go, an exponent takes no more digits after 10000. This is not a limit of its value.
+                Some(value) if *value >= 10000 => continue,
+                Some(value) => *value = *value * 10 + u32::from(byte - b'0'),
+                None => {}
+            },
+            b'e' | b'E' => exponent = Some(0),
+            b'+' | b'-' | b'.' => {}
+            _ => return ParsedFloat::syntax(),
         }
+        text.push(char::from(byte));
     }
-    let sign_bits = u64::from(negative) << 63;
-    let power = point + exponent - stored;
-    if mantissa == 0 || power < -345 {
-        return ParsedFloat {
-            value: f64::from_bits(sign_bits),
-            error: None,
-        };
+    match text.parse::<f64>() {
+        Err(_) => ParsedFloat::syntax(),
+        Ok(value) => ParsedFloat {
+            value,
+            error: value.is_infinite().then_some(FloatError::Range),
+        },
     }
-    if power > 310 {
-        return ParsedFloat {
-            value: f64::from_bits(sign_bits | (0x7ff << 52)),
-            error: Some(FloatError::Range),
-        };
-    }
-    if !truncated {
-        let mut text = [0; 32];
-        let mut rest = &mut text[..];
-        write!(rest, "{mantissa}e{power}").expect("room for 20 digits and an exponent");
-        let unused = rest.len();
-        let text = str::from_utf8(&text[..text.len() - unused]).expect("ASCII");
-        return nearest(text, sign_bits);
-    }
-    // The digits after the 19th can decide a tie. The exponent is the frozen one, not that of the input.
-    let digits = input[sign..mantissa_end]
-        .iter()
-        .filter(|&&byte| byte != b'_');
-    let mut text: String = digits.map(|&byte| char::from(byte)).collect();
-    text.push_str(&format!("e{exponent}"));
-    nearest(&text, sign_bits)
 }
 
 fn underscore_ok(input: &[u8], start: usize) -> bool {
@@ -344,7 +250,7 @@ pub fn parse_float(input: &[u8]) -> ParsedFloat {
     if input.get(sign) == Some(&b'0') && matches!(input.get(sign + 1), Some(b'x' | b'X')) {
         return hexadecimal(input, sign);
     }
-    decimal(input, sign)
+    decimal(input)
 }
 
 #[cfg(test)]
@@ -364,16 +270,49 @@ mod tests {
 
     #[test]
     fn a_long_integer_keeps_its_magnitude() {
-        // Go counts only the first 800 digits here and gets 0.1.
+        // Go counts only the first 800 digits before the point here and gets 0.1.
         let zeros = vec![b'0'; 781];
-        for sign in [b"".as_slice(), b"-"] {
-            let input = [sign, b"10000000000000001111", &zeros, b"e-800"].concat();
+        for (sign, end) in [
+            ("", "e-800"),
+            ("-", "e-800"),
+            ("", ".e-800"),
+            ("-", ".5e-800"),
+        ] {
+            let digits = b"10000000000000001111";
+            let input = [sign.as_bytes(), digits, &zeros, end.as_bytes()].concat();
             let parsed = parse_float(&input);
             assert_eq!(
                 (parsed.value.abs().to_bits(), parsed.error),
                 (0x3ff0_0000_0000_0001, None)
             );
             assert_eq!(parsed.value.is_sign_negative(), !sign.is_empty());
+        }
+        // Go gets a finite value here, for the same reason.
+        let input = [b"1797693134862315807".as_slice(), &[b'9'; 800], b"e-510"].concat();
+        let parsed = parse_float(&input);
+        assert_eq!(
+            (parsed.value, parsed.error),
+            (f64::INFINITY, Some(FloatError::Range))
+        );
+    }
+
+    #[test]
+    fn a_decimal_text_has_the_syntax_of_go() {
+        for (input, value) in [
+            ("1_000.2_5e1_0", 1000.25e10),
+            ("+.5", 0.5),
+            ("5.", 5.0),
+            ("1E-400", 0.0),
+        ] {
+            let parsed = parse_float(input.as_bytes());
+            assert_eq!((parsed.value, parsed.error), (value, None), "{input}");
+        }
+        for input in [
+            "", "-", ".", "e1", "1e", "1e+", "1e5.5", "1.2.3", "1+2", "--1", "_1", "1_", "1__0",
+            "1_.5", "1._5", "1_e5", "1e_5", "1e+_5", "1f",
+        ] {
+            let error = parse_float(input.as_bytes()).error;
+            assert_eq!(error, Some(FloatError::Syntax), "{input}");
         }
     }
 

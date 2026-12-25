@@ -171,9 +171,10 @@ LONG_INTEGERS = 119
 def long_integer(text):
     """The right bits of an integer text of more than 800 digits, or None for any other text.
 
-    Go's decimal.set takes the first 800 digits for all when the text has no point, so its value is too small by one or
-    more powers of ten. It gets there only when the first 19 digits do not decide the value. The exponent stops growing at
-    10000, as in Go's readFloat, which the engine keeps.
+    Go's decimal.set takes the first 800 digits for all that stand before the point, so its value is too small by one or
+    more powers of ten. It gets there only when the first 19 digits do not decide the value. No case has so many digits
+    and a point, and in none is the right value out of range. The exponent stops growing at 10000, as in Go's readFloat,
+    which the engine keeps.
     """
     match = re.fullmatch(rb"([+-]?)0*([0-9]{801,})(?:e([+-]?)([0-9]+))?", text)
     if not match:

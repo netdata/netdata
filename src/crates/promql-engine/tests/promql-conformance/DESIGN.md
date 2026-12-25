@@ -235,11 +235,12 @@ The user approved both.
   (`strconv`), Go's sort (`sort`) and UTC dates (`time`), and does not depend on the engine. Prometheus's compensated
   sums stay in the engine (`support/numerical.rs`).
 - **Numbers and text.** `go_std::strconv` owns Go's syntax and layout. The nearest value of a decimal text comes from
-  the standard library, the shortest digits from the crate `zmij`: both have one right result, so any correct
-  implementation gives Go's. (The standard library's shortest digits differ from Go's in some ties.)
-- **Difference from Prometheus.** Go reads some integer texts of more than 800 digits without a point wrong, too small
-  by one or more powers of ten; the engine reads them right. Pinned by `a_long_integer_keeps_its_magnitude` and by
-  `LONG_INTEGERS` in `float_literals.py`, which computes the right value of these cases on its own.
+  the standard library: there is only one. The shortest digits come from the crate `zmij`, which takes the even digit
+  in a tie, as Go does; the standard library does not, so it cannot be used for them.
+- **Difference from Prometheus.** Go reads some texts with more than 800 digits before the point wrong, too small by one
+  or more powers of ten; the engine reads them right. So a text that is really out of range is an error here, and can
+  have a value in Go. Pinned by `a_long_integer_keeps_its_magnitude` and by `LONG_INTEGERS` in `float_literals.py`, which
+  computes the right value on its own for the cases of that group. None of them has a point or is out of range.
 - **Reason.** Device-dependent arithmetic would give device-dependent thresholds and histogram equality.
 - **Pinned by:** the strict-bit groups `numerical_bits`, `portable_arithmetic`, `netdata_composition` and
   `netdata_nesting`, and the group `numerical`.
