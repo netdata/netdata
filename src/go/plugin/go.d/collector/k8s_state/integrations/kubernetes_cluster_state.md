@@ -28,7 +28,7 @@ Use it to find:
 
 - Nodes that are not ready, or that have little CPU, memory, or Pod capacity left to allocate.
 - Pods that are pending or failed, and containers that restart, with the reason (for example `CrashLoopBackOff`, `ImagePullBackOff`, or `OOMKilled`).
-- Deployments that do not have enough available replicas.
+- Deployments with fewer available replicas than desired.
 - CronJobs that fail, take longer than usual, or have not run for a long time.
 - PVCs with less capacity than requested.
 
@@ -297,7 +297,7 @@ A chart has a gap when Kubernetes does not report a value, for example the last 
 
 ### Per node
 
-One Node of the cluster. The Pod and container charts count the Pods on this Node, except Pods of Jobs and ignored Pods.
+One Node of the cluster. The Pod, container and resource charts cover the Pods on this Node, except Pods of Jobs and ignored Pods. The resource charts also leave out finished Pods (`Succeeded` or `Failed`), because they no longer hold resources of the Node.
 
 
 Labels:

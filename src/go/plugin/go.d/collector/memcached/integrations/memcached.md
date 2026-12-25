@@ -52,9 +52,7 @@ Add a job yourself if Memcached uses a Unix socket. If several Memcached servers
 #### Limits
 
 - Netdata cannot monitor a server that requires authentication (`-S` or `-Y`), or that accepts only the binary protocol (`-B binary`). A server with TLS (`-Z`) needs an extra listener without TLS for Netdata, as Troubleshooting shows.
-- The hits and misses show the shares since Memcached started, not those of the last seconds. On a server that has run for a long time, they change slowly.
-- The total, evicted and reclaimed items also count from the start of Memcached.
-- The `current` line of the Connections chart shows how fast the number of open connections grows, not the number itself. With a stable number of clients it is zero.
+- The hits and misses are shares of the requests in one collection interval. An interval without requests shows 0% for both. On a server with few requests, this lowers the average over a longer time.
 - With flash storage (`ext_path`), the used cache size includes the items on flash. Netdata then does not show the available size, and the alerts on the cache size do not work.
 - A failed collection leaves a gap in all charts, not a zero.
 
@@ -292,17 +290,19 @@ Metrics:
 |:------|:------------|:----------|:----|
 | memcached.cache | Cache Size | avail, used | MiB |
 | memcached.net | Network | in, out | kilobits/s |
-| memcached.connections | Connections | current, rejected, total | connections/s |
-| memcached.items | Items | current, total | items |
-| memcached.evicted_reclaimed | Evicted and Reclaimed Items | reclaimed, evicted | items |
-| memcached.get | Get Requests | hits, misses | requests |
+| memcached.connections | Connections | rejected, total | connections/s |
+| memcached.current_connections | Current Connections | current | connections |
+| memcached.items | Items | current | items |
+| memcached.stored_items_rate | Stored Items Rate | rate | items/s |
+| memcached.evicted_reclaimed | Evicted and Reclaimed Items | reclaimed, evicted | items/s |
+| memcached.get | Get Requests | hits, misses | percent |
 | memcached.get_rate | Get Request Rate | rate | requests/s |
 | memcached.set_rate | Set Request Rate | rate | requests/s |
-| memcached.delete | Delete Requests | hits, misses | requests |
-| memcached.cas | Check and Set Requests | hits, misses, bad value | requests |
-| memcached.increment | Increment Requests | hits, misses | requests |
-| memcached.decrement | Decrement Requests | hits, misses | requests |
-| memcached.touch | Touch Requests | hits, misses | requests |
+| memcached.delete | Delete Requests | hits, misses | percent |
+| memcached.cas | Check and Set Requests | hits, misses, bad value | percent |
+| memcached.increment | Increment Requests | hits, misses | percent |
+| memcached.decrement | Decrement Requests | hits, misses | percent |
+| memcached.touch | Touch Requests | hits, misses | percent |
 | memcached.touch_rate | Touch Requests Rate | rate | requests/s |
 
 

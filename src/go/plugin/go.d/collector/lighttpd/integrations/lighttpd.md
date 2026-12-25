@@ -731,7 +731,11 @@ The job failed or logged a problem, and it uses a secret reference such as `${en
 
 To see the full message, copy the job to `go.d/lighttpd.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-If the copy fails only with HTTP status code 401, Netdata reaches Lighttpd, and Lighttpd rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
+If the copy fails only with HTTP status code 401, Netdata reaches Lighttpd. A made-up value is always rejected, so this does not show why the original job fails. Request the page with the address and the real login of the job to see the answer that it gets. `curl` asks for the password:
+
+```bash
+curl -i -u netdata "http://127.0.0.1/server-status?auto"
+```
 
 
 #### Requests for `/server-status` fill the access log of Lighttpd
