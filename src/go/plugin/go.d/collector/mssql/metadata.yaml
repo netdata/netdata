@@ -202,7 +202,7 @@ modules:
               are missing and returns at most 500 blockers.
         performance_impact:
           description: |
-            Negligible on the Agent host. On the monitored instance, each collection runs about 25 to 40 lightweight
+            Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
             queries on one connection against in-memory counters and system views; the per-database and Always On
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
