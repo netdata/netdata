@@ -263,7 +263,7 @@ func (r *planHistoryReader) addQueryTexts(
 		}
 	}
 	return slices.DeleteFunc(changes, func(c planChange) bool {
-		return c.hash == "" && byQuery[c.queryID] != nil
+		return c.database == db.name && byQuery[c.queryID] != nil
 	}), nil
 }
 
@@ -313,6 +313,9 @@ WHERE q.query_id IN (%[4]s);`,
 			c.hash, c.query, c.procedure = hash, text, procedure
 			c.statementID = statementID
 		}
+		// Only the latest lookup proves the query still exists. Keep the key
+		// so the comparison scope stays the same for subsequent batches.
+		changes[id] = nil
 	}
 	return rows.Err()
 }

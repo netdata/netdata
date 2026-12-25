@@ -660,6 +660,15 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 			},
 			want: []string{"replacement", "next query"},
 		},
+		"cleanup removes a survivor during the replacement lookup": {
+			limit: 2,
+			shop: func(mock sqlmock.Sqlmock) {
+				expectPlanRuns(mock, "shop", winner, replacement, changedPlan(3, 3500, 1, 3))
+				expectChangedQueries(mock, "shop", text).WithArgs(1, 2)
+				expectChangedQueries(mock, "shop", []driver.Value{3, "0xAC", "next query", ""}).WithArgs(2, 3)
+			},
+			want: []string{"next query", "earlier database"},
+		},
 		"earlier winner outranks every remaining local row": {
 			limit: 1,
 			shop: func(mock sqlmock.Sqlmock) {

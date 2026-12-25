@@ -882,17 +882,18 @@ modules:
             fix: |
               Run the statement from the message in each database whose queries you want to see. History starts at that
               moment; earlier queries cannot be recovered.
-          - error: "`No data from databases on an availability replica: YourDatabaseName. Either the replica does not allow reads, or the login netdata_user has no access.`"
+          - error: "`No data from databases on an availability replica: YourDatabaseName. Check whether the replica allows reads and whether the login netdata_user has a DENY CONNECT.`"
             when: |
               Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
               as the message about missing access.
             cause: |
-              SQL Server gives the same answer in both cases. A replica does not allow reads when it is a secondary that
-              is not readable, or while it changes its role. A login that already has `CONNECT ANY DATABASE` gets a
-              shorter message, which names only the replica.
+              SQL Server reports the same lack of access during a role change, on a secondary that rejects reads
+              and when the database denies the login access. A denial can apply even on the primary.
             fix: |
-              If the replica allows reads, run the statement at the end of the message. Otherwise open the Function on the
-              primary, or allow reads on the secondary.
+              Check whether the replica accepts reads. If necessary, connect to the primary or a readable secondary.
+              Check the mapped user and its roles for `DENY CONNECT` before granting access. The message offers
+              `GRANT CONNECT ANY DATABASE` only if the login lacks it. Use it only if the login needs server-wide
+              access.
           - error: "`No data from databases that are not online: YourDatabaseName`"
             when: |
               Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503. The

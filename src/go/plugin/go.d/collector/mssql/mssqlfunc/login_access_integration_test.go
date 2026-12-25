@@ -142,6 +142,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		require.Contains(t, grant, "TO [metrics]]reader{names}]")
 		lab.run(t, grant)
 		assert.Empty(t, deniedNotice())
+		waitForQueryCapture(t, lab.admin, lab.shop)
 		lab.run(t, "SELECT COUNT(*) AS grant_verified FROM dbo.orders")
 		assert.Equal(t, lab.shop, lab.find(t, login.db, queryHistoryMethodID, "grant_verified")["Database"])
 	})

@@ -21,6 +21,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Query Store may report ON before it captures the first execution. Wait
+// for a separate marker so measured statements run exactly the requested times.
+func waitForQueryCapture(t *testing.T, db *sql.DB, database string) {
+	t.Helper()
+	const marker = "SELECT COUNT(*) AS netdata_capture_probe FROM sys.objects"
+	prefix := databasePrefix(database)
+	waitFor(t, func() bool {
+		_, err := db.ExecContext(t.Context(), "EXEC "+prefix+"sys.sp_executesql @batch", sql.Named("batch", marker))
+		require.NoError(t, err)
+		var count int
+		err = db.QueryRowContext(t.Context(), fmt.Sprintf(`
+SELECT COUNT(*)
+FROM %[1]ssys.query_store_query_text t
+JOIN %[1]ssys.query_store_query q ON q.query_text_id = t.query_text_id
+JOIN %[1]ssys.query_store_plan p ON p.query_id = q.query_id
+JOIN %[1]ssys.query_store_runtime_stats s ON s.plan_id = p.plan_id
+WHERE t.query_sql_text = @marker`, prefix), sql.Named("marker", marker)).Scan(&count)
+		require.NoError(t, err)
+		return count > 0
+	}, "Query Store did not capture the probe in %s", database)
+}
+
 // Creates its own databases and drops them. Run with MSSQL_DSN of a login that may create databases and
 // go test -tags=integration -run TestIntegration_QueryHistory.
 func TestIntegration_QueryHistory(t *testing.T) {
@@ -66,6 +88,7 @@ func TestIntegration_QueryHistory(t *testing.T) {
 	// Whole seconds, with a second to spare on each side of a boundary.
 	pause := func() { time.Sleep(2 * time.Second) }
 
+	waitForQueryCapture(t, db, online)
 	beforeFirst := serverNow()
 	pause()
 	run("SELECT COUNT(*) AS first_query FROM sys.objects")
@@ -191,6 +214,8 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 		exec("ALTER DATABASE [" + noWaits + "] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
 	}
 
+	waitForQueryCapture(t, db, shop)
+	waitForQueryCapture(t, db, noWaits)
 	start := serverNow().Add(-time.Second)
 	for range 3 {
 		run(
