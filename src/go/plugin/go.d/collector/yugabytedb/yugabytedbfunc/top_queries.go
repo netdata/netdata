@@ -9,31 +9,47 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 const topQueriesMethodID = "top-queries"
 
+// The queries name every function, operator, type and relation with its schema. Without it, the search_path decides what
+// a name means, and the owner of the database could run their own code with the rights of the monitoring user.
 const topQueriesSQL = `
 SELECT %s
-FROM pg_stat_statements s
-JOIN pg_database d ON d.oid = s.dbid
-JOIN pg_user u ON u.usesysid = s.userid
+FROM pg_catalog.pg_stat_statements s
+JOIN pg_catalog.pg_database d ON d.oid OPERATOR(pg_catalog.=) s.dbid
+JOIN pg_catalog.pg_user u ON u.usesysid OPERATOR(pg_catalog.=) s.userid
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
 const topQueriesHelp = "Top SQL queries from pg_stat_statements. " +
 	"WARNING: Query text may contain unmasked literals (potential PII)."
 
-// totalTimeColumnSQL finds the column with the total time in the pg_stat_statements view that topQueriesSQL reads. The
-// view is in the pg_catalog schema by default.
-const totalTimeColumnSQL = `
-SELECT attname
-FROM pg_attribute
-WHERE attrelid = to_regclass('pg_stat_statements') AND attname IN ('total_exec_time', 'total_time')`
+// statementsView is the view that topQueriesSQL reads, in its default schema.
+const statementsView = "pg_catalog.pg_stat_statements"
+
+// statementsViewSQL finds the schema of the pg_stat_statements view and its column with the total time. The view must
+// belong to the extension, because another user can create one with that name.
+const statementsViewSQL = `
+SELECT n.nspname, a.attname
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
+JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.objid
+JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
+WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements'
+  AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+  AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+  AND d.deptype OPERATOR(pg_catalog.=) 'e'
+  AND c.relname OPERATOR(pg_catalog.=) 'pg_stat_statements'
+  AND a.attname OPERATOR(pg_catalog.=) ANY (ARRAY['total_exec_time', 'total_time']::pg_catalog.name[])`
 
 var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
-	"(run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user")
+	"(run 'CREATE EXTENSION pg_stat_statements')")
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -59,17 +75,19 @@ func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *quer
 	}
 }
 
-// adaptTopQueriesSQL makes the query fit the server. PostgreSQL 13 renamed the time columns, such as total_time to
-// total_exec_time. YugabyteDB versions that are based on PostgreSQL 11 have the old names.
+// adaptTopQueriesSQL makes the query fit the server. The view can be in another schema than pg_catalog. PostgreSQL 13
+// renamed the time columns, such as total_time to total_exec_time. YugabyteDB versions that are based on PostgreSQL 11
+// have the old names.
 func adaptTopQueriesSQL(ctx context.Context, db *sql.DB, query string) (string, error) {
-	var column string
-	err := db.QueryRowContext(ctx, totalTimeColumnSQL).Scan(&column)
+	var schema, column string
+	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&schema, &column)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errNoStatementStatistics
 	}
 	if err != nil {
 		return "", err
 	}
+	query = strings.Replace(query, statementsView, pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(), 1)
 	if column == "total_time" {
 		query = strings.ReplaceAll(query, "_exec_time", "_time")
 	}
@@ -90,7 +108,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		sqlExpr: "s.queryid::text",
+		sqlExpr: "s.queryid::pg_catalog.text",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{

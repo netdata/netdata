@@ -20,7 +20,7 @@ import (
 
 func TestQueryTable_Rows(t *testing.T) {
 	router, mock, _ := newTestRouter(t, FunctionsConfig{})
-	mock.ExpectQuery("FROM pg_stat_activity").WillReturnRows(sqlmock.NewRows(columnNames(runningQueriesColumns)).
+	mock.ExpectQuery("FROM pg_catalog.pg_stat_activity").WillReturnRows(sqlmock.NewRows(columnNames(runningQueriesColumns)).
 		AddRow("1", strings.Repeat("x", 5000), "yugabyte", "app", "active", "Cpu", "OnCpu_Active", "api",
 			"192.0.2.1/32", "2026-01-02T03:04:05.678", 3.5).
 		AddRow("2", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)).
