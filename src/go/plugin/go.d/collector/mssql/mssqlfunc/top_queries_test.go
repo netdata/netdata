@@ -72,13 +72,15 @@ func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			sql.Named("before", time.Now().UTC()),
 			sql.Named("startedBefore", time.Now().UTC().Add(-time.Minute)),
 		}
-		mock.ExpectQuery(`SELECT TOP 2 .+ FROM \[sales\].+ ORDER BY \[totalLockWait\] DESC`).
-			WithArgs(week[0], week[1], week[2]).
+		expectQueryStoreActivity(mock, "sales", true).WithArgs(week[0])
+		mock.ExpectQuery(`SELECT TOP 2 .+ FROM \[sales\].+ ORDER BY CASE @sort .+ WHEN 3 THEN CAST\(ranked\.\[totalLockWait\] AS FLOAT\) .+ DESC`).
+			WithArgs(sql.Named("sort", 3), week[0], week[1], week[2]).
 			WillReturnRows(sqlmock.NewRows(columns).
 				AddRow("0x01", "second", 9.5, 8, 3, "sales", 3.1, 7, 70, 1).
 				AddRow("0x02", "fourth", 9.5, nil, 3, "sales", 3.1, 8, 80, 1))
-		mock.ExpectQuery(`SELECT TOP 2 .+ FROM \[shop\].+ ORDER BY \[totalLockWait\] DESC`).
-			WithArgs(week[0], week[1], week[2]).
+		expectQueryStoreActivity(mock, "shop", true).WithArgs(week[0])
+		mock.ExpectQuery(`SELECT TOP 2 .+ FROM \[shop\].+ ORDER BY CASE @sort .+ WHEN 3 THEN CAST\(ranked\.\[totalLockWait\] AS FLOAT\) .+ DESC`).
+			WithArgs(sql.Named("sort", 3), week[0], week[1], week[2]).
 			WillReturnRows(sqlmock.NewRows(columns).
 				AddRow("0x01", "first", 10.5, 9, 4, "shop", 2.6, 7, 70, 1).
 				AddRow("0x03", "third", 1, 0, 1, "shop", 1, 8, 80, 1))
@@ -178,8 +180,9 @@ func TestTopQueries_NamesItsPeriod(t *testing.T) {
 				expectTopQueriesHistory(mock, databaseRow{
 					name: "shop",
 				})
+				expectQueryStoreActivity(mock, "shop", true).WithArgs(sql.Named("after", after))
 				mock.ExpectQuery("SELECT TOP 500").
-					WithArgs(sql.Named("after", after), sql.Named("before", time.Now().UTC()), sqlmock.AnyArg()).
+					WithArgs(sqlmock.AnyArg(), sql.Named("after", after), sql.Named("before", time.Now().UTC()), sqlmock.AnyArg()).
 					WillReturnRows(sqlmock.NewRows([]string{"calls"}))
 
 				response := callTopQueries(t.Context(), db, ServerInfo{}, tc.cfg, "")
@@ -402,9 +405,9 @@ func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
 	}
 
 	expectTopQueriesHistory(mock, shop)
-	mock.ExpectQuery("SELECT TOP 500 .+query_store_runtime_stats").WillReturnRows(sqlmock.NewRows([]string{"calls"}))
+	expectQueryStoreActivity(mock, "shop", false)
 	mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(shop))
-	mock.ExpectQuery("SELECT TOP 500 .+query_store_runtime_stats").WillReturnError(errReplica)
+	expectQueryStoreActivity(mock, "shop", true).WillReturnError(errReplica)
 	mock.ExpectQuery("SELECT TOP 0").
 		WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count", "total_elapsed_time"}))
 	// The plan cache has no lock waits, so it sorts by its default.
