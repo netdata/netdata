@@ -109,10 +109,10 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 		query = querySchedulersWithoutCPU
 	}
 	var userMS, kernelMS sql.NullInt64
-	var runnable, queued, workers, maxWorkers int64
+	var runnable, busiest, queued, workers, maxWorkers int64
 	var started time.Time
 	err := c.queryRow(ctx, query, "schedulers",
-		&userMS, &kernelMS, &runnable, &queued, &workers, &maxWorkers, &started)
+		&userMS, &kernelMS, &runnable, &busiest, &queued, &workers, &maxWorkers, &started)
 	m := &c.metrics.instance
 	if err != nil {
 		m.tasksWaiting.ObserveOptional(nil)
@@ -129,14 +129,14 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 		m.cpuUser.ObserveTotal(float64(userMS.Int64 - c.cpuBase.userMS))
 		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64 - c.cpuBase.kernelMS))
 	}
-	m.tasksWaiting.ObserveOptional(map[string]float64{"cpu": float64(runnable), "worker_thread": float64(queued)})
+	m.tasksWaiting.ObserveOptional(map[string]float64{
+		"cpu": float64(runnable), "worker_thread": float64(queued), "busiest_scheduler": float64(busiest),
+	})
 	// The limit can change online. The alert needs the percentage at each sample.
 	used := math.NaN()
 	if maxWorkers > 0 {
 		used = 100 * float64(workers) / float64(maxWorkers)
 	}
-	m.workers.ObserveOptional(map[string]float64{
-		"active": float64(workers), "limit": float64(maxWorkers), "utilization": used,
-	})
+	m.workers.ObserveOptional(map[string]float64{"active": float64(workers), "utilization": used})
 	return nil
 }

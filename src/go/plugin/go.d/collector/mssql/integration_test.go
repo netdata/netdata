@@ -77,8 +77,8 @@ func TestIntegration_FullCollection(t *testing.T) {
 			require.True(t, ok, name)
 			require.NotEmpty(t, values.Values, name)
 			if name == "worker_threads" {
-				require.Len(t, values.Values, 3)
-				assert.Positive(t, values.Values[1], "worker thread limit")
+				require.Len(t, values.Values, 2)
+				assert.Positive(t, values.Values[1], "worker thread utilization")
 			}
 			for _, v := range values.Values {
 				assert.GreaterOrEqual(t, v, 0.0, name)

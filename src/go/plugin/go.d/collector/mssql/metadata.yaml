@@ -46,7 +46,7 @@ modules:
 
           | Area | Charts appear |
           |:-----|:--------------|
-          | Instance: connections, active sessions and what they wait for, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+          | Instance: connections, active sessions and what they wait for, tasks that wait for a CPU or a worker thread, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
           | Instance: CPU usage | SQL Server 2008 R2 and later |
           | Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
           | Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
@@ -128,8 +128,13 @@ modules:
               On a secondary replica that only accepts read-intent connections, set `database` to a readable database
               and `applicationintent=ReadOnly` in the DSN so SQL Server exposes the requests.
             - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
-              (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
+              (`worker_thread`). Tasks that wait for a CPU have everything else they need. Both counts can include internal
+              work of SQL Server. On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
               own query. A query without a worker thread is not in `mssql.active_sessions`.
+            - `mssql.tasks_waiting_busiest_scheduler` shows the longest queue for a single CPU. SQL Server has one
+              scheduler per CPU, and a query can wait on its scheduler while another CPU is idle. Compare the value with
+              `cpu` in `mssql.tasks_waiting`, divided by the number of CPUs that SQL Server uses. If both are similar and
+              stay above zero, SQL Server is short of CPU. If the busiest scheduler is far above, the load is uneven.
             - `mssql.database_io_latency` and `mssql.database_io_operations` cover the interval between successful
               collections. An idle interval shows zero operations and a gap in latency. Both charts need two readings
               of the same files, so they have a gap after a restart, a database replacement or a file change.
@@ -174,9 +179,11 @@ modules:
             - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
               their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
               a command timeout of 5 seconds.
-            - When blocked requests use all SQL Server worker threads, the collector can miss samples. During the gap,
-              the blocking alert can still raise or clear based on the last stored samples. Once those samples are too
-              old for evaluation, the alert keeps its last state until collection resumes.
+            - When blocked requests use all SQL Server worker threads, the queries of the collector wait too, and all
+              charts can have a gap until threads are free again. `mssql.tasks_waiting` therefore shows the queue for
+              worker threads mostly while it grows or shrinks. During the gap, the blocking alert can still raise or
+              clear based on the last stored samples. Once those samples are too old for evaluation, the alert keeps
+              its last state until collection resumes.
             - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
@@ -3433,13 +3440,18 @@ modules:
               dimensions:
                 - name: cpu
                 - name: worker_thread
+            - name: mssql.tasks_waiting_busiest_scheduler
+              description: Tasks waiting for a CPU on the busiest scheduler
+              unit: tasks
+              chart_type: line
+              dimensions:
+                - name: waiting
             - name: mssql.worker_threads
               description: Worker threads
               unit: threads
               chart_type: line
               dimensions:
                 - name: active
-                - name: limit
             - name: mssql.worker_thread_utilization
               description: SQL Server worker thread utilization
               unit: percentage
