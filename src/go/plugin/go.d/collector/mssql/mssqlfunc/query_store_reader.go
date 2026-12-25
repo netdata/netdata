@@ -391,7 +391,7 @@ func (e *unreadableError) Error() string {
 // queryStoreErrorResponse is the answer of a Function that reads Query Store with a queryStoreReader.
 func (r *router) queryStoreErrorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	err error,
 ) *funcapi.FunctionResponse {
 	if response := timeout.contextError(ctx, err); response != nil {

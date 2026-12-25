@@ -37,8 +37,8 @@ func buildTable[T any](columns []valueColumn[T], rows []T, severity func(T) stri
 }
 
 const (
-	deadlockDefaultSeverity = "normal"
-	deadlockNoticeSeverity  = "warning"
+	severityNormal  = "normal"
+	severityWarning = "warning"
 )
 
 func rowSeverity(severity string) map[string]any {

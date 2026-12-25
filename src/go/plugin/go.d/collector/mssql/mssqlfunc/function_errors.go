@@ -15,9 +15,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// mssqlFunctionTimeout is one Function's query budget together with its `functions.<option>`
+// functionTimeout is one Function's query budget together with its `functions.<option>`
 // config key, so a timeout response can name the setting that controls it.
-type mssqlFunctionTimeout struct {
+type functionTimeout struct {
 	option string
 	value  time.Duration
 }
@@ -25,7 +25,7 @@ type mssqlFunctionTimeout struct {
 // contextError maps a context failure to the Function response for it, or returns nil
 // when err is not a timeout or cancellation. The request reaches a handler only as a
 // cancellation, so a deadline comes from the Function timeout.
-func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *funcapi.FunctionResponse {
+func (t functionTimeout) contextError(ctx context.Context, err error) *funcapi.FunctionResponse {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return funcapi.ErrorResponse(
 			504,
@@ -41,7 +41,7 @@ func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *func
 	return nil
 }
 
-func (t mssqlFunctionTimeout) serverInfoError(ctx context.Context, err error) *funcapi.FunctionResponse {
+func (t functionTimeout) serverInfoError(ctx context.Context, err error) *funcapi.FunctionResponse {
 	if errors.Is(err, ErrNotInitialized) {
 		return funcapi.UnavailableResponse(ErrNotInitialized.Error())
 	}
@@ -83,7 +83,7 @@ const (
 )
 
 // refusedResponse is the answer when SQL Server refused a query, for which the login needs the permission.
-func (t mssqlFunctionTimeout) refusedResponse(
+func (t functionTimeout) refusedResponse(
 	ctx context.Context,
 	db Queryer,
 	server ServerInfo,
@@ -127,7 +127,7 @@ func (s ServerInfo) serverStatePermission() string {
 	if s.AzureSQLDatabase {
 		return "VIEW DATABASE PERFORMANCE STATE"
 	}
-	if s.MajorVersion >= 16 {
+	if s.MajorVersion >= majorVersion2022 {
 		return "VIEW SERVER PERFORMANCE STATE"
 	}
 	return "VIEW SERVER STATE"

@@ -31,21 +31,21 @@ type eventsUnavailable string
 
 func (e eventsUnavailable) Error() string { return string(e) }
 
-// mssqlXEventReadTarget identifies the files of an event session.
-type mssqlXEventReadTarget struct {
+// eventFileTarget identifies the files of an event session.
+type eventFileTarget struct {
 	filePath string // the pattern to read
 	// filePrefix is what the names of these files start with. The pattern also matches the files of a session whose
 	// file name starts with the same characters.
 	filePrefix string
 }
 
-// eventFileReadTarget turns the configured event_file filename into the read path and
+// newEventFileTarget turns the configured event_file filename into the read path and
 // exact generated-file prefix. Local files use a wildcard; Azure Storage uses the
 // wildcard-free blob prefix required by sys.fn_xe_file_target_read_file.
-func eventFileReadTarget(configured string) mssqlXEventReadTarget {
+func newEventFileTarget(configured string) eventFileTarget {
 	path := strings.TrimSpace(configured)
 	if path == "" {
-		return mssqlXEventReadTarget{}
+		return eventFileTarget{}
 	}
 	if strings.HasSuffix(strings.ToLower(path), ".xel") {
 		path = path[:len(path)-len(".xel")]
@@ -59,12 +59,12 @@ func eventFileReadTarget(configured string) mssqlXEventReadTarget {
 	filePrefix := base + "_0_"
 	lower := strings.ToLower(path)
 	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
-		return mssqlXEventReadTarget{
+		return eventFileTarget{
 			filePath:   prefix,
 			filePrefix: filePrefix,
 		}
 	}
-	return mssqlXEventReadTarget{
+	return eventFileTarget{
 		filePath:   prefix + "*.xel",
 		filePrefix: filePrefix,
 	}
@@ -72,9 +72,9 @@ func eventFileReadTarget(configured string) mssqlXEventReadTarget {
 
 // eventSession is an event session that writes an event to files, and the evidence about what it recorded.
 type eventSession struct {
-	name        string                // as resolved by the server's catalog collation
-	serverStart time.Time             // zero on Azure SQL Database
-	target      mssqlXEventReadTarget // empty when it writes no file
+	name        string          // as resolved by the server's catalog collation
+	serverStart time.Time       // zero on Azure SQL Database
+	target      eventFileTarget // empty when it writes no file
 
 	hasEvent    bool
 	filtered    bool // the event has a predicate
@@ -106,7 +106,7 @@ func readEventSession(ctx context.Context, db Queryer, server ServerInfo, name, 
 		return nil, err
 	}
 	session.serverStart = serverStart.Time
-	session.target = eventFileReadTarget(file.String)
+	session.target = newEventFileTarget(file.String)
 	session.latency = milliseconds(latencyMs.Int64)
 	session.flushesLate = latencyMs.Int64 == 0
 	session.dropped = dropped.Int64
@@ -166,7 +166,7 @@ func eventFileCreated(name string) time.Time {
 
 // wrote reports whether the file belongs to the event session. The pattern also matches the files of a session whose
 // file name starts with the same characters.
-func (t mssqlXEventReadTarget) wrote(file string) bool {
+func (t eventFileTarget) wrote(file string) bool {
 	base := file[strings.LastIndexAny(file, `/\`)+1:]
 	number, ok := strings.CutPrefix(base, t.filePrefix)
 	if !ok {
@@ -177,14 +177,14 @@ func (t mssqlXEventReadTarget) wrote(file string) bool {
 }
 
 // likePattern matches the files of the event session in SQL, where the name starts with a slash and has no backslash.
-func (t mssqlXEventReadTarget) likePattern() string {
+func (t eventFileTarget) likePattern() string {
 	escaped := strings.NewReplacer("[", "[[]", "%", "[%]", "_", "[_]").Replace(t.filePrefix)
 	return "%/" + escaped + strings.Repeat("[0-9]", 18) + ".xel"
 }
 
 // eventFileAge finds out how far back the files of an event session go.
 type eventFileAge struct {
-	target mssqlXEventReadTarget
+	target eventFileTarget
 	oldest time.Time
 }
 

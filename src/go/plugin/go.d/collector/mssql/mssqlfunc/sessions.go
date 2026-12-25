@@ -141,7 +141,8 @@ func orderBlockers(
 	return blockers
 }
 
-func runningQueryText(r *sessionRow) string {
+// queryText returns what the session runs, or ran last.
+func (r *sessionRow) queryText() string {
 	switch {
 	case r.text.encrypted:
 		return "-- Text not available: the module is encrypted"
@@ -152,7 +153,8 @@ func runningQueryText(r *sessionRow) string {
 	}
 }
 
-func runningQueryBlockedBy(r *sessionRow) string {
+// blockedBy names all blockers.
+func (r *sessionRow) blockedBy() string {
 	names := make([]string, len(r.blockers))
 	for i, blocker := range r.blockers {
 		names[i] = blockerName(blocker.sessionID)

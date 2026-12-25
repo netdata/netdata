@@ -60,7 +60,7 @@ func buildSessionQueries(declareZone, format string) sessionQueries {
 }
 
 func (s ServerInfo) sessionQueries() sessionQueries {
-	if s.MajorVersion >= 16 || s.AzureSQLDatabase || s.AzureSQLManagedInstance {
+	if s.MajorVersion >= majorVersion2022 || s.AzureSQLDatabase || s.AzureSQLManagedInstance {
 		return namedZoneSessionQueries
 	}
 	return fixedOffsetSessionQueries

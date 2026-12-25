@@ -206,7 +206,7 @@ func (g *ReportGap) attemptID(round string) string {
 func (s *reportSource) fill(
 	ctx context.Context,
 	gap ReportGap,
-	read *readReports,
+	read *gapReports,
 	databases map[int]string,
 ) (GapFill, error) {
 	fill := GapFill{

@@ -244,7 +244,7 @@ func (r *router) topQueriesHelp(period string) string {
 
 func (f *funcTopQueries) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	err error,
 ) *funcapi.FunctionResponse {
 	if errors.Is(err, errPlanCacheNotUsable) {

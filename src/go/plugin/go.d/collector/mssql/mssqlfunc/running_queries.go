@@ -113,7 +113,7 @@ func (f *funcRunningQueries) readRows(
 
 func (f *funcRunningQueries) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	db Queryer,
 	server ServerInfo,
 	err error,

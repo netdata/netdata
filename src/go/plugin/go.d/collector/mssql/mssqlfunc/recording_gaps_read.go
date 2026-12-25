@@ -55,7 +55,7 @@ func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*r
 	switch {
 	case server.info.AzureSQLDatabase:
 		return nil, "this is not supported on Azure SQL Database", nil
-	case server.info.MajorVersion < 14 && !server.info.AzureSQLManagedInstance:
+	case server.info.MajorVersion < majorVersion2017 && !server.info.AzureSQLManagedInstance:
 		return nil, "it needs SQL Server 2017 or later", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
@@ -84,7 +84,7 @@ SELECT DISTINCT file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, 
 // readCoverage finds the oldest file of the event session. SQL Server deletes the oldest file first.
 func (f *reportReader) readCoverage(
 	ctx context.Context,
-	target mssqlXEventReadTarget,
+	target eventFileTarget,
 	currentFileFrom time.Time,
 ) (time.Time, error) {
 	oldest := currentFileFrom
@@ -106,8 +106,8 @@ func (f *reportReader) readCoverage(
 	return oldest, err
 }
 
-// readReports are the reports of all gaps, in order of time.
-type readReports struct {
+// gapReports are the reports of all gaps, in order of time.
+type gapReports struct {
 	reports []blockedProcessReport
 	damaged map[string]bool // by gap
 	stopped string          // which read limit was reached
@@ -115,9 +115,9 @@ type readReports struct {
 
 func (f *reportReader) readReports(
 	ctx context.Context,
-	target mssqlXEventReadTarget,
+	target eventFileTarget,
 	gaps []ReportGap,
-) (*readReports, error) {
+) (*gapReports, error) {
 	query := &strings.Builder{}
 	query.WriteString(`
 SELECT file_name, CAST(timestamp_utc AS datetime2(7)), event_data
@@ -138,7 +138,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 	}
 	query.WriteString(");")
 
-	read := &readReports{damaged: make(map[string]bool)}
+	read := &gapReports{damaged: make(map[string]bool)}
 	parser := reportParser{
 		texts: make(map[string]string),
 	}

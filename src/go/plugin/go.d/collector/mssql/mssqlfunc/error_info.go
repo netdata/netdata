@@ -113,7 +113,7 @@ func errorInfoResponse(history *errorHistory) *funcapi.FunctionResponse {
 		if row.notice != nil {
 			return row.notice.severity()
 		}
-		return deadlockDefaultSeverity
+		return severityNormal
 	})
 	response := &funcapi.FunctionResponse{
 		Status:  200,
@@ -131,7 +131,7 @@ func errorInfoResponse(history *errorHistory) *funcapi.FunctionResponse {
 
 func (f *funcErrorInfo) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	db Queryer,
 	server ServerInfo,
 	err error,

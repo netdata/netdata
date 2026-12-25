@@ -364,7 +364,7 @@ func (s *sampledSession) session() sessionhistory.Session {
 		WaitType:             row.wait.waitType,
 		WaitTime:             row.wait.time,
 		WaitResource:         row.wait.resource,
-		BlockedBy:            runningQueryBlockedBy(row),
+		BlockedBy:            row.blockedBy(),
 		BlockedSessions:      row.blockedSessions,
 		GroupBlockedSessions: s.groupBlocked,
 		LongestWait:          s.longestWait,
@@ -373,7 +373,7 @@ func (s *sampledSession) session() sessionhistory.Session {
 		TransactionID:        row.transactionID,
 		TransactionStart:     row.transactionStart.UTC(),
 		IsolationLevel:       isolationLevelName(row.isolationLevel),
-		Query:                runningQueryText(row),
+		Query:                row.queryText(),
 		QueryHash:            row.queryHash,
 	}
 	if row.wait.waitType != "" {

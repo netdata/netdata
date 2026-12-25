@@ -233,7 +233,7 @@ WHERE f.object_name = N'xml_deadlock_report';
 
 // Managed Instance can report version 12 even though it supports large HASHBYTES inputs.
 func (s ServerInfo) supportsLargeHashInputs() bool {
-	return s.AzureSQLManagedInstance || s.MajorVersion >= 13
+	return s.AzureSQLManagedInstance || s.MajorVersion >= majorVersion2016
 }
 
 func (r *deadlockReader) readFiles(

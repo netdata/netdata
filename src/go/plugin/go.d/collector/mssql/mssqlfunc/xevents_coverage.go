@@ -127,9 +127,9 @@ type historyNotice struct {
 
 func (n *historyNotice) severity() string {
 	if n.info {
-		return deadlockDefaultSeverity
+		return severityNormal
 	}
-	return deadlockNoticeSeverity
+	return severityWarning
 }
 
 func (n *historyNotice) String() string {

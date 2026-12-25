@@ -147,11 +147,11 @@ func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
 	var data [][]any
 	if history.patterns != nil {
 		columns, data = buildTable(deadlockPatternColumns, history.patternRows(), func(row *deadlockPatternRow) string {
-			return cmp.Or(row.severity, deadlockDefaultSeverity)
+			return cmp.Or(row.severity, severityNormal)
 		})
 	} else {
 		columns, data = buildTable(deadlockColumns, history.deadlockRows(), func(row *deadlockRow) string {
-			return cmp.Or(row.severity, deadlockDefaultSeverity)
+			return cmp.Or(row.severity, severityNormal)
 		})
 	}
 	response := &funcapi.FunctionResponse{
@@ -170,7 +170,7 @@ func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
 
 func (f *funcDeadlockInfo) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	db Queryer,
 	server ServerInfo,
 	err error,

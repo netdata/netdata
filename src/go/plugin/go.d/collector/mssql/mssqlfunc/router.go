@@ -15,7 +15,7 @@ import (
 func (r *router) runFunction(
 	ctx context.Context,
 	db Queryer,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	collect func(context.Context) *funcapi.FunctionResponse,
 ) *funcapi.FunctionResponse {
 	if db == nil {

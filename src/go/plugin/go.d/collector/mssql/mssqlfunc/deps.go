@@ -18,6 +18,13 @@ type Queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// Major versions of SQL Server.
+const (
+	majorVersion2016 = 13
+	majorVersion2017 = 14
+	majorVersion2022 = 16
+)
+
 // ServerInfo is the server information needed to select diagnostic SQL and permissions.
 type ServerInfo struct {
 	MajorVersion            int
