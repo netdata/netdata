@@ -191,6 +191,7 @@ func (mg *methodGeneration) invokeResolved(
 			Method:      method.ID,
 			Info:        slices.Contains(input.Args, "info"),
 			Args:        slices.Clone(input.Args),
+			HasPayload:  input.HasPayload,
 			Payload:     slices.Clone(input.Payload),
 			ContentType: input.ContentType,
 			Timeout:     input.Timeout,

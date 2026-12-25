@@ -78,6 +78,7 @@ type RawMethodRequest struct {
 	Method      string
 	Info        bool
 	Args        []string
+	HasPayload  bool // True for a FUNCTION_PAYLOAD frame, even when the body is empty.
 	Payload     []byte
 	ContentType string
 	Timeout     time.Duration

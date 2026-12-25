@@ -17,6 +17,17 @@ the strongest requirement applies.
 | `RequireCloud` | Same-Space membership and sensitive-data access | `0x0013` |
 | `RequireCommercial` | Same-Space membership, sensitive-data access, and a commercial Space | `0x0017` |
 
+## Function registration
+
+The controller advertises version 3 and a 60-second timeout by default.
+`FunctionConfig.TimeoutSeconds` sets the advertised budget in whole seconds.
+Use `MethodTimeoutHandler` to enforce a shorter handler deadline independently of the caller.
+
+For a GET-only snapshot, set `Version: 1` and `RawRequest: true`, leave `ManagedInfo` disabled
+and return a complete v1 envelope via `RawResponse` for both info and data. Clients use the
+advertised version to select the request transport. Check `RawMethodRequest.HasPayload` to
+reject payload frames even when the body is empty.
+
 ## Accepted selector forms
 
 `ParamOption.Aliases` and `ParamConfig.ValueSeparator` serialize optional discovery metadata for alternate input
