@@ -2652,8 +2652,12 @@ send_teampager() {
   [ "${SEND_TEAMPAGER}" != "YES" ] && return 1
 
   # the key must not change between WARNING and CLEAR: use the raw host (not the
-  # use_fqdn display name), ASCII only, at most 200 characters
+  # use_fqdn display name), ASCII only, at most 200 characters; a host that had to
+  # be changed to fit gets a checksum of its raw name, so distinct hosts stay distinct
   teampager_host="${args_host//[^A-Za-z0-9._:-]/_}"
+  if [ "${teampager_host}" != "${args_host}" ] || [ "${#teampager_host}" -gt 200 ]; then
+    teampager_host="${teampager_host:0:180}-$(printf '%s' "${args_host}" | cksum | cut -d ' ' -f 1)"
+  fi
 
   teampager_status="firing"
   if [ "${status}" = "CLEAR" ]; then teampager_status="resolved"; fi
