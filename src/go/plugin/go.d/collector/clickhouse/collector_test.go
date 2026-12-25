@@ -10,10 +10,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -276,6 +278,38 @@ func TestCollector_TopQueries(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Status, resp.Message)
 	assert.Equal(t, [][]any{{"SELECT 1", int64(2)}}, resp.Data)
 	assert.Contains(t, topQueries, "LIMIT 7")
+}
+
+// The timeout of the job applies to the HTTP client, so it ends a query before a longer Top Queries timeout does.
+func TestCollector_TopQueriesJobTimeout(t *testing.T) {
+	for name, slowQuery := range map[string]string{
+		"columns query":     "FROM system.columns",
+		"top queries query": "FROM system.query_log",
+	} {
+		t.Run(name, func(t *testing.T) {
+			stop := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Query().Get("query"), slowQuery) {
+					<-stop
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":[{"name":"query"}]}`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(stop) })
+
+			c := New()
+			c.URL = srv.URL
+			c.Timeout = confopt.Duration(200 * time.Millisecond)
+			c.Functions.TopQueries.Timeout = confopt.Duration(time.Minute)
+			require.NoError(t, c.Init(t.Context()))
+			t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+			resp := c.funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
+
+			assert.Equal(t, http.StatusGatewayTimeout, resp.Status, resp.Message)
+		})
+	}
 }
 
 // serverData returns a response for each query of a poll.
