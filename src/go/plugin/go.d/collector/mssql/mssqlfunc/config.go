@@ -224,8 +224,5 @@ func (c FunctionsConfig) errorInfoTimeout() functionTimeout {
 }
 
 func (c FunctionsConfig) errorInfoSessionName() string {
-	if strings.TrimSpace(c.ErrorInfo.SessionName) == "" {
-		return "netdata_errors"
-	}
-	return c.ErrorInfo.SessionName
+	return cmp.Or(strings.TrimSpace(c.ErrorInfo.SessionName), "netdata_errors")
 }
