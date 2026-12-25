@@ -23,7 +23,7 @@ func init() {
 	collectorapi.Register("w1sensor", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 1,
+			UpdateEvery: 10, // Reading a sensor takes up to 0.75 seconds, and sensors are read one after another.
 		},
 		CreateV2: func() collectorapi.CollectorV2 { return New() },
 		Config:   func() any { return &Config{} },

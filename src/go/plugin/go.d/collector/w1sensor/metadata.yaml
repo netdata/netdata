@@ -58,7 +58,7 @@ modules:
             If the sensors can appear later, for example because the host is still booting, set `autodetection_retry`. It also helps if a sensor sometimes fails to answer. Once the job runs, it finds new sensors on its own.
         limits:
           description: |
-            - A DS18B20 needs up to 0.75 seconds for one reading, and Netdata reads one sensor after another. The default interval of 1 second is enough for one sensor. If you have more, set `update_every` to at least 1 second for each sensor. Otherwise, Netdata skips collections.
+            - A DS18B20 needs up to 0.75 seconds for one reading, and Netdata reads one sensor after another. The default interval of 10 seconds is enough for 10 sensors. If you have more, set `update_every` to at least 1 second for each sensor. Otherwise, Netdata skips collections.
             - If one sensor cannot be read, that collection leaves a gap in the charts of all sensors. If this happens when the job starts, the job does not start, unless `autodetection_retry` is set.
             - A sensor that is disconnected keeps its chart, with gaps, until the job restarts.
             - Netdata shows the values as the kernel reports them. A sensor with too little power can report 85 °C, its value after power-on, instead of the temperature. Older kernels, such as 5.4, also report a value when a reading fails, and only mark it with `NO` in the `w1_slave` file.
@@ -122,7 +122,7 @@ modules:
                 ```
             - name: update_every
               description: Data collection interval, in seconds.
-              default_value: 1
+              default_value: 10
               required: false
               group: Collection
             - name: autodetection_retry
@@ -143,13 +143,13 @@ modules:
                 jobs:
                   - name: w1sensor
                     sensors_path: /sys/bus/w1/devices
-            - name: Several sensors
-              description: Eight sensors, read every 10 seconds. If they are not there when Netdata starts, it looks for them again every minute.
+            - name: Many sensors
+              description: Twenty sensors, read every 20 seconds. If they are not there when Netdata starts, it looks for them again every minute.
               config: |
                 jobs:
                   - name: w1sensor
                     sensors_path: /sys/bus/w1/devices
-                    update_every: 10
+                    update_every: 20
                     autodetection_retry: 60
             - name: Custom sensors path
               description: Sensors of the host, and virtual sensors that another program writes to its own directory. Job names must be unique.
