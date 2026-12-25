@@ -35,10 +35,11 @@ The daemon inventories saved configurations before plugins register. The invento
 historical filenames and records ambiguous paths or incomplete data before legacy defaults apply.
 Each node keeps the saved state separate from its published source and current status.
 
-A save writes a temporary file next to the existing record and renames it over the record. If the
-save fails, the previous record stays in place. The Agent refuses the save if it cannot write the
-record, create a file in the record's directory, or keep the record's owner and group. A crash during
-a save can leave a `.dyncfg-XXXXXX` file, which the Agent ignores and you can delete.
+Saving over an existing record writes a temporary file next to it and renames it over the record.
+If the save fails, the previous record stays in place. The Agent refuses the save if it cannot write
+the record, create a file in the record's directory, or keep the record's owner, group and permission
+bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
+startup scan ignores. A first save writes the record directly and removes it if the write fails.
 
 The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
 lets the Agent send settings and enabledness in one decision. The node owner serializes changes
