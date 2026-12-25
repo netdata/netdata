@@ -13,7 +13,13 @@ modules:
           - data-collection.networking
       keywords:
         - unbound
+        - unbound-control
+        - nlnet labs
         - dns
+        - dns resolver
+        - recursive dns
+        - dns cache
+        - dns server
       related_resources:
         integrations:
           list: []
@@ -22,52 +28,116 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor Unbound queries, cache activity, recursion times, request lists, uptime, and memory.
+          Monitor the queries, cache, recursion, and memory of an Unbound DNS resolver.
+
+          - **Queries and answers**: how many queries clients send, and with extended statistics also their types, classes, opcodes, and flags, and the response codes of the answers.
+          - **Cache**: how many queries Unbound answers from its cache, and with extended statistics also the size of the cache.
+          - **Recursion**: how long Unbound takes to find the answers that are not in the cache, how many queries wait for one, and how many it drops because too many wait.
+          - **Server**: memory of the Unbound modules, TCP buffers in use, and uptime.
         method_description: |
-          Netdata connects to the Unbound remote control interface over TCP or a Unix socket. It uses `stats_noreset` to test the connection without clearing counters.
+          On every data collection, Netdata connects to the remote control interface of Unbound, over TCP or a Unix socket, and sends the `stats` command, like [`unbound-control stats`](https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound-control.html) does.
 
-          By default, each scheduled poll uses `stats` to read and reset the counters. The first poll can include traffic from before the job started. If other tools read the same counters, a reset affects their results too.
+          The command returns the statistics and resets the counters of Unbound, so every chart shows the count since the previous data collection. If another tool reads the counters too, each of them sees only a part of the queries. In that case, set `cumulative_stats: yes`: Netdata then sends `stats_noreset`, which resets nothing, and the charts show rates per second.
 
-          With `cumulative_stats` enabled, Netdata uses `stats_noreset` for every poll and charts event counts as rates per second.
+          Netdata changes nothing else in Unbound. The first data collection also counts the queries from before the job started.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read and write access of the `netdata` user to the socket | Unbound has a Unix socket as its remote control interface. |
+          | Read access of the `netdata` user to the files in `tls_cert` and `tls_key`, and in `tls_ca` if you set it | Netdata connects to a port with TLS. |
+          | Read access of the `netdata` user to the file in `conf_path`, and to all files that it includes | Netdata must take the connection settings from `unbound.conf`. Without access, it uses the options of the job. |
+
+          Prerequisites shows how to give access to the socket or the TLS files.
+
+          :::caution
+
+          Unbound has no read-only access. With the socket or the TLS key, the `netdata` user can send every remote control command, for example to stop Unbound.
+
+          :::
       default_behavior:
         auto_detection:
           description: |
-            The `net_listeners` discoverer automatically creates a local job when it finds an `unbound` process listening on port `8953`. You can edit the rule in `go.d/sd/net_listeners.conf`.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `net_listeners` discoverer matches an `unbound` process that listens on port 8953, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+
+            Discovery does not find a Unix socket, which is the remote control interface in the Unbound packages of Debian, Ubuntu, Alpine, Fedora, and Red Hat Enterprise Linux and its derivatives. For these, add a job as the Unix socket example shows.
         limits:
-          description: ""
+          description: |
+            - Memory, cache size, query types, classes, opcodes, flags, and response codes have charts only if Unbound has `extended-statistics: yes`. Prerequisites shows how to turn it on.
+            - Unbound omits the types, classes, opcodes, and response codes that have no queries, unless it has `statistics-inhibit-zero: no`. With that setting, the charts by type and by class have 257 dimensions each.
+            - Replies from the expired cache are in `unbound.expired`, or in `unbound.zero_ttl_replies` if Unbound is older than 1.10.0. A server has only one of these charts.
+            - The DNSCrypt charts exist only if Unbound is built with DNSCrypt support.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: Enable remote control interface
+          - title: Enable remote control in Unbound
             description: |
-              Set `control-enable` to yes in [unbound.conf](https://nlnetlabs.nl/documentation/unbound/unbound.conf).
-          - title: Check permissions and adjust if necessary
+              Run this command on the Unbound host:
+
+              ```bash
+              sudo unbound-control stats_noreset
+              ```
+
+              If it prints statistics such as `total.num.queries=0`, remote control is ready, and you can skip this step. Otherwise:
+
+              1. Create the certificates that remote control uses. This keeps the private keys that already exist.
+
+                 ```bash
+                 sudo unbound-control-setup
+                 ```
+
+              2. Enable remote control in `unbound.conf`:
+
+                 ```text
+                 remote-control:
+                     control-enable: yes
+                 ```
+
+              3. Restart Unbound, for example with `sudo systemctl restart unbound`, and run the first command again.
+          - title: Give Netdata access to remote control
             description: |
-              If using unix socket:
+              Find out whether Unbound uses a Unix socket or a port:
 
-              - socket should be readable and writeable by `netdata` user
+              ```bash
+              sudo unbound-checkconf -o control-interface
+              ```
 
-              If using ip socket and TLS is disabled:
+              If the command prints a path, such as `/run/unbound.ctl`, it is a Unix socket:
 
-              - socket should be accessible via network
+              1. Add the `netdata` user to the group of the socket, usually `unbound`. To see the group, run `ls -l` with the path of the socket.
 
-              If TLS is enabled, in addition:
+                 ```bash
+                 sudo usermod -aG unbound netdata
+                 ```
 
-              - `control-key-file` should be readable by `netdata` user
-              - `control-cert-file` should be readable by `netdata` user
+              2. Restart Netdata.
+              3. Add a job with the path as the `address`.
 
-              For auto-detection parameters from `unbound.conf` (used only when `address` is on this host):
+              If it prints an IP address or nothing, it is a port, usually with TLS. Give the `netdata` user read access to the client key and certificate, and restart Netdata:
 
-              - `unbound.conf` should be readable by `netdata` user
-              - if you have several configuration files (include feature) all of them should be readable by `netdata` user
+              ```bash
+              sudo setfacl -m u:netdata:r /etc/unbound/unbound_control.key /etc/unbound/unbound_control.pem
+              ```
+
+              To monitor Unbound on another host, copy both files from that host to the Netdata host, and set `tls_cert` and `tls_key` to the copies. By default, Unbound accepts remote control only from its own host: set `control-interface` in its `unbound.conf` to an address that the Netdata host can reach.
+          - title: Turn on extended statistics
+            description: |
+              Optional. The charts of memory, cache size, query types, classes, opcodes, flags, and response codes need it.
+
+              1. Add this to `unbound.conf`:
+
+                 ```text
+                 server:
+                     extended-statistics: yes
+                 ```
+
+              2. Restart Unbound.
       configuration:
         file:
           name: go.d/unbound.conf
@@ -78,69 +148,103 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the remote control interface of Unbound, as `host:port` or the path of a Unix socket.
+              default_value: 127.0.0.1:8953
+              required: true
+              group: Target
+              detailed_description: |
+                The port is `control-port` in `unbound.conf`, usually 8953. To find out whether Unbound uses a socket instead, run `sudo unbound-checkconf -o control-interface`, which then prints its path. Usual paths:
+
+                - Debian and Ubuntu: `/run/unbound.ctl`
+                - Fedora, and Red Hat Enterprise Linux and its derivatives: `/run/unbound/control`
+                - Alpine: `/run/unbound.control.sock`
+
+                If the address is on this host, the settings in the `conf_path` file can replace it.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+            - name: conf_path
+              description: Path to `unbound.conf` on this host. If `address` is on this host too, the settings in the file replace the ones of the job.
+              default_value: /etc/unbound/unbound.conf
+              required: false
+              group: Target
+              detailed_description: |
+                Netdata reads the file when the job starts, together with the files that it includes. These settings replace options of the job:
+
+                | Setting in `unbound.conf` | Option of the job |
+                |---|---|
+                | `control-interface`, `control-port` | `address` |
+                | `control-use-cert` | `use_tls` |
+                | `control-cert-file` | `tls_cert` |
+                | `control-key-file` | `tls_key` |
+                | `statistics-cumulative` | `cumulative_stats` |
+
+                With `control-enable: no` in the file, the job does not start.
+
+                An address is on this host if it is a Unix socket, `localhost`, a loopback address, or the IP address of a network interface of this host. With any other address, Netdata does not read the file. This includes all other host names, even the name of this host.
+
+                To use only the options of the job, set `conf_path` to an empty string.
+
+            - name: use_tls
+              description: Connect to Unbound with TLS. A Unix socket never uses TLS.
+              default_value: yes
+              required: false
+              group: TLS
+              detailed_description: |
+                Turn it off only if `unbound.conf` has `control-use-cert: no`.
+            - name: tls_skip_verify
+              description: Skip verification of the server certificate chain and hostname.
+              default_value: yes
+              required: false
+              group: TLS
+              detailed_description: |
+                The certificate that `unbound-control-setup` creates is self-signed, for a server named `unbound`. To verify it, copy `unbound_server.pem` from the Unbound host, set `tls_ca` to the copy, and connect to the name `unbound`, for example `unbound:8953`. The Netdata host must resolve this name to the address of Unbound.
+            - name: tls_ca
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: Path to the client certificate file, `control-cert-file` in `unbound.conf`. TLS needs it.
+              default_value: /etc/unbound/unbound_control.pem
+              required: false
+              group: TLS
+            - name: tls_key
+              description: Path to the client key file, `control-key-file` in `unbound.conf`. TLS needs it.
+              default_value: /etc/unbound/unbound_control.key
+              required: false
+              group: TLS
+
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
               detailed_description: |
-                File-based jobs have retries disabled by default. The dashboard form sets a 60-second retry interval for new jobs.
-
-            - name: address
-              description: Address of the Unbound remote control interface, as `IP:PORT`, `HOST:PORT` or the path of a Unix socket.
-              default_value: 127.0.0.1:8953
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read/write and TLS handshake timeout, in seconds.
-              default_value: 1
-              required: false
-              group: Target
-            - name: conf_path
-              description: Path to the Unbound configuration file on this host. When `address` is local (a Unix socket, `localhost`, a `:PORT` address with no host, a loopback or unspecified IP, or an IP of one of this host's network interfaces), the values the file sets for `address`, `use_tls`, `tls_cert`, `tls_key` and `cumulative_stats` replace the job's and a `control-enable` value of `no` stops the job; for any other address, including a hostname, the file is ignored.
-              default_value: /etc/unbound/unbound.conf
-              required: false
-              group: Target
-
+                Set it if Unbound can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: cumulative_stats
-              description: Whether Unbound statistics are cumulative, read without resetting them. Should match `statistics-cumulative` in the Unbound configuration file.
-              default_value: false
+              description: Read the counters of Unbound without resetting them, and show rates instead of counts.
+              default_value: no
               required: false
-              group: Customization
+              group: Collection
+              detailed_description: |
+                Turn it on in these cases:
 
-            - name: use_tls
-              description: Whether to use TLS for the remote control connection. Ignored for a Unix socket.
-              default_value: true
-              required: false
-              group: TLS
-            - name: tls_skip_verify
-              description: Skip verification of the server certificate chain and hostname.
-              default_value: true
-              required: false
-              group: TLS
-            - name: tls_ca
-              description: Path to the certificate authority file used to verify the server certificate.
-              default_value: ""
-              required: false
-              group: TLS
-            - name: tls_cert
-              description: Path to the client TLS certificate, the `control-cert-file` of the Unbound configuration.
-              default_value: /etc/unbound/unbound_control.pem
-              required: false
-              group: TLS
-            - name: tls_key
-              description: Path to the client TLS key, the `control-key-file` of the Unbound configuration.
-              default_value: /etc/unbound/unbound_control.key
-              required: false
-              group: TLS
+                - Other tools read the counters too, for example a script that runs `unbound-control stats_noreset`.
+                - Unbound has `statistics-cumulative: yes`, and Netdata does not read its `unbound.conf`, for example because Unbound is on another host. Unbound then never resets the counters, and without this option the charts of counts only grow.
+
+                The units of the charts change with it, for example from `queries` to `queries/s`. The thresholds of the alerts then apply to rates too.
 
             - name: vnode
-              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -157,42 +261,112 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: Unbound on the same host, with remote control on its usual port. The TLS files are the ones that `unbound.conf` names, or the default ones.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:8953
             - name: Unix socket
-              description: Connecting through Unix socket.
+              description: The remote control socket of the Debian and Ubuntu packages. Other packages have another path.
               config: |
                 jobs:
-                  - name: socket
-                    address: /var/run/unbound.sock
+                  - name: local
+                    address: /run/unbound.ctl
+            - name: Without TLS
+              description: "Unbound on another host, with `control-use-cert: no`."
+              config: |
+                jobs:
+                  - name: resolver
+                    address: 192.0.2.11:8953
+                    use_tls: no
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Local and remote instances. `conf_path` is read only for the local job; the remote job uses its own
-                TLS and `cumulative_stats` settings, the defaults unless set.
+              description: The local Unbound, and one on another host with copies of its client certificate and key. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:8953
 
                   - name: remote
-                    address: 203.0.113.11:8953
+                    address: 192.0.2.11:8953
+                    tls_cert: /etc/netdata/ssl/unbound_control.pem
+                    tls_key: /etc/netdata/ssl/unbound_control.key
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "read the Unbound statistics: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - Unbound does not run.
+              - Its remote control is not enabled, which is the default of Unbound.
+              - Its remote control interface is a Unix socket. This is the default in many Linux packages.
+            fix: Run `sudo unbound-control stats_noreset` on the Unbound host. If it fails, enable remote control as Prerequisites shows. If it works, run `sudo unbound-checkconf -o control-interface`, and set `address` to the path that it prints.
+          - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user has no access to the socket. Usually, only root and the `unbound` group have it.
+            fix: Add the `netdata` user to the group with `sudo usermod -aG unbound netdata`, and restart Netdata.
+          - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: Unbound does not run, or its socket has another path.
+            fix: Start Unbound, and set `address` to the path that `sudo unbound-checkconf -o control-interface` prints.
+          - error: "read the Unbound statistics: socket.Connect: dial unix `path`: connect: connection refused"
+            cause: The socket is there, but Unbound does not run. It can leave the socket behind when it stops.
+            fix: Start Unbound.
+          - error: "remote control is disabled in '`path`'"
+            cause: "The `unbound.conf` of this host has `control-enable: no`."
+            fix: Set `control-enable` to `yes`, and restart Unbound and Netdata. If this file is not the one that Unbound uses, set `conf_path` to the right one.
+          - error: "create the Unbound client: TLS configuration: could not read certificate \"`path`\": open \"`path`\": permission denied"
+            cause: The `netdata` user cannot read the file in `tls_cert`. `unbound-control-setup` creates it for root only. For the file in `tls_key`, the message has `key` instead of `certificate`.
+            fix: Give the `netdata` user read access to both files as Prerequisites shows, and restart Netdata.
+          - error: "create the Unbound client: TLS configuration: could not read certificate \"`path`\": open \"`path`\": no such file or directory"
+            cause: The file in `tls_cert` does not exist. The certificates were never created, Unbound keeps them elsewhere, or Unbound uses a Unix socket, which needs none. For the file in `tls_key`, the message has `key` instead of `certificate`.
+            fix: If Unbound uses a socket, set `address` to its path. Otherwise, create the files with `sudo unbound-control-setup`, or set `tls_cert` and `tls_key` to the right paths.
+          - error: "create the Unbound client: TLS needs both 'tls_cert' and 'tls_key'"
+            cause: The job uses TLS, and one of these options is empty.
+            fix: Set both options, or remove them from the job to use the default paths.
+          - error: "read the Unbound statistics: remote error: tls: unknown certificate authority"
+            cause: Unbound does not accept the client certificate, because it is from another Unbound server, or from before the certificates of this one were created again. Sometimes the message ends with `connection reset by peer` instead.
+            fix: Copy `unbound_control.pem` and `unbound_control.key` from the host of this Unbound server again. If you created them again there, restart Unbound first.
+          - error: "read the Unbound statistics: socket.Connect: read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: "The job uses TLS, but Unbound does not, because it has `control-use-cert: no`."
+            fix: Set `use_tls` to `no`.
+          - error: "read the Unbound statistics: read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: The job does not use TLS, but Unbound requires it, which is its default. Sometimes the message ends with `the reply has no statistics` instead.
+            fix: Set `use_tls` to `yes`.
+          - error: "read the Unbound statistics: socket.Connect: tls: failed to verify certificate: x509: `reason`"
+            cause: The job has `tls_skip_verify` set to `no`, and Netdata does not trust the certificate of Unbound, or it is for another host name. The certificate that `unbound-control-setup` creates is self-signed, and only for the name `unbound`.
+            fix: Set `tls_ca` to a copy of `unbound_server.pem`, and use the name `unbound` in `address`, as the description of `tls_skip_verify` shows.
+          - error: "read the Unbound statistics: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow the remote control port, usually TCP 8953, from the Netdata host in the firewall of the Unbound host, and check that the host is up.
+          - error: "read the Unbound statistics: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "read the Unbound statistics: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:8953`.
+          - error: "read the Unbound statistics: unexpected reply: \"`reply`\""
+            cause: The server at `address` is not the remote control interface of Unbound, or Unbound rejected the command. In the second case, the reply starts with `error`.
+            fix: Set `address` to the remote control interface, usually port 8953. The DNS port, 53, does not work.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The units are for the default mode, where a count is the number of events since the previous data collection. With `cumulative_stats: yes`, these charts show rates, and their units end with `/s`, for example `queries/s`.
+
+        These charts need `extended-statistics: yes` in `unbound.conf`: Cache Memory, Module Memory, TCP and TLS Stream Wait Buffer Memory, Cache Items Count, and all charts of queries and replies by type, class, opcode, flag, or rcode.
+
+        What some of the charts show:
+
+        - Cache Prefetches: popular entries that Unbound looked up again shortly before they expired. These queries are also cache hits.
+        - Replies That Needed Recursive Processing: replies that were not in the cache. There can be fewer of them than cache misses, because some queries time out without a reply.
+        - Request List Usage: queries that wait for an answer from other DNS servers.
+        - Request List Jostle List Events: queries that were lost because the request list was full. Unbound replaced the `overwritten` ones with newer queries, and did not accept the `dropped` ones. Both should be zero.
+        - TCP Handler Buffers: TCP connections from clients at the moment. `incoming-num-tcp` in `unbound.conf` limits them.
+        - Cache Items Count: `infra` is information about other DNS servers, such as their response times, and `key` is DNSSEC keys.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The Unbound server. The charts of queries, cache, recursion, and the request list have the totals of all its threads.
           labels: []
           metrics:
             - name: unbound.queries
@@ -314,7 +488,7 @@ modules:
                 - name: subnet
                 - name: ipsec
             - name: unbound.mem_streamwait
-              description: TCP and TLS Stream Waif Buffer Memory
+              description: TCP and TLS Stream Wait Buffer Memory
               unit: KB
               chart_type: line
               dimensions:
@@ -368,7 +542,8 @@ modules:
               dimensions:
                 - name: a dimension per reply rcode
         - name: thread
-          description: These metrics refer to threads.
+          description: |
+            A thread of Unbound. Only when Unbound has more than one, which `num-threads` in `unbound.conf` sets. The charts of the first thread are in the section `thread0_stats`, and their titles start with `Thread0`.
           labels: []
           metrics:
             - name: thread_unbound.queries

@@ -2,105 +2,80 @@
 
 package unbound
 
-import (
-	"math"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
-
-// Field names follow Unbound's remote-control statistics. A missing field is a gap even on the first poll.
-// Snapshot gauge measure sets support this for optional counters too. The template supplies their rate algorithms.
-var workerFields = []string{
-	"num.queries", "num.queries_ip_ratelimited", "num.cachehits", "num.cachemiss", "num.prefetch", "num.expired", "num.zero_ttl",
-	"num.recursivereplies", "num.dnscrypt.crypted", "num.dnscrypt.cert", "num.dnscrypt.cleartext", "num.dnscrypt.malformed",
-	"requestlist.avg", "requestlist.max", "requestlist.overwritten", "requestlist.exceeded",
-	"requestlist.current.all", "requestlist.current.user", "recursion.time.avg", "recursion.time.median", "tcpusage",
+// serverMetrics has a gauge for each charted statistic, with the name that Unbound gives it. Counters are gauges too:
+// Unbound can reset them on each poll. The chart template sets their algorithms.
+type serverMetrics struct {
+	meter   metrix.SnapshotMeter
+	server  statGauges
+	total   statGauges
+	threads map[string]statGauges // by thread, such as "thread0"
+	dns     map[dnsStat]metrix.SnapshotGauge
 }
 
-var extendedFields = []string{
-	"mem.cache.message", "mem.cache.rrset", "mem.cache.dnscrypt_nonce", "mem.cache.dnscrypt_shared_secret",
-	"mem.mod.iterator", "mem.mod.respip", "mem.mod.validator", "mem.mod.subnet", "mem.mod.ipsecmod", "mem.streamwait",
-	"infra.cache.count", "key.cache.count", "msg.cache.count", "rrset.cache.count", "dnscrypt_nonce.cache.count",
-	"dnscrypt_shared_secret.cache.count", "num.query.flags.QR", "num.query.flags.AA", "num.query.flags.TC",
-	"num.query.flags.RD", "num.query.flags.RA", "num.query.flags.Z", "num.query.flags.AD", "num.query.flags.CD",
-}
+type statGauges map[string]metrix.SnapshotGauge
 
-type metrics struct {
-	meter      metrix.SnapshotMeter
-	total      metrix.SnapshotMeasureSetGauge
-	threads    map[string]metrix.SnapshotMeasureSetGauge
-	uptime     metrix.SnapshotMeasureSetGauge
-	extended   metrix.SnapshotMeasureSetGauge
-	categories map[category]metrix.SnapshotMeasureSetGauge
-}
-
-func newMetrics(store metrix.CollectorStore) *metrics {
+func newServerMetrics(store metrix.CollectorStore) *serverMetrics {
 	meter := store.Write().SnapshotMeter("")
-	return &metrics{
-		meter:      meter,
-		total:      meter.MeasureSetGauge("total", withFields(workerFields)),
-		threads:    make(map[string]metrix.SnapshotMeasureSetGauge),
-		uptime:     meter.MeasureSetGauge("uptime", metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "seconds"})),
-		extended:   meter.MeasureSetGauge("extended", withFields(extendedFields)),
-		categories: make(map[category]metrix.SnapshotMeasureSetGauge),
+	return &serverMetrics{
+		meter:   meter,
+		server:  newStatGauges(meter, "", serverStatNames),
+		total:   newStatGauges(meter, "total.", threadStatNames),
+		threads: make(map[string]statGauges),
+		dns:     make(map[dnsStat]metrix.SnapshotGauge),
 	}
 }
 
-func withFields(names []string) metrix.InstrumentOption {
-	specs := make([]metrix.MeasureFieldSpec, len(names))
-	for i, name := range names {
-		specs[i].Name = name
+func newStatGauges(meter metrix.SnapshotMeter, prefix string, names []string) statGauges {
+	gauges := make(statGauges, len(names))
+	for _, name := range names {
+		gauges[name] = meter.Gauge(prefix + name)
 	}
-	return metrix.WithMeasureSetFields(specs...)
+	return gauges
 }
 
-func (m *metrics) addThread(name string) {
-	m.threads[name] = m.meter.MeasureSetGauge(name, withFields(workerFields))
+func (m *serverMetrics) hasThread(thread string) bool {
+	_, ok := m.threads[thread]
+	return ok
 }
 
-func (m *metrics) addCategory(key category) {
-	if m.categories[key] == nil {
-		meter := m.meter.WithLabels(metrix.Label{Key: "name", Value: key.name})
-		m.categories[key] = meter.MeasureSetGauge(key.metric, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "count"}))
-	}
+func (m *serverMetrics) addThread(thread string) {
+	m.threads[thread] = newStatGauges(m.meter, thread+".", threadStatNames)
 }
 
-func (c *Collector) writeStats(s *statistics) {
-	misses := s.total["num.cachemiss"]
-	idle := c.Cumulative && misses == c.prevCacheMiss
-	c.prevCacheMiss = misses
-	m := c.metrics
-	m.total.ObserveFields(s.total.workerValues(idle))
-	m.uptime.ObservePoint(metrix.MeasureSetPoint{Values: []float64{s.uptime}})
-	for name, instrument := range m.threads {
-		instrument.ObserveFields(s.threads[name].workerValues(idle))
+func (m *serverMetrics) write(stats *serverStats) {
+	m.server.write(stats.server)
+	m.total.write(stats.total)
+	for thread, gauges := range m.threads {
+		gauges.write(stats.threads[thread])
 	}
-	if !c.extended {
+	m.writeDNS(stats.dns)
+}
+
+func (m *serverMetrics) writeDNS(stats map[dnsStat]float64) {
+	// Extended statistics always have the common response codes. Without them, all counts are unknown.
+	if len(stats) == 0 {
 		return
 	}
-	m.extended.ObserveFields(s.extended)
-
-	// Unbound omits zero counts for sparse DNS categories. In cumulative mode a missing total is unknown.
-	for key, instrument := range m.categories {
-		value, ok := s.categories[key]
-		if !ok && c.Cumulative {
-			value = math.NaN()
+	for stat := range stats {
+		if _, ok := m.dns[stat]; !ok {
+			meter := m.meter.WithLabels(metrix.Label{
+				Key:   "name",
+				Value: stat.value,
+			})
+			m.dns[stat] = meter.Gauge(stat.name)
 		}
-		instrument.ObservePoint(metrix.MeasureSetPoint{Values: []float64{value}})
+	}
+	// Unbound omits other counts while they are zero.
+	for stat, gauge := range m.dns {
+		gauge.Observe(stats[stat])
 	}
 }
 
-// With cumulative statistics Unbound keeps reporting the last averages until another cache miss.
-func (f fields) workerValues(idle bool) fields {
-	if f == nil {
-		return newFields(workerFields)
+// write leaves a gap for each statistic that Unbound does not report.
+func (g statGauges) write(stats map[string]float64) {
+	for name, value := range stats {
+		g[name].Observe(value)
 	}
-	if idle {
-		for _, name := range []string{"requestlist.avg", "recursion.time.avg", "recursion.time.median"} {
-			if !math.IsNaN(f[name]) {
-				f[name] = 0
-			}
-		}
-	}
-	return f
 }

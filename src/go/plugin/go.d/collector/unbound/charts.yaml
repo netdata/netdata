@@ -1,32 +1,33 @@
 version: v1
 context_namespace: unbound
 
-# IDs and priorities preserve existing charts. The template describes cumulative statistics.
-# In reset mode the collector changes rates to interval counts and computes cache shares from those counts.
+# Metrics have the names of the Unbound statistics.
+# Counters are cumulative here. When each poll resets them, the collector charts their values instead of rates.
+# Charts stay until the job stops, with gaps for the statistics that Unbound no longer reports.
 groups:
-  # Totals. Each worker uses this group in the same order.
+  # Totals. Each thread gets the same charts in the same order.
   - metrics:
-      - total_num.queries
-      - total_num.queries_ip_ratelimited
-      - total_num.cachehits
-      - total_num.cachemiss
-      - total_num.prefetch
-      - total_num.expired
-      - total_num.zero_ttl
-      - total_num.dnscrypt.crypted
-      - total_num.dnscrypt.cert
-      - total_num.dnscrypt.cleartext
-      - total_num.dnscrypt.malformed
-      - total_num.recursivereplies
-      - total_recursion.time.avg
-      - total_recursion.time.median
-      - total_requestlist.avg
-      - total_requestlist.max
-      - total_requestlist.current.all
-      - total_requestlist.current.user
-      - total_requestlist.overwritten
-      - total_requestlist.exceeded
-      - total_tcpusage
+      - total.num.queries
+      - total.num.queries_ip_ratelimited
+      - total.num.cachehits
+      - total.num.cachemiss
+      - total.num.prefetch
+      - total.num.expired
+      - total.num.zero_ttl
+      - total.num.dnscrypt.crypted
+      - total.num.dnscrypt.cert
+      - total.num.dnscrypt.cleartext
+      - total.num.dnscrypt.malformed
+      - total.num.recursivereplies
+      - total.recursion.time.avg
+      - total.recursion.time.median
+      - total.requestlist.avg
+      - total.requestlist.max
+      - total.requestlist.current.all
+      - total.requestlist.current.user
+      - total.requestlist.overwritten
+      - total.requestlist.exceeded
+      - total.tcpusage
     charts:
       - id: queries
         context: queries
@@ -34,8 +35,10 @@ groups:
         family: queries
         units: queries/s
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.queries
+          - selector: total.num.queries
             name: queries
 
       - id: queries_ip_ratelimited
@@ -45,8 +48,10 @@ groups:
         units: queries/s
         priority: 70001
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.queries_ip_ratelimited
+          - selector: total.num.queries_ip_ratelimited
             name: ratelimited
 
       - id: cache
@@ -57,10 +62,12 @@ groups:
         type: stacked
         priority: 70010
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.cachehits
+          - selector: total.num.cachehits
             name: hits
-          - selector: total_num.cachemiss
+          - selector: total.num.cachemiss
             name: miss
 
       - id: cache_percentage
@@ -71,10 +78,12 @@ groups:
         type: stacked
         priority: 70011
         algorithm: percentage-of-incremental-row
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.cachehits
+          - selector: total.num.cachehits
             name: hits
-          - selector: total_num.cachemiss
+          - selector: total.num.cachemiss
             name: miss
 
       - id: cache_prefetch
@@ -84,8 +93,10 @@ groups:
         units: prefetches/s
         priority: 70012
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.prefetch
+          - selector: total.num.prefetch
             name: prefetches
 
       - id: cache_expired
@@ -95,8 +106,10 @@ groups:
         units: replies/s
         priority: 70013
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.expired
+          - selector: total.num.expired
             name: expired
 
       - id: zero_ttl_replies
@@ -106,8 +119,10 @@ groups:
         units: replies/s
         priority: 70014
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.zero_ttl
+          - selector: total.num.zero_ttl
             name: zero_ttl
 
       - id: dnscrypt_queries
@@ -117,14 +132,16 @@ groups:
         units: queries/s
         priority: 70006
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.dnscrypt.crypted
+          - selector: total.num.dnscrypt.crypted
             name: crypted
-          - selector: total_num.dnscrypt.cert
+          - selector: total.num.dnscrypt.cert
             name: cert
-          - selector: total_num.dnscrypt.cleartext
+          - selector: total.num.dnscrypt.cleartext
             name: cleartext
-          - selector: total_num.dnscrypt.malformed
+          - selector: total.num.dnscrypt.malformed
             name: malformed
 
       - id: recursive_replies
@@ -134,8 +151,10 @@ groups:
         units: replies/s
         priority: 70007
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_num.recursivereplies
+          - selector: total.num.recursivereplies
             name: recursive
 
       - id: recursion_time
@@ -144,10 +163,12 @@ groups:
         family: recursion timings
         units: milliseconds
         priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_recursion.time.avg
+          - selector: total.recursion.time.avg
             name: avg
-          - selector: total_recursion.time.median
+          - selector: total.recursion.time.median
             name: median
 
       - id: request_list_usage
@@ -156,12 +177,14 @@ groups:
         family: request list
         units: queries
         priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_requestlist.avg
+          - selector: total.requestlist.avg
             name: avg
             options:
               divisor: 1000
-          - selector: total_requestlist.max
+          - selector: total.requestlist.max
             name: max
 
       - id: current_request_list_usage
@@ -171,10 +194,12 @@ groups:
         units: queries
         type: area
         priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_requestlist.current.all
+          - selector: total.requestlist.current.all
             name: all
-          - selector: total_requestlist.current.user
+          - selector: total.requestlist.current.user
             name: user
 
       - id: request_list_jostle_list
@@ -184,10 +209,12 @@ groups:
         units: queries/s
         priority: 70018
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_requestlist.overwritten
+          - selector: total.requestlist.overwritten
             name: overwritten
-          - selector: total_requestlist.exceeded
+          - selector: total.requestlist.exceeded
             name: dropped
 
       - id: tcpusage
@@ -196,41 +223,43 @@ groups:
         family: tcp buffers
         units: buffers
         priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: total_tcpusage
+          - selector: total.tcpusage
             name: usage
 
-  # Server-wide statistics. DNS categories supply dimension names only.
+  # The whole server. All but the uptime need "extended-statistics: yes" in unbound.conf.
   - metrics:
-      - uptime_seconds
-      - extended_mem.cache.message
-      - extended_mem.cache.rrset
-      - extended_mem.cache.dnscrypt_nonce
-      - extended_mem.cache.dnscrypt_shared_secret
-      - extended_mem.mod.iterator
-      - extended_mem.mod.respip
-      - extended_mem.mod.validator
-      - extended_mem.mod.subnet
-      - extended_mem.mod.ipsecmod
-      - extended_mem.streamwait
-      - extended_infra.cache.count
-      - extended_key.cache.count
-      - extended_msg.cache.count
-      - extended_rrset.cache.count
-      - extended_dnscrypt_nonce.cache.count
-      - extended_dnscrypt_shared_secret.cache.count
-      - query_type_count
-      - query_class_count
-      - query_opcode_count
-      - extended_num.query.flags.QR
-      - extended_num.query.flags.AA
-      - extended_num.query.flags.TC
-      - extended_num.query.flags.RD
-      - extended_num.query.flags.RA
-      - extended_num.query.flags.Z
-      - extended_num.query.flags.AD
-      - extended_num.query.flags.CD
-      - answer_rcode_count
+      - time.up
+      - mem.cache.message
+      - mem.cache.rrset
+      - mem.cache.dnscrypt_nonce
+      - mem.cache.dnscrypt_shared_secret
+      - mem.mod.iterator
+      - mem.mod.respip
+      - mem.mod.validator
+      - mem.mod.subnet
+      - mem.mod.ipsecmod
+      - mem.streamwait
+      - infra.cache.count
+      - key.cache.count
+      - msg.cache.count
+      - rrset.cache.count
+      - dnscrypt_nonce.cache.count
+      - dnscrypt_shared_secret.cache.count
+      - num.query.type
+      - num.query.class
+      - num.query.opcode
+      - num.query.flags.QR
+      - num.query.flags.AA
+      - num.query.flags.TC
+      - num.query.flags.RD
+      - num.query.flags.RA
+      - num.query.flags.Z
+      - num.query.flags.AD
+      - num.query.flags.CD
+      - num.answer.rcode
     chart_defaults:
       label_promotion: []
     charts:
@@ -240,8 +269,10 @@ groups:
         family: uptime
         units: seconds
         priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: uptime_seconds
+          - selector: time.up
             name: time
 
       - id: cache_memory
@@ -251,20 +282,22 @@ groups:
         units: KB
         type: stacked
         priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: extended_mem.cache.message
+          - selector: mem.cache.message
             name: message
             options:
               divisor: 1024
-          - selector: extended_mem.cache.rrset
+          - selector: mem.cache.rrset
             name: rrset
             options:
               divisor: 1024
-          - selector: extended_mem.cache.dnscrypt_nonce
+          - selector: mem.cache.dnscrypt_nonce
             name: dnscrypt_nonce
             options:
               divisor: 1024
-          - selector: extended_mem.cache.dnscrypt_shared_secret
+          - selector: mem.cache.dnscrypt_shared_secret
             name: dnscrypt_shared_secret
             options:
               divisor: 1024
@@ -276,36 +309,40 @@ groups:
         units: KB
         type: stacked
         priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: extended_mem.mod.iterator
+          - selector: mem.mod.iterator
             name: iterator
             options:
               divisor: 1024
-          - selector: extended_mem.mod.respip
+          - selector: mem.mod.respip
             name: respip
             options:
               divisor: 1024
-          - selector: extended_mem.mod.validator
+          - selector: mem.mod.validator
             name: validator
             options:
               divisor: 1024
-          - selector: extended_mem.mod.subnet
+          - selector: mem.mod.subnet
             name: subnet
             options:
               divisor: 1024
-          - selector: extended_mem.mod.ipsecmod
+          - selector: mem.mod.ipsecmod
             name: ipsec
             options:
               divisor: 1024
 
       - id: mem_stream_wait
         context: mem_streamwait
-        title: TCP and TLS Stream Waif Buffer Memory
+        title: TCP and TLS Stream Wait Buffer Memory
         family: mem
         units: KB
         priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: extended_mem.streamwait
+          - selector: mem.streamwait
             name: streamwait
             options:
               divisor: 1024
@@ -317,18 +354,20 @@ groups:
         units: items
         type: stacked
         priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: extended_infra.cache.count
+          - selector: infra.cache.count
             name: infra
-          - selector: extended_key.cache.count
+          - selector: key.cache.count
             name: key
-          - selector: extended_msg.cache.count
+          - selector: msg.cache.count
             name: msg
-          - selector: extended_rrset.cache.count
+          - selector: rrset.cache.count
             name: rrset
-          - selector: extended_dnscrypt_nonce.cache.count
+          - selector: dnscrypt_nonce.cache.count
             name: dnscrypt_nonce
-          - selector: extended_dnscrypt_shared_secret.cache.count
+          - selector: dnscrypt_shared_secret.cache.count
             name: shared_secret
 
       - id: queries_by_type
@@ -339,8 +378,10 @@ groups:
         type: stacked
         priority: 70002
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: query_type_count
+          - selector: num.query.type
             name_from_label: name
 
       - id: queries_by_class
@@ -351,8 +392,10 @@ groups:
         type: stacked
         priority: 70003
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: query_class_count
+          - selector: num.query.class
             name_from_label: name
 
       - id: queries_by_opcode
@@ -363,8 +406,10 @@ groups:
         type: stacked
         priority: 70004
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: query_opcode_count
+          - selector: num.query.opcode
             name_from_label: name
 
       - id: queries_by_flag
@@ -375,22 +420,24 @@ groups:
         type: stacked
         priority: 70005
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: extended_num.query.flags.QR
+          - selector: num.query.flags.QR
             name: QR
-          - selector: extended_num.query.flags.AA
+          - selector: num.query.flags.AA
             name: AA
-          - selector: extended_num.query.flags.TC
+          - selector: num.query.flags.TC
             name: TC
-          - selector: extended_num.query.flags.RD
+          - selector: num.query.flags.RD
             name: RD
-          - selector: extended_num.query.flags.RA
+          - selector: num.query.flags.RA
             name: RA
-          - selector: extended_num.query.flags.Z
+          - selector: num.query.flags.Z
             name: Z
-          - selector: extended_num.query.flags.AD
+          - selector: num.query.flags.AD
             name: AD
-          - selector: extended_num.query.flags.CD
+          - selector: num.query.flags.CD
             name: CD
 
       - id: replies_by_rcode
@@ -401,6 +448,8 @@ groups:
         type: stacked
         priority: 70008
         algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
-          - selector: answer_rcode_count
+          - selector: num.answer.rcode
             name_from_label: name
