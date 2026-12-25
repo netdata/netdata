@@ -680,7 +680,9 @@ the monitoring user.
 - Test it without a server, like `query_names_test.go` in `collector/yugabytedb/yugabytedbfunc`.
 - Find an object of an extension by its membership in the extension (`pg_depend`), not by its name. Another user can create
   an object with the same name.
-- `SET search_path` after connecting is not enough: a connection pooler can run the next query in another session.
+- `SET search_path` after connecting is not enough: a connection pooler can run the next query in another session. The
+  `postgres` collector does not write the schemas. Its connector (`conn_search_path.go`) checks that the session keeps the
+  path, and otherwise sets the path in a transaction around each statement.
 
 ## SQL Pool Helpers
 
