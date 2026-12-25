@@ -23,7 +23,9 @@ modules:
       data_collection:
         metrics_description: |
           This collector monitors Fluentd servers.
-        method_description: ""
+        method_description: |
+          Netdata reads `/api/plugins.json` from the Fluentd `monitor_agent` HTTP endpoint once per poll.
+          Collection starts when at least one selected plugin reports a retry count or a buffer metric.
       supported_platforms:
         include: []
         exclude: []
@@ -32,7 +34,9 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The `net_listeners` discoverer creates a job named `local` when a process listening on port 24220
+            has `fluentd` in its command line. The rule is in `go.d/sd/net_listeners.conf`.
         limits:
           description: ""
         performance_impact:
@@ -213,7 +217,10 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Each chart shows one dimension per plugin ID that reports that metric. Missing values are omitted.
+        After five successful polls without a reading, the dimension disappears. It returns when the plugin reports
+        the metric again. Failed polls do not count toward removal.
       availability: []
       scopes:
         - name: global
@@ -228,13 +235,13 @@ modules:
                 - name: a dimension per plugin
             - name: fluentd.buffer_queue_length
               description: Plugin Buffer Queue Length
-              unit: queue_length
+              unit: queue length
               chart_type: line
               dimensions:
                 - name: a dimension per plugin
             - name: fluentd.buffer_total_queued_size
               description: Plugin Buffer Total Size
-              unit: queued_size
+              unit: buffer total size
               chart_type: line
               dimensions:
                 - name: a dimension per plugin

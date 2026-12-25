@@ -4,71 +4,36 @@ package fluentd
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/http"
-	"path"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const pluginsPath = "/api/plugins.json"
 
-type pluginsInfo struct {
-	Payload []pluginData `json:"plugins"`
-}
-
 type pluginData struct {
 	ID                    string `json:"plugin_id"`
-	Type                  string `json:"type"`
-	Category              string `json:"plugin_category"`
 	RetryCount            *int64 `json:"retry_count"`
 	BufferTotalQueuedSize *int64 `json:"buffer_total_queued_size"`
 	BufferQueueLength     *int64 `json:"buffer_queue_length"`
 }
 
-func (p pluginData) hasCategory() bool {
-	return p.RetryCount != nil
-}
-
-func (p pluginData) hasBufferQueueLength() bool {
-	return p.BufferQueueLength != nil
-}
-
-func (p pluginData) hasBufferTotalQueuedSize() bool {
-	return p.BufferTotalQueuedSize != nil
-}
-
-func newAPIClient(client *http.Client, request web.RequestConfig) *apiClient {
-	return &apiClient{httpClient: client, request: request}
-}
-
-type apiClient struct {
-	httpClient *http.Client
-	request    web.RequestConfig
-}
-
-func (a apiClient) getPluginsInfo(ctx context.Context) (*pluginsInfo, error) {
-	req, err := a.createRequest(ctx, pluginsPath)
+func (c *Collector) fetchPlugins(ctx context.Context) ([]pluginData, error) {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, pluginsPath)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating request : %v", err)
+		return nil, fmt.Errorf("create Fluentd plugins request: %w", err)
 	}
 
-	var info pluginsInfo
-	if err := web.DoHTTP(a.httpClient).RequestJSON(req, &info); err != nil {
-		return nil, fmt.Errorf("error on decoding request : %v", err)
+	var resp struct {
+		Plugins []pluginData `json:"plugins"`
 	}
-
-	return &info, nil
-}
-
-func (a apiClient) createRequest(ctx context.Context, urlPath string) (*http.Request, error) {
-	req := a.request.Copy()
-	u, err := web.ParseURL(req.URL)
-	if err != nil {
-		return nil, err
+	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
+		return nil, fmt.Errorf("fetch Fluentd plugins: %w", err)
 	}
-
-	u.Path = path.Join(u.Path, urlPath)
-	req.URL = u.String()
-	return web.NewHTTPRequest(ctx, req)
+	// Only a valid list, including an empty one, can age out missing plugins.
+	if resp.Plugins == nil {
+		return nil, errors.New("Fluentd response has no plugins list")
+	}
+	return resp.Plugins, nil
 }
