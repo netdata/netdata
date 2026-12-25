@@ -290,6 +290,6 @@ int judy_malloc_unittest(void) {
 
     freez(t);
     fprintf(stderr, "%s\n", errors ? " > FAILED" : " > OK");
-    return errors;
+    return errors ? 1 : 0;
 }
 
