@@ -1929,6 +1929,215 @@ static void dyncfg_command_words_unittest(void) {
     dyncfg_status_unittest_check(!df->dyncfg.user_disabled, id, "commands with extra words leave the node enabled");
 }
 
+// ----------------------------------------------------------------------------
+// a failed save must not damage the saved record
+
+static char *dyncfg_save_unittest_read(const char *d_name) {
+    char filename[PATH_MAX];
+    snprintfz(filename, sizeof(filename), "%s/%s", dyncfg_globals.dir, d_name);
+    FILE *fp = fopen(filename, "rb");
+    if(!fp)
+        return NULL;
+    char *text = callocz(1, 4096);
+    size_t len = fread(text, 1, 4095, fp);
+    text[len] = '\0';
+    fclose(fp);
+    return text;
+}
+
+static bool dyncfg_save_unittest_exists(const char *d_name) {
+    char filename[PATH_MAX];
+    struct stat st;
+    snprintfz(filename, sizeof(filename), "%s/%s", dyncfg_globals.dir, d_name);
+    return lstat(filename, &st) == 0;
+}
+
+static size_t dyncfg_save_unittest_temporary_files(void) {
+    size_t count = 0;
+    DIR *dir = opendir(dyncfg_globals.dir);
+    if(!dir)
+        return SIZE_MAX;
+    struct dirent *entry;
+    while((entry = readdir(dir)))
+        count += strstartswith(entry->d_name, ".dyncfg-");
+    closedir(dir);
+    return count;
+}
+
+static bool dyncfg_save_unittest_payload(const char *id, DYNCFG *df, const char *payload) {
+    buffer_flush(df->dyncfg.payload);
+    buffer_strcat(df->dyncfg.payload, payload);
+    return dyncfg_file_save(id, df);
+}
+
+// Restart: the record must still load, with the payload last saved.
+static bool dyncfg_save_unittest_reloads(const char *id, const char *payload) {
+    dyncfg_file_unittest_reload();
+    DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
+    bool ok = loaded && !dyncfg_file_unsafe(id) && !loaded->dyncfg.invalid_payload && loaded->dyncfg.payload &&
+              !strcmp(buffer_tostring(loaded->dyncfg.payload), payload);
+    dictionary_del(dyncfg_globals.nodes, id);
+    dictionary_garbage_collect(dyncfg_globals.nodes);
+    return ok;
+}
+
+#ifndef OS_WINDOWS
+// The file size limit fails the write in the middle, like a full disk. It is
+// high enough for the log of this process.
+static bool dyncfg_save_unittest_too_big(const char *id, DYNCFG *df) {
+    const size_t limit = 8 * 1024 * 1024;
+    struct rlimit old, low;
+    if(getrlimit(RLIMIT_FSIZE, &old) != 0)
+        return false;
+    low = old;
+    low.rlim_cur = limit;
+    void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    bool limited = setrlimit(RLIMIT_FSIZE, &low) == 0;
+
+    buffer_flush(df->dyncfg.payload);
+    buffer_need_bytes(df->dyncfg.payload, limit + 1);
+    memset(df->dyncfg.payload->buffer, 'x', limit);
+    df->dyncfg.payload->buffer[limit] = '\0';
+    df->dyncfg.payload->len = limit;
+    struct dyncfg_saved_state before = df->dyncfg;
+    bool failed = limited && !dyncfg_file_save(id, df) && df->dyncfg.saves == before.saves &&
+                  df->dyncfg.created_ut == before.created_ut && df->dyncfg.modified_ut == before.modified_ut;
+
+    setrlimit(RLIMIT_FSIZE, &old);
+    signal(SIGXFSZ, handler);
+    return failed;
+}
+#endif
+
+struct dyncfg_save_unittest_race {
+    const char *id;
+    DYNCFG *df;
+    bool saved;
+};
+
+static void dyncfg_save_unittest_race_thread(void *ptr) {
+    struct dyncfg_save_unittest_race *r = ptr;
+    r->saved = dyncfg_file_save(r->id, r->df);
+}
+
+static void dyncfg_save_unittest(void) {
+    const char *id = "unittest:save";
+    const char *name = "unittest%3Asave.dyncfg";
+    char path[PATH_MAX];
+    snprintfz(path, sizeof(path), "%s/%s", dyncfg_globals.dir, name);
+
+    DYNCFG df = {
+        .path = string_strdupz("/unittests"),
+        .cmds = DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE,
+        .type = DYNCFG_TYPE_SINGLE,
+        .dyncfg = {
+            .source_type = DYNCFG_SOURCE_TYPE_DYNCFG,
+            .source = string_strdupz("save-unittest"),
+            .payload = buffer_create(0, NULL),
+        },
+    };
+    df.dyncfg.payload->content_type = CT_APPLICATION_JSON;
+
+    dyncfg_file_unittest_check(dyncfg_save_unittest_payload(id, &df, "{\"v\":1}") && df.dyncfg.saves == 1 &&
+                               dyncfg_save_unittest_reloads(id, "{\"v\":1}"), "create a record");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_payload(id, &df, "{\"v\":22}") && df.dyncfg.saves == 2 &&
+                               dyncfg_save_unittest_reloads(id, "{\"v\":22}"), "replace with a longer record");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_payload(id, &df, "{}") &&
+                               dyncfg_save_unittest_reloads(id, "{}"), "replace with a shorter record");
+
+#ifndef OS_WINDOWS
+    struct stat st;
+    dyncfg_file_unittest_check(chmod(path, 0604) == 0 && dyncfg_save_unittest_payload(id, &df, "{\"v\":3}") &&
+                               stat(path, &st) == 0 && (st.st_mode & 07777) == 0604,
+                               "replacement keeps the permissions");
+
+    CLEAN_CHAR_P *before = dyncfg_save_unittest_read(name);
+    dyncfg_file_unittest_check(dyncfg_save_unittest_too_big(id, &df), "replacement fails in the middle");
+    CLEAN_CHAR_P *after = dyncfg_save_unittest_read(name);
+    dyncfg_file_unittest_check(before && after && !strcmp(before, after), "failed replacement keeps the record");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_reloads(id, "{\"v\":3}"), "record reloads after a failed replacement");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_temporary_files() == 0, "failed replacement cleans up");
+
+    // root ignores these permissions
+    if(geteuid() != 0) {
+        dyncfg_file_unittest_check(chmod(path, 0400) == 0 && !dyncfg_save_unittest_payload(id, &df, "{\"v\":4}") &&
+                                   dyncfg_file_unittest_matches(name, before), "read-only record is not replaced");
+        dyncfg_file_unittest_check(chmod(path, 0600) == 0 && chmod(dyncfg_globals.dir, 0500) == 0 &&
+                                   !dyncfg_save_unittest_payload(id, &df, "{\"v\":4}") &&
+                                   dyncfg_file_unittest_matches(name, before),
+                                   "failure to create the temporary file keeps the record");
+        dyncfg_file_unittest_check(chmod(dyncfg_globals.dir, 0700) == 0, "restore directory access");
+    }
+
+    // removed by hand
+    dyncfg_file_unittest_check(unlink(path) == 0 && dyncfg_save_unittest_too_big(id, &df) &&
+                               !dyncfg_save_unittest_exists(name), "failed recreation leaves no file");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_payload(id, &df, "{\"v\":5}") &&
+                               dyncfg_save_unittest_reloads(id, "{\"v\":5}"), "recreate a removed record");
+
+    // the record is a symlink
+    const char *target = "unittest-save-target";
+    char target_path[PATH_MAX];
+    snprintfz(target_path, sizeof(target_path), "%s/%s", dyncfg_globals.dir, target);
+    dyncfg_file_unittest_check(rename(path, target_path) == 0 && symlink(target, path) == 0, "symlink fixture");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_reloads(id, "{\"v\":5}") &&
+                               dyncfg_save_unittest_payload(id, &df, "{\"v\":6}") &&
+                               lstat(path, &st) == 0 && S_ISLNK(st.st_mode) &&
+                               lstat(target_path, &st) == 0 && S_ISREG(st.st_mode) &&
+                               dyncfg_save_unittest_reloads(id, "{\"v\":6}"), "replacement updates the symlink target");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_too_big(id, &df) && lstat(path, &st) == 0 &&
+                               S_ISLNK(st.st_mode) && dyncfg_save_unittest_reloads(id, "{\"v\":6}"),
+                               "failed replacement keeps the symlink target");
+    unlink(target_path);
+    dyncfg_file_unittest_check(!dyncfg_save_unittest_payload(id, &df, "{}") && !dyncfg_save_unittest_exists(target),
+                               "dangling symlink is refused");
+    unlink(path);
+    dyncfg_file_unittest_reload();
+
+    dyncfg_file_unittest_check(dyncfg_save_unittest_too_big(id, &df) && !dyncfg_save_unittest_exists(name) &&
+                               !dyncfg_file_present(id) && !dyncfg_file_unsafe(id), "failed creation leaves nothing");
+    dyncfg_file_unittest_check(dyncfg_save_unittest_payload(id, &df, "{\"v\":7}") && dyncfg_file_present(id) &&
+                               dyncfg_save_unittest_reloads(id, "{\"v\":7}"), "creation works after a failure");
+#endif
+    dyncfg_file_delete(id);
+
+    // the escaped name takes all of NAME_MAX (255)
+    char long_id[sizeof("unittest:") + 237];
+    memset(long_id, 'x', sizeof(long_id));
+    memcpy(long_id, "unittest:", sizeof("unittest:") - 1);
+    long_id[sizeof(long_id) - 1] = '\0';
+    CLEAN_CHAR_P *escaped = dyncfg_escape_id_for_filename(long_id);
+    dyncfg_file_unittest_check(strlen(escaped) + strlen(".dyncfg") == 255 &&
+                               dyncfg_save_unittest_payload(long_id, &df, "{\"v\":8}") &&
+                               dyncfg_save_unittest_payload(long_id, &df, "{\"v\":9}") &&
+                               dyncfg_save_unittest_reloads(long_id, "{\"v\":9}"), "replace a record with the longest name");
+    dyncfg_file_delete(long_id);
+
+    // two IDs that escape to one name: one creator wins, and its record is complete
+    buffer_flush(df.dyncfg.payload);
+    buffer_strcat(df.dyncfg.payload, "{}");
+    DYNCFG other = df;
+    bool exclusive = true;
+    for(size_t i = 0; i < 50; i++) {
+        struct dyncfg_save_unittest_race r[2] = { { .id = id, .df = &df }, { .id = "unittest%3Asave", .df = &other } };
+        ND_THREAD *threads[2];
+        for(size_t t = 0; t < 2; t++)
+            threads[t] = nd_thread_create("unittest", NETDATA_THREAD_OPTION_DEFAULT,
+                                          dyncfg_save_unittest_race_thread, &r[t]);
+        for(size_t t = 0; t < 2; t++)
+            nd_thread_join(threads[t]);
+        const char *winner = r[0].saved ? r[0].id : r[1].id;
+        const char *loser = r[0].saved ? r[1].id : r[0].id;
+        exclusive = r[0].saved != r[1].saved && dyncfg_file_present(winner) && !dyncfg_file_present(loser) &&
+                    dyncfg_save_unittest_reloads(winner, "{}") && exclusive;
+        dyncfg_file_delete(winner);
+    }
+    dyncfg_file_unittest_check(exclusive, "one of two concurrent creators wins");
+
+    dyncfg_file_unittest_check(dyncfg_save_unittest_temporary_files() == 0, "no temporary files are left");
+    dyncfg_cleanup(&df);
+}
+
 int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
@@ -1952,6 +2161,7 @@ int dyncfg_unittest(void) {
     dyncfg_load_all();
     dyncfg_file_unittest();
     dyncfg_saved_state_unittest();
+    dyncfg_save_unittest();
     dyncfg_status_unittest();
     dyncfg_inline_save_unittest();
     dyncfg_legacy_single_unittest();

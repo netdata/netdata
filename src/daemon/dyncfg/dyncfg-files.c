@@ -168,32 +168,19 @@ bool dyncfg_file_delete(const char *id) {
     return true;
 }
 
-bool dyncfg_file_save(const char *id, DYNCFG *df) {
-    if(df->dyncfg.invalid_payload)
+// A replacement must not change who can access the record.
+static bool copy_access(int fd, const struct stat *old) {
+    struct stat st;
+    if(fstat(fd, &st) != 0)
         return false;
-
-    CLEAN_CHAR_P *canonical = canonical_name(id);
-    CLEAN_CHAR_P *name = NULL;
-    bool create = false;
-    if(!file_target(id, canonical, &name, &create))
+    if((st.st_uid != old->st_uid || st.st_gid != old->st_gid) && fchown(fd, old->st_uid, old->st_gid) != 0)
         return false;
+    return fchmod(fd, old->st_mode & 0777) == 0;
+}
 
-    char filename[PATH_MAX];
-    if(!file_path(filename, sizeof(filename), name ? name : canonical))
-        return false;
-
-    FILE *fp = fopen(filename, create ? "wbx" : "wb");
-    if(!fp) {
-        if(create)
-            dictionary_del(inventory.paths, canonical);
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot create file '%s'", filename);
-        return false;
-    }
-
-    usec_t modified_ut = now_realtime_usec();
-    usec_t created_ut = df->dyncfg.created_ut ? df->dyncfg.created_ut : modified_ut;
-    uint32_t saves = df->dyncfg.saves + 1;
-
+// Always closes fp. Success means the complete record reached the storage.
+static bool write_record(FILE *fp, const char *id, const DYNCFG *df, const struct dyncfg_saved_state *state,
+                         const struct stat *old) {
     fprintf(fp, "version=%zu\n", DYNCFG_VERSION);
     fprintf(fp, "id=%s\n", id);
 
@@ -207,35 +194,131 @@ bool dyncfg_file_save(const char *id, DYNCFG *df) {
     fprintf(fp, "path=%s\n", string2str(df->path));
     fprintf(fp, "type=%s\n", dyncfg_id2type(df->type));
 
-    fprintf(fp, "source_type=%s\n", dyncfg_id2source_type(df->dyncfg.source_type));
-    fprintf(fp, "source=%s\n", string2str(df->dyncfg.source));
+    fprintf(fp, "source_type=%s\n", dyncfg_id2source_type(state->source_type));
+    fprintf(fp, "source=%s\n", string2str(state->source));
 
-    fprintf(fp, "created=%"PRIu64"\n", created_ut);
-    fprintf(fp, "modified=%"PRIu64"\n", modified_ut);
+    fprintf(fp, "created=%"PRIu64"\n", state->created_ut);
+    fprintf(fp, "modified=%"PRIu64"\n", state->modified_ut);
     fprintf(fp, "sync=%s\n", df->sync ? "true" : "false");
-    fprintf(fp, "user_disabled=%s\n", df->dyncfg.user_disabled ? "true" : "false");
-    fprintf(fp, "saves=%"PRIu32"\n", saves);
+    fprintf(fp, "user_disabled=%s\n", state->user_disabled ? "true" : "false");
+    fprintf(fp, "saves=%"PRIu32"\n", state->saves);
 
     fprintf(fp, "cmds=");
     dyncfg_cmds2fp(df->cmds, fp);
     fprintf(fp, "\n");
 
-    if(df->dyncfg.payload && buffer_strlen(df->dyncfg.payload) > 0) {
-        fprintf(fp, "content_type=%s\n", content_type_id2string(df->dyncfg.payload->content_type));
-        fprintf(fp, "content_length=%zu\n", buffer_strlen(df->dyncfg.payload));
+    if(state->payload && buffer_strlen(state->payload) > 0) {
+        fprintf(fp, "content_type=%s\n", content_type_id2string(state->payload->content_type));
+        fprintf(fp, "content_length=%zu\n", buffer_strlen(state->payload));
         fprintf(fp, "---\n");
-        fwrite(buffer_tostring(df->dyncfg.payload), 1, buffer_strlen(df->dyncfg.payload), fp);
+        fwrite(buffer_tostring(state->payload), 1, buffer_strlen(state->payload), fp);
     }
 
-    bool failed = ferror(fp);
-    if(fclose(fp) != 0 || failed) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot write file '%s'", filename);
+    bool ok = fflush(fp) == 0 && !ferror(fp) && (!old || copy_access(fileno(fp), old)) && fsync(fileno(fp)) == 0;
+    int saved_errno = errno;
+    if(fclose(fp) != 0)
+        return false;
+    errno = saved_errno;
+    return ok;
+}
+
+static void remove_partial(const char *filename) {
+    int saved_errno = errno;
+    if(unlink(filename) != 0)
+        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove incomplete file '%s'", filename);
+    errno = saved_errno;
+}
+
+// Exclusive creation never overwrites a record the inventory does not know.
+static bool create_record(const char *filename, const char *id, const DYNCFG *df,
+                          const struct dyncfg_saved_state *state) {
+    FILE *fp = fopen(filename, "wbx");
+    if(!fp)
+        return false;
+    if(write_record(fp, id, df, state, NULL))
+        return true;
+    remove_partial(filename);
+    return false;
+}
+
+// Resolves symlinks, so that the link survives and its target is replaced.
+// rename() needs access only to the directory: keep refusing a record that
+// the Agent cannot write.
+static bool find_record(const char *filename, char target[PATH_MAX], struct stat *st) {
+    if(!realpath(filename, target))
+        return false;
+    int fd = open(target, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+    if(fd == -1)
+        return false;
+    bool ok = fstat(fd, st) == 0;
+    if(ok && !S_ISREG(st->st_mode)) {
+        errno = EINVAL;
+        ok = false;
+    }
+    close(fd);
+    return ok;
+}
+
+// The old record stays intact until the new one is complete.
+static bool replace_record(const char *target, const struct stat *old, const char *id, const DYNCFG *df,
+                           const struct dyncfg_saved_state *state) {
+    // The name must not depend on the ID, which can use all of NAME_MAX, or
+    // end in ".dyncfg", so that a scan ignores what a crash leaves behind.
+    char tmp[PATH_MAX];
+    int len = snprintf(tmp, sizeof(tmp), "%.*s/.dyncfg-XXXXXX", (int)(strrchr(target, '/') - target), target);
+    if(len < 0 || (size_t)len >= sizeof(tmp)) {
+        errno = ENAMETOOLONG;
         return false;
     }
-    df->dyncfg.created_ut = created_ut;
-    df->dyncfg.modified_ut = modified_ut;
-    df->dyncfg.saves = saves;
-    return true;
+
+    int fd = mkstemp(tmp);
+    if(fd == -1)
+        return false;
+
+    FILE *fp = fdopen(fd, "wb");
+    if(!fp)
+        close(fd);
+    if(fp && write_record(fp, id, df, state, old) && os_rename(tmp, target) == 0)
+        return true;
+    remove_partial(tmp);
+    return false;
+}
+
+bool dyncfg_file_save(const char *id, DYNCFG *df) {
+    if(df->dyncfg.invalid_payload)
+        return false;
+
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    CLEAN_CHAR_P *name = NULL;
+    bool claimed = false;
+    if(!file_target(id, canonical, &name, &claimed))
+        return false;
+
+    struct dyncfg_saved_state state = df->dyncfg;
+    state.modified_ut = now_realtime_usec();
+    if(!state.created_ut)
+        state.created_ut = state.modified_ut;
+    state.saves++;
+
+    char filename[PATH_MAX];
+    bool saved = false;
+    if(file_path(filename, sizeof(filename), name ? name : canonical)) {
+        char target[PATH_MAX];
+        struct stat old;
+        if(!claimed && find_record(filename, target, &old))
+            saved = replace_record(target, &old, id, df, &state);
+        else if(claimed || errno == ENOENT) // new, or removed by hand since the last save
+            saved = create_record(filename, id, df, &state);
+
+        if(!saved)
+            nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot save file '%s'", filename);
+    }
+
+    if(saved)
+        df->dyncfg = state;
+    else if(claimed)
+        dictionary_del(inventory.paths, canonical);
+    return saved;
 }
 
 bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size) {
