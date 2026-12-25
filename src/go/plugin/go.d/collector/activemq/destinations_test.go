@@ -4,6 +4,7 @@ package activemq
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -142,7 +145,7 @@ func TestCollector_DestinationsWithOneChartID(t *testing.T) {
 			for _, queue := range created {
 				assert.Equal(t, test.first, queue)
 			}
-			assert.Contains(t, logs.String(), "its chart ID is taken by")
+			assert.Contains(t, logs.String(), errSameChartID.Error())
 
 			// The first queue keeps its charts when the order of the page changes.
 			logs.Reset()
@@ -160,6 +163,27 @@ func TestCollector_DestinationsWithOneChartID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollector_SkippedDestinationsAreLoggedWithSecretReferences(t *testing.T) {
+	c := newTestCollector(t, &testActiveMQ{
+		queues: queuesXML(t, "orders.eu", "orders_eu", "invoices"),
+		topics: topicsXML(t),
+	}, func(c *Collector) { c.MaxQueues = 1 })
+
+	// The logger of a job that uses secret references keeps only public errors.
+	var logs bytes.Buffer
+	c.Logger = logger.NewWithWriter(&logs).WithMessageSanitizer(jobruntime.LifecycleLogMessageSanitizer(
+		func(err error) error {
+			public, _ := dyncfg.PublicMessage(err)
+			return errors.New(public)
+		}))
+
+	queues, _ := collectNames(t, c)
+	assert.Equal(t, []string{"orders.eu"}, queues)
+	assert.Contains(t, logs.String(), errSameChartID.Error())
+	assert.Contains(t, logs.String(), errOverLimit.Error())
+	assert.NotContains(t, logs.String(), "orders_eu")
 }
 
 // createdCharts returns the names of the destinations by the IDs of their new charts.

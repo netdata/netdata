@@ -40,6 +40,14 @@ func TestCollector_Init(t *testing.T) {
 			prepare: func(c *Collector) { c.Webadmin = "" },
 			wantErr: "config validation: 'webadmin' not set",
 		},
+		"negative queue limit": {
+			prepare: func(c *Collector) { c.MaxQueues = -1 },
+			wantErr: "config validation: 'max_queues' must not be negative",
+		},
+		"negative topic limit": {
+			prepare: func(c *Collector) { c.MaxTopics = -1 },
+			wantErr: "config validation: 'max_topics' must not be negative",
+		},
 		"invalid queues filter": {
 			prepare: func(c *Collector) { c.QueuesFilter = `ab\` },
 			wantErr: "init queues filter",

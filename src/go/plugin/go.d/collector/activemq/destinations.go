@@ -11,6 +11,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// Jobs that use secret references log only public errors, so the messages about skipped destinations contain one.
+var (
+	errSameChartID = publicError("two queues or topics have the same chart ID, and only one of them gets charts")
+	errOverLimit   = publicError("ActiveMQ has more queues or topics than the limit, and some of them get no charts")
+)
+
 // destinationGroup selects which queues, or which topics, have charts.
 type destinationGroup struct {
 	kind    string // "queue" or "topic", the value of the destination_type label
@@ -77,7 +83,7 @@ func (c *Collector) trackDestinations(group *destinationGroup, reported []destin
 		// Names such as orders.eu and orders_eu share a chart ID, so their values would add up in one chart.
 		if tracked.name != dest.Name {
 			c.Limit("activemq:duplicate-"+group.kind, 1, time.Hour).
-				Warningf("skipping %s %q: its chart ID is taken by %q", group.kind, dest.Name, tracked.name)
+				Warningf("%v: skipping %s %q, keeping %q", errSameChartID, group.kind, dest.Name, tracked.name)
 			continue
 		}
 
@@ -89,7 +95,7 @@ func (c *Collector) trackDestinations(group *destinationGroup, reported []destin
 
 	if overLimit > 0 {
 		c.Limit("activemq:limit-"+group.kind, 1, time.Hour).
-			Infof("skipping %d %ss: 'max_%ss' is %d", overLimit, group.kind, group.kind, group.limit)
+			Infof("%v: skipping %d %ss, 'max_%ss' is %d", errOverLimit, overLimit, group.kind, group.kind, group.limit)
 	}
 }
 

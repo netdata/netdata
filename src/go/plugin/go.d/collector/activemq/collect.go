@@ -4,6 +4,9 @@ package activemq
 
 import "context"
 
+var errNothingToMonitor = publicError(
+	"no queues or topics to monitor; check that ActiveMQ has them and that the filters accept them")
+
 // check succeeds when ActiveMQ reports a queue or topic that can have charts.
 func (c *Collector) check(ctx context.Context) error {
 	inv, err := c.fetchInventory(ctx)

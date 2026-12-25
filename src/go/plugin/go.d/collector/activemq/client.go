@@ -50,9 +50,6 @@ func (c *Collector) fetchPage(ctx context.Context, name string, page any) error 
 	return nil
 }
 
-var errNothingToMonitor = publicError(
-	"no queues or topics to monitor; check that ActiveMQ has them and that the filters accept them")
-
 // publicError returns an error whose message stays visible for jobs that use secret references.
 func publicError(message string) error { return dyncfg.NewPublicError(message, errors.New(message)) }
 

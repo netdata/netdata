@@ -48,5 +48,11 @@ func (c *Collector) validateConfig() error {
 	if c.Webadmin == "" {
 		return errors.New("'webadmin' not set")
 	}
+	if c.MaxQueues < 0 {
+		return errors.New("'max_queues' must not be negative")
+	}
+	if c.MaxTopics < 0 {
+		return errors.New("'max_topics' must not be negative")
+	}
 	return nil
 }
