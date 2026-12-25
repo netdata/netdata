@@ -23,12 +23,14 @@ const (
 	beginSent     = "/* netdata */ BEGIN; /* netdata */ SET LOCAL search_path TO pg_catalog, pg_temp"
 	commitSent    = "/* netdata */ COMMIT"
 	querySent     = "/* netdata */ SELECT 1"
+	targetSent    = "select pg_is_in_recovery()" // the driver's own statement
 )
 
 func TestCatalogConnector(t *testing.T) {
 	const path = "pg_catalog, pg_temp"
 	tests := map[string]struct {
 		server       *fakeServer
+		target       string
 		wantSessions []fakeSession
 		wantCode     string
 		wantErr      string
@@ -130,7 +132,40 @@ func TestCatalogConnector(t *testing.T) {
 			},
 			wantSessions: []fakeSession{{path: path}, {sent: []string{beginSent}}},
 			wantCode:     "08P01",
-			wantErr:      "statement pooling is not supported",
+			wantErr:      "setting the search_path in a transaction",
+		},
+		"the driver checks for a primary": {
+			server: &fakeServer{
+				path:   path,
+				source: "client",
+			},
+			target: "primary",
+			wantSessions: []fakeSession{
+				{path: path, sent: []string{beginSent, targetSent, commitSent, checkPathSent, querySent}},
+			},
+		},
+		"the driver checks for a primary, a pooler refuses the path": {
+			server: &fakeServer{
+				refusal: "08P01",
+			},
+			target: "primary",
+			wantSessions: []fakeSession{
+				{path: path},
+				{sent: []string{
+					beginSent, targetSent, commitSent, beginSent, commitSent, beginSent, querySent, commitSent,
+				}},
+			},
+		},
+		"the driver accepts a server it does not prefer": {
+			server: &fakeServer{
+				path:   path,
+				source: "client",
+			},
+			target: "prefer-standby",
+			wantSessions: []fakeSession{
+				{path: path, sent: []string{beginSent, targetSent, commitSent}},
+				{path: path, sent: []string{beginSent, targetSent, commitSent, checkPathSent, querySent}},
+			},
 		},
 		"the server refuses the connection": {
 			server: &fakeServer{
@@ -144,7 +179,10 @@ func TestCatalogConnector(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.DSN = test.server.start(t)
+			c.DSN = fakeServerDSN(test.server.start(t))
+			if test.target != "" {
+				c.DSN += "&target_session_attrs=" + test.target
+			}
 			db, err := c.newConnectionPool()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
@@ -166,6 +204,62 @@ func TestCatalogConnector(t *testing.T) {
 	}
 }
 
+// The setting does not change which of the DSN's servers a session uses.
+func TestCatalogConnector_SeveralServers(t *testing.T) {
+	const path = "pg_catalog, pg_temp"
+	throughPooler := []fakeSession{
+		{path: path},
+		{sent: []string{beginSent, commitSent, beginSent, querySent, commitSent}},
+	}
+	tests := map[string]struct {
+		servers      []*fakeServer
+		wantSessions [][]fakeSession
+	}{
+		"a pooler, then a server that applies the path": {
+			servers:      []*fakeServer{{refusal: "08P01"}, {path: path, source: "client"}},
+			wantSessions: [][]fakeSession{throughPooler, {{path: path}}},
+		},
+		"a server that is starting, then a pooler": {
+			servers:      []*fakeServer{{refusal: "57P03", down: true}, {refusal: "08P01"}},
+			wantSessions: [][]fakeSession{{{path: path}, {}}, throughPooler},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var addresses []string
+			for _, server := range test.servers {
+				addresses = append(addresses, server.start(t))
+			}
+			c := New()
+			c.DSN = fakeServerDSN(addresses...)
+			db, err := c.newConnectionPool()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			var got string
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT 1").Scan(&got))
+
+			for i, server := range test.servers {
+				assert.Equal(t, test.wantSessions[i], server.received(), "server %d", i)
+			}
+		})
+	}
+}
+
+// The connection that plans a statement keeps the path of the database, except for the check the driver makes.
+func TestConnectDatabase_TargetCheck(t *testing.T) {
+	server := &fakeServer{}
+	c := New()
+	c.DSN = fakeServerDSN(server.start(t)) + "&target_session_attrs=primary"
+
+	conn, err := functionDeps{collector: c}.ConnectDatabase(t.Context(), "shop")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(t.Context()) }()
+
+	assert.Equal(t, []fakeSession{{sent: []string{beginSent, targetSent, commitSent}}}, server.received())
+}
+
 // The path in the DSN does not replace the collector's.
 func TestCatalogConnector_PathInDSN(t *testing.T) {
 	server := &fakeServer{
@@ -173,7 +267,7 @@ func TestCatalogConnector_PathInDSN(t *testing.T) {
 		source: "client",
 	}
 	c := New()
-	c.DSN = server.start(t) + "&search_path=app"
+	c.DSN = fakeServerDSN(server.start(t)) + "&search_path=app"
 
 	db, err := c.openSecondaryConnection("shop")
 	require.NoError(t, err)
@@ -292,8 +386,10 @@ func TestLocalPathConn(t *testing.T) {
 
 // fakeServer speaks enough of the PostgreSQL protocol to run statements without arguments.
 type fakeServer struct {
-	// refusal is the SQLSTATE the server refuses a connection with when the startup message sets a search_path.
+	// refusal is the SQLSTATE the server refuses a connection with when the startup message sets a search_path, or
+	// every connection when the server is down.
 	refusal string
+	down    bool
 	// path and source are the search_path the sessions have.
 	path, source string
 	// pooled sends the client another process ID than the one of the backend that runs the statements.
@@ -312,7 +408,13 @@ type fakeSession struct {
 	sent []string
 }
 
-// start serves connections until the test ends and returns the server's DSN.
+// fakeServerDSN returns the DSN that names the servers at the addresses.
+func fakeServerDSN(addresses ...string) string {
+	return "postgres://netdata@" + strings.Join(addresses, ",") +
+		"/metrics?sslmode=disable&default_query_exec_mode=simple_protocol"
+}
+
+// start serves connections until the test ends and returns the server's address.
 func (s *fakeServer) start(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -331,8 +433,7 @@ func (s *fakeServer) start(t *testing.T) string {
 		_ = listener.Close()
 		wg.Wait()
 	})
-	return "postgres://netdata@" + listener.Addr().String() +
-		"/metrics?sslmode=disable&default_query_exec_mode=simple_protocol"
+	return listener.Addr().String()
 }
 
 func (s *fakeServer) received() []fakeSession {
@@ -359,7 +460,7 @@ func (s *fakeServer) serve(conn net.Conn) {
 		path: path,
 	})
 	s.mu.Unlock()
-	if s.refusal != "" && path != "" {
+	if s.refusal != "" && (path != "" || s.down) {
 		backend.Send(&pgproto3.ErrorResponse{
 			Severity: "FATAL",
 			Code:     s.refusal,
@@ -413,6 +514,8 @@ func (s *fakeServer) serve(conn net.Conn) {
 			}
 		case strings.Contains(query.String, "pg_settings"):
 			sendRow(backend, s.path, s.source, "42")
+		case query.String == targetSent:
+			sendRow(backend, "f")
 		case strings.Contains(query.String, "SELECT"):
 			sendRow(backend, "1")
 		case strings.Contains(query.String, "BEGIN"):

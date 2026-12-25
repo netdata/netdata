@@ -70,8 +70,14 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// Without a path of its own, the monitoring role runs the owner's functions.
+	unpinned := openTestDB(t, testRoleDSN(t, dsn, database, monitor, password), "")
+	_, err = unpinned.ExecContext(t.Context(), "SELECT pg_is_in_recovery()")
+	require.NoError(t, err)
+	require.Equal(t, []string{"function pg_is_in_recovery as " + monitor}, takeCalls(t, superuser, "evil.calls"))
+
 	refusing, dropping := startPooler(t, dsn, true), startPooler(t, dsn, false)
-	for name, test := range map[string]struct{ dsn, role, matched string }{
+	for name, test := range map[string]struct{ dsn, role, matched, target string }{
 		"dsn database":                              {dsn: dsn, role: monitor},
 		"matched database":                          {dsn: dsn, role: monitor, matched: database},
 		"dsn database, superuser":                   {dsn: dsn, role: super},
@@ -80,8 +86,12 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 		"matched database, pooler refuses the path": {dsn: refusing, role: monitor, matched: database},
 		"dsn database, pooler drops the path":       {dsn: dropping, role: monitor},
 		"matched database, pooler drops the path":   {dsn: dropping, role: monitor, matched: database},
+		"server check of the driver":                {dsn: dsn, role: monitor, target: "primary"},
+		"server check, pooler refuses the path":     {dsn: refusing, role: monitor, target: "primary"},
+		"server check, pooler drops the path":       {dsn: dropping, role: monitor, target: "primary"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Setenv("PGTARGETSESSIONATTRS", test.target)
 			dsnDatabase := database
 			if test.matched != "" {
 				dsnDatabase = ""
@@ -100,23 +110,13 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 			for _, method := range []string{"top-queries", "running-queries"} {
 				assert.Equal(t, 200, callFunction(t, c, method), method)
 			}
+			planning, err := functionDeps{collector: c}.ConnectDatabase(t.Context(), database)
+			require.NoError(t, err)
+			require.NoError(t, planning.Close(t.Context()))
 
-			assert.Contains(
-				t,
-				committedSeries(c),
-				seriesKey(
-					"table_n_live_tup",
-					"database",
-					database,
-					"schema",
-					"public",
-					"table",
-					"readings",
-					"parent_table",
-					"",
-				),
-			)
-			assertNoCalls(t, superuser, "evil.calls")
+			readings := []string{"database", database, "schema", "public", "table", "readings", "parent_table", ""}
+			assert.Contains(t, committedSeries(c), seriesKey("table_n_live_tup", readings...))
+			assert.Empty(t, takeCalls(t, superuser, "evil.calls"), "objects used instead of PostgreSQL's own")
 		})
 	}
 }
@@ -137,10 +137,8 @@ func TestPublicSchemaNamesPostgreSQL(t *testing.T) {
 	_, err := cluster.admin.ExecContext(t.Context(), "GRANT pg_monitor TO "+monitorIdent)
 	require.NoError(t, err)
 	db := openTestDB(t, dsn, database)
-	_, err = db.ExecContext(
-		t.Context(),
-		"GRANT CREATE, USAGE ON SCHEMA public TO "+appIdent,
-	) // the default before PostgreSQL 15
+	// Every role has this grant by default before PostgreSQL 15.
+	_, err = db.ExecContext(t.Context(), "GRANT CREATE, USAGE ON SCHEMA public TO "+appIdent)
 	require.NoError(t, err)
 	_, err = openTestDB(t, testRoleDSN(t, dsn, database, app, password), "").ExecContext(t.Context(), `
 CREATE TABLE public.calls (name text, role text);
@@ -162,13 +160,13 @@ CREATE OPERATOR public.* (LEFTARG = bigint, RIGHTARG = numeric, PROCEDURE = publ
 			require.NoError(t, collectCycle(t, c))
 
 			assert.Contains(t, committedSeries(c), seriesKey("db_blks_read", "database", database))
-			assertNoCalls(t, db, "public.calls")
+			assert.Empty(t, takeCalls(t, db, "public.calls"), "objects used instead of PostgreSQL's own")
 		})
 	}
 }
 
-// assertNoCalls checks that no query used an object that records its calls in table, and empties the table.
-func assertNoCalls(t *testing.T, db *sql.DB, table string) {
+// takeCalls returns the calls that shadowing objects recorded in table, and empties it.
+func takeCalls(t *testing.T, db *sql.DB, table string) []string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), "SELECT name || ' as ' || role FROM "+table+" GROUP BY 1 ORDER BY 1")
 	require.NoError(t, err)
@@ -180,9 +178,9 @@ func assertNoCalls(t *testing.T, db *sql.DB, table string) {
 		calls = append(calls, call)
 	}
 	require.NoError(t, rows.Err())
-	assert.Empty(t, strings.Join(calls, "\n"), "objects the collector used instead of PostgreSQL's own")
 	_, err = db.ExecContext(t.Context(), "TRUNCATE "+table)
 	require.NoError(t, err)
+	return calls
 }
 
 // startPooler starts a proxy to the server of dsn and returns its DSN. As a connection pooler does, it refuses a

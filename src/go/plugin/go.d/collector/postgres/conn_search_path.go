@@ -36,11 +36,11 @@ func (c catalogConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	pinned := cfg.Copy()
-	pinned.RuntimeParams["search_path"] = pgfunc.CatalogSearchPath
+	cfg = cfg.Copy()
+	checkServerOnCatalogPath(cfg)
 
-	conn, err := c.dial(ctx, pinned)
-	if startupSettingRefused(err) {
+	conn, refused, err := c.dialWithPath(ctx, cfg)
+	if refused {
 		if conn, err = c.dial(ctx, cfg); err != nil {
 			return nil, err
 		}
@@ -60,6 +60,26 @@ func (c catalogConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return markedConn{conn}, nil
 }
 
+// dialWithPath connects with the path in the startup message. It returns no connection when a server refused the
+// setting, even if the driver then reached another server of the DSN: the setting must not decide which server is used.
+func (c catalogConnector) dialWithPath(ctx context.Context, cfg *pgx.ConnConfig) (*stdlib.Conn, bool, error) {
+	cfg = cfg.Copy()
+	cfg.RuntimeParams["search_path"] = pgfunc.CatalogSearchPath
+	refused := false
+	onPgError := cfg.OnPgError
+	cfg.OnPgError = func(conn *pgconn.PgConn, err *pgconn.PgError) bool {
+		refused = refused || startupSettingRefused(err)
+		return onPgError(conn, err)
+	}
+
+	conn, err := c.dial(ctx, cfg)
+	if refused && conn != nil {
+		_ = conn.Close()
+		conn = nil
+	}
+	return conn, refused, err
+}
+
 func (c catalogConnector) dial(ctx context.Context, cfg *pgx.ConnConfig) (*stdlib.Conn, error) {
 	conn, err := stdlib.GetConnector(*cfg, c.options...).Connect(ctx)
 	if err != nil {
@@ -74,9 +94,35 @@ const (
 	sqlStateFeatureNotSupported = "0A000" // Amazon RDS Proxy
 )
 
-func startupSettingRefused(err error) bool {
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && (pgErr.Code == sqlStateProtocolViolation || pgErr.Code == sqlStateFeatureNotSupported)
+func startupSettingRefused(err *pgconn.PgError) bool {
+	return err.Code == sqlStateProtocolViolation || err.Code == sqlStateFeatureNotSupported
+}
+
+// checkServerOnCatalogPath makes the check that target_session_attrs asks for look names up in pg_catalog. The driver
+// calls pg_is_in_recovery() without a schema while it connects, before anything is known about the session's path.
+func checkServerOnCatalogPath(cfg *pgx.ConnConfig) {
+	check := cfg.ValidateConnect
+	if check == nil {
+		return
+	}
+	cfg.ValidateConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		if _, err := conn.Exec(ctx, onCatalogPath(markStatement("BEGIN"))).ReadAll(); err != nil {
+			return err
+		}
+		checkErr := check(ctx, conn)
+		// The driver can keep a server that it does not prefer, so the transaction ends in any case. It tells such a
+		// server by the type of the error, so the error stays as it is.
+		_, err := conn.Exec(ctx, markStatement("COMMIT")).ReadAll()
+		if checkErr != nil {
+			return checkErr
+		}
+		return err
+	}
+}
+
+// onCatalogPath adds the path to the statement that begins a transaction, in one message and so in one round trip.
+func onCatalogPath(begin string) string {
+	return begin + "; " + markStatement(pgfunc.CatalogSearchPathSQL)
 }
 
 // This query runs before the path is known to be safe, so it qualifies every name.
@@ -126,8 +172,7 @@ func newLocalPathConn(ctx context.Context, session driver.Conn) (driver.Conn, er
 	}
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("setting the search_path in a transaction, as each query needs through a connection "+
-			"pooler (statement pooling is not supported): %w", err)
+		return nil, fmt.Errorf("setting the search_path in a transaction, as each query needs through a pooler: %w", err)
 	}
 	return conn, nil
 }
@@ -141,8 +186,7 @@ func (c *localPathConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dri
 	if err != nil {
 		return nil, err
 	}
-	// One message, so both statements take one round trip.
-	if _, err := c.markedConn.ExecContext(ctx, begin+"; "+markStatement(pgfunc.CatalogSearchPathSQL), nil); err != nil {
+	if _, err := c.markedConn.ExecContext(ctx, onCatalogPath(begin), nil); err != nil {
 		return nil, err
 	}
 	c.inTx = true
