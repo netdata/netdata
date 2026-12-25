@@ -77,9 +77,9 @@ func (configInput) ValidateJob(data []byte, contentType string) error {
 func configDocument(data []byte) (*yaml.Node, error) {
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if len(data) > 16<<10 || d.Decode(&doc) != nil || len(doc.Content) != 1 ||
+	if d.Decode(&doc) != nil || len(doc.Content) != 1 ||
 		d.Decode(new(yaml.Node)) != io.EOF || !mapping(doc.Content[0]) {
-		return nil, errors.New("expected one Java configuration object up to 16 KiB")
+		return nil, errors.New("expected one Java configuration object")
 	}
 	return doc.Content[0], nil
 }

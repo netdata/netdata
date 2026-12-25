@@ -78,7 +78,6 @@ func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
 		"defaults":           "live_instrumentation: true\njobs: [{}]",
 		"duplicate jobs":     "jobs: [{}]\njobs: [{live_instrumentation: true}]",
 		"multiple documents": "jobs: [{}]\n---\njobs: [{}]",
-		"too large":          "jobs: [{}]\n#" + strings.Repeat("x", 16<<10),
 	} {
 		t.Run(name, func(t *testing.T) { require.Error(t, validator.ValidateFile([]byte(input))) })
 	}

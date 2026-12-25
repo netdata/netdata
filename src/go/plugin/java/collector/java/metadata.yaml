@@ -321,7 +321,7 @@ modules:
               dimensions:
                 - name: limit
     functions:
-      description: Check which JVMs report HTTP and pool measurements.
+      description: Use `java:applications` to check which JVMs report HTTP and pool measurements.
       list:
         - id: applications
           name: Java applications
@@ -370,5 +370,5 @@ modules:
                 description: Outcome of the last attempt or reason the application was skipped.
           performance: Reads a local snapshot without contacting applications.
           security: Requires signed-in access to the same Space and permission to view sensitive data.
-          availability: Available while Java application monitoring is active.
+          availability: The table is empty while live instrumentation is off. Disabling the Java job removes the Function.
           require_cloud: true

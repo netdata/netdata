@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 const jobID = "java:collector:java"
@@ -194,4 +197,27 @@ func TestDaemonStopsRespawnOnBinaryReplacement(t *testing.T) {
 	require.NoError(t, os.Rename(path, path+".old"))
 	require.NoError(t, os.WriteFile(path, binary, 0700))
 	d.wait(t, "(?m)^DISABLE$")
+}
+
+func TestDaemonPreviewRoundTripsExclusions(t *testing.T) {
+	d := startDaemon(t, "1", false)
+	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	job := "config " + jobID + " "
+	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
+	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+	// The preview expands a compact JSON array into one YAML line per UID.
+	want := java.Config{LiveInstrumentation: true, ExcludeUIDs: make([]uint32, 2500)}
+	for i := range want.ExcludeUIDs {
+		want.ExcludeUIDs[i] = uint32(1000 + i)
+	}
+	payload, err := json.Marshal(want)
+	require.NoError(t, err)
+	preview := d.request(t, "uids", job+"userconfig java", 200, string(payload))
+	creator := java.Creator(java.RuntimeConfig{})
+	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
+	var file struct {
+		Jobs []java.Config `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(preview), &file))
+	require.Equal(t, []java.Config{want}, file.Jobs)
 }
