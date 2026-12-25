@@ -17,7 +17,7 @@ What a run does:
 - Builds the package's test binary once (`go test -c`).
 - For each `pg_stat_statements.max` setting (default `500` and `5000`):
   - starts a Percona Server for PostgreSQL 17 with `pg_stat_monitor` and `pg_stat_statements` preloaded;
-  - for each PostgreSQL major version (default 12 to 17), starts the official `postgres:<version>` image with
+  - for each PostgreSQL major version (default 12 to 19), starts the official `postgres:<version>` image with
     `pg_stat_statements` preloaded, runs every test of the package against it and the Percona server, and removes it.
 - Removes every container it started, with its data volume, when it ends, fails or is interrupted.
 - Writes the test output of each run (`pg<version>-max<max>.log`) and `summary.txt` to a new temporary directory, or
@@ -40,7 +40,7 @@ Options:
 - Docker and Go.
 - The images, already pulled: `run.sh` starts containers with `--pull never` and lists the `docker pull` commands
   for any image that is missing:
-  - `postgres:12` to `postgres:17` (the versions you test);
+  - `postgres:12` to `postgres:19` (the versions you test);
   - `percona/percona-distribution-postgresql:17`.
 
 ## What the tests receive
