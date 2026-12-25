@@ -26,6 +26,11 @@ func parse(req confgroup.Registry, path string) (*confgroup.Group, error) {
 	if err != nil {
 		return nil, err
 	}
+	if def, ok := req.Lookup(fileName(path)); ok && def.InputValidator != nil {
+		if err := def.InputValidator.ValidateFile(bs); err != nil {
+			return nil, err
+		}
+	}
 	if len(bs) == 0 {
 		return nil, nil
 	}
@@ -82,6 +87,10 @@ func parseSDFormat(reg confgroup.Registry, path string, bs []byte) (*confgroup.G
 	var i int
 	for _, cfg := range cfgs {
 		if def, ok := reg.Lookup(cfg.Module()); ok && cfg.Module() != "" {
+			// A multi-module file has no single owner to validate the input.
+			if def.InputValidator != nil {
+				return nil, fmt.Errorf("module %q requires its own configuration file", cfg.Module())
+			}
 			cfg.ApplyDefaults(def)
 			cfgs[i] = cfg
 			i++
