@@ -176,6 +176,34 @@ func TestTopQueriesPeriodPostgreSQL(t *testing.T) {
 	assert.Equal(t, "Number of Calls, "+want, sortChoiceName(t, callTopQueries(t, newTestCollector(t, cluster.dsn), "calls"), "calls"))
 }
 
+// An extension older than 1.9 has no pg_stat_statements_info. A view with that name can come from any user who may create
+// objects in the schema, and reading it would run that user's functions as the monitoring user.
+func TestTopQueriesPeriodIgnoresForeignInfoViewPostgreSQL(t *testing.T) {
+	dsn := testDSN(t, testDSNEnv)
+	ctx := t.Context()
+	admin := openTestDB(t, dsn, "")
+	dropTestDatabase(ctx, t, admin, "pgplans_foreigninfo")
+	_, err := admin.ExecContext(ctx, `CREATE DATABASE pgplans_foreigninfo`)
+	require.NoError(t, err)
+	db := openTestDB(t, dsn, "pgplans_foreigninfo")
+	for _, stmt := range []string{
+		`CREATE EXTENSION pg_stat_statements VERSION '1.8'`,
+		`CREATE VIEW pg_stat_statements_info AS SELECT 0::bigint AS dealloc, '2001-02-03 04:05+00'::timestamptz AS stats_reset`,
+	} {
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.Database = "pgplans_foreigninfo"
+	connStr := stdlib.RegisterConnConfig(cfg)
+	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
+
+	resp := callTopQueries(t, newTestCollector(t, connStr), "calls")
+
+	assert.Equal(t, "Number of Calls, since last reset", sortChoiceName(t, resp, "calls"))
+}
+
 func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()

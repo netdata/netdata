@@ -108,6 +108,6 @@ func expectTimeColumn(mock sqlmock.Sqlmock, name string) {
 }
 
 func expectStatementsView(mock sqlmock.Sqlmock, timeColumn string, hasInfo bool) {
-	mock.ExpectQuery(`FROM pg_attribute WHERE attrelid = to_regclass\('pg_stat_statements'\)`).
+	mock.ExpectQuery(`to_regclass\('pg_catalog\.pg_stat_statements_info'\) IS NOT NULL FROM pg_attribute WHERE attrelid = to_regclass\('pg_stat_statements'\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"attname", "info"}).AddRow(timeColumn, hasInfo))
 }

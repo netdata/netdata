@@ -24,7 +24,7 @@ const statsInfoView = "pg_stat_statements_info"
 type statsView struct {
 	name    statsExtension
 	schema  string
-	hasInfo bool // the schema also holds statsInfoView
+	hasInfo bool // the extension also owns statsInfoView, and the role may read it
 }
 
 func (s statsView) found() bool { return s.name != "" }

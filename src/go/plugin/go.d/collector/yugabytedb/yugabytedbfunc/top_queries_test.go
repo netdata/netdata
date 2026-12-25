@@ -66,7 +66,7 @@ func TestTopQueries_ChartsOnlyTotals(t *testing.T) {
 }
 
 func TestTopQueries_NamesThePeriod(t *testing.T) {
-	const resetQuery = "SELECT stats_reset FROM pg_stat_statements_info"
+	const resetQuery = `SELECT stats_reset FROM pg_catalog\.pg_stat_statements_info`
 
 	for name, test := range map[string]struct {
 		mock       func(mock sqlmock.Sqlmock)

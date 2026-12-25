@@ -56,8 +56,14 @@ func (c *statsViewCache) forget() {
 func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	const query = `SELECT extname, nspname, EXISTS (
 	SELECT 1 FROM pg_catalog.pg_class c
+	JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) c.oid
 	WHERE c.relnamespace OPERATOR(pg_catalog.=) provider.extnamespace
 	AND c.relname OPERATOR(pg_catalog.=) '` + statsInfoView + `'
+	AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+	AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+	AND d.refobjid OPERATOR(pg_catalog.=) provider.oid
+	AND d.deptype OPERATOR(pg_catalog.=) 'e'
+	AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
 )
 FROM (` + preferredStatsProviderSQL + `) provider`
 
@@ -221,7 +227,9 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	sortCol := resolveSortColumn(sortColumn, cols).Name
 	if sortColumn != "" && sortCol != sortColumn {
 		// The request was validated against the declared options because MethodParams could not detect the view.
-		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, stats.view.name)
+		return funcapi.ErrorResponse(
+			400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, stats.view.name,
+		)
 	}
 	query := rankStatementsSQL(
 		statementsSQL(stats.view, stats.columns, cols, identityKeys(stats.columns), ""),

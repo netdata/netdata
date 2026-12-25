@@ -24,13 +24,14 @@ ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
 // statementsViewSQL finds the column with the total time in the pg_stat_statements view that topQueriesSQL reads, and
-// whether the server has the view with the time of the last reset. Both are in the pg_catalog schema by default.
+// whether the server has the view with the time of the last reset. YugabyteDB creates the extension in pg_catalog. In
+// other schemas a view with that name can come from another user, and reading it would run that user's functions.
 const statementsViewSQL = `
-SELECT attname, to_regclass('pg_stat_statements_info') IS NOT NULL
+SELECT attname, to_regclass('pg_catalog.pg_stat_statements_info') IS NOT NULL
 FROM pg_attribute
 WHERE attrelid = to_regclass('pg_stat_statements') AND attname IN ('total_exec_time', 'total_time')`
 
-const lastResetSQL = `SELECT stats_reset FROM pg_stat_statements_info`
+const lastResetSQL = `SELECT stats_reset FROM pg_catalog.pg_stat_statements_info`
 
 var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
 	"(run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user")
