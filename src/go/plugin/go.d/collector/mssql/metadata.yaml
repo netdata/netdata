@@ -1057,7 +1057,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices name the period, and follow the statistics source and the SQL Server version.
               type: select
               required: true
@@ -1458,7 +1458,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version.
               type: select
               required: true
@@ -2022,7 +2022,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`.
               type: select
               required: true
@@ -2230,7 +2230,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The order of the rows, highest first. Rows with equal values come longest first.
               type: select
               required: true
