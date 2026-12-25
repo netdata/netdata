@@ -27,14 +27,14 @@ FROM (
 ) AS b;
 `
 
-// OldestTransactionQuery returns the statement that reads the age in seconds of the oldest open
-// transaction of a user session, or 0 when there is none.
-func (s ServerInfo) OldestTransactionQuery() string { return s.sessionQueries().oldestTransaction }
-
-// A statement that runs outside an explicit transaction is listed only when it changes data, so
-// the reads of Netdata are not.
-const queryOldestTransaction = `
-SELECT COALESCE(DATEDIFF(second, %s, SYSDATETIMEOFFSET()), 0)
+// QueryOldestTransaction reads the age in seconds of the oldest open transaction of a user session,
+// or 0 when there is none. A statement that runs outside an explicit transaction is listed only when
+// it changes data, so the reads of Netdata are not.
+//
+// Both times are local, so the age is off by the size of a clock change during the transaction.
+// AT TIME ZONE would be exact, but its first use after a server start takes seconds of CPU time.
+const QueryOldestTransaction = `
+SELECT COALESCE(DATEDIFF(second, MIN(a.transaction_begin_time), GETDATE()), 0)
 FROM sys.dm_tran_session_transactions AS t
 INNER HASH JOIN sys.dm_tran_active_transactions AS a ON a.transaction_id = t.transaction_id
 INNER HASH JOIN sys.dm_exec_sessions AS s ON s.session_id = t.session_id

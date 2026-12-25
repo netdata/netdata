@@ -86,9 +86,8 @@ type seriesAggregates struct {
 	measureSetPreviousSeq    uint64
 }
 
-// noSeriesAggregates is the aggregates value of every gauge and counter series (a series
-// created with a non-scalar descriptor owns its own from the start). It is shared and
-// read-only: a non-scalar writer calls ownAggregates first.
+// noSeriesAggregates is shared read-only by scalars and single-field snapshot
+// gauge sets. Writers that need aggregate storage call ownAggregates first.
 var noSeriesAggregates = &seriesAggregates{}
 
 // seriesWithAggregates lets a series and its private aggregates share one allocation.
@@ -167,9 +166,13 @@ type collectorSnapshotState struct {
 	exactOrder []*committedSeries
 	// A strong hint here would pin all synthetic children until the next flattened read.
 	flatOrderHint weak.Pointer[snapshotSeriesIndex]
+	// Canonicalization observed enough repeated MeasureSets to justify
+	// building a field lookup if a consumer requests flattening.
+	measureParentsHint int
 }
 
 type cycleFrame struct {
+	members            []cycleMember
 	seq                uint64
 	err                error
 	hostScopes         map[string]HostScope
@@ -215,13 +218,16 @@ type cycleFrame struct {
 }
 
 const (
-	// Go maps retain their capacity after clearing. Discard a frame when a cycle stages
-	// less than 1/frameShrinkRatio of its peak entry count.
-	frameShrinkRatio = 4
-	// frameShrinkMinPeak exempts small frames: at fewer than 1024 staged entries the retained
-	// capacity is a few hundred KB at most, cheaper to keep than to regrow.
+	// Below 1024 entries a small frame or inventory is cheaper to keep than to regrow.
 	frameShrinkMinPeak = 1024
+	frameShrinkRatio   = 4
 )
+
+// Deleting keys leaves the backing map sized for its peak. Release large
+// buffers after a substantial drop, including one spread over many cycles.
+func shouldShrink(peak, live int) bool {
+	return peak >= frameShrinkMinPeak && live*frameShrinkRatio < peak
+}
 
 func (f *cycleFrame) stagedCount() int {
 	return f.gaugeSlab.len() + f.counterSlab.len() + len(f.histograms) + len(f.summaries) + len(f.stateSet) +
@@ -231,13 +237,15 @@ func (f *cycleFrame) stagedCount() int {
 // recycle empties the frame for the next cycle, keeping its maps' and slabs' capacity, and
 // reports whether the frame should be reused. A frame sized by a past burst is not reused.
 func (f *cycleFrame) recycle() bool {
+	clear(f.members)
+	f.members = f.members[:0]
 	staged := max(f.stagedBeforeDrop, f.stagedCount())
 	f.peakStaged = max(f.peakStaged, staged)
 
 	// Zero the slabs even when the frame is dropped: a boundSeries may still point into them.
 	f.gaugeSlab.reset()
 	f.counterSlab.reset()
-	if f.peakStaged >= frameShrinkMinPeak && staged*frameShrinkRatio < f.peakStaged {
+	if shouldShrink(f.peakStaged, staged) {
 		return false
 	}
 
@@ -362,8 +370,9 @@ func stageEntry[V any](m *map[string]V, key string, v V) {
 type storeCore struct {
 	mu sync.RWMutex
 
-	sequence uint64
-	active   *cycleFrame
+	sequence     uint64
+	active       *cycleFrame
+	checkMembers []cycleMember // non-nil only during Check, mutually exclusive with active
 	// spareFrame is the last cycle's emptied frame, reused by the next BeginCycle.
 	spareFrame  *cycleFrame
 	instruments map[string]*instrumentDescriptor // metric name => descriptor (mode/kind locked)

@@ -562,7 +562,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned.
               type: select
               required: true
@@ -651,7 +651,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned.
               type: select
               required: true

@@ -7,25 +7,26 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"io"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// Every statement a pool sends starts with the marker that tells Netdata's own statements apart in the statistics
-// views, including the statements that start and end a transaction.
-func TestPoolMarksStatements(t *testing.T) {
+// Every statement a session sends has the marker that tells Netdata's own statements apart in the statistics views after
+// its first word, including the statements that start and end a transaction.
+func TestMarkedConn(t *testing.T) {
 	ctx := context.Background()
 	var sent []string
-	db := newPool(recordingConnector{sent: &sent}, time.Second)
+	db := sql.OpenDB(sessionFunc(func() driver.Conn { return markedConn{recordingSession{sent: &sent}} }))
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 
 	_, err := db.ExecContext(ctx, "SET statement_timeout = 1000")
 	require.NoError(t, err)
-	rows, err := db.QueryContext(ctx, "SELECT 1")
+	rows, err := db.QueryContext(ctx, "\nSELECT 1\nFROM pg_class;\n")
 	require.NoError(t, err)
 	require.NoError(t, rows.Close())
 	stmt, err := db.PrepareContext(ctx, "SELECT $1::int")
@@ -49,36 +50,44 @@ func TestPoolMarksStatements(t *testing.T) {
 	assert.Error(t, err, "an isolation level PostgreSQL does not have")
 
 	assert.Equal(t, []string{
-		"/* netdata */ SET statement_timeout = 1000",
-		"/* netdata */ SELECT 1",
-		"prepare: /* netdata */ SELECT $1::int",
-		"/* netdata */ BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
-		"/* netdata */ SELECT 2",
-		"/* netdata */ ROLLBACK",
-		"/* netdata */ BEGIN ISOLATION LEVEL SERIALIZABLE",
-		"/* netdata */ COMMIT",
-		"/* netdata */ BEGIN",
-		"/* netdata */ ROLLBACK",
+		"SET /* netdata */ statement_timeout = 1000",
+		"SELECT /* netdata */ 1\nFROM pg_class;",
+		"prepare: SELECT /* netdata */ $1::int",
+		"BEGIN /* netdata */ ISOLATION LEVEL READ COMMITTED READ ONLY",
+		"SELECT /* netdata */ 2",
+		"ROLLBACK /* netdata */",
+		"BEGIN /* netdata */ ISOLATION LEVEL SERIALIZABLE",
+		"COMMIT /* netdata */",
+		"BEGIN /* netdata */",
+		"ROLLBACK /* netdata */",
 	}, sent)
 }
 
-// recordingConnector is a server whose sessions record the statements they receive.
-type recordingConnector struct{ sent *[]string }
+// sessionFunc is a connector that opens the sessions the function returns.
+type sessionFunc func() driver.Conn
 
-func (c recordingConnector) Connect(context.Context) (driver.Conn, error) {
-	return recordingSession(c), nil
+func (f sessionFunc) Connect(context.Context) (driver.Conn, error) { return f(), nil }
+
+func (sessionFunc) Driver() driver.Driver { return stdlib.GetDefaultDriver() }
+
+// recordingSession records statements; it starts a transaction with its own text, as a driver does. A statement that
+// contains failing gets failure.
+type recordingSession struct {
+	sent    *[]string
+	failing string
+	failure error
 }
 
-func (recordingConnector) Driver() driver.Driver { return stdlib.GetDefaultDriver() }
-
-// recordingSession records statements; it starts a transaction with its own text, as a driver does.
-type recordingSession struct{ sent *[]string }
-
-func (s recordingSession) record(query string) { *s.sent = append(*s.sent, query) }
+func (s recordingSession) record(query string) error {
+	*s.sent = append(*s.sent, query)
+	if s.failing != "" && strings.Contains(query, s.failing) {
+		return s.failure
+	}
+	return nil
+}
 
 func (s recordingSession) Prepare(query string) (driver.Stmt, error) {
-	s.record("prepare: " + query)
-	return recordingStmt{}, nil
+	return recordingStmt{}, s.record("prepare: " + query)
 }
 
 func (recordingSession) Close() error { return nil }
@@ -88,18 +97,15 @@ func (s recordingSession) Begin() (driver.Tx, error) {
 }
 
 func (s recordingSession) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
-	s.record("begin")
-	return recordingTx(s), nil
+	return recordingTx{sent: s.sent}, s.record("begin")
 }
 
 func (s recordingSession) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
-	s.record(query)
-	return driver.RowsAffected(0), nil
+	return driver.RowsAffected(0), s.record(query)
 }
 
 func (s recordingSession) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-	s.record(query)
-	return noRows{}, nil
+	return noRows{}, s.record(query)
 }
 
 type recordingTx struct{ sent *[]string }

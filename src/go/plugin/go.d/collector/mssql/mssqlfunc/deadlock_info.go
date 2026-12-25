@@ -134,7 +134,7 @@ func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		var readErr error
 		history, readErr = reader.read(queryCtx, query.view)
 		if readErr != nil {
-			failure = f.errorResponse(queryCtx, timeout, server, readErr)
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
 	})
 	if err != nil {
@@ -175,17 +175,18 @@ func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
 func (f *funcDeadlockInfo) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
 	if response := timeout.contextError(ctx, err); response != nil {
 		return response
 	}
-	if _, ok := errors.AsType[deadlockUnavailable](err); ok {
+	if _, ok := errors.AsType[eventsUnavailable](err); ok {
 		return funcapi.UnavailableResponse(err.Error())
 	}
 	if isPermissionError(err) {
-		return funcapi.ErrorResponse(403, "%s", server.deadlockPermissionMessage())
+		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	f.router.log.Warningf("deadlock-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
@@ -212,21 +213,15 @@ func parseDeadlockQuery(req funcapi.RawMethodRequest, now time.Time) (deadlockQu
 	default:
 		return deadlockQuery{}, fmt.Errorf("unknown view %q", view)
 	}
-	after, before, err := requestedTimeRange(params, now, 0)
+	after, before, err := recordedTimeRange(params, now)
 	if err != nil {
 		return deadlockQuery{}, err
 	}
-	query := deadlockQuery{
-		view: view,
-	}
-	if params.Has(funcapi.ParamAfter) {
-		query.after = after
-	}
-	// A timeframe that ends now includes what SQL Server records during the request.
-	if now.Sub(before) >= time.Second {
-		query.before = before
-	}
-	return query, nil
+	return deadlockQuery{
+		view:   view,
+		after:  after,
+		before: before,
+	}, nil
 }
 
 // deadlockRow is a deadlock, one of its sessions, or a notice.
@@ -242,30 +237,9 @@ type deadlockRow struct {
 	session  *deadlock.Session // nil for the deadlock itself and for a notice
 }
 
-type historyNotice struct {
-	name string
-	at   time.Time
-	text string
-	info bool // nothing is wrong
-}
-
 // notices are what the reader of the list must know. They come first.
 func (h *deadlockHistory) notices() []historyNotice {
-	var notices []historyNotice
-	for _, gap := range h.gaps {
-		notice := historyNotice{
-			name: "Not recorded",
-			at:   gap.from,
-			text: gap.text,
-		}
-		if gap.uncertain {
-			notice.name = "May be incomplete"
-		}
-		if !gap.from.IsZero() {
-			notice.text = fmt.Sprintf("For %s from this time: %s", formatGapDuration(gap.to.Sub(gap.from)), gap.text)
-		}
-		notices = append(notices, notice)
-	}
+	notices := gapNotices(h.gaps)
 	for _, problem := range h.problems {
 		notices = append(notices, historyNotice{
 			name: "May be incomplete",
@@ -292,31 +266,6 @@ func (h *deadlockHistory) notices() []historyNotice {
 		notices = append(notices, latest)
 	}
 	return notices
-}
-
-func (n *historyNotice) severity() string {
-	if n.info {
-		return deadlockDefaultSeverity
-	}
-	return deadlockNoticeSeverity
-}
-
-// formatGapDuration rounds a duration to its two largest units.
-func formatGapDuration(d time.Duration) string {
-	const day = 24 * time.Hour
-	switch {
-	case d >= day:
-		d = d.Round(time.Hour)
-		return fmt.Sprintf("%dd %dh", d/day, d%day/time.Hour)
-	case d >= time.Hour:
-		d = d.Round(time.Minute)
-		return fmt.Sprintf("%dh %dm", d/time.Hour, d%time.Hour/time.Minute)
-	default:
-		if d < time.Second {
-			return "less than 1s"
-		}
-		return d.Round(time.Second).String()
-	}
 }
 
 func counted(n int, name string) string {
@@ -393,7 +342,7 @@ func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 			id:       fmt.Sprintf("notice %d", len(rows)+1),
 			at:       notice.at,
 			severity: notice.severity(),
-			notice:   notice.name + ". " + notice.text,
+			notice:   notice.String(),
 		})
 	}
 	for _, notice := range h.notices() {
@@ -534,7 +483,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		return meta
 	}
 
-	name := textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list")
+	name := wrapped(textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list"))
 	name.Sticky = true
 	name.TreeParent = deadlockColParent
 	role := textColumnMeta(
@@ -776,9 +725,4 @@ func isPermissionError(err error) bool {
 	return strings.Contains(msg, "view server state") ||
 		strings.Contains(msg, "permission") ||
 		strings.Contains(msg, "denied")
-}
-
-func (s ServerInfo) deadlockPermissionMessage() string {
-	permission := s.serverStatePermission()
-	return fmt.Sprintf("deadlock-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }

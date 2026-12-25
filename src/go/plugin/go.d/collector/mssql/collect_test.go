@@ -50,6 +50,9 @@ func TestCollector_Collect(t *testing.T) {
 		require.True(t, ok, name)
 		assert.Equal(t, want, point.Values, name)
 	}
+	full, ok := reader.MeasureSet("database_time_without_backup", metrix.Labels{"database": "AppDB"})
+	require.True(t, ok)
+	assert.Equal(t, []float64{70}, full.Values)
 	for name, want := range map[string][]float64{
 		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 		"tasks_waiting":   {6, 11},
@@ -112,7 +115,6 @@ func TestCollector_Collect(t *testing.T) {
 				"database_transactions":                     241,
 				"database_write_transactions":               84,
 				"database_backup_restore_throughput":        555,
-				"database_time_without_backup_full":         70,
 				"database_time_without_backup_differential": 50,
 				"database_time_without_backup_log":          30,
 				"database_data_file_size":                   9000,
@@ -186,16 +188,13 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		version := strconv.Itoa(major) + ".0"
 		expectRequiredOn(m, version)
 		expectOptional(m)
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
 		assert.Equal(t, mssqlfunc.ServerInfo{
 			MajorVersion: major,
 		}, deps.ServerInfo())
-		age, ok := c.MetricStore().Read().Value("oldest_transaction_age", nil)
-		require.True(t, ok)
-		assert.Equal(t, 725.0, age)
 	}
 }
 
@@ -215,7 +214,7 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
-	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "oldest transaction query failed: permission denied")
 	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
@@ -230,7 +229,7 @@ func TestCollector_AgesAreNotNegative(t *testing.T) {
 	c, m := mockCollector(t)
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, -3))
-	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
 
 	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
@@ -274,11 +273,11 @@ func TestCollector_Replication(t *testing.T) {
 				"merge_slow_speed":    true,
 			},
 		},
-		"no latency measured and no subscriptions": {
+		"no latency measured and no permission on the subscriptions": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 0)
 				m.ExpectQuery(queryReplicationStatus).
 					WillReturnRows(publicationRows().AddRow("AppDB", "Pub", 1, 0, 0, 999999, 0, 0))
-				m.ExpectQuery(querySubscriptionCount).WillReturnError(errors.New("denied"))
 			},
 			want: map[string]float64{
 				"replication_latency_avg":    0,
@@ -297,12 +296,11 @@ func TestCollector_Replication(t *testing.T) {
 			},
 		},
 		"not a distributor": {
-			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("invalid object name"))
-			},
+			prepare: func(m sqlmock.Sqlmock) { expectReplicationAccess(m, 0, 0) },
 		},
 		"result interrupted": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 1)
 				m.ExpectQuery(queryReplicationStatus).WillReturnRows(publicationRows().
 					AddRow("AppDB", "Pub", 1, 0, 0, 0, 0, 0).
 					RowError(0, errors.New("connection reset")))
@@ -316,7 +314,7 @@ func TestCollector_Replication(t *testing.T) {
 			expectHadrEnabled(m, 0)
 			expectRequired(m)
 			expectOptional(m)
-			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+			expectJobInventory(m).WillReturnRows(jobRows())
 			test.prepare(m)
 
 			// Replication is optional, so the cycle succeeds in every case.

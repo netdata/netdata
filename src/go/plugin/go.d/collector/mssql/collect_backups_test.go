@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,9 @@ func timesWithoutBackup(t *testing.T, c *Collector) map[string]time.Duration {
 	c.MetricStore().
 		Read(metrix.ReadFlatten()).
 		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
+			if math.IsNaN(value) {
+				return // Only measured ages have a duration.
+			}
 			database, _ := labels.Get("database")
 			kind := strings.TrimPrefix(metric, "database_time_without_backup_")
 			got[database+" "+kind] = time.Duration(value) * time.Second
@@ -243,7 +247,7 @@ func TestCollector_BackupHistoryFailureOmitsMeasurements(t *testing.T) {
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
 }
 
-func TestCollector_BackupChartsOnlyUpdateForReadableDatabases(t *testing.T) {
+func TestCollector_BackupChartsGapForOnlineDatabases(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
@@ -266,10 +270,11 @@ func TestCollector_BackupChartsOnlyUpdateForReadableDatabases(t *testing.T) {
 			}
 			expectBackups(m, 0, rows)
 		}
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 		plan := collecttest.CollectPlan(t, c, engine)
 		var got []int64
+		var gaps []string
 		for _, action := range plan.Actions {
 			update, ok := action.(chartengine.UpdateChartAction)
 			if !ok || !strings.Contains(update.ChartID, "database_time_without_backup") {
@@ -278,8 +283,20 @@ func TestCollector_BackupChartsOnlyUpdateForReadableDatabases(t *testing.T) {
 			require.Len(t, update.Values, 1)
 			full := update.Values[0]
 			assert.Equal(t, "full", full.Name)
-			assert.False(t, full.IsEmpty, "sample %d, chart %s", i, update.ChartID)
+			if full.IsEmpty {
+				gaps = append(gaps, update.ChartID)
+				continue
+			}
 			got = append(got, full.Int64)
+		}
+		if i > 0 && mode != "open" {
+			want := []string{"mssql_database_time_without_backup_AppDB"}
+			if mode == "locked" { // "other" has no status row, so this is its first miss.
+				want = append(want, "mssql_database_time_without_backup_other")
+			}
+			require.ElementsMatch(t, want, gaps)
+		} else {
+			require.Empty(t, gaps)
 		}
 		assert.ElementsMatch(t, want, got, "backup updates at sample %d (%s)", i, mode)
 	}

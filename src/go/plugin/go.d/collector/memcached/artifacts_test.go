@@ -3,8 +3,11 @@
 package memcached
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -21,6 +24,23 @@ func TestArtifacts(t *testing.T) {
 		collecttest.ConfigSchemaCheck{
 			Defaults: true,
 		})
+}
+
+// As a rate, a stable number of connections is zero. A total since the start of Memcached hides what happens now.
+func TestChartsShowOnlyCountersAsRates(t *testing.T) {
+	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
+	require.NoError(t, err)
+
+	for context, chart := range charts {
+		if chart.Algorithm == "" {
+			continue // follows from the type of the metric
+		}
+		for _, dim := range chart.Dimensions {
+			isCounter := slices.Contains(chartedCounters, dim.Selector)
+			isRate := strings.Contains(chart.Algorithm, "incremental")
+			assert.Equalf(t, isCounter, isRate, "%s shows %s as %s", context, dim.Selector, chart.Algorithm)
+		}
+	}
 }
 
 func TestHealthAlerts(t *testing.T) {

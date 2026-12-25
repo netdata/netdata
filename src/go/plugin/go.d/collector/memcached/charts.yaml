@@ -57,15 +57,18 @@ groups:
         title: Connections
         units: connections/s
         priority: 70002
-        # Also shows the number of current connections as a rate.
-        algorithm: incremental
         dimensions:
-          - selector: curr_connections
-            name: current
           - selector: rejected_connections
             name: rejected
           - selector: total_connections
             name: total
+      - context: current_connections
+        title: Current Connections
+        units: connections
+        priority: 70002
+        dimensions:
+          - selector: curr_connections
+            name: current
 
   - family: items
     metrics:
@@ -79,18 +82,21 @@ groups:
         title: Items
         units: items
         priority: 70003
-        algorithm: absolute
         dimensions:
           - selector: curr_items
             name: current
+      - context: stored_items_rate
+        title: Stored Items Rate
+        units: items/s
+        priority: 70003
+        dimensions:
           - selector: total_items
-            name: total
+            name: rate
       - id: evicted_reclaimed
         context: evicted_reclaimed
         title: Evicted and Reclaimed Items
-        units: items
+        units: items/s
         priority: 70004
-        algorithm: absolute
         dimensions:
           - selector: reclaimed
             name: reclaimed
@@ -106,10 +112,10 @@ groups:
       - id: get
         context: get
         title: Get Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70005
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: get_hits
             name: hits
@@ -145,10 +151,10 @@ groups:
       - id: delete
         context: delete
         title: Delete Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70008
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: delete_hits
             name: hits
@@ -164,10 +170,10 @@ groups:
       - id: cas
         context: cas
         title: Check and Set Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70009
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: cas_hits
             name: hits
@@ -184,10 +190,10 @@ groups:
       - id: increment
         context: increment
         title: Increment Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70010
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: incr_hits
             name: hits
@@ -202,10 +208,10 @@ groups:
       - id: decrement
         context: decrement
         title: Decrement Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70011
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: decr_hits
             name: hits
@@ -221,10 +227,10 @@ groups:
       - id: touch
         context: touch
         title: Touch Requests
-        units: requests
+        units: percent
         type: stacked
         priority: 70012
-        algorithm: percentage-of-absolute-row
+        algorithm: percentage-of-incremental-row
         dimensions:
           - selector: touch_hits
             name: hits

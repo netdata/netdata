@@ -419,6 +419,13 @@ func (s *Session) message() string {
 	var waits string
 	if s.BlockedBy != "" {
 		waits = fmt.Sprintf("waits %s for %s", s.WaitTime, s.BlockedBy)
+		if root := s.Root; root != nil && strconv.Itoa(root.Session) != s.BlockedBy {
+			waits += fmt.Sprintf(" (root blocker %d", root.Session)
+			if root.Application != "" {
+				waits += ", " + root.Application
+			}
+			waits += ")"
+		}
 	}
 	below := s.BlockedSessions
 	if s.Head != "" && s.Head != HeadSession {

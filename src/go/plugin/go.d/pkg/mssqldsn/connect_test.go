@@ -3,12 +3,14 @@
 package mssqldsn
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/microsoft/go-mssqldb/azuread"
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -156,6 +158,70 @@ func TestOpenConnector_CloudAuthNeedsURL(t *testing.T) {
 func azureADAuth() cloudauth.Config {
 	return cloudauth.Config{
 		Provider: cloudauth.ProviderAzureAD,
-		AzureAD:  &cloudauth.AzureADAuthConfig{Mode: cloudauth.AzureADAuthModeDefault},
+		AzureAD: &cloudauth.AzureADAuthConfig{
+			Mode: cloudauth.AzureADAuthModeDefault,
+		},
+	}
+}
+
+func TestWithAppName(t *testing.T) {
+	tests := map[string]struct {
+		dsn, want string
+	}{
+		"URL": {
+			dsn:  "sqlserver://netdata:secret@127.0.0.1:1433",
+			want: "sqlserver://netdata:secret@127.0.0.1:1433?app+name=Netdata",
+		},
+		"URL with parameters": {
+			dsn:  "sqlserver://netdata:abc%40secret@127.0.0.1/SQL2022?database=my%40db&encrypt=disable",
+			want: "sqlserver://netdata:abc%40secret@127.0.0.1/SQL2022?database=my%40db&encrypt=disable&app+name=Netdata",
+		},
+		"URL with a name": {
+			dsn: "sqlserver://netdata:secret@127.0.0.1?app name=monitoring",
+		},
+		"ADO": {
+			dsn:  "server=127.0.0.1;user id=netdata;password=secret==",
+			want: "server=127.0.0.1;user id=netdata;password=secret==;app name=Netdata",
+		},
+		"ADO that ends with a semicolon": {
+			dsn:  "server=127.0.0.1;user id=netdata;password=secret;",
+			want: "server=127.0.0.1;user id=netdata;password=secret;;app name=Netdata",
+		},
+		"ADO with a synonym": {
+			dsn: "Server=127.0.0.1;User ID=netdata;Password=secret;Application Name=monitoring",
+		},
+		"ODBC": {
+			dsn:  "odbc:server=127.0.0.1;user id=netdata;password={sec;ret}",
+			want: "odbc:server=127.0.0.1;user id=netdata;password={sec;ret};app name=Netdata",
+		},
+		"ODBC with an open brace": {
+			dsn: "odbc:server=127.0.0.1;user id=netdata;password={secret",
+		},
+		"malformed": {
+			dsn: "server=127.0.0.1 user id=netdata password=secret",
+		},
+		"invalid": {
+			dsn: "sqlserver://netdata:secret@127.0.0.1:port",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			want := cmp.Or(test.want, test.dsn)
+			got := WithAppName(test.dsn, "Netdata")
+			assert.Equal(t, want, got)
+			if test.want == "" {
+				return
+			}
+			before, err := msdsn.Parse(test.dsn)
+			require.NoError(t, err)
+			after, err := msdsn.Parse(got)
+			require.NoError(t, err)
+			assert.Equal(t, "Netdata", after.AppName)
+			assert.Equal(
+				t,
+				[]any{before.Host, before.Port, before.Instance, before.Database, before.User, before.Password},
+				[]any{after.Host, after.Port, after.Instance, after.Database, after.User, after.Password},
+			)
+		})
 	}
 }

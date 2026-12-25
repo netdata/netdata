@@ -84,7 +84,11 @@ type databaseMetrics struct {
 	ioOperations metrix.SnapshotMeasureSetGauge
 	ioLatency    metrix.SnapshotMeasureSetGauge
 
-	withoutBackup struct{ full, differential, log metrix.SnapshotGauge }
+	// Full age is always present. Its gap also blanks any missing sibling dimensions.
+	withoutBackup struct {
+		full              *metrix.Rows[string]
+		differential, log metrix.SnapshotGauge
+	}
 
 	logFlushes     metrix.SnapshotCounter
 	logFlushed     metrix.SnapshotCounter
@@ -281,7 +285,7 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 	)
 	m.ioOperations = meter.MeasureSetGauge("database_io_operations", fields)
 	m.ioLatency = meter.MeasureSetGauge("database_io_latency", fields)
-	m.withoutBackup.full = meter.Gauge("database_time_without_backup_full")
+	m.withoutBackup.full = metrix.NewRows[string](meter, "database_time_without_backup", "full")
 	m.withoutBackup.differential = meter.Gauge("database_time_without_backup_differential")
 	m.withoutBackup.log = meter.Gauge("database_time_without_backup_log")
 	return m

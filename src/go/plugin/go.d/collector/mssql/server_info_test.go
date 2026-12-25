@@ -32,7 +32,7 @@ func TestCollector_DelayedFunctionProbe(t *testing.T) {
 	expectHadrEnabled(metrics, 0)
 	expectRequiredOn(metrics, "15.0")
 	expectOptional(metrics)
-	metrics.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+	expectJobInventory(metrics).WillReturnRows(jobRows())
 	expectReplication(metrics)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	require.NoError(t, busy.Close())

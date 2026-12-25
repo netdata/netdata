@@ -200,6 +200,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 
 			expectProbe()
 			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errors.New("permission denied"))
+			sessionsMock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs(test.permission).
+				WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 			response = callFunction(t.Context(), handler, "running-queries")
 			assert.Equal(t, 403, response.Status, response.Message)
 			assert.Contains(t, response.Message, "GRANT "+test.permission+" TO")
@@ -246,6 +248,8 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 			mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
 			if tc.edition == 3 {
 				mock.ExpectQuery("FROM sys.server_event_sessions").WillReturnError(errors.New("permission denied"))
+				mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs("VIEW SERVER STATE").
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 			}
 			handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
 			resp := callFunction(t.Context(), handler, "deadlock-info")
@@ -268,9 +272,9 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
 	mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil, "system_health"))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("netdata_deadlocks", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	mock.ExpectQuery("WHERE f.object_name").WillReturnError(driver.ErrBadConn)
 	resp := callFunction(t.Context(), handler, "deadlock-info")
 	assert.Equal(t, 500, resp.Status, resp.Message)
@@ -319,9 +323,12 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 			connect()
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("FROM sys.databases").WillReturnRows(
-				sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).
-					AddRow("broken", true, false, true).
-					AddRow("shop", true, false, true),
+				sqlmock.NewRows([]string{
+					"name", "online", "is_reserved", "on_replica", "is_on", "is_closed", "lacks", "login", "has_server_permission",
+					"connects_to_any",
+				}).
+					AddRow("broken", true, false, false, true, false, nil, "monitoring", true, false).
+					AddRow("shop", true, false, false, true, false, nil, "monitoring", true, false),
 			)
 			connect()
 			mock.ExpectQuery("query_store_runtime_stats").WillReturnError(broken)
@@ -335,7 +342,7 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 			if tc.textsError != nil {
 				texts.WillReturnError(tc.textsError)
 			} else {
-				texts.WillReturnRows(sqlmock.NewRows(make([]string, 4)).AddRow(1, "0xAA", "SELECT 1", ""))
+				texts.WillReturnRows(sqlmock.NewRows(make([]string, 5)).AddRow(1, "0xAA", "SELECT 1", "", 1))
 			}
 
 			resp := callFunction(t.Context(), handler, "plan-history")

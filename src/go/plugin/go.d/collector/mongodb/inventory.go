@@ -2,47 +2,36 @@
 
 package mongodb
 
-import (
-	"maps"
-	"slices"
-)
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-// inventory remembers which entities exist, never their values. An entity keeps its charts, as gaps, while a command
-// fails, and loses them when a complete read no longer lists it.
-type inventory struct {
-	databases []string
-	// members maps each replica set member to whether it has peer charts: the uptime, heartbeat and ping that the
-	// replying member measures for the others.
-	members map[string]bool
-	sharded bool
-	shards  []string
-}
+// observeSnapshot records optional server fields and the database, replica set and shard inventories.
+func (c *Collector) observeSnapshot(s snapshot) error {
+	m := &c.metrics
+	m.writeOptionalStatus(s.status)
 
-func (inv *inventory) update(s snapshot) {
-	if s.databasesComplete {
-		inv.databases = slices.Sorted(maps.Keys(s.databases))
+	for name, stats := range s.databases {
+		m.database.Add(name, databaseValues(stats), metrix.Label{Key: "database", Value: name})
 	}
-	if s.replicaSet != nil {
-		inv.updateMembers(s.replicaSet.Members)
-	}
-	if s.status.isMongos() {
-		inv.sharded = true
-	}
-	if s.sharding.chunksComplete {
-		inv.shards = slices.Sorted(maps.Keys(s.sharding.chunks))
-	}
-}
+	m.database.EndListing(s.databasesComplete)
 
-// updateMembers decides on a member's peer charts when it first appears and keeps the decision until it leaves the
-// set. A connection that follows a new primary makes a former peer the replying member, which must not remove its charts.
-func (inv *inventory) updateMembers(members []documentReplSetMember) {
-	known := inv.members
-	inv.members = make(map[string]bool, len(members))
-	for _, member := range members {
-		hasPeerCharts, ok := known[member.Name]
-		if !ok {
-			hasPeerCharts = member.Self == nil
+	if rs := s.replicaSet; rs != nil {
+		for _, entry := range rs.Members {
+			name := entry.Name
+			label := metrix.Label{Key: "repl_set_member", Value: name}
+			m.member.Add(name, memberValues(entry, rs.Date), label)
+			// Determine peer eligibility once when a member joins, even across elections.
+			if m.peer.Known(name) || (!m.member.Known(name) && entry.Self == nil) {
+				m.peer.Add(name, peerValues(entry, rs.Date), label)
+			}
 		}
-		inv.members[member.Name] = hasPeerCharts
 	}
+	m.member.EndListing(s.replicaSet != nil)
+	m.peer.EndListing(s.replicaSet != nil)
+
+	m.writeSharding(s)
+	for id, n := range s.sharding.chunks {
+		m.shard.Add(id, map[string]float64{"chunks": float64(n)}, metrix.Label{Key: "shard_id", Value: id})
+	}
+	m.shard.EndListing(s.sharding.chunksComplete)
+	return nil
 }

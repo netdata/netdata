@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 )
 
@@ -21,9 +20,7 @@ import (
 // a sysadmin login and go test -tags=integration -run TestIntegration_SessionSampler.
 func TestIntegration_SessionSampler(t *testing.T) {
 	lab := newSessionLab(t)
-	permission := newRouter(&testDeps{
-		info: lab.info,
-	}, logger.New(), FunctionsConfig{}).serverStatePermission()
+	permission := lab.info.serverStatePermission()
 	granted, refused := lab.newLogin(t), lab.newLogin(t)
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
 	sampler := NewSessionSampler(granted.db, func(string, int) ServerInfo { return lab.info })

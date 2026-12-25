@@ -63,7 +63,7 @@ func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) 
 }
 
 // A pooled connection can reconnect to a different SQL Server version. Read
-// the properties with the session counts before choosing the transaction SQL.
+// the properties with the session counts before choosing the SQL that depends on them.
 func (c *Collector) refreshServerInfo(version string, edition int) {
 	if prev := c.serverInfo.Load(); prev != nil && prev.version == version && prev.engineEdition == edition {
 		return
@@ -79,7 +79,7 @@ func (c *Collector) currentServerInfo() serverInfo {
 	return serverInfo{}
 }
 
-// forDiagnostics returns what selects the statements that metrics and Functions share.
+// forDiagnostics returns what selects the statements of Functions and the session history.
 func (i serverInfo) forDiagnostics() mssqlfunc.ServerInfo {
 	return mssqlfunc.ServerInfo{
 		MajorVersion:            i.majorVersion,

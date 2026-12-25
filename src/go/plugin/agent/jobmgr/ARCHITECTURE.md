@@ -355,6 +355,12 @@ loud and success is quiet: entering `Contained`, releasing a contained worker, q
 panic each emit a diagnostic event, while an attempt that admits or returns in time emits none. In long-lived mode,
 `jobmgr.runtime` also projects the current census as aggregate process-attempt gauges.
 
+A cut does not show that a worker ignores cancellation: the cut is the first it hears of it. An attempt can declare a
+`StopGrace`, the time its worker may need to stop. If the worker still runs after that, the attempt is **stuck**: the
+authority calls `OnStuck` once, under the same rules as a containment fence, and logs an error, or an info line when
+`OnStuck` reports that its owner is blocked already. The attempt stays `Contained`. With a stop grace, a cut by the
+caller's own cancellation or deadline is logged at info level only.
+
 Containment fences receive the raw cut cause and execute synchronously before settlement becomes visible. They stay under
 the authority lock to preserve that ordering, so they perform only bounded in-memory state changes: they never re-enter
 the authority or wait for a worker, I/O, or external cleanup. A panic is redacted as `ErrProcessAttemptFencePanic`, joined
@@ -1660,14 +1666,19 @@ agent-level module) stages one stable process-owned handler bundle outside contr
   drain;
 - availability polling and handler invocation run as contained attempts outside the controller and process-control
   loops;
-- a handler invocation or availability poll that settles while its callback remains physically live quarantines only
-  its bundle; new callbacks for that bundle are rejected until every callback covered by quarantine physically
-  returns, while unrelated bundles remain available.
-- containment runs the bundle fence before logical settlement becomes observable, so admission cannot race ahead of
-  quarantine while an `Await` caller is waiting to be scheduled.
-- a panic from a handler invocation is recovered at the bundle boundary and permanently closes that bundle. Later
-  requests receive an unavailable response without re-entering the handler or accumulating one process-lifetime
-  quarantine tombstone per request.
+- invocations of one handler run in parallel, so one that is cut leaves the others alone;
+- an invocation or availability poll that is still running `functionStopGrace` (**15 seconds**) after its cut is stuck.
+  Until every stuck callback of the bundle has returned, new requests to it get 503 and polls are skipped. Repeated
+  requests to a handler that never stops can therefore add workers only until the first one counts as stuck. Unrelated
+  bundles are not affected. The grace covers the slowest cooperative handler: the SQL Server driver can wait 10 seconds
+  for the server to confirm a cancel;
+- if a handler invocation panics, recovery permanently closes the bundle before formatting the diagnostic. Later
+  requests get 503 without re-entering the handler or accumulating one process-lifetime quarantine tombstone per
+  request. One error names the Function and the calls that led to the panic. It includes the text of a Go runtime
+  error if its `Error` method returns normally. Otherwise it reports only the original panic type, since the value
+  may contain credentials.
+- a stuck or crashed handler still exists: its job stays published and selectable, and requests without a job keep
+  their default. Only `invoke` rejects, and its message gives the reason.
 
 `functions/bundle.go`, `functions/module_stage.go`, `functions/controller.go`, `containment/authority.go`,
 `process_attempt.go`.
@@ -1682,8 +1693,7 @@ successful observations from still-attached running jobs as one update for job s
 establish readiness while its detach is pending. The controller reconciles publication once if readiness changed.
 Failed or busy polls of live jobs keep their previous capability. Ticks during an active pass skip
 that owner. A contained callback can delay its pass until the attempt deadline, even if the physical callback
-continues running afterward. Temporary callback quarantine controls dispatch and clears when the retained
-callbacks finish. Agent and process Functions use `Available` to delay first publication.
+continues running afterward. Agent and process Functions use `Available` to delay first publication.
 
 A process provider can require a running job of one module with `RunningJobModule`. The factory then stages
 that module's jobs for publication and detach even when the collector declares no Functions. This leaves
