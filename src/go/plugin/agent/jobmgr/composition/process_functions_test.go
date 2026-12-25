@@ -111,6 +111,7 @@ func TestProcessFunctionsWithoutCollectors(t *testing.T) {
 	require.Equal(t, funcapi.RawMethodRequest{
 		Method:      "read",
 		Args:        []string{"before:20"},
+		HasPayload:  true,
 		Payload:     []byte(payload),
 		ContentType: "application/json",
 		Timeout:     10 * time.Second,
