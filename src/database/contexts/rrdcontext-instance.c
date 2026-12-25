@@ -31,6 +31,11 @@ STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
     return units;
 }
 
+// the chart and the instance are linked to each other (see rrdinstance_rrdset_acquire() for why both sides)
+static inline bool rrdinstance_rrdset_linked(RRDINSTANCE_ACQUIRED *ria, RRDINSTANCE *ri, RRDSET *st) {
+    return rrdinstance_rrdset_atomic_load(ri) == st && st->rrdcontexts.rrdinstance == ria;
+}
+
 // An instance's labels are its chart's while it is linked to one, and its own once archived.
 // The chart's labels are destroyed with the chart, so they are handed out with a reference on it.
 // The instance's own set lives as long as the instance, which the caller holds: it is created with the
@@ -69,6 +74,25 @@ RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED 
     }
 }
 
+// rrdinstance_acquired_labels_acquire(), reusing a chart the caller already holds (in a cache, see
+// rrdinstance_rrdset_cached(), or in labels it keeps) instead of looking it up: the first of the held charts still
+// linked to the instance gives the labels, with a reference of its own on it. Either may be NULL; neither is changed.
+// A held chart gives its labels while it is linked even if it has been deleted meanwhile (its host archived, or the
+// chart freed): a holder's reference is what defers the delete callback that would hand these labels over to the
+// instance, so the instance has none of its own to give yet.
+RRDINSTANCE_LABELS_REF rrdinstance_labels_acquire_held(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED *held1, RRDSET_ACQUIRED *held2) {
+    RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
+    RRDSET_ACQUIRED *held[] = { held1, held2 };
+
+    for(size_t i = 0; i < _countof(held); i++) {
+        RRDSET *st = rrdset_acquired_to_rrdset(held[i]);
+        if(st && rrdinstance_rrdset_linked(ria, ri, st))
+            return (RRDINSTANCE_LABELS_REF){ .rsa = rrdset_acquired_dup(held[i]), .labels = st->rrdlabels };
+    }
+
+    return rrdinstance_acquired_labels_acquire(ria);
+}
+
 void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref) {
     rrdset_acquired_release(ref->rsa);
     ref->rsa = NULL;
@@ -95,13 +119,32 @@ RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria) {
     if(unlikely(!rsa))
         return NULL;
 
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-    if(unlikely(rrdinstance_rrdset_atomic_load(ri) != st || st->rrdcontexts.rrdinstance != ria)) {
+    if(unlikely(!rrdinstance_rrdset_linked(ria, ri, rrdset_acquired_to_rrdset(rsa)))) {
         rrdset_acquired_release(rsa);
         return NULL;
     }
 
     return rsa;
+}
+
+// The chart of this instance, for a caller that keeps the reference in *cache across several uses (a query keeps
+// one per instance, released with it). A held chart is reused only while it is still indexed and still linked to
+// this instance both ways - the same answer rrdinstance_rrdset_acquire() would give - otherwise it is released and
+// looked up again. Misses are not cached. No side effects (last_accessed is not touched). The chart returned is
+// borrowed from *cache: valid until the next call with the same cache, or until the cache is released.
+RRDSET *rrdinstance_rrdset_cached(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED **cache) {
+    if(*cache) {
+        RRDSET *st = rrdset_acquired_to_rrdset(*cache);
+        if(likely(!dictionary_acquired_item_is_deleted((const DICTIONARY_ITEM *)*cache) &&
+                  rrdinstance_rrdset_linked(ria, rrdinstance_acquired_value(ria), st)))
+            return st;
+
+        rrdset_acquired_release(*cache);
+        *cache = NULL;
+    }
+
+    *cache = rrdinstance_rrdset_acquire(ria);
+    return rrdset_acquired_to_rrdset(*cache);
 }
 
 RRDSET_ACQUIRED *rrdinstance_acquired_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria) {

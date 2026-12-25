@@ -173,6 +173,75 @@ ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN 
     return added;
 }
 
+// query_scope_foreach_host() for a caller that keeps the hosts after the walk: each host is pinned (see
+// metadata_lifetime_lock in rrdhost.h) just before it is matched and visited, so the callback can use it, and keep it
+// past the walk by setting *keep_pin (it then owns the pin, to be released with rrdhost_pin_release()). The walk
+// releases the pins nobody keeps right after each visit, so a host is pinned only while it is visited or kept: a
+// remover that finds it pinned gives up. A host that cannot be pinned (being removed) is skipped and adds nothing
+// to the versions. host_node_id_str gets the node id each host was matched with, for the callback.
+//
+// It waits for rrd_rdlock() for every host: call it only from a thread that no rrd_wrlock() holder waits on (see
+// rrdhost_apply_by_machine_guid()), holding no side of the rrd lock. Kept pins MUST be released on the same thread.
+ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
+                                        foreach_host_pinned_cb_t cb, void *data,
+                                        struct query_versions *versions,
+                                        char *host_node_id_str) {
+    char uuid[UUID_STR_LEN];
+    if(!host_node_id_str) host_node_id_str = uuid;
+    host_node_id_str[0] = '\0';
+
+    size_t entries = dictionary_entries(rrdhost_root_index);
+    QUERY_SCOPE_HOSTS_FILTER scope_hosts, hosts;
+    query_scope_hosts_filter_init(&scope_hosts, scope_hosts_sp, entries);
+    query_scope_hosts_filter_init(&hosts, hosts_sp, entries);
+
+    RRDHOST *host;
+    ssize_t added = 0;
+    struct query_versions v = { 0 };
+
+    // reentrant: no index lock is held in the loop, so waiting for rrd_rdlock() here cannot invert the order of a
+    // writer that changes the index under rrd_wrlock()
+    dfe_start_reentrant(rrdhost_root_index, host) {
+        // The walk holds the index item, not the host: a remover unlinks the host from the index (marking our item
+        // deleted) under rrd_wrlock() before freeing it, so an item still not deleted under rrd_rdlock() is a host
+        // still allocated, and once pinned no remover can take it. A deleted item's host is not touched.
+        rrd_rdlock();
+        bool pinned = !dictionary_acquired_item_is_deleted(host_dfe.item) && rrdhost_pin_try(host);
+        rrd_rdunlock();
+
+        if(!pinned)
+            continue;
+
+        QUERY_SCOPE_HOST_MATCH match = query_scope_host_match(host, &scope_hosts, &hosts, host_node_id_str);
+        if(match == QUERY_SCOPE_HOST_OUT_OF_SCOPE) {
+            rrdhost_pin_release(host);
+            continue;
+        }
+
+        query_scope_versions_add(&v, host);
+
+        bool keep_pin = false;
+        ssize_t ret = cb(data, host, match == QUERY_SCOPE_HOST_QUERYABLE, &keep_pin);
+        if(!keep_pin)
+            rrdhost_pin_release(host);
+
+        if(ret < 0) {
+            added = ret;
+            break;
+        }
+        added += ret;
+    }
+    dfe_done(host);
+
+    query_scope_hosts_filter_cleanup(&scope_hosts);
+    query_scope_hosts_filter_cleanup(&hosts);
+
+    if(versions)
+        *versions = v;
+
+    return added;
+}
+
 // Pins every queryable host in scope (see metadata_lifetime_lock in rrdhost.h), so the caller can keep
 // using them after the walk - from other threads too - until query_scope_hosts_unpin(). A host that
 // cannot be pinned is left out: a removal holds it, or is trying to take it at that moment (an attempt
