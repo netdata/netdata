@@ -343,17 +343,25 @@ func TestRunningQueries_Errors(t *testing.T) {
 			info: ServerInfo{
 				MajorVersion: 15,
 			},
-			prepare: func(m sqlmock.Sqlmock) { m.ExpectQuery("dm_os_waiting_tasks").WillReturnError(denied) },
+			prepare: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("dm_os_waiting_tasks").WillReturnError(denied)
+				m.ExpectQuery("ORIGINAL_LOGIN").WithArgs("VIEW SERVER STATE").
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
+			},
 			status:  403,
-			message: "running-queries requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];",
+			message: missingServerPermission("monitoring", "VIEW SERVER STATE"),
 		},
 		"no permission on SQL Server 2022": {
 			info: ServerInfo{
 				MajorVersion: 16,
 			},
-			prepare: func(m sqlmock.Sqlmock) { m.ExpectQuery("dm_os_waiting_tasks").WillReturnError(denied) },
+			prepare: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("dm_os_waiting_tasks").WillReturnError(denied)
+				m.ExpectQuery("ORIGINAL_LOGIN").WithArgs("VIEW SERVER PERFORMANCE STATE").
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
+			},
 			status:  403,
-			message: "running-queries requires VIEW SERVER PERFORMANCE STATE permission. Grant with: GRANT VIEW SERVER PERFORMANCE STATE TO [netdata_user];",
+			message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 		"timeout": {
 			cfg: RunningQueriesConfig{

@@ -24,7 +24,10 @@ func (c *storeCore) recordMeasureSetGaugeSetPoint(desc *instrumentDescriptor, sc
 func (c *storeCore) stageMeasureSetGaugePoint(desc *instrumentDescriptor, scope HostScope, point MeasureSetPoint, sets []LabelSet) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.stageMeasureSetGaugePointLocked(desc, scope, point, sets)
+}
 
+func (c *storeCore) stageMeasureSetGaugePointLocked(desc *instrumentDescriptor, scope HostScope, point MeasureSetPoint, sets []LabelSet) {
 	if c.active == nil {
 		panic(errCycleInactive)
 	}
@@ -42,6 +45,13 @@ func (c *storeCore) stageMeasureSetGaugePoint(desc *instrumentDescriptor, scope 
 	}
 
 	key := makeSeriesKey(scope.ScopeKey, desc.name, labelsKey)
+	// Reuse the scalar gauge path only after point, label and scope validation.
+	if desc.inlineMeasureGauge() {
+		if entry := c.stageGaugeLocked(desc, scope, labels, labelsKey, key); entry != nil {
+			entry.value = point.Values[0]
+		}
+		return
+	}
 	entry, ok := c.active.measureSetGauges[key]
 	if ok && entry.desc != desc {
 		canonical, proceed := c.reconcileSameKeyDesc(key, entry.desc, desc)

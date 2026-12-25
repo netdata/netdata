@@ -5,13 +5,13 @@
 package mssqlfunc
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +30,7 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		lab.waitBlocked(t, waiter)
 
 		blocked, wait := lab.blockedSessions(t, lab.admin)
-		age := lab.oldestTransaction(t, lab.admin)
+		age := lab.oldestTransaction(t)
 		assert.Equal(t, 1, blocked)
 		assert.Positive(t, wait)
 		assert.Greater(t, age, wait)
@@ -38,7 +38,7 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		_, laterWait := lab.blockedSessions(t, lab.admin)
 		assert.InDelta(t, wait+2*time.Second, laterWait, float64(time.Second))
-		assert.InDelta(t, age+2*time.Second, lab.oldestTransaction(t, lab.admin), float64(time.Second))
+		assert.InDelta(t, age+2*time.Second, lab.oldestTransaction(t), float64(time.Second))
 
 		holder.exec("ROLLBACK")
 		lab.requireNothingOpen(t)
@@ -48,10 +48,20 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		lab.requireNothingOpen(t)
 		lab.open(t, "idle").exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
 		time.Sleep(1100 * time.Millisecond)
-		assert.Positive(t, lab.oldestTransaction(t, lab.admin))
+		assert.Positive(t, lab.oldestTransaction(t))
 		blocked, wait := lab.blockedSessions(t, lab.admin)
 		assert.Zero(t, blocked)
 		assert.Zero(t, wait)
+	})
+
+	// SQL Server 2022 takes a second or more for the first use of a named time zone, also after this command.
+	t.Run("a transaction on a server that has just started", func(t *testing.T) {
+		lab.open(t, "idle").exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		lab.exec(t, "DBCC FREESYSTEMCACHE('ALL') WITH NO_INFOMSGS")
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		var seconds int64
+		assert.NoError(t, lab.admin.QueryRowContext(ctx, QueryOldestTransaction).Scan(&seconds))
 	})
 
 	t.Run("a running query without a transaction", func(t *testing.T) {
@@ -60,18 +70,16 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		reader.start("SELECT COUNT(*) FROM dbo.big; WAITFOR DELAY '00:01:00'")
 		lab.waitForDelay(t, reader)
 		time.Sleep(1100 * time.Millisecond)
-		assert.Zero(t, lab.oldestTransaction(t, lab.admin))
+		assert.Zero(t, lab.oldestTransaction(t))
 	})
 
 	t.Run("restricted logins", func(t *testing.T) {
-		permission := newRouter(&testDeps{
-			info: lab.info,
-		}, logger.New(), FunctionsConfig{}).serverStatePermission()
+		permission := lab.info.serverStatePermission()
 		granted, refused := lab.newLogin(t), lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
 		for name, query := range map[string]string{
 			"blocked sessions":   QueryBlockedSessions,
-			"oldest transaction": lab.info.OldestTransactionQuery(),
+			"oldest transaction": QueryOldestTransaction,
 		} {
 			_, err := granted.db.ExecContext(t.Context(), query)
 			assert.NoError(t, err, name)
@@ -113,7 +121,7 @@ func (l *sessionLab) requireNothingOpen(t *testing.T) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		blocked, wait := l.blockedSessions(t, l.admin)
-		return blocked == 0 && wait == 0 && l.oldestTransaction(t, l.admin) == 0
+		return blocked == 0 && wait == 0 && l.oldestTransaction(t) == 0
 	}, 15*time.Second, 50*time.Millisecond, "the server has other blocked sessions or open transactions")
 }
 
@@ -125,15 +133,10 @@ func (l *sessionLab) blockedSessions(t *testing.T, db Queryer) (int, time.Durati
 	return blocked, milliseconds(waitMs)
 }
 
-func (l *sessionLab) oldestTransaction(t *testing.T, db Queryer) time.Duration {
+func (l *sessionLab) oldestTransaction(t *testing.T) time.Duration {
 	t.Helper()
 	var seconds int64
-	err := sessionReader{
-		db: db,
-	}.query(t.Context(), func(rows *sql.Rows) error {
-		return rows.Scan(&seconds)
-	}, l.info.OldestTransactionQuery())
-	require.NoError(t, err)
+	require.NoError(t, l.admin.QueryRowContext(t.Context(), QueryOldestTransaction).Scan(&seconds))
 	return time.Duration(seconds) * time.Second
 }
 

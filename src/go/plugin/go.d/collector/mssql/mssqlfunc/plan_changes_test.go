@@ -576,7 +576,7 @@ func describePlanChange(c planChange) string {
 		return fmt.Sprintf("%.2f ms", u.average(u.duration))
 	}
 	extra := "-"
-	if e := c.extra(); e.Valid {
+	if e := c.extraTime(); e.Valid {
 		extra = fmt.Sprintf("%.2f", e.V)
 	}
 	text := fmt.Sprintf(

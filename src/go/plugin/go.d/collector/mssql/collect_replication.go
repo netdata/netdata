@@ -12,9 +12,21 @@ const noLatency = 999999
 
 // collectReplication reads the distribution database, which exists only on a distributor.
 func (c *Collector) collectReplication(ctx context.Context) {
-	if err := runInOrder(ctx, c.collectPublications, c.collectSubscriptions); err != nil {
+	if err := c.collectPublicationsAndSubscriptions(ctx); err != nil {
 		c.Debugf("replication metrics are unavailable (replication may not be configured): %v", err)
 	}
+}
+
+func (c *Collector) collectPublicationsAndSubscriptions(ctx context.Context) error {
+	var publications, subscriptions bool
+	err := c.queryRow(ctx, queryReplicationAccess, "replication permissions", &publications, &subscriptions)
+	if err != nil || !publications {
+		return err
+	}
+	if err := c.collectPublications(ctx); err != nil || !subscriptions {
+		return err
+	}
+	return c.collectSubscriptions(ctx)
 }
 
 func (c *Collector) collectPublications(ctx context.Context) error {

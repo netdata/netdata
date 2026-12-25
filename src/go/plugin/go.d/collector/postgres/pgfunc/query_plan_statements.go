@@ -40,7 +40,7 @@ type viewStatement struct {
 	identity      CaptureStatement
 	calls         int64
 	totalTime     float64 // milliseconds
-	own           bool    // its text starts with StatementMarker: Netdata's own statement
+	own           bool    // its text has StatementMarker: Netdata's own statement
 	// queryPlanRowID is the Row ID that Query Plan lists the statement by: rowID, or for a chart, see
 	// queryPlanRowIDColumn.
 	queryPlanRowID string

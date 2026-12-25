@@ -17,6 +17,7 @@ import (
 
 const (
 	queryPlanMethodID = "query-plan"
+	queryPlanName     = "Query Plan"
 	queryPlanFunction = "mssql:" + queryPlanMethodID
 	queryPlanHelp     = "The execution plans of a query that Query Store recorded, one row per operator. " +
 		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " +
@@ -35,7 +36,7 @@ const (
 func queryPlanFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryPlanMethodID,
-		Name:           "Query Plan",
+		Name:           queryPlanName,
 		UpdateEvery:    300, // a plan seldom changes
 		Help:           queryPlanHelp,
 		RequireCloud:   true,
@@ -113,14 +114,10 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	timeout := r.cfg.queryPlanTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
 		response, err := f.respond(queryCtx, req.Info, request)
-		switch {
-		case err == nil:
-			return response
-		case errors.Is(err, errStatementGone), errors.Is(err, errPlanGone):
-			return funcapi.ErrorResponse(404, "%s", err)
-		default:
-			return r.queryStoreErrorResponse(queryCtx, queryPlanMethodID, timeout, err)
+		if err != nil {
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
+		return response
 	})
 }
 
@@ -148,27 +145,18 @@ func parseQueryPlanRequest(req funcapi.RawMethodRequest) (queryPlanRequest, erro
 			return queryPlanRequest{}, errors.New("plan must be auto or a plan ID")
 		}
 	}
-	if statement == noStatementID {
-		return queryPlanRequest{}, errors.New("this row names databases without data, so it has no query plan")
-	}
-	if statement != "" {
-		id, ok := parseQueryStoreStatement(statement)
-		if !ok {
-			return queryPlanRequest{}, errors.New("statement is not one of the listed queries")
-		}
-		request.statement = &id
+	if request.statement, err = requestedStatement(statement); err != nil {
+		return queryPlanRequest{}, err
 	}
 	return request, nil
 }
-
-var errPlanGone = errors.New("Query Store does not have this plan of the query, or not anymore")
 
 func (f *funcQueryPlan) respond(
 	ctx context.Context,
 	info bool,
 	request queryPlanRequest,
 ) (*funcapi.FunctionResponse, error) {
-	store, err := newQueryStoreReader(ctx, f.router.queryStore)
+	store, err := newQueryStoreReader(ctx, f.router.queryStore, queryPlanName, request.statement)
 	if err != nil {
 		return nil, err
 	}

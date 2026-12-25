@@ -37,6 +37,14 @@ func NewCollectorStore(opts ...CollectorStoreOption) CollectorStore {
 // AsCycleManagedStore exposes runtime cycle control for stores created by NewCollectorStore.
 // This is intended for runtime internals, not collector code.
 func AsCycleManagedStore(s CollectorStore) (CycleManagedStore, bool) {
+	managed, ok := asManagedStore(s)
+	if !ok {
+		return nil, false
+	}
+	return managed, true
+}
+
+func asManagedStore(s CollectorStore) (*managedStore, bool) {
 	switch v := s.(type) {
 	case *managedStore:
 		return v, true

@@ -6,12 +6,19 @@ modules:
       module_name: pihole
       monitored_instance:
         name: Pi-hole
+        description: "Monitor the DNS queries that Pi-hole answers, blocks, and forwards, its active clients, and the size and age of its blocklist."
         link: https://pi-hole.net
         icon_filename: pihole.png
         categories:
           - data-collection.networking
       keywords:
         - pihole
+        - pi-hole
+        - ftl
+        - dns
+        - ad blocker
+        - blocklist
+        - gravity
       related_resources:
         integrations:
           list: []
@@ -20,41 +27,68 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Pi-hole instances using [Pi-hole API 6.0](https://ftl.pi-hole.net/master/docs/).
-          
-          It collects DNS query statistics including total queries, blocked domains, query types, resolution status, and client information.
-          
-          **Note**: This collector is not compatible with Pi-hole versions earlier than v6.0.
-        method_description: ""
+          Monitor Pi-hole, the DNS server that blocks ads and trackers for your whole network.
+
+          See how many DNS queries Pi-hole answers from its cache, blocks, or forwards to an upstream server, the types of the queries and replies, and the number of active clients. The charts also show the size of the blocklist, which Pi-hole calls gravity, and the time since its last update.
+        method_description: |
+          Netdata logs in to the [REST API](https://docs.pi-hole.net/api/) of the Pi-hole web server with a password. Then, every time it collects data, it sends two requests: `GET /api/auth` checks that the session is still valid, and `GET /api/stats/summary` reads the statistics. When the job stops, Netdata logs out.
+
+          Netdata reads only totals, not the names of domains or clients. It does not change Pi-hole settings and sends no DNS queries.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | An app password of Pi-hole, or the password of its web interface | Always. An app password cannot change the Pi-hole configuration by default, but it can turn off blocking and edit the domain lists. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Pi-hole instances running on:
-            
-            - localhost that are listening on port 80
-            - within Docker containers
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one for Pi-hole on the same host: the `net_listeners` discoverer matches a `pihole-FTL` process that listens on port 80, and creates a job named `local` with the discovered address. The rule is in `go.d/sd/net_listeners.conf`.
 
-            > **Note that the Pi-hole API 6.0 requires a password**. 
-            > While Netdata can automatically detect Pi-hole instances and create data collection jobs, these jobs will fail unless you provide the necessary credentials.
+            :::info
+
+            The discovered job has no password, so it always fails with `'password' not set`. Add a job named `local` with `url` and `password` to `go.d/pihole.conf`. It replaces the discovered job.
+
+            :::
+
+            Also add a job if the web server of Pi-hole uses another port, or if Pi-hole runs on another host or in a container with its own network. Service discovery does not find it there.
         limits:
-          description: ""
+          description: |
+            - Netdata needs Pi-hole v6.0 or later. Earlier versions do not have this API.
+            - The percentage of blocked queries and the number of active clients cover the last 24 hours, not the last second.
+            - Pi-hole counts only the queries of the last 24 hours. Every 10 minutes it removes the older ones from its totals, and the charts in queries/s and replies/s then show one value that is too low, often 0.
         performance_impact:
-          description: ""
+          description: |
+            Netdata sends two requests in each collection, which is every second by default. Pi-hole answers with about 1 KB in total. To send fewer requests, raise `update_every`.
+
+            A running job uses one of the sessions of the Pi-hole API, 16 by default (`webserver.api.max_sessions`).
     setup:
       prerequisites:
         list:
-          - title: Pi-hole v6.0 or newer
+          - title: Create an app password for Netdata
             description: |
-              This collector requires Pi-hole v6.0 or newer as it uses the [Pi-hole API 6.0](https://ftl.pi-hole.net/master/docs/).
-          - title: Authentication credentials
-            description: |
-              Pi-hole administrator password is required for API authentication. Make sure to configure this in the collector settings even when using auto-detection.
+              Netdata needs a password for the Pi-hole API. An app password works with and without two-factor authentication. By default, it cannot change the Pi-hole configuration, but it can turn off blocking and edit the domain lists, so keep it as safe as the main password.
+
+              :::caution
+
+              Pi-hole has only one app password. If another application already uses it, give the same password to Netdata: a new one replaces it and logs out that application.
+
+              :::
+
+              1. In the Pi-hole web interface, open **Settings** > **Web interface / API**, and switch the page from **Basic** to **Expert**.
+              2. Click **Configure app password**, and copy the password. Pi-hole shows it only once.
+              3. Click **Enable new app password**.
+              4. Check the password from the Netdata host. The answer must contain `"valid":true`:
+
+                 ```bash
+                 curl -d '{"password":"YOUR_APP_PASSWORD"}' http://127.0.0.1/api/auth
+                 ```
+
+              The password of the web interface works too, but not with two-factor authentication.
       configuration:
         file:
           name: go.d/pihole.conf
@@ -65,109 +99,110 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Pi-hole web server, without `/admin`.
               default_value: http://127.0.0.1
               required: true
               group: Target
+              detailed_description: |
+                Netdata adds the paths of the API itself. Add the port if it is not the default one, for example `http://192.0.2.10:8080`. Pi-hole has its ports in the setting `webserver.port`.
+
+                If Pi-hole redirects HTTP to HTTPS, start the URL with `https://`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
-            - name: username
-              description: Username for Basic HTTP authentication.
-              default_value: ""
-              required: true
-              group: HTTP Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: App password of Pi-hole, or the password of its web interface.
               default_value: ""
               required: true
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              group: Auth
+              detailed_description: |
+                Prerequisites shows how to create an app password. If Pi-hole has no password, set any text here: Pi-hole then accepts every password.
+
+                The examples read the password from the environment of the Netdata service. See [secrets](/src/collectors/SECRETS.md) for this and the other ways to refer to a secret.
+            - name: username
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Pi-hole has no usernames. Set this only for a reverse proxy in front of Pi-hole that asks for HTTP basic authentication with the same password. If the proxy has another password, set an `Authorization` header in `headers` instead.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:PIHOLE_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before Pi-hole. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -184,46 +219,223 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Pi-hole on the same host. The app password comes from the environment of the Netdata service.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1
-                    password: Gv7#pQm9Xy
-            - name: HTTPS with self-signed certificate
-              description: Remote instance with enabled HTTPS and self-signed certificate.
+                    password: ${env:PIHOLE_PASSWORD}
+            - name: Pi-hole that starts later
+              description: Pi-hole can start after Netdata. If the job cannot start, Netdata tries again every minute.
               config: |
                 jobs:
                   - name: local
-                    url: https://203.0.113.11
+                    url: http://127.0.0.1
+                    password: ${env:PIHOLE_PASSWORD}
+                    autodetection_retry: 60
+            - name: HTTPS with the certificate that Pi-hole creates
+              description: Pi-hole creates its own certificate and replaces it before it expires, every few weeks by default. Netdata does not check it here, so use this only on a network that you trust.
+              config: |
+                jobs:
+                  - name: pihole
+                    url: https://192.0.2.10
+                    password: ${env:PIHOLE_PASSWORD}
                     tls_skip_verify: yes
-                    password: bT4@zK1wVr
+            - name: HTTPS with your own certificate
+              description: Pi-hole has a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: pihole
+                    url: https://pihole.example.com
+                    password: ${env:PIHOLE_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+
+                A primary and a secondary Pi-hole.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1
-                    password: Gv7#pQm9Xy
-                
-                  - name: remote
-                    url: http://203.0.113.10
-                    password: bT4@zK1wVr
+                  - name: primary
+                    url: http://192.0.2.10
+                    password: ${env:PIHOLE_PRIMARY_PASSWORD}
+
+                  - name: secondary
+                    url: http://192.0.2.11
+                    password: ${env:PIHOLE_SECONDARY_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: 'password' not set"
+            cause: |
+              The job has no `password`. A job that service discovery creates never has one.
+            fix: |
+              Create an app password as Prerequisites shows. For a discovered Pi-hole, add a job named `local` with `url` and `password` to `go.d/pihole.conf`.
+          - error: "Pi-hole rejected the login; check the password: POST '`url`/api/auth' returned HTTP status code: 401 (`reason`)"
+            cause: |
+              With the reason `password incorrect`, `password` is wrong. An app password also stops working when somebody creates a new one, because Pi-hole has only one.
+
+              With the reason `no password set, but request from another website`, Pi-hole has no password. It then accepts only requests to its IP address or to one of its own names, and `url` has another name.
+            fix: |
+              Set `password` to the current app password, or create a new one as Prerequisites shows.
+
+              For a Pi-hole without a password, use its IP address in `url`, or set a password in Pi-hole with `sudo pihole setpassword`.
+          - error: "a redirect dropped the password from the login request; set 'url' to the address that it leads to: POST '`url`/api/auth' returned HTTP status code: 401 (no SID provided)"
+            cause: |
+              A reverse proxy in front of Pi-hole redirects `url` to another address, usually from HTTP to HTTPS, with the HTTP status 301, 302, or 303. The password does not survive such a redirect.
+            fix: |
+              Print the address that the redirect leads to:
+
+              ```bash
+              curl -sS -o /dev/null -w '%{redirect_url}\n' http://pihole.example.com/api/auth
+              ```
+
+              Set `url` to this address without `/api/auth`, for example `https://pihole.example.com`.
+          - error: "Pi-hole did not accept the login request; set an app password if it uses two-factor authentication, and leave '/admin' out of 'url': POST '`url`/api/auth' returned HTTP status code: 400 (`reason`)"
+            cause: |
+              - With the reason `No 2FA token found in JSON payload`, Pi-hole uses two-factor authentication, and `password` is the password of the web interface.
+              - With the reason `Bad request`, `url` ends with `/admin`.
+            fix: |
+              Create an app password as Prerequisites shows, and set it as `password`. Set `url` to the address without a path, for example `http://127.0.0.1`.
+          - error: "Pi-hole accepts no login for now: it has too many sessions or login attempts: POST '`url`/api/auth' returned HTTP status code: 429 (`reason`)"
+            cause: |
+              - With the reason `API seats exceeded`, all sessions of the Pi-hole API are in use. Its web interface and other applications use them too. Pi-hole ends a session at logout, or 30 minutes after its last request. Netdata uses only one, but every login that takes longer than `timeout` leaves one more behind.
+              - With the reason `Rate-limiting login attempts`, Pi-hole got more than three logins in one second.
+            fix: |
+              If the log of the job also has `context deadline exceeded` for `/api/auth`, raise `timeout`. Otherwise, find the application that logs in without logging out. The web interface lists the sessions in **Settings** > **Web interface / API**, in **Expert** mode. If you need more of them, raise the limit on the Pi-hole host:
+
+              ```bash
+              sudo pihole-FTL --config webserver.api.max_sessions 32
+              ```
+
+              For too many logins, restart the job. Set `autodetection_retry` if this happens again.
+          - error: "the response is not from the Pi-hole v6 API; check 'url' and the Pi-hole version: POST '`url`/api/auth' returned HTTP status code: 404 (Not Found)"
+            cause: |
+              - Pi-hole is older than v6.0.
+              - `url` has a path, or it is the address of another web server.
+            fix: |
+              Set `url` to the address of the Pi-hole web server only, for example `http://127.0.0.1`. Check the version with `pihole -v`, and update a Pi-hole that is older than v6.0.
+          - error: "the response is not from the Pi-hole v6 API; check 'url' and the Pi-hole version: error on parsing response from '`url`/api/auth': invalid character `'<'` looking for beginning of value"
+            cause: |
+              A web server answered with an HTML page: `url` is the address of another web server, or a proxy in front of Pi-hole returned its own page, such as a login page.
+            fix: |
+              Set `url` to the address of the Pi-hole web server, and check it with the `curl` command from Prerequisites.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`:
+
+              - Pi-hole is down, or its web server uses another port.
+              - Netdata or Pi-hole runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the port on the Pi-hole host, and set it in `url`:
+
+              ```bash
+              sudo pihole-FTL --config webserver.port
+              ```
+
+              For a Pi-hole in a container, publish its web port and use the published one. If Pi-hole starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": EOF"
+            cause: |
+              Pi-hole closed the connection without an answer:
+
+              - The access list of its web server (`webserver.acl`) does not have the address of Netdata.
+              - `url` starts with `http://`, but the port accepts only HTTPS.
+            fix: |
+              Print the access list on the Pi-hole host, and add the address of Netdata if the list is not empty, for example `+192.0.2.20`:
+
+              ```bash
+              sudo pihole-FTL --config webserver.acl
+              ```
+
+              If the port accepts only HTTPS, start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": context deadline exceeded"
+            cause: |
+              Pi-hole did not answer within `timeout`. The message can end with `(Client.Timeout exceeded while awaiting headers)`, or start with `net/http: request canceled`.
+
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - Pi-hole runs on a slow device. The login takes longer than the other requests, because Pi-hole has to check the password.
+            fix: |
+              Run the `curl` command from Prerequisites on the Netdata host with the address in `url`. If it is slow, raise `timeout` before you set `autodetection_retry`: each login that Netdata gives up on still uses one of the sessions of Pi-hole for 30 minutes. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name does not resolve on the Netdata host. If the name is `pi.hole` and `url` has another address, Pi-hole redirected the request to HTTPS.
+            fix: |
+              Correct the host name, or use the IP address of Pi-hole. After a redirect, start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the port accepts only HTTP.
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port, which is 443 by default.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, and the certificate of Pi-hole contains only names. The certificate that Pi-hole creates itself contains only `pi.hole` and the name in `webserver.domain`.
+            fix: |
+              Give Pi-hole a certificate for its host name (`webserver.tls.cert`), use this name in `url`, and set `tls_ca` if your own certificate authority signed it.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the password.
+
+              :::
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The Netdata host does not trust the authority that signed the certificate. This is always so for the certificate that Pi-hole creates itself.
+            fix: |
+              For your own certificate, set `tls_ca` to the certificate of the authority that signed it.
+
+              Do not set `tls_ca` for the certificate that Pi-hole creates: Pi-hole replaces its authority together with the certificate, every few weeks by default. Give Pi-hole your own certificate (`webserver.tls.cert`), or set `tls_skip_verify: yes` on a network that you trust.
+          - error: "error on HTTP request to '`url`/api/auth': Post \"`url`/api/auth\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The host name in `url` is not in the certificate of Pi-hole.
+            fix: |
+              Use one of the names that the message lists, or give Pi-hole a certificate for the host name in `url`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart the job.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `192.0.2.10:8080`, or its port is not a number. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`.
+          - error: "error on HTTP request to '`url`': Post \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `pi.hole:8080` or `192.0.2.10`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://pi.hole:8080`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PIHOLE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+            fix: |
+              To see the full message, copy the job to `go.d/pihole.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches Pi-hole.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - Destination: `cached` queries got their answer from the cache of Pi-hole or from its local DNS records, `blocked` ones were blocked, and `forwarded` ones went to an upstream server.
+        - Gravity list: the domains that Pi-hole blocks because of your blocklists. By default, Pi-hole updates the list once a week. The chart with the time since the last update has a gap while Pi-hole does not know this time.
+        - Status: why Pi-hole blocked a query, or how it answered it:
+
+        | Status | Meaning |
+        |---|---|
+        | `GRAVITY`, `DENYLIST`, `REGEX` | Blocked by a blocklist, by a domain that you denied, or by a regular expression that you denied. With `_CNAME` at the end, the domain is an alias of a blocked one. |
+        | `EXTERNAL_BLOCKED_*` | Blocked by the upstream server. |
+        | `SPECIAL_DOMAIN` | Blocked because of a Pi-hole setting for special domains, such as the ones of iCloud Private Relay. |
+        | `DBBUSY` | The database of Pi-hole was busy. Pi-hole counts these queries as blocked. |
+        | `CACHE`, `CACHE_STALE` | Answered from the cache or from local DNS records. A stale answer had already expired. |
+        | `FORWARDED`, `RETRIED`, `RETRIED_DNSSEC` | Sent to an upstream server, for the first time or again. |
+        | `IN_PROGRESS` | The same query was already on its way to an upstream server. |
+        | `UNKNOWN` | Pi-hole does not know the result yet. |
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to one Pi-hole.
           labels: []
           metrics:
             - name: pihole.dns_queries_total
@@ -252,7 +464,7 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: A
-                - name: AAA
+                - name: AAAA
                 - name: ANY
                 - name: SRV
                 - name: SOA
@@ -291,8 +503,8 @@ modules:
                 - name: SPECIAL_DOMAIN
                 - name: CACHE_STALE
                 - name: EXTERNAL_BLOCKED_EDE15
-            - name: pihole.dns_replies_by_status
-              description: Pi-hole DNS Replies by Status
+            - name: pihole.dns_replies_by_type
+              description: Pi-hole DNS Replies by Type
               unit: replies/s
               chart_type: stacked
               dimensions:

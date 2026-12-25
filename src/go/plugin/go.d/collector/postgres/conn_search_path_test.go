@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	checkPathSent = "/* netdata */ " + sessionSearchPathSQL
-	beginSent     = "/* netdata */ BEGIN; /* netdata */ SET LOCAL search_path TO pg_catalog, pg_temp"
-	commitSent    = "/* netdata */ COMMIT"
-	querySent     = "/* netdata */ SELECT 1"
-	targetSent    = "select pg_is_in_recovery()" // the driver's own statement
+	beginSent  = "BEGIN /* netdata */; SET /* netdata */ LOCAL search_path TO pg_catalog, pg_temp"
+	commitSent = "COMMIT /* netdata */"
+	querySent  = "SELECT /* netdata */ 1"
+	targetSent = "select pg_is_in_recovery()" // the driver's own statement
 )
+
+var checkPathSent = markStatement(sessionSearchPathSQL)
 
 func TestCatalogConnector(t *testing.T) {
 	const path = "pg_catalog, pg_temp"
@@ -296,7 +297,7 @@ func TestLocalPathConn(t *testing.T) {
 			want: []string{beginSent, querySent, commitSent},
 		},
 		"failed query": {
-			failing: "SELECT 1",
+			failing: querySent,
 			run:     run,
 			want:    []string{beginSent, querySent, commitSent},
 			wantErr: failure,
@@ -318,7 +319,7 @@ func TestLocalPathConn(t *testing.T) {
 				_, err := db.Exec("ANALYZE")
 				return err
 			},
-			want: []string{beginSent, "/* netdata */ ANALYZE", commitSent},
+			want: []string{beginSent, "ANALYZE /* netdata */", commitSent},
 		},
 		"statements in a transaction, then a query": {
 			run: func(db *sql.DB) error {
@@ -345,11 +346,11 @@ func TestLocalPathConn(t *testing.T) {
 				return run(db)
 			},
 			want: []string{
-				"/* netdata */ BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; " +
-					"/* netdata */ SET LOCAL search_path TO pg_catalog, pg_temp",
-				"/* netdata */ LOCK TABLE stats IN ACCESS SHARE MODE",
+				"BEGIN /* netdata */ ISOLATION LEVEL READ COMMITTED READ ONLY; " +
+					"SET /* netdata */ LOCAL search_path TO pg_catalog, pg_temp",
+				"LOCK /* netdata */ TABLE stats IN ACCESS SHARE MODE",
 				querySent,
-				"/* netdata */ ROLLBACK",
+				"ROLLBACK /* netdata */",
 				beginSent, querySent, commitSent,
 			},
 		},

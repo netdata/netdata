@@ -10,62 +10,63 @@ import (
 
 // writeServer writes the readings of the charts that always exist.
 func (m *metrics) writeServer(res *pollResult) {
-	observeOrGap(m.nginx, res.nginx, nginxFields)
-	observeOrGap(m.connections, res.connections, connectionFields)
-	observeOrGap(m.ssl, res.ssl, sslFields)
-	observeOrGap(m.httpRequests, res.httpRequests, httpRequestFields)
+	writeSection(m.nginx, res.nginx, nginxFields)
+	writeSection(m.connections, res.connections, connectionFields)
+	writeSection(m.ssl, res.ssl, sslFields)
+	writeSection(m.httpRequests, res.httpRequests, httpRequestFields)
 }
 
-func observeOrGap[T any](r readings, answer *T, fields func(*T) map[string]metrix.SampleValue) {
-	if answer == nil {
-		r.observeGap()
-		return
+func writeSection[T any](r metrix.SnapshotMeasureSetGauge, answer *T, fields func(*T) map[string]metrix.SampleValue) {
+	var values map[string]float64
+	if answer != nil {
+		values = fields(answer)
 	}
-	r.ObserveFields(fields(answer))
+	r.ObserveExpected(values)
 }
 
-// trackEntities replaces the readings of all entities with those of a poll, without writing them.
-func (m *metrics) trackEntities(res *pollResult) {
-	for _, group := range m.entityGroups() {
-		group.reset()
-	}
-
+// observeSnapshot remembers entities even if they disappear before the first Collect.
+func (c *Collector) observeSnapshot(res *pollResult) error {
+	m := &c.metrics
 	for name, zone := range res.httpServerZones {
-		m.httpServerZones.track(entityKey{name: name}, httpServerZoneFields(&zone),
+		m.httpServerZones.Add(entityKey{name: name}, httpServerZoneFields(&zone),
 			metrix.Label{Key: "http_server_zone", Value: name})
 	}
 	for name, zone := range res.httpLocationZones {
-		m.httpLocationZones.track(entityKey{name: name}, httpZoneFields(&zone),
+		m.httpLocationZones.Add(entityKey{name: name}, httpZoneFields(&zone),
 			metrix.Label{Key: "http_location_zone", Value: name})
 	}
 	for name, upstream := range res.httpUpstreams {
-		m.trackHTTPUpstream(name, &upstream)
+		m.observeHTTPUpstream(name, &upstream)
 	}
 	for name, cache := range res.httpCaches {
-		m.httpCaches.track(entityKey{name: name}, httpCacheFields(&cache),
+		m.httpCaches.Add(entityKey{name: name}, httpCacheFields(&cache),
 			metrix.Label{Key: "http_cache", Value: name})
 	}
 	for name, zone := range res.streamServerZones {
-		m.streamServerZones.track(entityKey{name: name}, streamServerZoneFields(&zone),
+		m.streamServerZones.Add(entityKey{name: name}, streamServerZoneFields(&zone),
 			metrix.Label{Key: "stream_server_zone", Value: name})
 	}
 	for name, upstream := range res.streamUpstreams {
-		m.trackStreamUpstream(name, &upstream)
+		m.observeStreamUpstream(name, &upstream)
 	}
 	for name, zone := range res.resolverZones {
-		m.resolverZones.track(entityKey{name: name}, resolverZoneFields(&zone),
+		m.resolverZones.Add(entityKey{name: name}, resolverZoneFields(&zone),
 			metrix.Label{Key: "resolver_zone", Value: name})
 	}
+	for _, group := range m.entityGroups() {
+		group.EndPoll(3)
+	}
+	return nil
 }
 
-func (m *metrics) trackHTTPUpstream(name string, u *httpUpstream) {
+func (m *metrics) observeHTTPUpstream(name string, u *httpUpstream) {
 	nameLabel := metrix.Label{Key: "http_upstream_name", Value: name}
 	zoneLabel := metrix.Label{Key: "http_upstream_zone", Value: u.Zone}
 
-	m.httpUpstreams.track(entityKey{name: name, zone: u.Zone}, httpUpstreamFields(u), nameLabel, zoneLabel)
+	m.httpUpstreams.Add(entityKey{name: name, zone: u.Zone}, httpUpstreamFields(u), nameLabel, zoneLabel)
 	for i := range u.Peers {
 		p := &u.Peers[i]
-		m.httpPeers.track(entityKey{name: name, zone: u.Zone, address: p.Server}, httpPeerFields(p),
+		m.httpPeers.Add(entityKey{name: name, zone: u.Zone, address: p.Server}, httpPeerFields(p),
 			nameLabel, zoneLabel,
 			metrix.Label{Key: "http_upstream_server_address", Value: p.Server},
 			metrix.Label{Key: "http_upstream_server_name", Value: p.Name},
@@ -73,25 +74,18 @@ func (m *metrics) trackHTTPUpstream(name string, u *httpUpstream) {
 	}
 }
 
-func (m *metrics) trackStreamUpstream(name string, u *streamUpstream) {
+func (m *metrics) observeStreamUpstream(name string, u *streamUpstream) {
 	nameLabel := metrix.Label{Key: "stream_upstream_name", Value: name}
 	zoneLabel := metrix.Label{Key: "stream_upstream_zone", Value: u.Zone}
 
-	m.streamUpstreams.track(entityKey{name: name, zone: u.Zone}, streamUpstreamFields(u), nameLabel, zoneLabel)
+	m.streamUpstreams.Add(entityKey{name: name, zone: u.Zone}, streamUpstreamFields(u), nameLabel, zoneLabel)
 	for i := range u.Peers {
 		p := &u.Peers[i]
-		m.streamPeers.track(entityKey{name: name, zone: u.Zone, address: p.Server}, streamPeerFields(p),
+		m.streamPeers.Add(entityKey{name: name, zone: u.Zone, address: p.Server}, streamPeerFields(p),
 			nameLabel, zoneLabel,
 			metrix.Label{Key: "stream_upstream_server_address", Value: p.Server},
 			metrix.Label{Key: "stream_upstream_server_name", Value: p.Name},
 		)
-	}
-}
-
-// writeEntities publishes the tracked readings.
-func (m *metrics) writeEntities() {
-	for _, group := range m.entityGroups() {
-		group.write()
 	}
 }
 

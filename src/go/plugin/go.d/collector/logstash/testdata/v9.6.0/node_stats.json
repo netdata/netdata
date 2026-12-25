@@ -1,0 +1,470 @@
+{
+  "host": "<replaced>",
+  "version": "9.6.0",
+  "http_address": "0.0.0.0:9600",
+  "id": "<replaced>",
+  "name": "<replaced>",
+  "ephemeral_id": "<replaced>",
+  "snapshot": false,
+  "status": "yellow",
+  "pipeline": {
+    "workers": 16,
+    "batch_size": 125,
+    "batch_delay": 50
+  },
+  "jvm": {
+    "threads": {
+      "count": 39,
+      "peak_count": 43
+    },
+    "mem": {
+      "heap_used_percent": 44,
+      "heap_committed_in_bytes": 536870912,
+      "heap_max_in_bytes": 536870910,
+      "heap_used_in_bytes": 239602728,
+      "non_heap_used_in_bytes": 189366448,
+      "non_heap_committed_in_bytes": 198049792,
+      "pools": {
+        "old": {
+          "used_in_bytes": 146100984,
+          "peak_used_in_bytes": 146100984,
+          "committed_in_bytes": 202375168,
+          "max_in_bytes": 536870912,
+          "peak_max_in_bytes": 536870912
+        },
+        "young": {
+          "used_in_bytes": 80740352,
+          "peak_used_in_bytes": 298844160,
+          "committed_in_bytes": 320864256,
+          "max_in_bytes": -1,
+          "peak_max_in_bytes": -1
+        },
+        "survivor": {
+          "used_in_bytes": 12761392,
+          "peak_used_in_bytes": 35651584,
+          "committed_in_bytes": 13631488,
+          "max_in_bytes": -1,
+          "peak_max_in_bytes": -1
+        }
+      }
+    },
+    "gc": {
+      "collectors": {
+        "old": {
+          "collection_time_in_millis": 0,
+          "collection_count": 0
+        },
+        "young": {
+          "collection_time_in_millis": 430,
+          "collection_count": 13
+        }
+      }
+    },
+    "uptime_in_millis": 146215
+  },
+  "process": {
+    "open_file_descriptors": 93,
+    "peak_open_file_descriptors": 93,
+    "max_file_descriptors": 524288,
+    "mem": {
+      "total_virtual_in_bytes": 7303614464
+    },
+    "cpu": {
+      "total_in_millis": 99650,
+      "percent": 1,
+      "load_average": {
+        "1m": 63.77,
+        "5m": 33.37,
+        "15m": 14.99
+      }
+    }
+  },
+  "events": {
+    "in": 11884,
+    "filtered": 11633,
+    "out": 11633,
+    "duration_in_millis": 129011,
+    "queue_push_duration_in_millis": 126371
+  },
+  "flow": {
+    "input_throughput": {
+      "current": 95.94,
+      "last_1_minute": 90.54,
+      "lifetime": 88.72
+    },
+    "filter_throughput": {
+      "current": 96.05,
+      "last_1_minute": 90.54,
+      "lifetime": 86.85
+    },
+    "output_throughput": {
+      "current": 96.05,
+      "last_1_minute": 90.54,
+      "lifetime": 86.85
+    },
+    "queue_backpressure": {
+      "current": 0.9972,
+      "last_1_minute": 0.994,
+      "lifetime": 0.9436
+    },
+    "worker_concurrency": {
+      "current": 1.002,
+      "last_1_minute": 1.002,
+      "lifetime": 0.9634
+    }
+  },
+  "pipelines": {
+    "broken": {
+      "events": null,
+      "flow": null,
+      "plugins": {
+        "inputs": [],
+        "codecs": [],
+        "filters": [],
+        "outputs": []
+      },
+      "reloads": {
+        "last_failure_timestamp": "2026-12-25T08:57:51.445244111Z",
+        "failures": 44,
+        "last_success_timestamp": null,
+        "successes": 0,
+        "last_error": {
+          "message": "Unable to configure plugins: (PluginLoadingError) Couldn't find any filter plugin named 'nosuchplugin'. Are you sure this is correct? Trying to load the nosuchplugin filter plugin resulted in this error: Unable to load the requested plugin named nosuchplugin of type filter. The plugin is not installed.",
+          "backtrace": []
+        }
+      },
+      "queue": null,
+      "pipeline": {
+        "workers": null,
+        "batch_size": null,
+        "batch_delay": null
+      }
+    },
+    "logs.eu": {
+      "events": {
+        "duration_in_millis": 128956,
+        "out": 11500,
+        "in": 11751,
+        "queue_push_duration_in_millis": 126703,
+        "filtered": 11500
+      },
+      "flow": {
+        "worker_concurrency": {
+          "current": 0.9999,
+          "last_1_minute": 0.9998,
+          "lifetime": 0.9823
+        },
+        "worker_utilization": {
+          "current": 99.99,
+          "last_1_minute": 99.98,
+          "lifetime": 98.23
+        },
+        "filter_throughput": {
+          "current": 100.4,
+          "last_1_minute": 89.94,
+          "lifetime": 87.58
+        },
+        "input_throughput": {
+          "current": 100.4,
+          "last_1_minute": 89.94,
+          "lifetime": 89.49
+        },
+        "output_throughput": {
+          "current": 100.4,
+          "last_1_minute": 89.94,
+          "lifetime": 87.58
+        },
+        "queue_backpressure": {
+          "current": 0.9966,
+          "last_1_minute": 0.9938,
+          "lifetime": 0.9652
+        }
+      },
+      "plugins": {
+        "inputs": [],
+        "codecs": [],
+        "filters": [],
+        "outputs": []
+      },
+      "reloads": {
+        "last_failure_timestamp": null,
+        "failures": 0,
+        "last_success_timestamp": null,
+        "successes": 0,
+        "last_error": null
+      },
+      "queue": {
+        "type": "memory",
+        "events_count": 0,
+        "queue_size_in_bytes": 0,
+        "max_queue_size_in_bytes": 0
+      },
+      "pipeline": {
+        "workers": 1,
+        "batch_size": 125,
+        "batch_delay": 50
+      },
+      "batch": {
+        "event_count": {
+          "current": 0,
+          "average": {
+            "lifetime": 0
+          },
+          "p50": {
+            "last_1_minute": 0
+          },
+          "p90": {
+            "last_1_minute": 0
+          }
+        },
+        "byte_size": {
+          "current": 0,
+          "average": {
+            "lifetime": 0
+          },
+          "p50": {
+            "last_1_minute": 0,
+            "lifetime": 0
+          },
+          "p90": {
+            "last_1_minute": 0,
+            "lifetime": 0
+          },
+          "max": {
+            "last_1_minute": 0,
+            "lifetime": 0
+          }
+        }
+      },
+      "hash": "<replaced>",
+      "ephemeral_id": "<replaced>"
+    },
+    "logs_eu": {
+      "events": {
+        "duration_in_millis": 171,
+        "out": 129,
+        "in": 129,
+        "queue_push_duration_in_millis": 19,
+        "filtered": 129
+      },
+      "flow": {
+        "worker_concurrency": {
+          "current": 0.0005841,
+          "last_1_minute": 0.0007821,
+          "lifetime": 0.001302
+        },
+        "worker_utilization": {
+          "current": 0.05841,
+          "last_1_minute": 0.07821,
+          "lifetime": 0.1302
+        },
+        "filter_throughput": {
+          "current": 1.022,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9824
+        },
+        "input_throughput": {
+          "current": 0.9492,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9824
+        },
+        "output_throughput": {
+          "current": 1.022,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9824
+        },
+        "queue_backpressure": {
+          "current": 0.0,
+          "last_1_minute": 4.692e-05,
+          "lifetime": 0.0001447
+        }
+      },
+      "plugins": {
+        "inputs": [],
+        "codecs": [],
+        "filters": [],
+        "outputs": []
+      },
+      "reloads": {
+        "last_failure_timestamp": null,
+        "failures": 0,
+        "last_success_timestamp": null,
+        "successes": 0,
+        "last_error": null
+      },
+      "queue": {
+        "type": "memory",
+        "events_count": 0,
+        "queue_size_in_bytes": 0,
+        "max_queue_size_in_bytes": 0
+      },
+      "pipeline": {
+        "workers": 1,
+        "batch_size": 125,
+        "batch_delay": 50
+      },
+      "batch": {
+        "event_count": {
+          "current": 0,
+          "average": {
+            "lifetime": 1,
+            "last_1_minute": 1
+          },
+          "p50": {
+            "last_1_minute": 1
+          },
+          "p90": {
+            "last_1_minute": 1
+          }
+        },
+        "byte_size": {
+          "current": 0,
+          "average": {
+            "lifetime": 27,
+            "last_1_minute": 27
+          },
+          "p50": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          },
+          "p90": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          },
+          "max": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          }
+        }
+      },
+      "hash": "<replaced>",
+      "ephemeral_id": "<replaced>"
+    },
+    "main": {
+      "events": {
+        "duration_in_millis": 265,
+        "out": 129,
+        "in": 129,
+        "queue_push_duration_in_millis": 9,
+        "filtered": 129
+      },
+      "flow": {
+        "worker_concurrency": {
+          "current": 0.00146,
+          "last_1_minute": 0.001502,
+          "lifetime": 0.002018
+        },
+        "worker_utilization": {
+          "current": 0.146,
+          "last_1_minute": 0.1502,
+          "lifetime": 0.2018
+        },
+        "filter_throughput": {
+          "current": 1.022,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9824
+        },
+        "input_throughput": {
+          "current": 0.9491,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9823
+        },
+        "output_throughput": {
+          "current": 1.022,
+          "last_1_minute": 1.001,
+          "lifetime": 0.9825
+        },
+        "queue_backpressure": {
+          "current": 0.0,
+          "last_1_minute": 3.128e-05,
+          "lifetime": 6.855e-05
+        }
+      },
+      "plugins": {
+        "inputs": [],
+        "codecs": [],
+        "filters": [],
+        "outputs": []
+      },
+      "reloads": {
+        "last_failure_timestamp": null,
+        "failures": 0,
+        "last_success_timestamp": null,
+        "successes": 0,
+        "last_error": null
+      },
+      "queue": {
+        "type": "memory",
+        "events_count": 0,
+        "queue_size_in_bytes": 0,
+        "max_queue_size_in_bytes": 0
+      },
+      "pipeline": {
+        "workers": 1,
+        "batch_size": 125,
+        "batch_delay": 50
+      },
+      "batch": {
+        "event_count": {
+          "current": 0,
+          "average": {
+            "lifetime": 1,
+            "last_1_minute": 1
+          },
+          "p50": {
+            "last_1_minute": 1
+          },
+          "p90": {
+            "last_1_minute": 1
+          }
+        },
+        "byte_size": {
+          "current": 0,
+          "average": {
+            "lifetime": 27,
+            "last_1_minute": 27
+          },
+          "p50": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          },
+          "p90": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          },
+          "max": {
+            "last_1_minute": 27,
+            "lifetime": 27
+          }
+        }
+      },
+      "hash": "<replaced>",
+      "ephemeral_id": "<replaced>"
+    }
+  },
+  "reloads": {
+    "failures": 44,
+    "successes": 0
+  },
+  "os": {
+    "cgroup": {
+      "cpuacct": {
+        "control_group": "/",
+        "usage_nanos": 99801964000
+      },
+      "cpu": {
+        "control_group": "/",
+        "cfs_period_micros": 100000,
+        "cfs_quota_micros": -1,
+        "stat": {
+          "number_of_elapsed_periods": 0,
+          "time_throttled_nanos": 0,
+          "number_of_times_throttled": 0
+        }
+      }
+    }
+  },
+  "queue": {
+    "events_count": 0
+  }
+}

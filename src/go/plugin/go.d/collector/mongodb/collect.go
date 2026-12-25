@@ -17,9 +17,9 @@ type snapshot struct {
 	sharding          shardingSnapshot
 }
 
-// collect stops at the first error and returns what it read until then. Check needs every command to succeed,
+// readSnapshot stops at the first error and returns what it read until then. Check needs every command to succeed,
 // while Collect can still publish the part before the error.
-func (c *Collector) collect(ctx context.Context) (snapshot, error) {
+func (c *Collector) readSnapshot(ctx context.Context) (snapshot, error) {
 	var s snapshot
 
 	if err := ctx.Err(); err != nil {

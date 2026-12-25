@@ -4,66 +4,50 @@ package fluentd
 
 import (
 	"context"
-	"fmt"
+	"slices"
+	"strings"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	info, err := c.apiClient.getPluginsInfo(ctx)
+// check succeeds when Fluentd reports a plugin that can have a dimension.
+func (c *Collector) check(ctx context.Context) error {
+	plugins, err := c.fetchPlugins(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	mx := make(map[string]int64)
-
-	for _, p := range info.Payload {
-		// TODO: if p.Category == "input" ?
-		if !p.hasCategory() && !p.hasBufferQueueLength() && !p.hasBufferTotalQueuedSize() {
-			continue
-		}
-
-		if c.permitPlugin != nil && !c.permitPlugin.MatchString(p.ID) {
-			c.Debugf("plugin id: '%s', type: '%s', category: '%s' denied", p.ID, p.Type, p.Category)
-			continue
-		}
-
-		id := fmt.Sprintf("%s_%s_%s", p.ID, p.Type, p.Category)
-
-		if p.hasCategory() {
-			mx[id+"_retry_count"] = *p.RetryCount
-		}
-		if p.hasBufferQueueLength() {
-			mx[id+"_buffer_queue_length"] = *p.BufferQueueLength
-		}
-		if p.hasBufferTotalQueuedSize() {
-			mx[id+"_buffer_total_queued_size"] = *p.BufferTotalQueuedSize
-		}
-
-		if !c.activePlugins[id] {
-			c.activePlugins[id] = true
-			c.addPluginToCharts(p)
-		}
-
+	if !slices.ContainsFunc(plugins, c.shouldCollect) {
+		return publicError(errNoPluginMetrics)
 	}
-
-	return mx, nil
+	return nil
 }
 
-func (c *Collector) addPluginToCharts(p pluginData) {
-	id := fmt.Sprintf("%s_%s_%s", p.ID, p.Type, p.Category)
+func (c *Collector) collect(ctx context.Context) error {
+	plugins, err := c.fetchPlugins(ctx)
+	if err != nil {
+		return err
+	}
+	c.observePlugins(plugins)
 
-	if p.hasCategory() {
-		chart := c.charts.Get("retry_count")
-		_ = chart.AddDim(&Dim{ID: id + "_retry_count", Name: p.ID})
-		chart.MarkNotCreated()
+	return nil
+}
+
+// observePlugins keeps instruments only for the plugins in the current response, because the generated IDs of plugins
+// without an @id can change when Fluentd restarts.
+func (c *Collector) observePlugins(plugins []pluginStats) {
+	current := make(map[string]*pluginMetrics)
+	for _, stats := range plugins {
+		if !c.shouldCollect(stats) {
+			continue
+		}
+		mx, ok := c.plugins[stats.ID]
+		if !ok {
+			mx = newPluginMetrics(c.meter, stats.ID)
+		}
+		mx.observe(stats)
+		current[stats.ID] = mx
 	}
-	if p.hasBufferQueueLength() {
-		chart := c.charts.Get("buffer_queue_length")
-		_ = chart.AddDim(&Dim{ID: id + "_buffer_queue_length", Name: p.ID})
-		chart.MarkNotCreated()
-	}
-	if p.hasBufferTotalQueuedSize() {
-		chart := c.charts.Get("buffer_total_queued_size")
-		_ = chart.AddDim(&Dim{ID: id + "_buffer_total_queued_size", Name: p.ID})
-		chart.MarkNotCreated()
-	}
+	c.plugins = current
+}
+
+func (c *Collector) shouldCollect(stats pluginStats) bool {
+	return stats.hasMetrics() && strings.TrimSpace(stats.ID) != "" && c.permitPlugin.MatchString(stats.ID)
 }

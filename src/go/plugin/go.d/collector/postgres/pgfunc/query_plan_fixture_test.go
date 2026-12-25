@@ -205,13 +205,15 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	preferredStatsProviderPattern + planProviderMembershipPattern +
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
+var planOwnStatementPattern = `COALESCE\(` + regexp.QuoteMeta(OwnStatementSQL(`s."query"`)) + `, false\)`
+
 // The statement columns follow the recorded plan count of the provider and end with the Query Plan Row ID.
-const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
-	`s\."calls", s\."totalTime", COALESCE\(pg_catalog\.left\(s\."query", 13\) = '/\* netdata \*/', false\),\s+` +
+var planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
+	`s\."calls", s\."totalTime", ` + planOwnStatementPattern + `,\s+` +
 	`s\."queryPlanRowId"\s+` +
 	`FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
-const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
+var planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
 
 const planStatementIDsFilter = `WHERE s\."rowId" = ANY\(\$3::pg_catalog\.text\[\]\)`
@@ -342,7 +344,7 @@ type providerStatement struct {
 	queryID             *int64
 	calls               int64
 	totalTime           float64 // milliseconds
-	own                 bool    // its text starts with the marker
+	own                 bool    // its text has the marker
 }
 
 func shopStatement(rowID, text string) providerStatement {

@@ -1,71 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package postfix
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
+	"context"
 	"fmt"
-	"strconv"
-	"strings"
 )
 
-type postqueueStats struct {
-	sizeKbyte int64
-	requests  int64
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.queryQueue(ctx)
+	return err
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.list()
+func (c *Collector) collect(ctx context.Context) error {
+	queue, err := c.queryQueue(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	stats, err := parsePostqueueOutput(bs)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := make(map[string]int64)
-
-	mx["emails"] = stats.requests
-	mx["size"] = stats.sizeKbyte
-
-	return mx, nil
+	c.metrics.write(queue)
+	return nil
 }
 
-func parsePostqueueOutput(bs []byte) (*postqueueStats, error) {
-	if len(bs) == 0 {
-		return nil, errors.New("empty postqueue output")
-	}
-
-	var lastLine string
-	sc := bufio.NewScanner(bytes.NewReader(bs))
-	for sc.Scan() {
-		if line := strings.TrimSpace(sc.Text()); line != "" {
-			lastLine = strings.TrimSpace(sc.Text())
-		}
-	}
-
-	if lastLine == "Mail queue is empty" {
-		return &postqueueStats{}, nil
-	}
-
-	// -- 3 Kbytes in 3 Requests.
-	parts := strings.Fields(lastLine)
-	if len(parts) < 5 {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
-	}
-
-	size, err := strconv.ParseInt(parts[1], 10, 64)
+func (c *Collector) queryQueue(ctx context.Context) (queueSummary, error) {
+	output, err := c.postqueue.listQueue(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
+		return queueSummary{}, fmt.Errorf("list the mail queue: %w", err)
 	}
-	requests, err := strconv.ParseInt(parts[4], 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("unexpected postqueue output ('%s')", lastLine)
-	}
-
-	return &postqueueStats{sizeKbyte: size, requests: requests}, nil
+	return parseQueueSummary(output)
 }

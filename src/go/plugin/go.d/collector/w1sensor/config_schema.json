@@ -4,21 +4,58 @@
     "title": "1-Wire sensors collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
       "sensors_path": {
         "title": "Sensors path",
-        "description": "Directory path containing sensor folders with w1_slave files.",
+        "description": "Directory with one subdirectory for each 1-Wire sensor.",
         "type": "string",
         "default": "/sys/bus/w1/devices"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial read of the sensors when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     },
-    "required": []
+    "required": [
+      "sensors_path"
+    ]
   },
-  "uiSchema": {}
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "sensors_path"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        }
+      ]
+    },
+    "sensors_path": {
+      "ui:help": "The Linux kernel lists its 1-Wire sensors in `/sys/bus/w1/devices`. Change the path only if another program writes sensor readings in the same layout: a directory such as `28-01204e9d2fa0` with a `w1_slave` file."
+    },
+    "update_every": {
+      "ui:help": "Reading a sensor usually takes up to 0.75 seconds, and Netdata reads one sensor after another. If you have more than 10 sensors, set at least 1 second for each."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if the sensors can appear after Netdata starts, for example while the host boots. Without retries, a job that finds no sensors, or cannot read one of them, when Netdata starts stays off until you restart it."
+    }
+  }
 }

@@ -6,13 +6,19 @@ modules:
       module_name: fluentd
       monitored_instance:
         name: Fluentd
-        description: "Monitor Fluentd plugin retry counts, buffer queue lengths, and total buffered data size."
+        description: "Monitor the outputs of Fluentd: failed attempts to deliver logs, and the logs that wait in buffers."
         link: https://www.fluentd.org/
         icon_filename: fluentd.svg
         categories:
           - data-collection.applications
       keywords:
         - fluentd
+        - fluent
+        - td-agent
+        - fluent-package
+        - monitor_agent
+        - log collector
+        - log forwarding
         - logging
       related_resources:
         integrations:
@@ -22,17 +28,26 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Fluentd servers.
-        method_description: ""
+          Monitor the outputs of Fluentd: failed attempts to deliver logs, and the logs that wait in buffers.
+
+          The charts have one line for each output plugin, so you see which destination has a problem. If a buffer keeps growing, Fluentd receives logs faster than the destination accepts them, or cannot deliver them at all.
+        method_description: |
+          Every time Netdata collects data, it sends one request to the [`monitor_agent`](https://docs.fluentd.org/input/monitor_agent) input of Fluentd: `GET /api/plugins.json`. Fluentd does not have this input by default: you add it to the configuration, as Prerequisites shows. Netdata reads no logs and changes nothing in Fluentd.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The `net_listeners` discoverer of the Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) matches a process that listens on TCP port 24220 and has `fluentd` in its command line, and creates a job named `local` with this address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            In all other cases, for example when Fluentd uses another port or has several workers, add a job to `go.d/fluentd.conf` as the examples show.
         limits:
           description: ""
         performance_impact:
@@ -40,9 +55,49 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Enable monitor agent
+          - title: Enable the monitor_agent input
             description: |
-              To enable monitor agent, follow the [official documentation](https://docs.fluentd.org/v1.0/articles/monitoring-rest-api).
+              1. Add this block to the Fluentd configuration, for example `/etc/fluent/fluentd.conf`:
+
+                 ```text
+                 <source>
+                   @type monitor_agent
+                   bind 127.0.0.1
+                   port 24220
+                   include_config false
+                 </source>
+                 ```
+
+                 If Netdata runs on another host, or Fluentd runs in a container, use `bind 0.0.0.0`.
+
+                 :::caution
+
+                 `monitor_agent` has no login, and without `bind` it listens on all addresses. Before Fluentd 1.19.3, it also shows the configuration of the plugins, unless you set `include_config false`. Let only Netdata connect to the port.
+
+                 :::
+
+              2. Restart Fluentd.
+
+              3. Run this on the Netdata host, with the address of Fluentd if it runs elsewhere:
+
+                 ```bash
+                 curl http://127.0.0.1:24220/api/plugins.json
+                 ```
+
+                 The answer must be a JSON object with `plugins`.
+          - title: Give every output an ID
+            description: |
+              The charts name each plugin by its ID. Without your own ID, Fluentd generates one, such as `object:99c`. It does not tell you which output it is, and it can change when Fluentd restarts.
+
+              Set `@id` in each `<match>` and `<store>` block, and restart Fluentd:
+
+              ```text
+              <match app.**>
+                @type forward
+                @id out_forward_app
+                ...
+              </match>
+              ```
       configuration:
         file:
           name: go.d/fluentd.conf
@@ -53,109 +108,116 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Fluentd `monitor_agent` input.
               default_value: http://127.0.0.1:24220
               required: true
               group: Target
+              detailed_description: |
+                Netdata adds `/api/plugins.json`, so leave out this path. Add a path only if a reverse proxy serves `monitor_agent` under one, for example `https://logs.example.com/fluentd`.
+
+                With several Fluentd workers, each worker has its own port, counted up from the `port` of `monitor_agent`: 24220, 24221, and so on. Create one job for each worker.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: permit_plugin_id
+              description: "Plugins to collect, as space-separated [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of plugin IDs. Leave empty to collect all plugins."
+              default_value: ""
+              required: false
+              group: Plugins
+              detailed_description: |
+                The plugin ID is the `@id` of the plugin in the Fluentd configuration. The first pattern that matches decides, so put exclusions first. For example, `!out_debug out_*` collects all plugins with an ID that starts with `out_`, except `out_debug`.
+
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Only for a reverse proxy that requires a login. Fluentd itself has none.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:FLUENTD_PROXY_TOKEN}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Fluentd can start later than Netdata. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -172,27 +234,50 @@ modules:
             enabled: true
           list:
             - name: Basic
+              description: Fluentd on the same host, with the default port of `monitor_agent`.
               folding:
                 enabled: false
-              description: A basic example configuration.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:24220
+            - name: Several workers
+              description: Fluentd runs with `workers 2`. Each worker has its own outputs and buffers, and its own port.
+              config: |
+                jobs:
+                  - name: worker0
+                    url: http://127.0.0.1:24220
+
+                  - name: worker1
+                    url: http://127.0.0.1:24221
+            - name: Only selected plugins
+              description: Collect the plugins with an ID that starts with `out_`, except `out_debug`.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:24220
+                    permit_plugin_id: "!out_debug out_*"
+            - name: Fluentd that starts later
+              description: Fluentd can start after Netdata. If the job cannot start, Netdata tries again every minute.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:24220
+                    autodetection_retry: 60
             - name: HTTP authentication
-              description: Basic HTTP authentication.
+              description: A reverse proxy in front of Fluentd adds HTTPS, a path, and a login. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:24220
-                    username: username
-                    password: password
+                  - name: log_server
+                    url: https://logs.example.com/fluentd
+                    username: netdata
+                    password: ${env:FLUENTD_PROXY_PASSWORD}
             - name: HTTPS with self-signed certificate
-              description: Fluentd with enabled HTTPS and self-signed certificate.
+              description: A reverse proxy in front of Fluentd serves HTTPS with a self-signed certificate.
               config: |
                 jobs:
                   - name: local
-                    url: https://127.0.0.1:24220
+                    url: https://127.0.0.1:8443
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
@@ -207,17 +292,126 @@ modules:
                   - name: remote
                     url: http://192.0.2.1:24220
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "Lines named `object:99c` appear, and other ones replace them after a restart"
+            cause: |
+              The plugin has no `@id` in the Fluentd configuration, so Fluentd generates an ID, which can change when Fluentd restarts.
+            fix: |
+              Set `@id` in the `<match>` or `<store>` block of the plugin, as Prerequisites shows, and restart Fluentd.
+          - error: "Fluentd reports no retry count or buffer for the selected plugins"
+            cause: |
+              - The Fluentd configuration has no output, only inputs and filters.
+              - `permit_plugin_id` matches no output. It compares the plugin ID (`@id`), not the type (`@type`).
+              - The query in `url`, for example `?@type=forward`, matches no output.
+            fix: |
+              Request the plugins with the `curl` command from Prerequisites, and compare each `plugin_id` with `permit_plugin_id`. Then correct the option or the Fluentd configuration.
+          - error: "the response has no list of plugins, so it is not from the Fluentd monitor_agent"
+            cause: |
+              `url` points at another server or application that answers with JSON.
+            fix: |
+              Set `url` to the address and port of `monitor_agent`. Check it with the `curl` command from Prerequisites.
+          - error: "error on HTTP request to '`url`/api/plugins.json': Get \"`url`/api/plugins.json\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`:
+
+              - `monitor_agent` is not enabled, or it uses another port or address.
+              - Fluentd is down.
+              - Netdata or Fluentd runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Fluentd listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep 24220
+              ```
+
+              If nothing is found, enable `monitor_agent` as Prerequisites shows. If Fluentd starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/plugins.json': Get \"`url`/api/plugins.json\": context deadline exceeded"
+            cause: |
+              There was no answer within `timeout`. The message can also end with `(Client.Timeout exceeded while awaiting headers)`.
+
+              - `url` starts with `https://`, but `monitor_agent` uses plain HTTP and does not answer.
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - Fluentd is overloaded.
+            fix: |
+              Start `url` with `http://`, unless a reverse proxy adds HTTPS. Then run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+          - error: "GET '`url`/api/plugins.json' returned HTTP status code: 404"
+            cause: |
+              `url` ends with `/api/plugins.json`, which Netdata adds itself, or contains another path that Fluentd does not have.
+            fix: |
+              Remove the path from `url`, for example `http://127.0.0.1:24220`. If a reverse proxy serves Fluentd under a path, make the proxy remove this path before it sends the request to Fluentd.
+          - error: "GET '`url`/api/plugins.json' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of Fluentd requires a login, and `username` and `password` are missing or wrong.
+            fix: |
+              Set `username` and `password` to a login of the reverse proxy.
+          - error: "error on parsing response from '`url`/api/plugins.json': invalid character `'<'` looking for beginning of value"
+            cause: |
+              The answer is an HTML page: `url` points at another web server, or at the login page of a reverse proxy.
+            fix: |
+              Set `url` to the address and port of `monitor_agent`. Check it with the `curl` command from Prerequisites.
+          - error: "error on HTTP request to '`url`/api/plugins.json': Get \"`url`/api/plugins.json\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of the Fluentd server.
+          - error: "error on HTTP request to '`url`/api/plugins.json': Get \"`url`/api/plugins.json\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The reverse proxy in front of Fluentd uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of yours.
+          - error: "error on HTTP request to '`url`/api/plugins.json': Get \"`url`/api/plugins.json\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate is valid only for host names.
+            fix: |
+              Use a host name from the certificate in `url`. The Netdata host must be able to resolve it.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "init permit_plugin_id: bad glob pattern"
+            cause: |
+              A pattern in `permit_plugin_id` is not complete, for example because it ends with `\` or has a `[` without a `]`.
+            fix: |
+              Correct the pattern. To match one of these characters in an ID, put a `\` before it.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:24220`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:24220`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:24220`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:FLUENTD_PROXY_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/fluentd.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with HTTP status code 401, the address and the connection work. The proxy always rejects a made-up value, so this does not show why the original job fails: check the value of the secret.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Each chart has one line per plugin, named by the plugin ID.
+
+        | Chart | What it shows |
+        |---|---|
+        | Plugin Retry Count | How often the plugin failed to deliver logs since Fluentd started. The number does not go down when the delivery works again, only when Fluentd restarts. A line that rises means that deliveries fail now. |
+        | Plugin Buffer Queue Length | The chunks of logs that are ready and wait for delivery. |
+        | Plugin Buffer Total Size | The size of all logs in the buffer, in bytes. It includes the chunks that Fluentd still fills, so it is rarely zero. |
+
+        Only outputs with a buffer are in the two buffer charts. Outputs without one, such as `stdout`, have only a retry count. Inputs have no line in any chart.
+
+        When a plugin is gone from Fluentd, its line disappears after five data collections.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The Fluentd instance, or the Fluentd worker, that a job monitors.
           labels: []
           metrics:
             - name: fluentd.retry_count
@@ -228,13 +422,13 @@ modules:
                 - name: a dimension per plugin
             - name: fluentd.buffer_queue_length
               description: Plugin Buffer Queue Length
-              unit: queue_length
+              unit: queue length
               chart_type: line
               dimensions:
                 - name: a dimension per plugin
             - name: fluentd.buffer_total_queued_size
               description: Plugin Buffer Total Size
-              unit: queued_size
+              unit: buffer total size
               chart_type: line
               dimensions:
                 - name: a dimension per plugin

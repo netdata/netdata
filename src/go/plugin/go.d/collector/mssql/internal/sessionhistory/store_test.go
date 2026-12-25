@@ -153,6 +153,60 @@ func TestStream_Rows(t *testing.T) {
 	assert.Empty(t, collect(t, recorder.Gaps(ctx, gap.To)))
 }
 
+func TestSession_Message(t *testing.T) {
+	root := &Root{
+		Session:     54,
+		Application: "OrderService",
+	}
+	for name, tc := range map[string]struct {
+		session Session
+		want    string
+	}{
+		"waits for the root blocker": {
+			session: Session{
+				ID:        74,
+				BlockedBy: "54",
+				WaitTime:  14350 * time.Millisecond,
+				Root:      root,
+			},
+			want: "Session 74 waits 14.35s for 54",
+		},
+		"waits for another session": {
+			session: Session{
+				ID:              74,
+				BlockedBy:       "66",
+				WaitTime:        14350 * time.Millisecond,
+				Root:            root,
+				BlockedSessions: 2,
+			},
+			want: "Session 74 waits 14.35s for 66 (root blocker 54, OrderService) and blocks 2",
+		},
+		"root blocker without an application": {
+			session: Session{
+				ID:        74,
+				BlockedBy: "66",
+				WaitTime:  time.Second,
+				Root: &Root{
+					Session: 54,
+				},
+			},
+			want: "Session 74 waits 1s for 66 (root blocker 54)",
+		},
+		"no session at the top": {
+			session: Session{
+				ID:        74,
+				BlockedBy: "66",
+				WaitTime:  time.Second,
+			},
+			want: "Session 74 waits 1s for 66",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.session.message())
+		})
+	}
+}
+
 func TestStore_Streams(t *testing.T) {
 	policy := DefaultPolicy()
 	policy.MaxDuration = 24 * time.Hour

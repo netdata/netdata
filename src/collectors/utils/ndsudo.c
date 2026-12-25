@@ -656,8 +656,12 @@ static const char *untrusted_directory_reason(const char *dir, size_t *bad_len) 
             if (st.st_uid == ruid)
                 return "is owned by the calling user";
 
-            if (access(component, W_OK) == 0 || (errno != EACCES && errno != EROFS))
+            if (access(component, W_OK) == 0)
                 return "is writable by the calling user";
+
+            // an immutable directory fails with EPERM; only root can clear the flag of one the caller does not own
+            if (errno != EACCES && errno != EROFS && errno != EPERM)
+                return "cannot be checked for write access";
 
             if (!last && access(component, X_OK) != 0)
                 return "is not searchable by the calling user";

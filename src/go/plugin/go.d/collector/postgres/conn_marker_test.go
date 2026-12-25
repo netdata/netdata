@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Every statement a session sends starts with the marker that tells Netdata's own statements apart in the statistics
-// views, including the statements that start and end a transaction.
+// Every statement a session sends has the marker that tells Netdata's own statements apart in the statistics views after
+// its first word, including the statements that start and end a transaction.
 func TestMarkedConn(t *testing.T) {
 	ctx := context.Background()
 	var sent []string
@@ -26,7 +26,7 @@ func TestMarkedConn(t *testing.T) {
 
 	_, err := db.ExecContext(ctx, "SET statement_timeout = 1000")
 	require.NoError(t, err)
-	rows, err := db.QueryContext(ctx, "SELECT 1")
+	rows, err := db.QueryContext(ctx, "\nSELECT 1\nFROM pg_class;\n")
 	require.NoError(t, err)
 	require.NoError(t, rows.Close())
 	stmt, err := db.PrepareContext(ctx, "SELECT $1::int")
@@ -50,16 +50,16 @@ func TestMarkedConn(t *testing.T) {
 	assert.Error(t, err, "an isolation level PostgreSQL does not have")
 
 	assert.Equal(t, []string{
-		"/* netdata */ SET statement_timeout = 1000",
-		"/* netdata */ SELECT 1",
-		"prepare: /* netdata */ SELECT $1::int",
-		"/* netdata */ BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
-		"/* netdata */ SELECT 2",
-		"/* netdata */ ROLLBACK",
-		"/* netdata */ BEGIN ISOLATION LEVEL SERIALIZABLE",
-		"/* netdata */ COMMIT",
-		"/* netdata */ BEGIN",
-		"/* netdata */ ROLLBACK",
+		"SET /* netdata */ statement_timeout = 1000",
+		"SELECT /* netdata */ 1\nFROM pg_class;",
+		"prepare: SELECT /* netdata */ $1::int",
+		"BEGIN /* netdata */ ISOLATION LEVEL READ COMMITTED READ ONLY",
+		"SELECT /* netdata */ 2",
+		"ROLLBACK /* netdata */",
+		"BEGIN /* netdata */ ISOLATION LEVEL SERIALIZABLE",
+		"COMMIT /* netdata */",
+		"BEGIN /* netdata */",
+		"ROLLBACK /* netdata */",
 	}, sent)
 }
 

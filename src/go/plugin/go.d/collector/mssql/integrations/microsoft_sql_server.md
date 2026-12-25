@@ -896,7 +896,7 @@ Labels:
 | Label      | Description     |
 |:-----------|:----------------|
 | wait_type | Wait type name |
-| wait_category | Wait category (CPU, Lock, Latch, Buffer IO, etc.) |
+| wait_category | Wait category of Query Store, such as CPU, Lock or Buffer IO. `OTHER` if the wait type has none. |
 
 Metrics:
 
@@ -994,7 +994,10 @@ Metrics:
 
 ### Per availability group database replica
 
-One database of an availability group replica; secondary lag needs SQL Server 2016 or later.
+One database of an availability group replica. Secondary lag needs SQL Server 2016 or later, and only the
+primary reports it. The primary has no queue, rate or lag of its own. The log send queue of a replica has a gap
+while the replica is disconnected or its data movement is suspended, because SQL Server does not report it then.
+
 
 Labels:
 
@@ -1035,7 +1038,7 @@ Metrics:
 
 ### Per WSFC cluster member
 
-One node of the failover cluster.
+One node of the failover cluster. Quorum votes need a Windows cluster.
 
 Labels:
 
@@ -1163,8 +1166,9 @@ One row per query; what a row covers depends on the source, as described above.
 | Source | string |  | hidden | Where the row comes from: query-store or plan-cache. Shown by default only for the plan cache. |
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
 | Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
-| Database | string |  |  | Database the query ran in. On the plan cache, one of the databases that ran it, or empty. |
+| Total Time | duration | milliseconds |  | Time spent in all executions together. The default ranking. |
 | Calls | integer |  |  | Number of executions. |
+| Database | string |  |  | Database the query ran in. On the plan cache, one of the databases that ran it, or empty. |
 | Error Attribution | string |  |  | Whether a recent error was matched to the query: enabled (matched), no_data (none found), not_enabled (the error session cannot be read), or not_supported (its events cannot be read on this server). |
 | Error Number | integer |  |  | Number of the most recent error matched to the query. |
 | Error State | integer |  | hidden | State of the most recent error matched to the query. |
@@ -1173,7 +1177,6 @@ One row per query; what a row covers depends on the source, as described above.
 | Merge Joins | integer |  |  | Merge Join operators in all stored plans of the query. Query Store only. |
 | Nested Loops | integer |  |  | Nested Loops operators in all stored plans of the query. Query Store only. |
 | Sorts | integer |  |  | Sort operators in all stored plans of the query. Query Store only. |
-| Total Time | duration | milliseconds |  | Time spent in all executions together. The default ranking. |
 | Avg Time | duration | milliseconds |  | Execution time, average per execution. |
 | Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
 | Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
@@ -1315,18 +1318,18 @@ One row per query and database, preceded by any warnings about missing data.
 |:-------|:-----|:-----|:-----------|:------------|
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
 | Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
-| Database | string |  |  | Database the query ran in. |
-| First Execution | timestamp |  |  | Earliest finish among the included executions. It can precede the timeframe. |
-| Last Execution | timestamp |  |  | Latest finish among the included executions. It can follow the timeframe. |
-| Interval Start | timestamp |  |  | Start of the first Query Store interval that the numbers of this row cover. |
-| Interval End | timestamp |  |  | End of the last Query Store interval that the numbers of this row cover. |
-| Calls | integer |  |  | Number of executions. |
 | Total Time | duration | milliseconds |  | Time spent in all executions together. The default sort column. |
 | Total CPU Time | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
-| Total Logical Reads | integer |  |  | Pages (8 KB) read from the buffer pool by all executions together. |
-| Total Wait Time | duration | milliseconds |  | Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017. |
 | Total Lock Wait Time | duration | milliseconds |  | Recorded time spent waiting for locks across executions. Available from SQL Server 2017. |
+| Total Wait Time | duration | milliseconds |  | Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017. |
+| Total Logical Reads | integer |  |  | Pages (8 KB) read from the buffer pool by all executions together. |
+| Calls | integer |  |  | Number of executions. |
+| Database | string |  |  | Database the query ran in. |
 | Implicit Conversion | string |  |  | Whether the plan of the last execution converts a data type that the query does not ask for, by its worst effect: `Can prevent an index seek`, `Can skew row estimates`, `On a table column` (SQL Server warns of no effect) or `None`. Conversions of constants and parameters do not count. Empty when the plan was not read in time. |
+| Last Execution | timestamp |  |  | Latest finish among the included executions. It can follow the timeframe. |
+| First Execution | timestamp |  |  | Earliest finish among the included executions. It can precede the timeframe. |
+| Interval Start | timestamp |  |  | Start of the first Query Store interval that the numbers of this row cover. |
+| Interval End | timestamp |  |  | End of the last Query Store interval that the numbers of this row cover. |
 | Avg Time | duration | milliseconds |  | Execution time, average per execution. |
 | Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
 | Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
@@ -1451,10 +1454,10 @@ of the operator right below the statement: a large difference there means that S
 | Order | integer |  | hidden | Position of the operator in the plan, from the top. |
 | Operator | string |  |  | The operator, with the name that SQL Server Management Studio shows. It is nested under the operator that uses its rows. The first row is the statement. A row can also say that a very large plan is not shown completely, or that Query Store has no operators for this plan. |
 | Cost % | float | % |  | Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators. |
-| Est. Rows | float |  |  | Rows that SQL Server expected from this operator in all its executions together. |
 | Object | string |  |  | Table, view or function that the operator reads or changes. The database is shown only when it is another one than that of the query. |
 | Index | string |  |  | Index that the operator uses. |
 | Conditions | string |  |  | How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads. Cut at 4096 UTF-8 bytes. |
+| Est. Rows | float |  |  | Rows that SQL Server expected from this operator in all its executions together. |
 | Warnings | string |  |  | What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row. |
 | Est. Executions | float |  | hidden | How often SQL Server expected to run this operator, such as once for each outer row of a Nested Loops join. |
 | Self Cost | float |  | hidden | Estimated cost of this operator alone. Costs have no unit. Compare them only within one plan. |
@@ -1511,7 +1514,7 @@ required: Plan History reads nothing but Query Store. History starts when Query 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`. | yes | Extra Time | Most recent plan changes, Queries that lost the most time after a plan change (default) |
+| Filter By | select | The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`. | yes | Extra Time | Queries that lost the most time after a plan change (default), Most recent plan changes |
 | After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 24 hours before the end |  |
 | Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
 
@@ -1522,21 +1525,21 @@ One row per query and pair of plans.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Last Change | timestamp |  |  | When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan. |
 | Query | string |  |  | Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. |
-| Database | string |  |  | Database that ran the query. |
-| Procedure | string |  |  | Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it. |
 | Extra Time | duration | milliseconds |  | Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans. |
-| Avg Duration Before | duration | milliseconds |  | Average duration per run with the previous plan. |
-| Avg Duration After | duration | milliseconds |  | Average duration per run with the new plan. |
 | Avg CPU Before | duration | milliseconds |  | Average CPU time per run with the previous plan. |
 | Avg CPU After | duration | milliseconds |  | Average CPU time per run with the new plan. |
+| Last Change | timestamp |  |  | When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan. |
+| Avg Duration Before | duration | milliseconds |  | Average duration per run with the previous plan. |
+| Avg Duration After | duration | milliseconds |  | Average duration per run with the new plan. |
+| Runs Before | integer |  |  | Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted. |
+| Runs After | integer |  |  | Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted. |
+| Database | string |  |  | Database that ran the query. |
+| Procedure | string |  |  | Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it. |
 | Avg Reads Before | float |  |  | Average logical reads per run with the previous plan, in 8 KB pages. |
 | Avg Reads After | float |  |  | Average logical reads per run with the new plan, in 8 KB pages. |
 | Avg Rows Before | float |  |  | Average rows returned or affected per run with the previous plan. |
 | Avg Rows After | float |  |  | Average rows returned or affected per run with the new plan. When it differs much from before, the query had another amount of work to do. |
-| Runs Before | integer |  |  | Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted. |
-| Runs After | integer |  |  | Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted. |
 | Changes | integer |  |  | How often the query changed from this previous plan to this new plan in the timeframe. |
 | Note | string |  |  | Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, averages and Extra Time leave out the runs of the plan that came back in that interval. |
 | Query Hash | string |  | hidden | Hash that SQL Server computes for queries that differ only in their constants. |
@@ -1616,18 +1619,18 @@ One row per sampled request, or one per listed session with no sampled request.
 |:-------|:-----|:-----|:-----------|:------------|
 | Session | integer |  |  | Session ID. In the default order, a session is nested under the one that blocks it. |
 | Blocked Sessions | integer |  |  | Sessions that wait for this one, directly or through another session. A session that waits for several others counts only for the first. |
-| Blocked By | string |  |  | Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction. |
+| Status | string |  |  | Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none. |
+| Application | string |  |  | Application name from the connection string. |
+| Host | string |  |  | Name of the client computer, as the client reports it. |
 | Duration | duration | milliseconds |  | Time since the request started. For an idle session, time since its last request ended. |
+| Query | string |  |  | The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed. |
+| Login | string |  |  | SQL Server login that the session runs as. |
+| Open Transactions | integer |  |  | Transactions that are open. Their locks stay until they end. |
+| Blocked By | string |  |  | Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction. |
 | Wait Type | string |  |  | What the request waits for now, such as LCK_M_X for an exclusive lock. Empty when it does not wait. |
 | Wait Time | duration | milliseconds |  | How long the request has been in this wait. |
 | Wait Resource | string |  |  | The lock, page or other resource that the request waits for, as SQL Server names it. |
-| Query | string |  |  | The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed. |
 | Database | string |  |  | Database that the session uses. Empty while that database is being created or restored. |
-| Application | string |  |  | Application name from the connection string. |
-| Host | string |  |  | Name of the client computer, as the client reports it. |
-| Login | string |  |  | SQL Server login that the session runs as. |
-| Status | string |  |  | Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none. |
-| Open Transactions | integer |  |  | Transactions that are open. Their locks stay until they end. |
 | Row ID | string |  | hidden | Session and request ID, or only the session ID when no request was sampled. |
 | Parent | string |  | hidden | Row ID of the session that this one is nested under. |
 | Wait Category | string |  | hidden | Group of the wait type, the same as in the wait charts. |
@@ -1742,15 +1745,15 @@ One row per blocker, up to 500, after any rows about gaps or missing blockers.
 | Blocker | string |  |  | The session that blocked others and waited for nobody. When the blocker is not a session, this tells what it is. |
 | Blocked Session Time | duration | milliseconds |  | Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. The rows are in this order. |
 | Blocked Sessions | integer |  |  | Highest number of sessions that waited for the blocker at one time, directly or through another session. |
-| Blocking Time | duration | milliseconds |  | Estimated time spent blocking others within the selection, counting overlapping intervals once. |
-| Longest Wait | duration | milliseconds |  | The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer. |
-| First Seen | timestamp |  |  | First sample in the timeframe in which the blocker blocked others. |
-| Last Seen | timestamp |  |  | Last sample in the timeframe in which the blocker blocked others. |
 | Application | string |  |  | Application name from the connection string of the blocker. |
 | Host | string |  |  | Name of the client computer of the blocker, as the client reports it. |
+| First Seen | timestamp |  |  | First sample in the timeframe in which the blocker blocked others. |
+| Last Seen | timestamp |  |  | Last sample in the timeframe in which the blocker blocked others. |
+| Query | string |  |  | What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock. |
 | Login | string |  |  | SQL Server login that the blocker runs as. |
 | Database | string |  |  | The database that the blocker used in its last sample. |
-| Query | string |  |  | What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock. |
+| Blocking Time | duration | milliseconds |  | Estimated time spent blocking others within the selection, counting overlapping intervals once. |
+| Longest Wait | duration | milliseconds |  | The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer. |
 | Note | string |  |  | What is known about a time without samples. |
 | Status | string |  | hidden | Status of the blocker in its last sample, sleeping for a session that ran nothing. |
 | Open Transactions | integer |  | hidden | Transactions that the blocker had open in its last sample. |

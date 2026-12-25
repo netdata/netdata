@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 // errQueryStoreNotEnabled marks a configuration state, not a failure: the server supports
@@ -19,22 +17,6 @@ var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user
 
 // sqlUnixEpoch has no quotes, so it also fits into the statement that is built as a string.
 const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"
-
-// queryStoreDatabases selects the user databases to read. One that cannot be opened fails the whole statement, so it
-// leaves out databases that are not online, that another session holds in single-user mode, and that are on an Always On
-// secondary this login cannot read. Any other database the login has no user in stays in and fails with a permission
-// error, which tells the operator what to grant. The secondary is the exception, because SQL Server does not tell there
-// whether the replica refuses reads or only the user is missing.
-// READPAST leaves out a database that is being created. Without it the read waits until CREATE DATABASE ends.
-const queryStoreDatabases = `
-FROM sys.databases WITH (READPAST)
-WHERE is_query_store_on = 1
-  AND state_desc = 'ONLINE'
-  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')
-  AND (HAS_DBACCESS(name) = 1 OR (
-    user_access_desc = 'MULTI_USER'
-    AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
-  ))`
 
 // queryStore reads Query Store across the user databases of the instance.
 // What the server supports does not change while it is connected, so it is probed once. Each
@@ -88,46 +70,20 @@ func (s *queryStore) supported(ctx context.Context) (bool, error) {
 	return *s.cachedSupported, nil
 }
 
-// sampleDatabase returns one database with Query Store on, or errQueryStoreNotEnabled when there is none.
-func (s *queryStore) sampleDatabase(ctx context.Context) (string, error) {
-	query := "SELECT TOP 1 name" + queryStoreDatabases
-	if s.deps.ServerInfo().AzureSQLDatabase {
-		query = `
-			SELECT DB_NAME()
-			FROM sys.database_query_store_options
-			WHERE actual_state IN (1, 2, 4)
-		`
-	}
+// azureDatabase returns the name of the database that Netdata is connected to, or errQueryStoreNotEnabled. Azure SQL
+// Database lets a connection read only its own database.
+func (s *queryStore) azureDatabase(ctx context.Context) (string, error) {
+	const query = `
+SELECT DB_NAME()
+FROM sys.database_query_store_options
+WHERE actual_state IN (1, 2, 4);
+`
 	var name string
-	if err := s.deps.DB().QueryRowContext(ctx, query).Scan(&name); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", errQueryStoreNotEnabled
-		}
-		return "", fmt.Errorf("failed to find database with Query Store: %w", err)
+	err := s.deps.DB().QueryRowContext(ctx, query).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errQueryStoreNotEnabled
 	}
-	return name, nil
-}
-
-// columns returns the lower-case column names of sys.query_store_runtime_stats, or
-// errQueryStoreNotEnabled when no user database has Query Store on.
-func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
-	// Enablement may change between requests even though the column schema is cached.
-	sampleDB, err := s.sampleDatabase(ctx)
-	if err != nil {
-		return nil, err
-	}
-	prefix := ""
-	if !s.deps.ServerInfo().AzureSQLDatabase {
-		prefix = databasePrefix(sampleDB)
-	}
-	columns, err := s.databaseColumns(ctx, prefix)
-	if err != nil && ctx.Err() == nil {
-		return nil, fmt.Errorf("failed to query Query Store columns from %s: %w", sampleDB, err)
-	}
-	return columns, err
+	return name, err
 }
 
 // databaseColumns returns the lower-case column names of sys.query_store_runtime_stats in the database of prefix.
@@ -199,142 +155,9 @@ func unixMilliseconds(expression string) string {
 
 // databasePrefix returns what precedes the schema of an object in another database.
 func databasePrefix(name string) string {
-	return "[" + strings.ReplaceAll(name, "]", "]]") + "]."
+	return quoteName(name) + "."
 }
 
-// buildSQL returns the statement that lists the limit highest queries of all databases by sortColumn.
-func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, timeWindowDays, limit int) string {
-	var where string
-	if timeWindowDays > 0 {
-		where = fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", timeWindowDays)
-	}
-	if s.deps.ServerInfo().AzureSQLDatabase {
-		selectSQL := queryStoreSelectSQL(cols, "DB_NAME()", "", where)
-		return fmt.Sprintf("SELECT TOP %d * FROM (%s) AS combined ORDER BY [%s] DESC;", limit, selectSQL, sortColumn)
-	}
-
-	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", where)
-	return fmt.Sprintf(`
-DECLARE @sql NVARCHAR(MAX) = N'';
-
-SELECT @sql = @sql +
-    CASE WHEN @sql = N'' THEN N'' ELSE N' UNION ALL ' END +
-    N'%s'%s;
-
-IF @sql = N''
-BEGIN
-    RAISERROR('No databases have Query Store enabled', 16, 1);
-    RETURN;
-END
-
-SET @sql = N'SELECT TOP %d * FROM (' + @sql + N') AS combined ORDER BY [%s] DESC';
-EXEC sp_executesql @sql;
-`, selectSQL, queryStoreDatabases, limit, sortColumn)
-}
-
-// queryStoreSelectSQL aggregates the history of one database selected by Top Queries, one row per query.
-func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix, where string) string {
-	selectExpr := strings.Join(queryStoreSelectExpressions(cols, dbNameExpr, prefix), ",\n  ")
-	// Canonicalize equal texts only for queries with matching history. The history sort
-	// then carries numeric IDs instead of repeated nvarchar(max) values through exchanges.
-	return fmt.Sprintf(`SELECT
-  %s
-FROM (
-  SELECT rs.*, q.query_id, q.query_hash, q.query_text_id,
-         ROW_NUMBER() OVER (
-           PARTITION BY q.query_hash, q.query_text_id
-           ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC
-         ) AS execution_rank
-  FROM (
-    SELECT q.query_id, q.query_hash,
-           MIN(q.query_text_id) OVER (PARTITION BY q.query_hash, qt.query_sql_text) AS query_text_id
-    FROM %ssys.query_store_query q
-    INNER JOIN %ssys.query_store_query_text qt ON q.query_text_id = qt.query_text_id
-    WHERE q.query_id IN (
-      SELECT p.query_id
-      FROM %ssys.query_store_plan p
-      INNER JOIN %ssys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
-      INNER JOIN %ssys.query_store_runtime_stats_interval rsi ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-      %s
-    )
-  ) AS q
-  INNER JOIN %ssys.query_store_plan p ON q.query_id = p.query_id
-  INNER JOIN %ssys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
-  INNER JOIN %ssys.query_store_runtime_stats_interval rsi ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-  %s
-) AS rs
-GROUP BY rs.query_hash, rs.query_text_id`,
-		selectExpr, prefix, prefix, prefix, prefix, prefix, where,
-		prefix, prefix, prefix, where)
-}
-
-func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) []string {
-	var selectParts []string
-
-	for _, col := range cols {
-		var expr string
-		switch {
-		case col.expression != "":
-			expr = fmt.Sprintf("%s AS [%s]", col.expression, col.Name)
-		case col.IsIdentity:
-			switch col.Name {
-			case "queryHash":
-				expr = fmt.Sprintf("CONVERT(VARCHAR(64), rs.query_hash, 1) AS [%s]", col.Name)
-			case "query":
-				expr = fmt.Sprintf("(SELECT qt.query_sql_text FROM %ssys.query_store_query_text qt WHERE qt.query_text_id = rs.query_text_id) AS [%s]", prefix, col.Name)
-			case "database":
-				expr = fmt.Sprintf("%s AS [%s]", dbNameExpr, col.Name)
-			}
-		case col.Type == funcapi.FieldTypeTimestamp:
-			aggFunc := "MAX"
-			if strings.HasPrefix(col.DBColumn, "first_") {
-				aggFunc = "MIN"
-			}
-			expr = fmt.Sprintf("%s AS [%s]", unixMilliseconds(fmt.Sprintf("%s(rs.%s)", aggFunc, col.DBColumn)), col.Name)
-		case col.Name == "calls":
-			expr = fmt.Sprintf("SUM(rs.count_executions) AS [%s]", col.Name)
-		case col.Name == "totalTime":
-			expr = fmt.Sprintf("SUM(rs.avg_duration * rs.count_executions) / 1000.0 AS [%s]", col.Name)
-		case col.NeedsAvg && col.IsMicroseconds:
-			expr = fmt.Sprintf("CASE WHEN SUM(rs.count_executions) > 0 THEN SUM(rs.%s * rs.count_executions) / SUM(rs.count_executions) / 1000.0 ELSE 0 END AS [%s]", col.DBColumn, col.Name)
-		case col.NeedsAvg:
-			expr = fmt.Sprintf("CASE WHEN SUM(rs.count_executions) > 0 THEN SUM(rs.%s * rs.count_executions) / SUM(rs.count_executions) ELSE 0 END AS [%s]", col.DBColumn, col.Name)
-		case strings.HasPrefix(col.DBColumn, "last_"):
-			expr = lastValueExpression(col, "rs", col.DBColumn)
-		case strings.HasPrefix(col.DBColumn, "stdev_"):
-			expr = queryStoreDeviationExpression(col)
-		case col.IsMicroseconds:
-			aggFunc := "MAX"
-			if strings.HasPrefix(col.DBColumn, "min_") {
-				aggFunc = "MIN"
-			}
-			expr = fmt.Sprintf("%s(rs.%s) / 1000.0 AS [%s]", aggFunc, col.DBColumn, col.Name)
-		default:
-			aggFunc := "MAX"
-			if strings.HasPrefix(col.DBColumn, "min_") {
-				aggFunc = "MIN"
-			}
-			expr = fmt.Sprintf("%s(rs.%s) AS [%s]", aggFunc, col.DBColumn, col.Name)
-		}
-		if expr != "" {
-			selectParts = append(selectParts, expr)
-		}
-	}
-	return selectParts
-}
-
-// queryStoreDeviationExpression combines the deviations of the aggregated rows. Each one measures the distance to the
-// average of its own row, so the distance between those averages has to be added. Rounding can leave a tiny negative
-// variance, which SQRT rejects.
-func queryStoreDeviationExpression(col queryColumn) string {
-	const calls = "NULLIF(SUM(rs.count_executions), 0)"
-	stdev, avg := "rs."+col.DBColumn, "rs.avg_"+strings.TrimPrefix(col.DBColumn, "stdev_")
-	expr := fmt.Sprintf(
-		"SQRT(ABS(SUM((%[1]s * %[1]s + %[2]s * %[2]s) * rs.count_executions) / %[3]s - SQUARE(SUM(%[2]s * rs.count_executions) / %[3]s)))",
-		stdev, avg, calls,
-	)
-	if col.IsMicroseconds {
-		expr += " / 1000.0"
-	}
-	return fmt.Sprintf("%s AS [%s]", expr, col.Name)
+func quoteName(name string) string {
+	return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
 }

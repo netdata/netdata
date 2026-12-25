@@ -526,7 +526,7 @@ func (f *funcRunningQueries) Handle(
 			server: server,
 		}, sortCol)
 		if readErr != nil {
-			failure = f.errorResponse(queryCtx, timeout, server, readErr)
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
 	})
 	if err != nil {
@@ -565,6 +565,7 @@ func (f *funcRunningQueries) readRows(
 func (f *funcRunningQueries) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
@@ -572,13 +573,7 @@ func (f *funcRunningQueries) errorResponse(
 		return response
 	}
 	if isPermissionError(err) {
-		permission := server.serverStatePermission()
-		return funcapi.ErrorResponse(
-			403,
-			"running-queries requires %s permission. Grant with: GRANT %s TO [netdata_user];",
-			permission,
-			permission,
-		)
+		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	return funcapi.ErrorResponse(500, "running queries query failed: %v", err)
 }

@@ -8,8 +8,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 )
 
-const engineEditionAzureSQLDatabase = 5
-
 type testDeps struct {
 	db   Queryer
 	info ServerInfo
