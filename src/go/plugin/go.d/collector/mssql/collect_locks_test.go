@@ -117,3 +117,49 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 		})
 	}
 }
+
+// A resource can disappear on a quiet poll just before a failed read. A silent
+// chart would let the Agent interpolate over the failure when the resource returns.
+func TestCollector_CurrentLockMembership(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+
+	const blank = "SET 'locks' = \n"
+	for i, poll := range []struct {
+		count  int
+		failed bool
+		want   string
+	}{
+		{failed: true}, // no chart before a count
+		{count: 30, want: "SET 'locks' = 30\n"},
+		{want: blank},
+		{failed: true, want: blank},
+		{count: 60, want: "SET 'locks' = 60\n"},
+		{want: blank},
+		{}, // a second successful absence retires the resource
+		{failed: true},
+		{count: 10, want: "SET 'locks' = 10\n"},
+	} {
+		expectRequired(m)
+		expectOptional(m)
+		expectJobInventory(m).WillReturnRows(jobRows())
+		expectReplication(m)
+		q := m.ExpectQuery(queryLocksByResource)
+		if poll.failed {
+			q.WillReturnError(errors.New("read interrupted"))
+		} else {
+			rows := sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 2)
+			if poll.count > 0 {
+				rows.AddRow("KEY", poll.count)
+			}
+			q.WillReturnRows(rows)
+		}
+		frames := chartSamples(t, collecttest.CollectPlan(t, c, engine), int64(100+10*i))
+		if poll.want == "" {
+			assert.NotContains(t, frames, "locks_by_resource_KEY", "poll %d", i)
+		} else {
+			assert.Equal(t, poll.want, frames["locks_by_resource_KEY"], "poll %d", i)
+		}
+	}
+}

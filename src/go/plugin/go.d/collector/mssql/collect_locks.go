@@ -35,7 +35,8 @@ func (c *Collector) collectCurrentLocks(ctx context.Context) {
 		for resource, count := range counts {
 			current.Add(resource, map[string]float64{"count": count}, metrix.Label{Key: "resource", Value: resource})
 		}
-		current.EndListing(true)
+		// Send one blank before retirement so silence cannot bridge a later failed poll.
+		current.EndPoll(2)
 		return
 	}
 	current.EndListing(false)
