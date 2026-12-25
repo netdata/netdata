@@ -108,15 +108,18 @@ These are data, rendered as fixed sentences.
 Empty renders "This integration doesn't support auto-detection." That sentence MUST be true when the field is empty.
 Three mechanisms make it false; describe every one that applies:
 
-- Built-in defaults: the collector probes fixed local addresses, sockets, or files at startup. List them exactly (the
-  URLs, socket paths, ports). Exemplars: `nginx/metadata.yaml`, `postgres/metadata.yaml`, `redis/metadata.yaml`.
+- For built-in probes, list the exact URLs, socket paths, files and ports (see `redis/metadata.yaml`).
+  For go.d, check `src/go/plugin/go.d/config/go.d/<module>.conf` before claiming a default probe.
+  A missing file can trigger a default job (`buildDiscoveryConf` in `src/go/plugin/agent/setup.go`).
+  A file containing only comments creates no jobs (`cfgFormat` in `src/go/plugin/agent/discovery/file/parse.go`).
 - Service discovery: the module is covered by a rule in `src/go/plugin/go.d/config/go.d/sd/*.conf` (`services[].id`
   is the module name unless the rule's `config_template` sets `module:`). The field MUST say which discoverer
   (`net_listeners`: local listening ports and process names; `docker`: container image names), what it matches, that a
   job is created automatically when it matches, and the rule file the operator edits (`go.d/sd/<file>.conf`).
   `http.conf` is not collector-specific (an operator-defined job feed, disabled by default) and does not count.
-  `integrations/tests/test_collector_metadata.py` fails when a covered collector leaves the field empty; its backlog
-  list names the collectors that still do (26 when the rule was written) and only shrinks.
+  See `nginx/metadata.yaml` and `postgres/metadata.yaml` for jobs created by discovery alone.
+  `integrations/tests/test_collector_metadata.py` fails for covered collectors with empty `auto_detection`
+  unless listed in `SD_AUTO_DETECTION_BACKLOG`. Never add to that list.
 - Collector-specific discovery: the collector ships its own discoverer (SNMP network scanning). Describe the mechanism,
   whether it is enabled by default, what it needs (credentials, ranges), and its configuration file, as
   `snmp/metadata.yaml` does.
