@@ -54,7 +54,7 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 			"database": existing,
 		})
 		assert.True(t, ok, "log size of the existing database")
-		_, ok = c.MetricStore().Read().Value("database_time_without_backup_full", metrix.Labels{
+		_, ok = c.MetricStore().Read().MeasureSet("database_time_without_backup", metrix.Labels{
 			"database": existing,
 		})
 		assert.True(t, ok, "time without a backup of the existing database")

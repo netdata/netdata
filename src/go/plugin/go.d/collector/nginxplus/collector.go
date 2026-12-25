@@ -67,24 +67,19 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	res, err := c.poll(ctx)
-	if err != nil {
-		return err
-	}
-	// An entity that disappears before the first Collect gets the usual gaps.
-	c.metrics.trackEntities(res)
-	return nil
+	return metrix.CheckSnapshot(ctx, c.store, c.readSnapshot, c.observeSnapshot)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	res, err := c.poll(ctx)
+	res, err := c.readSnapshot(ctx)
 	if err != nil {
 		return err
 	}
 	c.metrics.writeServer(res)
-	c.metrics.trackEntities(res)
-	c.metrics.writeEntities()
-	return nil
+	if err := c.observeSnapshot(res); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (c *Collector) Cleanup(context.Context) {

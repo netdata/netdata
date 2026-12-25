@@ -60,9 +60,8 @@ type Collector struct {
 	dbSelector matcher.Matcher // nil without a databases selector
 	funcRouter funcapi.MethodHandler
 
-	store     metrix.CollectorStore
-	metrics   collectorMetrics
-	inventory inventory
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 }
 
 func (c *Collector) Configuration() any {
@@ -88,13 +87,7 @@ func (c *Collector) Init(context.Context) error {
 
 // Check runs every command a collection needs, because a connection alone does not prove the permissions for them.
 func (c *Collector) Check(ctx context.Context) error {
-	s, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-	c.inventory.update(s)
-	c.metrics.noteServerSections(s.status)
-	return nil
+	return metrix.CheckSnapshot(ctx, c.store, c.readSnapshot, c.observeSnapshot)
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
@@ -103,7 +96,7 @@ func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 // Collect publishes whatever was read before a command failed. It fails when the server status is missing or ctx is done.
 func (c *Collector) Collect(ctx context.Context) error {
-	s, err := c.collect(ctx)
+	s, err := c.readSnapshot(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -114,8 +107,11 @@ func (c *Collector) Collect(ctx context.Context) error {
 		c.Limit("mongodb:partial", 1, time.Hour).Warningf("partial collection: %v", err)
 	}
 
-	c.inventory.update(s)
-	c.writeMetrics(s)
+	c.metrics.writeCommonValues(s.status)
+	c.metrics.writeDocumentValues(&s.status.Metrics)
+	if err := c.observeSnapshot(s); err != nil {
+		return err
+	}
 
 	return ctx.Err()
 }

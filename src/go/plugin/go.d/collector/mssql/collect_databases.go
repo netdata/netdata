@@ -66,6 +66,8 @@ func (c *Collector) collectDatabaseSize(ctx context.Context) error {
 
 func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 	m := &c.metrics.database
+	clear(c.onlineDatabases)
+	c.onlineDatabases = c.onlineDatabases[:0]
 	return c.queryRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) error {
 		var database string
 		var state int64
@@ -80,6 +82,9 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 		accessMode := "read_write"
 		if readOnly {
 			accessMode = "read_only"
+		}
+		if state == 0 {
+			c.onlineDatabases = append(c.onlineDatabases, database)
 		}
 		labels := c.metrics.databaseLabels(database)
 		m.state.ObserveStateSet(databaseStates.point(state), labels)

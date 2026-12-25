@@ -13,6 +13,9 @@ const (
 	// Backups that finish together can enter the history out of order.
 	backupHistoryOverlap    = 100
 	backupHistoryRetryDelay = time.Hour
+	// Tolerate temporary omissions by READPAST or AUTO_CLOSE, but stop
+	// sending gaps for databases that leave the query's scope.
+	backupRetireAfterMisses = 3
 )
 
 // The cursor covers only the databases visible during a successful read. READPAST,
@@ -50,11 +53,14 @@ func (c *Collector) collectBackups(ctx context.Context) {
 		return
 	}
 
+	defer c.metrics.database.withoutBackup.full.EndPoll(backupRetireAfterMisses)
 	if time.Now().Before(c.backups.retryAt) {
+		c.observeUnavailableBackups()
 		return
 	}
 	dbs, err := c.readBackups(ctx)
 	if err != nil {
+		c.observeUnavailableBackups()
 		if ctx.Err() == nil {
 			// Even an incremental read can cover the entire retained history.
 			if errors.Is(err, context.DeadlineExceeded) {
@@ -77,6 +83,16 @@ func (c *Collector) collectBackups(ctx context.Context) {
 		db := &dbs[i]
 		c.backups.byID[db.id] = db.backups
 		c.writeTimeWithoutBackup(db)
+	}
+}
+
+// observeUnavailableBackups marks known online databases unavailable while the backup history cannot be read.
+func (c *Collector) observeUnavailableBackups() {
+	full := c.metrics.database.withoutBackup.full
+	for _, database := range c.onlineDatabases {
+		if db := label("database", database); full.Known(db.Value) {
+			full.Add(db.Value, nil, db)
+		}
 	}
 }
 
@@ -148,7 +164,7 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backu
 
 func (c *Collector) writeTimeWithoutBackup(db *backupDatabase) {
 	m := &c.metrics.database.withoutBackup
-	labels := c.metrics.databaseLabels(db.backups.identity.name)
+	database := label("database", db.backups.identity.name)
 	seconds := func(finished time.Time) float64 {
 		age := db.nowUTC.Sub(finished)
 		if finished.IsZero() {
@@ -156,7 +172,11 @@ func (c *Collector) writeTimeWithoutBackup(db *backupDatabase) {
 		}
 		return max(0, age.Truncate(time.Second).Seconds())
 	}
-	m.full.Observe(seconds(db.backups.full), labels)
+	m.full.Add(database.Value, map[string]float64{"full": seconds(db.backups.full)}, database)
+	if db.backups.differential.IsZero() && !db.hasLogBackups {
+		return
+	}
+	labels := c.metrics.meter.LabelSet(database)
 	if !db.backups.differential.IsZero() {
 		m.differential.Observe(seconds(db.backups.differential), labels)
 	}
