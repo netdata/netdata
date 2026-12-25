@@ -3709,7 +3709,7 @@ static int mqtt_ng_unittest_subscribe_space(void)
 
         for (size_t sub_count = 1; sub_count <= 2; sub_count++) {
             struct mqtt_sub subs[2] = { { .topic = topic, .options = 1 }, { .topic = topic, .options = 1 } };
-            size_t exceeded = 0, bad_rollback = 0, succeeded = 0, last_failed = 0, first_fit = 0;
+            size_t exceeded = 0, bad_rollback = 0, succeeded = 0, last_failed = 0, first_fit = 0, first_fit_used = 0;
 
             for (size_t size = 1; size <= 1024; size++) {
                 struct transaction_buffer buf = { 0 };
@@ -3721,8 +3721,10 @@ static int mqtt_ng_unittest_subscribe_space(void)
 
                 if (rc == MQTT_NG_MSGGEN_OK) {
                     succeeded++;
-                    if (!first_fit)
+                    if (!first_fit) {
                         first_fit = size;
+                        first_fit_used = BUFFER_BYTES_USED(&buf.hdr_buffer);
+                    }
                 }
                 else {
                     last_failed = size;
@@ -3739,7 +3741,7 @@ static int mqtt_ng_unittest_subscribe_space(void)
 
             MQTT_NG_TEST(!exceeded, "SUBSCRIBE stays inside the buffer");
             MQTT_NG_TEST(!bad_rollback, "SUBSCRIBE that does not fit leaves the buffer unchanged");
-            MQTT_NG_TEST(succeeded && last_failed && first_fit == last_failed + 1,
+            MQTT_NG_TEST(succeeded && last_failed && first_fit == last_failed + 1 && first_fit_used == first_fit,
                          "SUBSCRIBE fits from its exact size upwards");
         }
     }
@@ -3829,8 +3831,7 @@ static int mqtt_ng_unittest_subscribe_behind_queued_pubacks(void)
         MQTT_NG_TEST(BUFFER_BYTES_USED(hdr) <= size, "SUBSCRIBE stays inside the buffer behind queued PUBACKs");
     }
 
-    // the public call reclaims the sent CONNECT and grows the buffer, then succeeds
-    mqtt_ng_set_max_mem(client, 2 * size);
+    // the public call reclaims the space of the acknowledged CONNECT, then succeeds
     struct mqtt_sub sub = { .topic = topic, .options = 1 };
     MQTT_NG_TEST(mqtt_ng_subscribe(client, &sub, 1) == MQTT_NG_MSGGEN_OK, "SUBSCRIBE succeeds once space is reclaimed");
     MQTT_NG_TEST(BUFFER_BYTES_USED(hdr) <= hdr->size, "SUBSCRIBE stays inside the reclaimed buffer");
