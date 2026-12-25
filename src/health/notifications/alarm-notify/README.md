@@ -1,7 +1,7 @@
 # Experimental Go notifier
 
 This standalone Go module routes JSON notifications to webhook, Slack, Discord, Telegram, Pushover, Pushbullet,
-Twilio, MessageBird, Gotify, ntfy, Rocket.Chat, Flock, Fleep, ilert, SIGNL4, Alerta, Dynatrace, Prowl, Kavenegar,
+Twilio, MessageBird, Gotify, ntfy, Rocket.Chat, Flock, Fleep, ilert, SIGNL4, TeamPager, Alerta, Dynatrace, Prowl, Kavenegar,
 SMSEagle, PagerDuty, Opsgenie, Microsoft Teams, Matrix, custom commands, SMS Server Tools 3, syslog, AWS SNS, Kafka HTTP
 bridges, email through sendmail and IRC through nc.
 It has no imports from the existing `src/go` module. It is for local development and is not installed, packaged, or
@@ -10,7 +10,7 @@ The active notifier remains `../alarm-notify.sh.in` and its shell configuration.
 
 The current increments provide explicit delivery, role-based routing, modern Slack and native Discord webhooks,
 Telegram bot messages, Pushover/Pushbullet/Gotify/ntfy notifications, Twilio/MessageBird text messages and
-Rocket.Chat/Flock/Fleep webhooks, ilert/SIGNL4 incident events and recovery, Alerta/Dynatrace monitoring events,
+Rocket.Chat/Flock/Fleep webhooks, ilert/SIGNL4/TeamPager incident events and recovery, Alerta/Dynatrace monitoring events,
 Prowl push notifications, Kavenegar SMS, SMSEagle SMS/MMS and voice calls, PagerDuty v1/v2 incident events,
 Opsgenie alert creation and closure, Teams Workflows cards, Matrix room notices, foreground command delivery, syslog,
 AWS SNS, Kafka HTTP bridges, email through sendmail, IRC through nc and destination status/history filters.
@@ -211,9 +211,9 @@ Explicitly selecting an unknown or unimplemented method is an error. All files m
 
 Activation requires exact `SEND_<METHOD>=YES` (also `AUTO` for email), the method's nonempty prerequisites and,
 for recipient-based methods, an eligible recipient. Without stock configuration, recipient-based methods and Kafka
-default to `YES`. Dynatrace, SIGNL4, Opsgenie and ilert need an explicit `YES`, normally supplied by the stock file.
+default to `YES`. Dynatrace, SIGNL4, TeamPager, Opsgenie and ilert need an explicit `YES`, normally supplied by the stock file.
 Missing prerequisites or required recipients disable that method, except that an obsolete ilert source URL is rejected
-before credential gating (see below). Kafka, SIGNL4, Dynatrace, Opsgenie and ilert are global: they send once when
+before credential gating (see below). Kafka, SIGNL4, TeamPager, Dynatrace, Opsgenie and ilert are global: they send once when
 enabled and configured, regardless of roles, including reserved roles. Gotify, Discord and Flock send once only when at least one
 recipient survives filtering. Email, Prowl, SMSEagle and custom functions batch their final eligible recipients. Teams sends once per distinct final URL after recipient filtering. Other mappings send
 once per distinct eligible target.
@@ -256,6 +256,7 @@ attempted successes and failures; filtering happens before the plan is built, so
 | `smseagle` | `SMSEAGLE_API_URL`, `SMSEAGLE_API_ACCESSTOKEN`, `SMSEAGLE_MSG_TYPE` (initially `sms`); `SMSEAGLE_CALL_DURATION` (initially `10`) and `SMSEAGLE_VOICE_ID` (initially `1`) apply only to their call modes |
 | `kafka` | `KAFKA_URL`, `KAFKA_SENDER_IP`; global send |
 | `signl4` | `SIGNL4_WEBHOOK_URL`; global send |
+| `teampager` | `TEAMPAGER_WEBHOOK_URL`, `TEAMPAGER_WEBHOOK_KEY`; global send |
 
 The five implemented command mappings (email, SMS, syslog, IRC and AWS SNS) use an explicit absolute executable path or
 discovery in the invoking process's `PATH`. A missing discovered tool disables its method; an explicit path is
@@ -557,7 +558,7 @@ optional authentication uses `access_token` or `username` with `password`.
 Rocket.Chat, Flock and Fleep require their respective `type` and a complete webhook `url`. Rocket.Chat accepts an
 optional `channel`; Fleep accepts an optional `sender`. Kavenegar also uses `sender` for its SMS number.
 ilert requires `type: ilert` and `integration_key`, with an optional `api_url`. SIGNL4 requires `type: signl4` and
-a complete webhook `url`. Alerta requires `type: alerta`, `api_url` and `environment`, with an optional `api_key`.
+a complete webhook `url`. TeamPager requires `type: teampager`, a complete webhook `url` and `webhook_key`. Alerta requires `type: alerta`, `api_url` and `environment`, with an optional `api_key`.
 Dynatrace requires `type: dynatrace`, `api_url`, `api_token` and `entity_selector`; `event_type` and `source` are optional.
 Prowl requires `type: prowl` and `api_key`; Kavenegar requires `type: kavenegar`, `api_key`, `sender` and `recipient`.
 Both accept an optional `api_url`. SMSEagle requires `type: smseagle`, `api_url`, `access_token` and a `recipients`
@@ -706,7 +707,7 @@ ntfy uses UTF-8 `text/plain`;
 the other providers use `application/json`.
 Generic webhooks may add `Authorization: Bearer ...`.
 Generic webhooks accept HTTP 200–299; Slack, Discord, Flock and Fleep accept HTTP 200. ilert accepts HTTP 202;
-SIGNL4 accepts HTTP 200, 201 or 202. Teams Workflows accepts HTTP 200–299. These providers make one attempt and
+SIGNL4 accepts HTTP 200, 201 or 202. TeamPager and Teams Workflows accepts HTTP 200–299. These providers make one attempt and
 close response bodies without buffering or interpreting them. Telegram, Pushover, Pushbullet, Twilio, MessageBird,
 Gotify, ntfy, Rocket.Chat, Alerta, Dynatrace, Kavenegar, SMSEagle, PagerDuty, Opsgenie and Matrix check bounded JSON acknowledgments;
 Prowl checks a bounded XML acknowledgment. Telegram can retry rate limits as described below.
@@ -1297,7 +1298,7 @@ Save it as `/tmp/notify-chat.yaml` and send a synthetic event:
 /tmp/alarm-notify send --config /tmp/notify-chat.yaml --role sysadmin < examples/event.json
 ```
 
-## ilert and SIGNL4 incident events
+## ilert, SIGNL4 and TeamPager incident events
 
 These providers use `incident_id` to correlate WARNING/CRITICAL events with CLEAR recovery. Reuse the same ID for
 updates and recovery of an incident; separate incidents, including those on different nodes, need distinct IDs.
@@ -1367,6 +1368,32 @@ This deliberately corrects Bash's per-event `unique_id`, which changes between a
 HTTP 200, 201 and 202 are accepted, as in Bash; response bodies are closed without reading them. There are no retries
 or redirects. Production Bash configuration and delivery remain unchanged.
 
+### TeamPager
+
+Use the webhook URL and webhook secret from TeamPager (**Organization > Integrations**). Add `?scheduleId=<board id>`
+to the URL to page a specific board:
+
+```yaml
+version: 1
+destinations:
+  teampager:
+    type: teampager
+    url: ${env:NOTIFY_TEAMPAGER_URL}
+    webhook_key: ${env:NOTIFY_TEAMPAGER_WEBHOOK_KEY}
+routing:
+  roles:
+    oncall: [teampager]
+```
+
+Both fields support a literal or whole environment/file reference. `webhook_key` must resolve to nonempty printable
+ASCII without whitespace and is sent in the `X-Webhook-Key` header, never in the URL. Other providers' fields are
+rejected.
+
+`summary` contains the node, current status and summary; `message` contains the same plain-text details and
+navigation URL as SIGNL4. `dedupKey` is `netdata-` followed by the exact `incident_id`, and `status` is `firing` for
+WARNING/CRITICAL or `resolved` for CLEAR: TeamPager opens one page per key and resolves it on recovery.
+HTTP 200–299 is accepted; response bodies are closed without reading them. There are no retries or redirects.
+
 ### Local incident delivery
 
 With the local receiver above, save this as `/tmp/notify-incidents.yaml`:
@@ -1381,9 +1408,13 @@ destinations:
   signl4_local:
     type: signl4
     url: http://127.0.0.1:18080/signl4
+  teampager_local:
+    type: teampager
+    url: http://127.0.0.1:18080/webhooks/local
+    webhook_key: synthetic-key
 routing:
   roles:
-    oncall: [ilert_local, signl4_local]
+    oncall: [ilert_local, signl4_local, teampager_local]
 ```
 
 ```sh
@@ -1391,7 +1422,7 @@ routing:
 ```
 
 To exercise recovery, send another event with the same `incident_id`, `status: CLEAR` and the appropriate
-`previous_status`. ilert will reuse `alertKey`; SIGNL4 will reuse `X-S4-ExternalID`.
+`previous_status`. ilert will reuse `alertKey`; SIGNL4 will reuse `X-S4-ExternalID`; TeamPager will reuse `dedupKey`.
 
 ## Alerta and Dynatrace monitoring events
 
