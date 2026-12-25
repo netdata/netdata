@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,7 +21,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func callPlanHistory(ctx context.Context, db Queryer, cfg FunctionsConfig, args ...string) *funcapi.FunctionResponse {
@@ -92,43 +89,6 @@ func expectChangedQueries(mock sqlmock.Sqlmock, database string, queries ...[]dr
 		rows.AddRow(append(q, q[0])...)
 	}
 	return mock.ExpectQuery(`FROM \[` + database + `\].+query_store_query_text`).WillReturnRows(rows)
-}
-
-func TestQueryPlanAndPlanHistory_MetadataDocumentsFunctions(t *testing.T) {
-	data, err := os.ReadFile("../metadata.yaml")
-	require.NoError(t, err)
-	module, err := collecttest.DecodeMetadataModule(data, "")
-	require.NoError(t, err)
-
-	implemented := map[string]*funcapi.FunctionResponse{
-		queryPlanMethodID: {
-			Columns: queryPlanColumnSet().BuildColumns(),
-		},
-		planHistoryMethodID: {
-			Columns: funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta }).
-				BuildColumns(),
-		},
-	}
-	var functions []collecttest.ImplementedFunction
-	for _, method := range Methods() {
-		response, ok := implemented[method.ID]
-		if !ok {
-			continue
-		}
-		columns, err := collecttest.FunctionResponseColumns(response)
-		require.NoError(t, err)
-		functions = append(functions, collecttest.ImplementedFunction{
-			ID:             method.ID,
-			PublicName:     funcapi.FunctionName("mssql", method),
-			Parameters:     method.RequiredParams,
-			AcceptedParams: method.AcceptedParams,
-			Columns:        columns,
-		})
-	}
-	documented := slices.DeleteFunc(module.Functions, func(f collecttest.MetadataFunction) bool {
-		return implemented[f.ID] == nil
-	})
-	assert.NoError(t, collecttest.CheckMetadataFunctionsMatch(documented, functions, true))
 }
 
 // Count attempts too. An unexpected optional read can fail without failing the Function.

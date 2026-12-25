@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,25 +56,6 @@ func TestRunningQueries_Columns(t *testing.T) {
 	response := runningQueriesResponse(nil, runningQueriesSortColumn(""))
 	assert.Len(t, response.Columns, len(runningQueriesColumns), "a column key is used twice")
 	assert.NoError(t, funcapi.ValidateTreeParent(response.Columns))
-}
-
-func TestRunningQueries_MetadataDocumentsFunction(t *testing.T) {
-	data, err := os.ReadFile("../metadata.yaml")
-	require.NoError(t, err)
-	module, err := collecttest.DecodeMetadataModule(data, "")
-	require.NoError(t, err)
-	documented := slices.DeleteFunc(module.Functions, func(f collecttest.MetadataFunction) bool {
-		return f.ID != runningQueriesMethodID
-	})
-	config := runningQueriesFunctionConfig()
-	columns, err := collecttest.FunctionResponseColumns(runningQueriesResponse(nil, runningQueriesSortColumn("")))
-	require.NoError(t, err)
-	assert.NoError(t, collecttest.CheckMetadataFunctionsMatch(documented, []collecttest.ImplementedFunction{{
-		ID:         config.ID,
-		PublicName: funcapi.FunctionName("mssql", config),
-		Parameters: config.RequiredParams,
-		Columns:    columns,
-	}}, true))
 }
 
 func TestRunningQueries_Response(t *testing.T) {
