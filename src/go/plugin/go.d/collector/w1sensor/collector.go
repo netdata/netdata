@@ -83,12 +83,14 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	readings, err := c.readSensors(ctx)
-	if err != nil {
-		return err
-	}
+	// Keep sensors discovered before a later file failed, but publish no
+	// readings from a failed poll. Their charts appear on the next success.
+	readings, readErr := c.readSensors(ctx)
 	if err := c.addSensors(readings); err != nil {
 		return err
+	}
+	if readErr != nil {
+		return readErr
 	}
 
 	// V1 kept every detected sensor's chart, including those seen only during Check.

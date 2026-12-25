@@ -122,23 +122,26 @@ func TestCollector_Abort(t *testing.T) {
 		return values
 	}
 
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
+	require.NoError(t, c.Check(t.Context()))
+	poll := newPoller(t, c)
+	charts := make(map[string]string)
+	chartTemperatures(t, poll(), charts)
 
 	writeSensor(t, root, "10-first", "0")
 	writeSensor(t, root, "22-second", "bad")
-	require.ErrorIs(t, c.Check(t.Context()), strconv.ErrSyntax)
-	_, err = collecttest.CollectScalarSeries(c)
+	// This sensor is discovered before the malformed file, and is gone by recovery.
+	writeSensor(t, root, "10-transient", "12345")
+	_, err := collecttest.CollectScalarSeries(c)
 	require.ErrorIs(t, err, strconv.ErrSyntax)
 	meta := c.MetricStore().Read().CollectMeta()
 	assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
 	assert.EqualValues(t, 1, meta.LastSuccessSeq)
 	assert.Equal(t, map[string]float64{"10-first": 124, "22-second": 299}, readings())
 
+	require.NoError(t, os.Remove(filepath.Join(root, "10-transient", "w1_slave")))
 	writeSensor(t, root, "22-second", "29960")
-	_, err = collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{"10-first": 0, "22-second": 299}, readings())
+	assert.Equal(t, map[string]int64{"10-first": 0, "22-second": 299}, chartTemperatures(t, poll(), charts))
+	assert.ElementsMatch(t, []string{"10-first", "10-transient", "22-second"}, slices.Collect(maps.Values(charts)))
 }
 
 func TestCollector_SensorLifecycle(t *testing.T) {

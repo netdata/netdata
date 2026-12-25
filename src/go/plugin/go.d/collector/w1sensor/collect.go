@@ -48,7 +48,7 @@ func (c *Collector) readSensors(ctx context.Context) (map[string]float64, error)
 				c.Debugf("'%s' doesn't have 'w1_slave', skipping it", filepath.Join(c.SensorsPath, de.Name()))
 				continue
 			}
-			return nil, fmt.Errorf("failed to read temperature from '%s': %w", filename, err)
+			return readings, fmt.Errorf("failed to read temperature from '%s': %w", filename, err)
 		}
 
 		readings[de.Name()] = float64(temp)
