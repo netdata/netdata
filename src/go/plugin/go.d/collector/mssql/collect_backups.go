@@ -175,8 +175,8 @@ func (c *Collector) queryBackupsAfter(ctx context.Context, after int64) ([]backu
 	// error does not name the deadline when the server is slow to cancel the query.
 	if err != nil && ctx.Err() == nil && time.Since(started) >= c.Timeout.Duration() {
 		c.backups.retryAt = time.Now().Add(backupHistoryRetryDelay)
-		err = fmt.Errorf("backup history query took longer than %s, next attempt in %s",
-			c.Timeout.Duration(), backupHistoryRetryDelay)
+		err = fmt.Errorf("backup history query took longer than %s, next attempt in %s: %w",
+			c.Timeout.Duration(), backupHistoryRetryDelay, err)
 	}
 	return dbs, errors.Join(err, scanErr)
 }

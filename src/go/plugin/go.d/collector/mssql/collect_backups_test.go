@@ -256,7 +256,8 @@ func TestCollector_BackupHistoryTimeout(t *testing.T) {
 				time.Sleep(3 * time.Second)
 				slow()
 				assert.Equal(t, 2, strings.Count(log.String(),
-					"backup history query took longer than 5s, next attempt in 1h0m0s"), log.String())
+					"backup history query took longer than 5s, next attempt in 1h0m0s: "+
+						"backup history query failed: "+sqlmock.ErrCancelled.Error()), log.String())
 
 				c.forgetOtherServer(serverStart)
 				expectBackups(m, 0, appHistory(900, backupNowUTC.Add(-3*time.Hour)))
