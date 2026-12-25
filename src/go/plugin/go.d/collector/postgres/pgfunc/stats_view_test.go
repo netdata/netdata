@@ -49,9 +49,17 @@ func TestFunctions_UntrustedStatsOwner(t *testing.T) {
 		pt.expectProviderLock(pgssSource)
 		pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, "1.11")
 		pt.mock.ExpectRollback()
-		resp := pt.handle(funcapi.RawMethodRequest{})
-		assert.Equal(t, 503, resp.Status, resp.Message)
-		assert.Contains(t, resp.Message, "changed during discovery")
+		assertRefused(t, pt.handle(funcapi.RawMethodRequest{}))
+	})
+
+	t.Run("Query Plan, the owner changes after the lock", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+		pt.expectRankedRead(500).WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+		pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+		pt.mock.ExpectRollback()
+		assertRefused(t, pt.handle(funcapi.RawMethodRequest{}))
 	})
 }
 

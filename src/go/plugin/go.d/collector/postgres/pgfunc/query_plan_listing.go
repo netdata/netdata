@@ -91,6 +91,9 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return statsViewIdentity{}, timeout.queryError(ctx, err, "rechecking statistics view %s", qualified)
 	}
+	if resp := locked.refusal(); resp != nil {
+		return statsViewIdentity{}, resp
+	}
 	if locked.viewOID == view.viewOID && !locked.canSelect {
 		return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan requires view-level SELECT on %s", qualified)
 	}

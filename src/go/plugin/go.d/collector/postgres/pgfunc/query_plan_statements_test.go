@@ -126,6 +126,7 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 					read.WillReturnError(tc.err)
 				} else {
 					read.WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+					pt.expectProvider(pgssSource, planProviderExtensionOID, 0, false, "1.11")
 				}
 				pt.mock.ExpectRollback()
 

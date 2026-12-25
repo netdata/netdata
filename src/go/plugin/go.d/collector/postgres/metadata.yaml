@@ -621,7 +621,7 @@ modules:
             when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
             cause: The named role owns the extension, its schema, its view or one of its functions, but is neither a superuser nor a role that can become the monitoring role. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
             fix: |
-              As a superuser, create the extension again in a schema of its own:
+              As a superuser, create the extension again in a schema of its own. If the error names `pg_stat_monitor`, use that name in these commands:
 
               ```sql
               BEGIN;
