@@ -12,272 +12,277 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataRedisInfoAll, _  = os.ReadFile("testdata/redis/info_all.txt")
-	dataVer340InfoAll, _ = os.ReadFile("testdata/v3.4.0/info_all.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":    dataConfigJSON,
-		"dataConfigYAML":    dataConfigYAML,
-		"dataRedisInfoAll":  dataRedisInfoAll,
-		"dataVer340InfoAll": dataVer340InfoAll,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readTestdata(t, "config.json"),
+		readTestdata(t, "config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		config  Config
+		wantErr string
 	}{
-		"success on default config": {
+		"default config": {
 			config: New().Config,
 		},
-		"fails on unset 'address'": {
-			wantFail: true,
-			config:   Config{Address: ""},
+		"empty address": {
+			wantErr: "'address' not set",
 		},
-		"fails on invalid 'address' format": {
-			wantFail: true,
-			config:   Config{Address: "127.0.0.1:9221"},
-		},
-		"fails on invalid TLSCA": {
-			wantFail: true,
+		"missing scheme": {
 			config: Config{
-				Address:   "redis://@127.0.0.1:9221",
-				TLSConfig: tlscfg.TLSConfig{TLSCA: "testdata/tls"},
+				Address: "127.0.0.1:9221",
 			},
+			wantErr: "invalid 'address'",
+		},
+		"missing CA": {
+			config: Config{
+				Address: "redis://@127.0.0.1:9221",
+				TLSConfig: tlscfg.TLSConfig{
+					TLSCA: "testdata/tls",
+				},
+			},
+			wantErr: "testdata/tls",
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Config = test.config
+			t.Cleanup(func() { c.Cleanup(t.Context()) })
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
 			}
+			require.NoError(t, err)
 		})
 	}
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepare  func(t *testing.T) *Collector
-		wantFail bool
+		reply   string
+		err     error
+		wantErr string
 	}{
-		"success on valid response v3.4.0": {
-			prepare: preparePikaV340,
+		"Pika 3.4.0": {
+			reply: string(readTestdata(t, "v3.4.0/info_all.txt")),
 		},
-		"fails on error on Info": {
-			wantFail: true,
-			prepare:  preparePikaErrorOnInfo,
+		"only an uncharted numeric property": {
+			reply: "pika_version:3.4.0\narch_bits:64",
 		},
-		"fails on response from not Pika instance": {
-			wantFail: true,
-			prepare:  preparePikaWithRedisMetrics,
+		"INFO failed": {
+			err:     errors.New("unavailable"),
+			wantErr: "INFO all: unavailable",
+		},
+		"Redis": {
+			reply:   string(readTestdata(t, "redis/info_all.txt")),
+			wantErr: "unsupported server",
+		},
+		"missing version": {
+			reply:   "connected_clients:1",
+			wantErr: "no version",
+		},
+		"invalid version": {
+			reply:   "pika_version:unknown\nconnected_clients:1",
+			wantErr: "invalid version",
+		},
+		"no numeric data": {
+			reply:   "pika_version:3.4.0\nconnected_clients:unknown",
+			wantErr: "no numeric metrics",
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+			client := &mockRedisClient{
+				reply: test.reply,
+				err:   test.err,
 			}
+			c := newTestCollector(t, client)
+
+			err := c.Check(t.Context())
+			assert.Equal(t, [][]string{{"all"}}, client.requests)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				_, err = collecttest.CollectScalarSeries(c)
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	collr := New()
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-
-	require.NoError(t, collr.Init(context.Background()))
-	m := &mockRedisClient{}
-	collr.pdb = m
-
-	collr.Cleanup(context.Background())
-
-	assert.True(t, m.calledClose)
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare       func(t *testing.T) *Collector
-		wantCollected map[string]int64
+		reply string
+		want  map[string]float64
 	}{
-		"success on valid response v3.4.0": {
-			prepare: preparePikaV340,
-			wantCollected: map[string]int64{
-				"cmd_INFO_calls":             1,
-				"cmd_SET_calls":              2,
-				"arch_bits":                  64,
-				"connected_clients":          1,
-				"connected_slaves":           0,
-				"db0_hashes_expires_keys":    0,
-				"db0_hashes_invalid_keys":    0,
-				"db0_hashes_keys":            0,
-				"db0_lists_expires_keys":     0,
-				"db0_lists_invalid_keys":     0,
-				"db0_lists_keys":             0,
-				"db0_sets_expires_keys":      0,
-				"db0_sets_invalid_keys":      0,
-				"db0_sets_keys":              0,
-				"db0_strings_expires_keys":   0,
-				"db0_strings_invalid_keys":   0,
-				"db0_strings_keys":           0,
-				"db0_zsets_expires_keys":     0,
-				"db0_zsets_invalid_keys":     0,
-				"db0_zsets_keys":             0,
-				"instantaneous_ops_per_sec":  0,
-				"log_size":                   4272814,
-				"process_id":                 1,
-				"server_id":                  1,
-				"sync_thread_num":            6,
-				"tcp_port":                   9221,
-				"thread_num":                 1,
-				"total_commands_processed":   3,
-				"total_connections_received": 3,
-				"uptime_in_days":             1,
-				"uptime_in_seconds":          1884,
-				"used_cpu_sys":               158200,
-				"used_cpu_sys_children":      30,
-				"used_cpu_user":              22050,
-				"used_cpu_user_children":     20,
-				"used_memory":                8198,
+		"Pika 3.4.0": {
+			reply: string(readTestdata(t, "v3.4.0/info_all.txt")),
+			want: map[string]float64{
+				"total_connections_received":                     3,
+				"connected_clients":                              1,
+				"used_memory":                                    8198,
+				"connected_slaves":                               0,
+				"total_commands_processed":                       3,
+				"uptime_in_seconds":                              1884,
+				`command_calls{command="INFO"}`:                  1,
+				`command_calls{command="SET"}`:                   2,
+				`database_keys{db="db0",type="strings"}`:         0,
+				`database_expires_keys{db="db0",type="strings"}`: 0,
+				`database_invalid_keys{db="db0",type="strings"}`: 0,
+				`database_keys{db="db0",type="hashes"}`:          0,
+				`database_expires_keys{db="db0",type="hashes"}`:  0,
+				`database_invalid_keys{db="db0",type="hashes"}`:  0,
+				`database_keys{db="db0",type="lists"}`:           0,
+				`database_expires_keys{db="db0",type="lists"}`:   0,
+				`database_invalid_keys{db="db0",type="lists"}`:   0,
+				`database_keys{db="db0",type="zsets"}`:           0,
+				`database_expires_keys{db="db0",type="zsets"}`:   0,
+				`database_invalid_keys{db="db0",type="zsets"}`:   0,
+				`database_keys{db="db0",type="sets"}`:            0,
+				`database_expires_keys{db="db0",type="sets"}`:    0,
+				`database_invalid_keys{db="db0",type="sets"}`:    0,
 			},
 		},
-		"fails on error on Info": {
-			prepare: preparePikaErrorOnInfo,
-		},
-		"fails on response from not Pika instance": {
-			prepare: preparePikaWithRedisMetrics,
+		"multiple databases, comments and malformed rows": {
+			reply: "pika_version:3.5.6\r\n" +
+				"used_memory:NaN\r\nconnected_clients:Infinity\r\n" +
+				"# Command_Exec_Count\r\nget:4\r\nSET:bad\r\n" +
+				"# Keyspace\r\n# Start async statistics\r\n# Time:0\r\n" +
+				"db0 Strings_keys=10, expires=2, invalid_keys=1\r\n" +
+				"db7 Strings_keys=20, expires=6, invalid_keys=5\r\n" +
+				"db7 Zsets_keys=30, expires=9, invalid_keys=3\r\n" +
+				"db7 Sets_keys=31, expires=bad, invalid_keys=1\r\n" +
+				"db7 Unknown_keys=32, expires=0, invalid_keys=0\r\n",
+			want: map[string]float64{
+				`command_calls{command="get"}`:                   4,
+				`database_keys{db="db0",type="strings"}`:         10,
+				`database_expires_keys{db="db0",type="strings"}`: 2,
+				`database_invalid_keys{db="db0",type="strings"}`: 1,
+				`database_keys{db="db7",type="strings"}`:         20,
+				`database_expires_keys{db="db7",type="strings"}`: 6,
+				`database_invalid_keys{db="db7",type="strings"}`: 5,
+				`database_keys{db="db7",type="zsets"}`:           30,
+				`database_expires_keys{db="db7",type="zsets"}`:   9,
+				`database_invalid_keys{db="db7",type="zsets"}`:   3,
+			},
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantCollected, mx)
-			if len(test.wantCollected) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-				ensureCollectedCommandsAddedToCharts(t, collr)
-				ensureCollectedDbsAddedToCharts(t, collr)
+			client := &mockRedisClient{
+				reply: test.reply,
 			}
+			c := newTestCollector(t, client)
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			assert.Equal(t, [][]string{{"all"}}, client.requests)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func preparePikaV340(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.pdb = &mockRedisClient{
-		result: dataVer340InfoAll,
+func TestCollector_CanceledCollection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	client := &mockRedisClient{
+		reply: "pika_version:3.4.0\nconnected_clients:12",
+		onInfo: func(request context.Context) {
+			assert.Same(t, ctx, request)
+			cancel()
+		},
 	}
-	return collr
+	c := newTestCollector(t, client)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	cycle.AbortCycle()
+	assert.Zero(t, store.Read().CollectMeta().LastSuccessSeq)
 }
 
-func preparePikaErrorOnInfo(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.pdb = &mockRedisClient{
-		errOnInfo: true,
-	}
-	return collr
+func TestCollector_Cleanup(t *testing.T) {
+	New().Cleanup(t.Context())
+	client := &mockRedisClient{}
+	c := newTestCollector(t, client)
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.Equal(t, 1, client.closes)
 }
 
-func preparePikaWithRedisMetrics(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.pdb = &mockRedisClient{
-		result: dataRedisInfoAll,
+// Measure a warm collection and store commit with the same commands and database on each poll.
+func BenchmarkCollector_Collect(b *testing.B) {
+	client := &mockRedisClient{
+		reply: string(readTestdata(b, "v3.4.0/info_all.txt")),
 	}
-	return collr
+	c := newTestCollector(b, client)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(b, ok)
+	cycle := store.CycleController()
+	collect := func() {
+		client.requests = client.requests[:0]
+		cycle.BeginCycle()
+		if err := c.Collect(b.Context()); err != nil {
+			b.Fatal(err)
+		}
+		if err := cycle.CommitCycleSuccess(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	collect()
+	b.ReportAllocs()
+	for b.Loop() {
+		collect()
+	}
 }
 
-func ensureCollectedCommandsAddedToCharts(t *testing.T, collr *Collector) {
-	for _, id := range []string{
-		chartCommandsCalls.ID,
-	} {
-		chart := collr.Charts().Get(id)
-		require.NotNilf(t, chart, "'%s' chart is not in charts", id)
-		assert.Lenf(t, chart.Dims, len(collr.collectedCommands),
-			"'%s' chart unexpected number of dimensions", id)
-	}
+func readTestdata(t testing.TB, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
-func ensureCollectedDbsAddedToCharts(t *testing.T, collr *Collector) {
-	for _, id := range []string{
-		chartDbStringsKeys.ID,
-		chartDbStringsExpiresKeys.ID,
-		chartDbStringsInvalidKeys.ID,
-		chartDbHashesKeys.ID,
-		chartDbHashesExpiresKeys.ID,
-		chartDbHashesInvalidKeys.ID,
-		chartDbListsKeys.ID,
-		chartDbListsExpiresKeys.ID,
-		chartDbListsInvalidKeys.ID,
-		chartDbZsetsKeys.ID,
-		chartDbZsetsExpiresKeys.ID,
-		chartDbZsetsInvalidKeys.ID,
-		chartDbSetsKeys.ID,
-		chartDbSetsExpiresKeys.ID,
-		chartDbSetsInvalidKeys.ID,
-	} {
-		chart := collr.Charts().Get(id)
-		require.NotNilf(t, chart, "'%s' chart is not in charts", id)
-		assert.Lenf(t, chart.Dims, len(collr.collectedDbs),
-			"'%s' chart unexpected number of dimensions", id)
-	}
+func newTestCollector(t testing.TB, client *mockRedisClient) *Collector {
+	t.Helper()
+	c := New()
+	c.pdb = client
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	return c
 }
 
 type mockRedisClient struct {
-	errOnInfo   bool
-	result      []byte
-	calledClose bool
+	reply    string
+	err      error
+	requests [][]string
+	onInfo   func(context.Context)
+	closes   int
 }
 
-func (m *mockRedisClient) Info(_ context.Context, _ ...string) (cmd *redis.StringCmd) {
-	if m.errOnInfo {
-		cmd = redis.NewStringResult("", errors.New("error on Info"))
-	} else {
-		cmd = redis.NewStringResult(string(m.result), nil)
+func (m *mockRedisClient) Info(ctx context.Context, section ...string) *redis.StringCmd {
+	m.requests = append(m.requests, section)
+	if m.onInfo != nil {
+		m.onInfo(ctx)
 	}
-	return cmd
+	return redis.NewStringResult(m.reply, m.err)
 }
 
 func (m *mockRedisClient) Close() error {
-	m.calledClose = true
+	m.closes++
 	return nil
 }

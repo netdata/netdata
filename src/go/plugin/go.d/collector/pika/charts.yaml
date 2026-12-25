@@ -1,0 +1,313 @@
+version: v1
+context_namespace: pika
+
+# Keep existing chart IDs and order. Missing command or database readings leave gaps.
+groups:
+  - family: connections
+    metrics:
+      - total_connections_received
+      - connected_clients
+    charts:
+      - id: connections
+        context: connections
+        title: Connections
+        units: connections/s
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total_connections_received
+            name: accepted
+      - id: clients
+        context: clients
+        title: Clients
+        units: clients
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: connected_clients
+            name: connected
+
+  - family: memory
+    metrics:
+      - used_memory
+    charts:
+      - id: memory
+        context: memory
+        title: Memory usage
+        units: bytes
+        type: area
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: used_memory
+            name: used
+
+  - family: replication
+    metrics:
+      - connected_slaves
+    charts:
+      - id: connected_replicas
+        context: connected_replicas
+        title: Connected replicas
+        units: replicas
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: connected_slaves
+            name: connected
+
+  - family: commands
+    metrics:
+      - total_commands_processed
+      - command_calls
+    charts:
+      - id: commands
+        context: commands
+        title: Processed commands
+        units: commands/s
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total_commands_processed
+            name: processed
+      - id: commands_calls
+        context: commands_calls
+        title: Calls per command
+        units: calls/s
+        type: stacked
+        priority: 70005
+        label_promotion: []
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: command_calls
+            name_from_label: command
+
+  - family: keyspace strings
+    metrics:
+      - database_keys
+      - database_expires_keys
+      - database_invalid_keys
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: database_strings_keys
+        context: database_strings_keys
+        title: Strings type keys per database
+        units: keys
+        type: stacked
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys{type="strings"}
+            name_from_label: db
+      - id: database_strings_expires_keys
+        context: database_strings_expires_keys
+        title: Strings type expires keys per database
+        units: keys
+        type: stacked
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys{type="strings"}
+            name_from_label: db
+      - id: database_strings_invalid_keys
+        context: database_strings_invalid_keys
+        title: Strings type invalid keys per database
+        units: keys
+        type: stacked
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_invalid_keys{type="strings"}
+            name_from_label: db
+
+  - family: keyspace hashes
+    metrics:
+      - database_keys
+      - database_expires_keys
+      - database_invalid_keys
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: database_hashes_keys
+        context: database_hashes_keys
+        title: Hashes type keys per database
+        units: keys
+        type: stacked
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys{type="hashes"}
+            name_from_label: db
+      - id: database_hashes_expires_keys
+        context: database_hashes_expires_keys
+        title: Hashes type expires keys per database
+        units: keys
+        type: stacked
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys{type="hashes"}
+            name_from_label: db
+      - id: database_hashes_invalid_keys
+        context: database_hashes_invalid_keys
+        title: Hashes type invalid keys per database
+        units: keys
+        type: stacked
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_invalid_keys{type="hashes"}
+            name_from_label: db
+
+  - family: keyspace lists
+    metrics:
+      - database_keys
+      - database_expires_keys
+      - database_invalid_keys
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: database_lists_keys
+        context: database_lists_keys
+        title: Lists type keys per database
+        units: keys
+        type: stacked
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys{type="lists"}
+            name_from_label: db
+      - id: database_lists_expires_keys
+        context: database_lists_expires_keys
+        title: Lists type expires keys per database
+        units: keys
+        type: stacked
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys{type="lists"}
+            name_from_label: db
+      - id: database_lists_invalid_keys
+        context: database_lists_invalid_keys
+        title: Lists type invalid keys per database
+        units: keys
+        type: stacked
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_invalid_keys{type="lists"}
+            name_from_label: db
+
+  - family: keyspace zsets
+    metrics:
+      - database_keys
+      - database_expires_keys
+      - database_invalid_keys
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: database_zsets_keys
+        context: database_zsets_keys
+        title: Zsets type keys per database
+        units: keys
+        type: stacked
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys{type="zsets"}
+            name_from_label: db
+      - id: database_zsets_expires_keys
+        context: database_zsets_expires_keys
+        title: Zsets type expires keys per database
+        units: keys
+        type: stacked
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys{type="zsets"}
+            name_from_label: db
+      - id: database_zsets_invalid_keys
+        context: database_zsets_invalid_keys
+        title: Zsets type invalid keys per database
+        units: keys
+        type: stacked
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_invalid_keys{type="zsets"}
+            name_from_label: db
+
+  - family: keyspace sets
+    metrics:
+      - database_keys
+      - database_expires_keys
+      - database_invalid_keys
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - id: database_sets_keys
+        context: database_sets_keys
+        title: Sets type keys per database
+        units: keys
+        type: stacked
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys{type="sets"}
+            name_from_label: db
+      - id: database_sets_expires_keys
+        context: database_sets_expires_keys
+        title: Sets type expires keys per database
+        units: keys
+        type: stacked
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys{type="sets"}
+            name_from_label: db
+      - id: database_sets_invalid_keys
+        context: database_sets_invalid_keys
+        title: Sets invalid keys per database
+        units: keys
+        type: stacked
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_invalid_keys{type="sets"}
+            name_from_label: db
+
+  - family: uptime
+    metrics:
+      - uptime_in_seconds
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: uptime_in_seconds
+            name: uptime

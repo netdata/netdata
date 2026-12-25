@@ -3,217 +3,116 @@
 package pika
 
 import (
-	"bufio"
-	"regexp"
+	"math"
 	"strconv"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-// https://github.com/Qihoo360/pika/blob/master/src/pika_admin.cc
-// https://github.com/Qihoo360/pika/blob/a0dbdcf5897dd7800ba8a4d1eafce1595619ddc8/src/pika_admin.cc#L694-L710
-
-const (
-	infoSectionServer           = "# Server"
-	infoSectionData             = "# Data"
-	infoSectionClients          = "# Clients"
-	infoSectionStats            = "# Stats"
-	infoSectionCommandExecCount = "# Command_Exec_Count"
-	infoSectionCPU              = "# CPU"
-	infoSectionReplMaster       = "# Replication(MASTER)"
-	infoSectionReplSlave        = "# Replication(SLAVE)"
-	infoSectionReplMasterSlave  = "# Replication(Master && SLAVE)"
-	infoSectionKeyspace         = "# Keyspace"
-)
-
-var infoSections = map[string]struct{}{
-	infoSectionServer:           {},
-	infoSectionData:             {},
-	infoSectionClients:          {},
-	infoSectionStats:            {},
-	infoSectionCommandExecCount: {},
-	infoSectionCPU:              {},
-	infoSectionReplMaster:       {},
-	infoSectionReplSlave:        {},
-	infoSectionReplMasterSlave:  {},
-	infoSectionKeyspace:         {},
-}
-
-func isInfoSection(line string) bool { _, ok := infoSections[line]; return ok }
-
-func (c *Collector) collectInfo(ms map[string]int64, info string) {
-	var curSection string
-
-	sc := bufio.NewScanner(strings.NewReader(info))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if len(line) == 0 {
-			curSection = ""
+// Check passes nil and stops at the first numeric property. Even uncharted fields
+// such as arch_bits count for detection, but only charted values enter the store.
+func parseInfo(reply string, metrics *collectorMetrics) bool {
+	var section string
+	var found bool
+	for line := range strings.Lines(reply) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			section = ""
 			continue
 		}
 		if strings.HasPrefix(line, "#") {
-			if isInfoSection(line) {
-				curSection = line
+			// Pika includes comments such as "# Time:..." before the database rows.
+			if !strings.HasPrefix(line, "# Time:") && line != "# Start async statistics" {
+				section = line
 			}
 			continue
 		}
 
-		field, value, ok := parseProperty(line)
-		if !ok {
+		if section == "# Keyspace" {
+			row, ok := parseKeyspace(line)
+			if !ok {
+				continue
+			}
+			if metrics == nil {
+				return true
+			}
+			db := metrics.database(row.id)
+			db.keys.Observe(row.keys)
+			db.expires.Observe(row.expires)
+			db.invalid.Observe(row.invalid)
+			found = true
 			continue
 		}
 
-		switch curSection {
-		case infoSectionCommandExecCount:
-			c.collectInfoCommandExecCountProperty(ms, field, value)
-		case infoSectionKeyspace:
-			c.collectInfoKeyspaceProperty(ms, field, value)
-		default:
-			collectNumericValue(ms, field, value)
+		field, raw, ok := strings.Cut(line, ":")
+		if !ok || field == "" || raw == "" || strings.HasPrefix(field, "db") {
+			continue
+		}
+		// INFO also contains text properties such as version strings and flags.
+		if (raw[0] < '0' || raw[0] > '9') && raw[0] != '-' && raw[0] != '+' {
+			continue
+		}
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		if metrics == nil {
+			return true
+		}
+		found = true
+		if section == "# Command_Exec_Count" {
+			metrics.commandCalls(field).ObserveTotal(value)
+		} else {
+			metrics.writeField(field, value)
 		}
 	}
+	return found
 }
 
-var reKeyspaceValue = regexp.MustCompile(`^(.+)_keys=(\d+), expires=(\d+), invalid_keys=(\d+)`)
-
-func (c *Collector) collectInfoKeyspaceProperty(ms map[string]int64, field, value string) {
-	match := reKeyspaceValue.FindStringSubmatch(value)
-	if match == nil {
-		return
-	}
-
-	dataType, keys, expires, invalid := strings.ToLower(match[1]), match[2], match[3], match[4]
-	collectNumericValue(ms, field+"_"+dataType+"_keys", keys)
-	collectNumericValue(ms, field+"_"+dataType+"_expires_keys", expires)
-	collectNumericValue(ms, field+"_"+dataType+"_invalid_keys", invalid)
-
-	if !c.collectedDbs[field] {
-		c.collectedDbs[field] = true
-		c.addDbToKeyspaceCharts(field)
-	}
+type keyspaceRow struct {
+	id      keyspaceID
+	keys    float64
+	expires float64
+	invalid float64
 }
 
-func (c *Collector) collectInfoCommandExecCountProperty(ms map[string]int64, field, value string) {
-	collectNumericValue(ms, "cmd_"+field+"_calls", value)
-
-	if !c.collectedCommands[field] {
-		c.collectedCommands[field] = true
-		c.addCmdToCommandsCharts(field)
+// db0 Strings_keys=10, expires=2, invalid_keys=1
+func parseKeyspace(line string) (keyspaceRow, bool) {
+	db, value, ok := strings.Cut(line, " ")
+	if !ok || !strings.HasPrefix(db, "db") {
+		return keyspaceRow{}, false
 	}
-}
-
-func (c *Collector) addCmdToCommandsCharts(cmd string) {
-	c.addDimToChart(chartCommandsCalls.ID, &collectorapi.Dim{
-		ID:   "cmd_" + cmd + "_calls",
-		Name: cmd,
-		Algo: collectorapi.Incremental,
-	})
-}
-
-func (c *Collector) addDbToKeyspaceCharts(db string) {
-	c.addDimToChart(chartDbStringsKeys.ID, &collectorapi.Dim{
-		ID:   db + "_strings_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbStringsExpiresKeys.ID, &collectorapi.Dim{
-		ID:   db + "_strings_expires_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbStringsInvalidKeys.ID, &collectorapi.Dim{
-		ID:   db + "_strings_invalid_keys",
-		Name: db,
-	})
-
-	c.addDimToChart(chartDbHashesKeys.ID, &collectorapi.Dim{
-		ID:   db + "_hashes_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbHashesExpiresKeys.ID, &collectorapi.Dim{
-		ID:   db + "_hashes_expires_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbHashesInvalidKeys.ID, &collectorapi.Dim{
-		ID:   db + "_hashes_invalid_keys",
-		Name: db,
-	})
-
-	c.addDimToChart(chartDbListsKeys.ID, &collectorapi.Dim{
-		ID:   db + "_lists_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbListsExpiresKeys.ID, &collectorapi.Dim{
-		ID:   db + "_lists_expires_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbListsInvalidKeys.ID, &collectorapi.Dim{
-		ID:   db + "_lists_invalid_keys",
-		Name: db,
-	})
-
-	c.addDimToChart(chartDbZsetsKeys.ID, &collectorapi.Dim{
-		ID:   db + "_zsets_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbZsetsExpiresKeys.ID, &collectorapi.Dim{
-		ID:   db + "_zsets_expires_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbZsetsInvalidKeys.ID, &collectorapi.Dim{
-		ID:   db + "_zsets_invalid_keys",
-		Name: db,
-	})
-
-	c.addDimToChart(chartDbSetsKeys.ID, &collectorapi.Dim{
-		ID:   db + "_sets_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbSetsExpiresKeys.ID, &collectorapi.Dim{
-		ID:   db + "_sets_expires_keys",
-		Name: db,
-	})
-	c.addDimToChart(chartDbSetsInvalidKeys.ID, &collectorapi.Dim{
-		ID:   db + "_sets_invalid_keys",
-		Name: db,
-	})
-}
-
-func (c *Collector) addDimToChart(chartID string, dim *collectorapi.Dim) {
-	chart := c.Charts().Get(chartID)
-	if chart == nil {
-		c.Warningf("error on adding '%s' dimension: can not find '%s' chart", dim.ID, chartID)
-		return
+	kind, value, ok := strings.Cut(value, "_keys=")
+	if !ok {
+		return keyspaceRow{}, false
 	}
-	if err := chart.AddDim(dim); err != nil {
-		c.Warning(err)
-		return
+	kind = strings.ToLower(kind)
+	switch kind {
+	case "strings", "hashes", "lists", "zsets", "sets":
+	default:
+		return keyspaceRow{}, false
 	}
-	chart.MarkNotCreated()
-}
 
-func parseProperty(prop string) (field, value string, ok bool) {
-	var sep byte
-	if strings.HasPrefix(prop, "db") {
-		sep = ' '
-	} else {
-		sep = ':'
+	keys, rest, ok := strings.Cut(value, ", expires=")
+	if !ok {
+		return keyspaceRow{}, false
 	}
-	i := strings.IndexByte(prop, sep)
-	if i == -1 {
-		return "", "", false
+	expires, invalid, ok := strings.Cut(rest, ", invalid_keys=")
+	if !ok {
+		return keyspaceRow{}, false
 	}
-	field, value = prop[:i], prop[i+1:]
-	return field, value, field != "" && value != ""
-}
-
-func collectNumericValue(ms map[string]int64, field, value string) {
-	v, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return
+	numKeys, errKeys := strconv.ParseUint(keys, 10, 64)
+	numExpires, errExpires := strconv.ParseUint(expires, 10, 64)
+	numInvalid, errInvalid := strconv.ParseUint(invalid, 10, 64)
+	if errKeys != nil || errExpires != nil || errInvalid != nil {
+		return keyspaceRow{}, false
 	}
-	if strings.IndexByte(value, '.') == -1 {
-		ms[field] = int64(v)
-	} else {
-		ms[field] = int64(v * precision)
-	}
+	return keyspaceRow{
+		id: keyspaceID{
+			db:       db,
+			dataType: kind,
+		},
+		keys:    float64(numKeys),
+		expires: float64(numExpires),
+		invalid: float64(numInvalid),
+	}, true
 }

@@ -36,7 +36,11 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The collector tries `localhost:9221` by default. When service discovery is enabled, Netdata automatically creates jobs for matching servers.
+
+            - The local network listener rule matches a `pika` process listening on port `9221` (see `go.d/sd/net_listeners.conf`).
+            - The Docker rule matches containers using the `pikadb/pika` image (see `go.d/sd/docker.conf`).
         limits:
           description: ""
         performance_impact:
@@ -55,76 +59,65 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
-            - name: address
-              description: Pika server address.
-              default_value: redis://@localhost:9221
-              required: true
-              group: Target
-              detailed_description: |
-                There are two connection types: by TCP socket and by Unix socket.
-
-                - TCP connection: `redis://<user>:<password>@<host>:<port>/<db_number>`
-                - Unix connection: `unix://<user>:<password>@</path/to/redis.sock>?db=<db_number>`
-            - name: timeout
-              description: Dial (establishing new connections), read (socket reads), and write (socket writes) timeout (seconds).
+              description: Data collection interval, measured in seconds.
               default_value: 1
               required: false
-              group: Target
+              group: Base
+            - name: autodetection_retry
+              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
+              default_value: 0
+              required: false
+              group: Base
+              detailed_description: |
+                File jobs leave retries disabled by default. The dashboard form starts with a 60-second retry interval.
+            - name: address
+              description: The URI specifying the connection details for the Pika server.
+              default_value: redis://@localhost:9221
+              required: true
+              group: Base
+              detailed_description: |
+                Include credentials in the address if the server requires authentication.
 
-            - name: username
-              description: Username for authentication.
-              default_value: ""
+                - TCP connection: `redis://<user>:<password>@<host>:<port>/<db_number>`
+                - Unix connection: `unix://<user>:<password>@/path/to/redis.sock?db=<db_number>`
+            - name: timeout
+              description: Timeout for establishing a connection and communication (reading and writing) in seconds.
+              default_value: 1
               required: false
-              group: Auth
-            - name: password
-              description: Password for authentication.
-              default_value: ""
-              required: false
-              group: Auth
-
-            - name: tls_skip_verify
-              description: Server certificate chain and hostname validation policy. Controls whether the client performs this check.
-              default_value: false
-              required: false
-              group: TLS
-            - name: tls_ca
-              description: Certification authority that the client uses when verifying the server’s certificates.
-              default_value: ""
-              required: false
-              group: TLS
-            - name: tls_cert
-              description: Client TLS certificate.
-              default_value: ""
-              required: false
-              group: TLS
-            - name: tls_key
-              description: Client TLS key.
-              default_value: ""
-              required: false
-              group: TLS
-
+              group: Base
             - name: vnode
               description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
-              group: Virtual Node
+              group: Base
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
-              group: Virtual Node
+              group: Base
               detailed_description: |
                 A job is identified by the host and port of the Redis URL in `address` (default port 6379).
+
+            - name: tls_skip_verify
+              description: If set, TLS certificate verification will be skipped.
+              default_value: false
+              required: false
+              group: TLS
+            - name: tls_ca
+              description: The path to the CA certificate file for TLS verification.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: The path to the client certificate file for TLS authentication.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_key
+              description: The path to the client key file for TLS authentication.
+              default_value: ""
+              required: false
+              group: TLS
         examples:
           folding:
             title: Config
@@ -170,7 +163,7 @@ modules:
           metrics:
             - name: pika.connections
               description: Connections
-              unit: connections
+              unit: connections/s
               chart_type: line
               dimensions:
                 - name: accepted
