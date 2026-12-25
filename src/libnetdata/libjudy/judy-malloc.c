@@ -182,41 +182,48 @@ void libjudy_malloc_init(void) {
 // unit test
 
 #define JUDY_UNITTEST_NODES 100 // more than a thread keeps
+#define JUDY_UNITTEST_REUSE 10  // fewer than a thread keeps
 
 struct judy_unittest {
     void *nodes[MAX_JUDY_SIZE_TO_ARAL + 1][JUDY_UNITTEST_NODES]; // allocated by another thread
     int64_t accounted;
     size_t used_bytes;
+    size_t used_bytes_reuse;
 };
 
 static size_t judy_unittest_used_bytes(void) {
     return aral_used_bytes_from_stats(&judy_sizes_aral_statistics);
 }
 
-static void judy_unittest_alloc(struct judy_unittest *t) {
+static void judy_unittest_alloc(struct judy_unittest *t, size_t count) {
     for(Word_t Words = 1; Words <= MAX_JUDY_SIZE_TO_ARAL; Words++)
-        for(size_t i = 0; i < JUDY_UNITTEST_NODES; i++) {
+        for(size_t i = 0; i < count; i++) {
             t->nodes[Words][i] = (void *)JudyMalloc(Words);
             memset(t->nodes[Words][i], (int)i, Words * sizeof(Word_t));
         }
 }
 
-static void judy_unittest_free(struct judy_unittest *t) {
+static void judy_unittest_free(struct judy_unittest *t, size_t count) {
     for(Word_t Words = 1; Words <= MAX_JUDY_SIZE_TO_ARAL; Words++)
-        for(size_t i = 0; i < JUDY_UNITTEST_NODES; i++)
+        for(size_t i = 0; i < count; i++)
             JudyFree(t->nodes[Words][i], Words);
 }
 
 static void judy_unittest_thread(void *arg) {
     struct judy_unittest *t = arg;
 
-    judy_unittest_free(t);
+    judy_unittest_free(t, JUDY_UNITTEST_NODES);
 
     JudyAllocThreadPulseReset();
-    judy_unittest_alloc(t);
-    judy_unittest_free(t);
+    judy_unittest_alloc(t, JUDY_UNITTEST_NODES);
+    judy_unittest_free(t, JUDY_UNITTEST_NODES);
     t->accounted = JudyAllocThreadPulseGetAndReset();
     t->used_bytes = judy_unittest_used_bytes();
+
+    // these come from the stash, so the ARALs give nothing
+    judy_unittest_alloc(t, JUDY_UNITTEST_REUSE);
+    t->used_bytes_reuse = judy_unittest_used_bytes();
+    judy_unittest_free(t, JUDY_UNITTEST_REUSE);
 
     // freed when the thread exits, after the cleanup of the stash
     for(size_t i = 0; i < 100; i++) {
@@ -233,23 +240,28 @@ int judy_malloc_unittest(void) {
     fprintf(stderr, "\nTesting that threads return the Judy nodes they keep...\n");
 
     size_t used = judy_unittest_used_bytes();
-    judy_unittest_alloc(t);
-    judy_unittest_free(t);
+    judy_unittest_alloc(t, JUDY_UNITTEST_NODES);
+    judy_unittest_free(t, JUDY_UNITTEST_NODES);
     if(judy_unittest_used_bytes() != used) {
         fprintf(stderr, " > FAILED: the main thread keeps nodes\n");
         errors++;
     }
 
     for(size_t i = 0; i < 10 ; i++) {
-        judy_unittest_alloc(t);
+        judy_unittest_alloc(t, JUDY_UNITTEST_NODES);
 
         ND_THREAD *th = nd_thread_create("UT_JUDY", NETDATA_THREAD_OPTION_DONT_LOG, judy_unittest_thread, t);
         if(!th) {
             fprintf(stderr, " > FAILED: cannot create the test thread\n");
+            judy_unittest_free(t, JUDY_UNITTEST_NODES);
             errors++;
             break;
         }
-        nd_thread_join(th);
+        if(nd_thread_join(th)) {
+            // the thread may still use t: do not free it
+            fprintf(stderr, " > FAILED: cannot join the test thread\n");
+            return 1;
+        }
 
         if(t->accounted) {
             fprintf(stderr, " > FAILED: %" PRId64 " bytes accounted after freeing everything\n", t->accounted);
@@ -259,6 +271,11 @@ int judy_malloc_unittest(void) {
 #ifndef FSANITIZE_ADDRESS
         if(t->used_bytes <= used) {
             fprintf(stderr, " > FAILED: the thread did not keep any nodes\n");
+            errors++;
+        }
+
+        if(t->used_bytes_reuse != t->used_bytes) {
+            fprintf(stderr, " > FAILED: the thread did not reuse the nodes it kept\n");
             errors++;
         }
 #endif
