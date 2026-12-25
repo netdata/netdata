@@ -99,6 +99,28 @@ USE master`, login))
 	mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON dbo.sysjobs TO [%s]; USE master", login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
+	// Every login can read the backup history by default. An administrator can take away the right or close msdb.
+	for _, step := range []struct {
+		change   string
+		readable bool
+	}{
+		{"DENY SELECT ON dbo.backupset (time_zone)", false},
+		{"GRANT SELECT ON dbo.backupset (time_zone)", true},
+		{"DENY SELECT ON dbo.restorehistory", false},
+		{"GRANT SELECT ON dbo.restorehistory", true},
+		{"DENY CONNECT", false},
+		{"GRANT CONNECT", true},
+	} {
+		mustExec(t, admin, fmt.Sprintf("USE msdb; %s TO [%s]; USE master", step.change, login))
+		ages := timesWithoutBackup(t, c)
+		if step.readable {
+			assert.Contains(t, ages, closed+" full", step.change)
+		} else {
+			assert.Empty(t, ages, step.change)
+		}
+		require.NoError(t, collectCycle(t, c, t.Context()))
+	}
+
 	callFunctions := func(statuses ...int) {
 		for _, method := range []string{
 			"top-queries", "query-history", "query-plan", "plan-history", "running-queries", "deadlock-info", "error-info",

@@ -230,9 +230,10 @@ ORDER BY ws.[wait_time_ms] DESC;
 // creation or rename (backupset drops fractions of a second). A backup can finish
 // earlier on the local clock than creation when the clock goes back.
 //
-// READPAST skips catalog rows locked during CREATE DATABASE. LOOP makes SQL Server
-// check that a database is open before reading its recovery status, which would
-// otherwise start closed AUTO_CLOSE databases. Replicas and mirrors have incomplete
+// READPAST skips catalog rows locked during CREATE DATABASE. Reading the recovery
+// status of a closed AUTO_CLOSE database starts it. A join can read the status of all
+// databases, whatever the filter on sys.databases. APPLY with TOP looks up only the
+// databases that pass the filter. Replicas and mirrors have incomplete
 // histories. Standby copies and snapshots cannot be backed up. HASH keeps the
 // history scan independent of the database count on SQL Server 2017. HASH GROUP
 // halved full-read CPU on SQL Server 2022 with 300,000 backup rows.
@@ -246,8 +247,11 @@ SELECT
   GETDATE() AS local_time, GETUTCDATE() AS utc_time,
   s.last_id, b.full_utc, b.differential_utc, b.log_utc
 FROM sys.databases AS d WITH (READPAST)
-INNER LOOP JOIN sys.database_recovery_status AS r WITH (READPAST)
-  ON r.database_id = d.database_id
+CROSS APPLY (
+  SELECT TOP (1) rs.database_guid
+  FROM sys.database_recovery_status AS rs WITH (READPAST)
+  WHERE rs.database_id = d.database_id
+) AS r
 LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
 CROSS JOIN (
   SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
@@ -293,7 +297,7 @@ OPTION (HASH GROUP);
 `
 
 // A refused read would leave an error in SQL Server every cycle. Check all referenced columns, including
-// joins and filters, because SQL Server can grant or deny access per column. Build the two queries once
+// joins and filters, because SQL Server can grant or deny access per column. Build the queries once
 // from the fixed identifiers below. A missing database, table or column can give NULL.
 func canSelectColumns(table string, columns ...string) string {
 	checks := make([]string, len(columns))
@@ -302,6 +306,14 @@ func canSelectColumns(table string, columns ...string) string {
 	}
 	return "ISNULL(" + strings.Join(checks, " & ") + ", 0)"
 }
+
+var queryBackupAccess = `
+SELECT
+  ` + canSelectColumns("msdb.dbo.backupset",
+	"backup_set_id", "server_name", "database_name", "database_guid", "database_creation_date", "type",
+	"backup_finish_date", "time_zone") + `
+  & ` + canSelectColumns("msdb.dbo.restorehistory", "backup_set_id") + ` AS history;
+`
 
 var queryJobAccess = `
 SELECT

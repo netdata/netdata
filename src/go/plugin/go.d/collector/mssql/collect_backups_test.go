@@ -3,15 +3,18 @@
 package mssql
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"math"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -32,7 +35,13 @@ func appHistory(lastID int64, full any) *sqlmock.Rows {
 }
 
 func expectBackups(m sqlmock.Sqlmock, after int64, rows *sqlmock.Rows) {
+	expectBackupAccess(m, 1)
 	m.ExpectQuery(queryBackups).WithArgs(sql.Named("after", after)).WillReturnRows(rows)
+}
+
+// expectBackupRescan covers the read of all history that follows an incomplete one in the same poll.
+func expectBackupRescan(m sqlmock.Sqlmock, rows *sqlmock.Rows) {
+	m.ExpectQuery(queryBackups).WithArgs(sql.Named("after", int64(0))).WillReturnRows(rows)
 }
 
 // timesWithoutBackup collects once and returns the values by database and type.
@@ -109,7 +118,8 @@ func TestCollector_BackupHistoryIsReadInParts(t *testing.T) {
 	assert.Equal(t, time.Hour, poll(800, 902, backupNowUTC.Add(-time.Hour)))
 	assert.Equal(t, time.Hour, poll(802, 902, backupNowUTC.Add(-2*time.Hour)))
 	expectBackups(m, 802, appHistory(40, nil))
-	assert.Equal(t, time.Hour, poll(0, 40, backupNowUTC.Add(-50*time.Hour)), "purged backups still count")
+	expectBackupRescan(m, appHistory(40, backupNowUTC.Add(-50*time.Hour)))
+	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"], "purged backups still count")
 	c.forgetOtherServer(serverStart.Add(time.Hour))
 	assert.Equal(t, 70*time.Hour, poll(0, 5000, backupNowUTC.Add(-70*time.Hour)), "server changed")
 }
@@ -130,7 +140,7 @@ func TestCollector_BackupCatalogVisibility(t *testing.T) {
 		800,
 		other(1000).AddRow(5, "app", "A", appCreated, false, backupNowLocal, backupNowUTC, 1000, nil, nil, nil),
 	)
-	expectBackups(m, 0, other(1000).AddRow(5, "app", "A", appCreated, false, backupNowLocal, backupNowUTC, 1000,
+	expectBackupRescan(m, other(1000).AddRow(5, "app", "A", appCreated, false, backupNowLocal, backupNowUTC, 1000,
 		backupNowUTC.Add(-2*time.Hour), backupNowUTC.Add(-time.Hour), nil))
 	assert.Equal(t, map[string]time.Duration{
 		"other full": 240 * time.Hour, "app full": 2 * time.Hour, "app differential": time.Hour,
@@ -140,7 +150,7 @@ func TestCollector_BackupCatalogVisibility(t *testing.T) {
 	expectBackups(m, 900, other(1500))
 	assert.Equal(t, map[string]time.Duration{"other full": 240 * time.Hour}, timesWithoutBackup(t, c))
 	expectBackups(m, 1400, appHistory(1500, nil))
-	expectBackups(m, 0, backupRows().AddRow(5, "app", "A", appCreated, true, backupNowLocal, backupNowUTC, 1500,
+	expectBackupRescan(m, backupRows().AddRow(5, "app", "A", appCreated, true, backupNowLocal, backupNowUTC, 1500,
 		nil, nil, backupNowUTC.Add(-time.Minute)))
 	assert.Equal(t, map[string]time.Duration{
 		"app full": 2 * time.Hour, "app differential": time.Hour, "app log": time.Minute,
@@ -160,12 +170,12 @@ func TestCollector_BackupRescanIsAtomic(t *testing.T) {
 			AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1200, nil, nil, nil))
 	}
 	rescan()
-	expectBackups(m, 0, appHistory(1200, backupNowUTC.Add(-time.Hour)).
+	expectBackupRescan(m, appHistory(1200, backupNowUTC.Add(-time.Hour)).
 		AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1200, "bad time", nil, nil))
 	assert.Empty(t, timesWithoutBackup(t, c))
 
 	rescan()
-	expectBackups(m, 0, appHistory(1201, nil).
+	expectBackupRescan(m, appHistory(1201, nil).
 		AddRow(6, "other", "B", appCreated, false, backupNowLocal, backupNowUTC, 1201, old, nil, nil))
 	assert.Equal(t, map[string]time.Duration{
 		"app full": 24 * time.Hour, "app log": 240 * time.Hour, "other full": 24 * time.Hour,
@@ -191,13 +201,12 @@ func TestCollector_BackupIdentity(t *testing.T) {
 			c, m := mockCollector(t)
 			expectBackups(m, 0, appHistory(900, backupNowUTC.Add(-time.Hour)))
 			require.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
-			for _, after := range []int64{800, 0} {
-				expectBackups(
-					m,
-					after,
-					backupRows().AddRow(5, tc.name, tc.guid, tc.created, false, backupNowLocal, backupNowUTC, 1000, nil, nil, nil),
-				)
+			rows := func() *sqlmock.Rows {
+				return backupRows().
+					AddRow(5, tc.name, tc.guid, tc.created, false, backupNowLocal, backupNowUTC, 1000, nil, nil, nil)
 			}
+			expectBackups(m, 800, rows())
+			expectBackupRescan(m, rows())
 			assert.Equal(
 				t,
 				map[string]time.Duration{tc.name + " full": backupNowLocal.Sub(tc.created)},
@@ -217,27 +226,75 @@ func TestCollector_BackupHistoryTimeout(t *testing.T) {
 		"old nonzero cursor": {warm: true, after: 402},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, m := mockCollector(t)
-			if tc.warm {
-				expectBackups(m, 0, appHistory(502, backupNowUTC.Add(-time.Hour)))
-				require.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
-			}
-			if tc.rescan {
-				expectBackups(m, 402, appHistory(500, nil))
-			}
-			m.ExpectQuery(queryBackups).WithArgs(sql.Named("after", tc.after)).WillReturnError(context.DeadlineExceeded)
-			assert.Empty(t, timesWithoutBackup(t, c))
-			// Accept any cursor so an unwanted read during backoff can't hide behind a mock argument mismatch.
-			m.ExpectQuery(queryBackups).WillReturnRows(appHistory(900, backupNowUTC.Add(-3*time.Hour)))
-			assert.Empty(t, timesWithoutBackup(t, c))
-			c.forgetOtherServer(serverStart)
-			assert.Equal(t, 3*time.Hour, timesWithoutBackup(t, c)["app full"], "a different server has no backoff")
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				c, m := mockCollector(t)
+				c.Logger = logger.NewWithWriter(&log)
+				if tc.warm {
+					expectBackups(m, 0, appHistory(502, backupNowUTC.Add(-time.Hour)))
+					require.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
+				}
+				// Like the driver, when the server is slow to cancel, the mock returns an error that does not name the deadline.
+				slow := func() {
+					t.Helper()
+					if tc.rescan {
+						expectBackups(m, 402, appHistory(500, nil))
+					} else {
+						expectBackupAccess(m, 1)
+					}
+					m.ExpectQuery(queryBackups).WithArgs(sql.Named("after", tc.after)).
+						WillDelayFor(time.Minute).WillReturnRows(appHistory(900, backupNowUTC))
+					started := time.Now()
+					assert.Empty(t, timesWithoutBackup(t, c))
+					assert.Equal(t, c.Timeout.Duration(), time.Since(started))
+				}
+				slow()
+				for range 3 { // The mock accepts no query during the pause.
+					time.Sleep(backupHistoryRetryDelay/3 - time.Second)
+					assert.Empty(t, timesWithoutBackup(t, c))
+				}
+				time.Sleep(3 * time.Second)
+				slow()
+				assert.Equal(t, 2, strings.Count(log.String(),
+					"backup history query took longer than 5s, next attempt in 1h0m0s"), log.String())
+
+				c.forgetOtherServer(serverStart)
+				expectBackups(m, 0, appHistory(900, backupNowUTC.Add(-3*time.Hour)))
+				assert.Equal(t, 3*time.Hour, timesWithoutBackup(t, c)["app full"], "a different server has no backoff")
+			})
 		})
 	}
 }
 
+// Without the right the history is not read, because SQL Server would record an error in every cycle.
+func TestCollector_BackupHistoryNeedsRights(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		c, m := mockCollector(t)
+		c.Logger = logger.NewWithWriter(&log)
+		for _, history := range []int{0, 1, 0, 0, 1} {
+			if history == 0 {
+				expectBackupAccess(m, 0)
+				assert.Empty(t, timesWithoutBackup(t, c))
+				continue
+			}
+			expectBackups(m, 0, appHistory(50, backupNowUTC.Add(-time.Hour)))
+			assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"], "no restart or pause after a grant")
+		}
+		assert.Equal(t, 1, strings.Count(log.String(), "no SELECT permission on msdb.dbo.backupset"), log.String())
+
+		// A slow check says nothing about the size of the history.
+		m.ExpectQuery(queryBackupAccess).WillDelayFor(time.Minute).
+			WillReturnRows(sqlmock.NewRows([]string{"history"}).AddRow(1))
+		assert.Empty(t, timesWithoutBackup(t, c))
+		expectBackups(m, 0, appHistory(50, backupNowUTC.Add(-time.Hour)))
+		assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
+	})
+}
+
 func TestCollector_BackupHistoryFailureOmitsMeasurements(t *testing.T) {
 	c, m := mockCollector(t)
+	expectBackupAccess(m, 1)
 	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
 	assert.Empty(t, timesWithoutBackup(t, c))
 	expectBackups(m, 0, appHistory(900, backupNowUTC).
@@ -257,6 +314,7 @@ func TestCollector_BackupChartsGapForOnlineDatabases(t *testing.T) {
 		expectTempdb(m)
 		var want []int64
 		if mode == "locked" {
+			expectBackupAccess(m, 1)
 			m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))
 		} else {
 			now := backupNowUTC.Add(time.Duration(i) * time.Second)

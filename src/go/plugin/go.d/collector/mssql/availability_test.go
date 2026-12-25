@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -54,7 +55,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 			} else {
 				m.ExpectQuery(queryActiveSessions).WillReturnError(errors.New("absent"))
 			}
-			for _, q := range []string{querySchedulers, queryTempdbSpace, queryBackups} {
+			for _, q := range []string{querySchedulers, queryTempdbSpace, queryBackupAccess} {
 				m.ExpectQuery(q).WillReturnError(errors.New("absent"))
 			}
 		}
@@ -125,6 +126,7 @@ type backupPoll struct {
 	offline                                         []string
 	measured                                        []string
 	failure                                         error
+	slow                                            bool // the query takes longer than the timeout
 	backoff, restart, reject, allAges, statusFailed bool
 }
 
@@ -157,7 +159,11 @@ func backupSamples(t *testing.T, limit int) func(backupPoll) map[string]string {
 			switch {
 			case p.backoff: // No backup query during the retry delay.
 			case p.failure != nil:
+				expectBackupAccess(m, 1)
 				m.ExpectQuery(queryBackups).WillReturnError(p.failure)
+			case p.slow:
+				expectBackupAccess(m, 1)
+				m.ExpectQuery(queryBackups).WillDelayFor(time.Minute).WillReturnRows(backupRows())
 			default:
 				c.backups.retryAt = time.Time{}
 				rows := backupRows()
@@ -191,7 +197,7 @@ func backupSamples(t *testing.T, limit int) func(backupPoll) map[string]string {
 		} else {
 			require.NoError(t, err)
 		}
-		if p.failure == context.DeadlineExceeded {
+		if p.slow {
 			require.True(t, c.backups.retryAt.After(time.Now().Add(59*time.Minute)))
 		}
 		reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
@@ -266,19 +272,21 @@ func TestCollector_BackupAbsence(t *testing.T) {
 }
 
 func TestCollector_BackupBackoffAndRejectedPlan(t *testing.T) {
-	poll := backupSamples(t, 0)
-	both := []string{"app", "peer"}
-	require.Equal(t, fullAge, poll(backupPoll{online: both, measured: both, reject: true})["app"])
-	require.Equal(t, map[string]string{"app": fullGap, "peer": fullGap}, poll(backupPoll{online: both, failure: context.DeadlineExceeded}))
-	app := []string{"app"}
-	for i := range 359 {
-		want := map[string]string{"app": fullGap}
-		if i < 2 {
-			want["peer"] = fullGap
+	synctest.Test(t, func(t *testing.T) {
+		poll := backupSamples(t, 0)
+		both := []string{"app", "peer"}
+		require.Equal(t, fullAge, poll(backupPoll{online: both, measured: both, reject: true})["app"])
+		require.Equal(t, map[string]string{"app": fullGap, "peer": fullGap}, poll(backupPoll{online: both, slow: true}))
+		app := []string{"app"}
+		for i := range 359 {
+			want := map[string]string{"app": fullGap}
+			if i < 2 {
+				want["peer"] = fullGap
+			}
+			require.Equal(t, want, poll(backupPoll{online: app, backoff: true}), "retry poll %d", i+1)
 		}
-		require.Equal(t, want, poll(backupPoll{online: app, backoff: true}), "retry poll %d", i+1)
-	}
-	require.Equal(t, map[string]string{"app": fullAge}, poll(backupPoll{online: app, measured: app}))
+		require.Equal(t, map[string]string{"app": fullAge}, poll(backupPoll{online: app, measured: app}))
+	})
 }
 
 func TestCollector_BackupDimensionsAcrossRestart(t *testing.T) {

@@ -114,6 +114,8 @@ WHERE database_name = @p1 AND type = 'I'`, name).Scan(&lockedID))
 
 func TestIntegration_ClosedDatabase(t *testing.T) {
 	db := openAdmin(t)
+	// With only closed user databases the backup query has no row to look up, and the test proves nothing.
+	open := createTestDatabase(t, db, "open")
 	name := createTestDatabase(t, db, "autoclose")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
@@ -126,14 +128,33 @@ func TestIntegration_ClosedDatabase(t *testing.T) {
 			name).Scan(&isClosed)
 		return err == nil && isClosed
 	}
+	// A database that was opened closes again soon, so look for the start in the log of the server.
+	starts := func() int {
+		rows, err := db.QueryContext(t.Context(),
+			"EXEC sys.sp_readerrorlog 0, 1, N'Starting up database', @p1", "'"+name+"'")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		count := 0
+		for rows.Next() {
+			count++
+		}
+		require.NoError(t, rows.Err())
+		return count
+	}
 	require.Eventually(t, closed, 15*time.Second, 100*time.Millisecond)
 	c := New()
 	c.DSN = getDSN(t)
 	require.NoError(t, c.Init(t.Context()))
 	defer c.Cleanup(context.Background())
 	require.NoError(t, c.ensureConnection(t.Context()))
-	assert.NotContains(t, timesWithoutBackup(t, c), name+" full")
-	assert.True(t, closed(), "reading backup ages must not reopen an idle database")
+	before := starts()
+	require.Positive(t, before)
+	got := timesWithoutBackup(t, c)
+	assert.Contains(t, got, open+" full")
+	assert.NotContains(t, got, name+" full")
+	require.NoError(t, collectCycle(t, c, t.Context()))
+	assert.True(t, closed())
+	assert.Equal(t, before, starts(), "a collection cycle must not open a closed database")
 	mustExec(t, db, "ALTER DATABASE "+name+" SET AUTO_CLOSE OFF")
 	assert.Contains(t, timesWithoutBackup(t, c), name+" differential")
 }
