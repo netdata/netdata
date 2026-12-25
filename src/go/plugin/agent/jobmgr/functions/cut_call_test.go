@@ -123,6 +123,11 @@ func TestCrashedFunctionHandlerStaysListedAndClosed(t *testing.T) {
 	}
 }
 
+type panickingRuntimeError struct{}
+
+func (panickingRuntimeError) RuntimeError() {}
+func (panickingRuntimeError) Error() string { panic("sensitive") }
+
 func TestFunctionHandlerPanicIsLogged(t *testing.T) {
 	for name, test := range map[string]struct {
 		run    func()
@@ -134,6 +139,10 @@ func TestFunctionHandlerPanicIsLogged(t *testing.T) {
 				_ = row.name
 			},
 			reason: "runtime error: invalid memory address or nil pointer dereference",
+		},
+		"runtime error panics while formatting": {
+			run:    func() { panic(panickingRuntimeError{}) },
+			reason: "panic with a value of type functions.panickingRuntimeError",
 		},
 		"text": {
 			run:    func() { panic("sensitive") },
@@ -154,6 +163,7 @@ func TestFunctionHandlerPanicIsLogged(t *testing.T) {
 				})
 				cancel()
 				synctest.Wait()
+				assert.Contains(t, h.answer(t, 503, h.selection("alpha")).ErrorMessage, "a request crashed")
 				h.requirePanicLogged(t, "alpha", test.reason)
 			})
 		})

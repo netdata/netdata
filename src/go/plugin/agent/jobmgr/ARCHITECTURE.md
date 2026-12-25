@@ -1642,10 +1642,11 @@ agent-level module) stages one stable process-owned handler bundle outside contr
   requests to a handler that never stops can therefore add workers only until the first one counts as stuck. Unrelated
   bundles are not affected. The grace covers the slowest cooperative handler: the SQL Server driver can wait 10 seconds
   for the server to confirm a cancel;
-- a panic from a handler invocation is recovered at the bundle boundary and permanently closes that bundle. Later
+- if a handler invocation panics, recovery permanently closes the bundle before formatting the diagnostic. Later
   requests get 503 without re-entering the handler or accumulating one process-lifetime quarantine tombstone per
-  request. The panic is logged as one error with the Function and the calls that led to it. The text of a Go runtime
-  error is included. Of any other panic value only the type is, because the value can contain credentials;
+  request. One error names the Function and the calls that led to the panic. It includes the text of a Go runtime
+  error if its `Error` method returns normally. Otherwise it reports only the original panic type, since the value
+  may contain credentials.
 - a stuck or crashed handler still exists: its job stays published and selectable, and requests without a job keep
   their default. Only `invoke` rejects, and its message gives the reason.
 

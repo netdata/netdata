@@ -26,14 +26,7 @@ const DiagnosticHandlerPanicked = "Function handler panicked"
 
 // functionPanic describes a panic of a Function handler: the Function, what went wrong, and the calls that led to it,
 // innermost first. The deferred function that recovers must call it directly.
-//
-// Errors of the Go runtime hold only types, numbers and addresses. Any other value can hold the text of a query or
-// credentials, so only its type is given.
 func functionPanic(method string, recovered any) error {
-	reason := fmt.Sprintf("panic with a value of type %T", recovered)
-	if runtimeErr, ok := recovered.(runtime.Error); ok {
-		reason = runtimeErr.Error()
-	}
 	var pcs [32]uintptr
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
 	var calls []string
@@ -48,7 +41,18 @@ func functionPanic(method string, recovered any) error {
 		}
 		calls = append(calls, fmt.Sprintf("%s (%s:%d)", path.Base(frame.Function), path.Base(frame.File), frame.Line))
 	}
-	return fmt.Errorf("Function %q: %s, in %s", method, reason, strings.Join(calls, " < "))
+	return fmt.Errorf("Function %q: %s, in %s", method, functionPanicReason(recovered), strings.Join(calls, " < "))
+}
+
+// Only runtime errors get a description. Other panic values may contain queries or credentials.
+func functionPanicReason(recovered any) (reason string) {
+	reason = fmt.Sprintf("panic with a value of type %T", recovered)
+	if runtimeErr, ok := recovered.(runtime.Error); ok {
+		// Keep the type if Error itself panics.
+		defer func() { _ = recover() }()
+		reason = runtimeErr.Error()
+	}
+	return reason
 }
 
 func (c *Controller) observeAvailabilityFailure(name string, bundle *functionBundle, err error) {

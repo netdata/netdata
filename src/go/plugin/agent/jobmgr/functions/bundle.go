@@ -212,9 +212,8 @@ func (fb *functionBundle) invoke(
 			stop := context.AfterFunc(ctx, func() {
 				cancel(context.Cause(ctx))
 			})
-			sealed, callErr, panicErr := callFunctionInvocation(callCtx, method, call)
+			sealed, callErr, panicErr := fb.callFunctionInvocation(callCtx, method, call)
 			if panicErr != nil {
-				fb.markCrashed()
 				jobmgr.ObserveDiagnostic(diagnostics, jobmgr.DiagnosticEvent{
 					Level:      jobmgr.DiagnosticError,
 					Name:       DiagnosticHandlerPanicked,
@@ -312,13 +311,14 @@ func (fc *functionCallback) complete() {
 	}
 }
 
-func callFunctionInvocation(
+func (fb *functionBundle) callFunctionInvocation(
 	ctx context.Context,
 	method string,
 	call func(context.Context) (lifecycle.SealedResult, error),
 ) (result lifecycle.SealedResult, err error, panicErr error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			fb.markCrashed()
 			result = lifecycle.SealedResult{}
 			err = nil
 			panicErr = functionPanic(method, recovered)
