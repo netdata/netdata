@@ -152,7 +152,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 	t.Run("system_health selected directly", func(t *testing.T) {
 		for _, ring := range []bool{false, true} {
 			response := call(t, ErrorInfoConfig{
-				SessionName:   healthSessionName,
+				SessionName:   healthSessionName + " ", // SQL Server matches this to the built-in session.
 				UseRingBuffer: ring,
 			})
 			text := messages(t, response)

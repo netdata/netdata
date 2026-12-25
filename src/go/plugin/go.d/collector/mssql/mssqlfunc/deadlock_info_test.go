@@ -109,7 +109,7 @@ func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event strin
 		query.WillReturnError(s.err)
 		return
 	}
-	rows := sqlmock.NewRows(make([]string, 8))
+	rows := sqlmock.NewRows(make([]string, 9))
 	if s.exists {
 		file, started, target := any("/log/"+name+".xel"), any(nil), any(nil)
 		if s.noFile {
@@ -121,7 +121,7 @@ func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event strin
 				target = `<EventFileTarget><File name="` + deadlockFileName(name, s.files[len(s.files)-1]) + `"/></EventFileTarget>`
 			}
 		}
-		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target)
+		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
 	}
 	query.WillReturnRows(rows)
 }
@@ -1098,7 +1098,7 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 			defer db.Close()
 			mock.MatchExpectationsInOrder(false)
 			mock.ExpectQuery("sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
-				WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil))
+				WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil, healthSessionName))
 			eventSessionState{exists: test.dual}.expectSession(mock, "netdata_deadlocks", deadlockEventName)
 			mock.ExpectQuery("WHERE f.object_name").WithArgs("health_0_*.xel", test.from, test.to, test.match).
 				WillReturnError(errors.New("done"))

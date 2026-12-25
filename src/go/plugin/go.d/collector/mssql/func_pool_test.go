@@ -268,9 +268,9 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
 	mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil, "system_health"))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("netdata_deadlocks", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	mock.ExpectQuery("WHERE f.object_name").WillReturnError(driver.ErrBadConn)
 	resp := callFunction(t.Context(), handler, "deadlock-info")
 	assert.Equal(t, 500, resp.Status, resp.Message)

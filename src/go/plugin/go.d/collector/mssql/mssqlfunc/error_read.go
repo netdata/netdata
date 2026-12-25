@@ -74,7 +74,7 @@ type errorHistory struct {
 
 func (r *errorReader) read(ctx context.Context) (*errorHistory, error) {
 	name := r.sessionName
-	if strings.EqualFold(name, healthSessionName) {
+	if !r.server.AzureSQLDatabase && strings.EqualFold(name, healthSessionName) {
 		name = healthSessionName
 	}
 	history, reason, err := r.readSession(ctx, name)
@@ -112,15 +112,16 @@ func (r *errorReader) readSession(ctx context.Context, name string) (*errorHisto
 		return nil, fmt.Sprintf("The event session %s does not record errors.", name), nil
 	}
 
+	health := session.name == healthSessionName && !r.server.AzureSQLDatabase
 	var history *errorHistory
 	var reason string
 	if !r.useRingBuffer {
-		history, reason, err = r.readFiles(ctx, name, session)
+		history, reason, err = r.readFiles(ctx, session)
 	}
 	// system_health has both targets, and its files can be out of reach.
-	if err == nil && history == nil && (r.useRingBuffer || name == healthSessionName) {
+	if err == nil && history == nil && (r.useRingBuffer || health) {
 		var ringReason string
-		history, ringReason, err = r.readRingBuffer(ctx, name, session)
+		history, ringReason, err = r.readRingBuffer(ctx, session)
 		if history != nil {
 			history.source.noOlder = strings.TrimSpace(reason + " The ring buffer of SQL Server has no older records.")
 		}
@@ -129,9 +130,9 @@ func (r *errorReader) readSession(ctx context.Context, name string) (*errorHisto
 	if err != nil || history == nil {
 		return nil, reason, err
 	}
-	history.health = name == healthSessionName
+	history.health = health
 	if !history.health {
-		history.missing, err = r.missingFields(ctx, name)
+		history.missing, err = r.missingFields(ctx, session.name)
 	}
 	return history, "", err
 }
@@ -155,11 +156,8 @@ WHERE f.object_name = N'error_reported'
 ORDER BY t.at DESC;
 `
 
-func (r *errorReader) readFiles(
-	ctx context.Context,
-	name string,
-	session *eventSession,
-) (*errorHistory, string, error) {
+func (r *errorReader) readFiles(ctx context.Context, session *eventSession) (*errorHistory, string, error) {
+	name := session.name
 	if session.target.filePath == "" {
 		return nil, fmt.Sprintf("The event session %s writes no event file.", name), nil
 	}
@@ -215,11 +213,8 @@ func (r *errorReader) readFiles(
 	return history, "", nil
 }
 
-func (r *errorReader) readRingBuffer(
-	ctx context.Context,
-	name string,
-	session *eventSession,
-) (*errorHistory, string, error) {
+func (r *errorReader) readRingBuffer(ctx context.Context, session *eventSession) (*errorHistory, string, error) {
+	name := session.name
 	ring, err := readRingBuffer(ctx, r.db, r.server, name)
 	if err != nil {
 		if eventReadAborted(ctx, err) || isPermissionError(err) {
@@ -381,31 +376,56 @@ func (h *errorHistory) finish() {
 // dropLoginCopies keeps one row for each failed login. SQL Server reports it twice: with the message for the client, and
 // with the same message and the reason after it for the error log.
 func (h *errorHistory) dropLoginCopies() {
-	// Match in time order. Client addresses can change the length of the reason, even for the same login.
-	var pending []*reportedError
-	copies := make(map[*reportedError]bool)
-next:
+	var logins []*reportedError
 	for _, e := range h.errors {
-		if e.number != errorNumberLoginFailed {
+		if e.number == errorNumberLoginFailed {
+			logins = append(logins, e)
+		}
+	}
+	// Either edge of the timeframe can split a pair. Match each reason to the closest compatible
+	// client report, even when the session did not capture the host and application.
+	copies := make(map[*reportedError]bool)
+	first := 0
+	for i, reason := range logins {
+		if reason == nil {
 			continue
 		}
-		for len(pending) > 0 && pending[0].at.Sub(e.at) > time.Second {
-			pending = pending[1:]
+		for first < i && (logins[first] == nil || logins[first].at.Sub(reason.at) > time.Second) {
+			first++
 		}
-		for i, other := range pending {
-			short, long := e, other
-			if len(short.message) > len(long.message) {
-				short, long = long, short
+		best, distance := -1, time.Second
+		for j := first; j < len(logins); j++ {
+			client := logins[j]
+			if client == nil {
+				continue
 			}
-			if short.message != "" && len(short.message) < len(long.message) && strings.HasPrefix(long.message, short.message) {
-				copies[short] = true
-				pending = slices.Delete(pending, i, i+1)
-				continue next
+			delta := reason.at.Sub(client.at)
+			if delta > distance {
+				break // the rest are older
+			}
+			if delta.Abs() <= distance && client.isLoginCopyOf(reason) {
+				best, distance = j, delta.Abs()
+				if distance == 0 {
+					break
+				}
 			}
 		}
-		pending = append(pending, e)
+		if best >= 0 {
+			copies[logins[best]] = true
+			logins[i], logins[best] = nil, nil
+		}
 	}
 	if len(copies) > 0 {
 		h.errors = slices.DeleteFunc(h.errors, func(e *reportedError) bool { return copies[e] })
 	}
+}
+
+func (e *reportedError) isLoginCopyOf(reason *reportedError) bool {
+	if e.host != "" && reason.host != "" && e.host != reason.host {
+		return false
+	}
+	if e.application != "" && reason.application != "" && e.application != reason.application {
+		return false
+	}
+	return e.message != "" && len(e.message) < len(reason.message) && strings.HasPrefix(reason.message, e.message)
 }

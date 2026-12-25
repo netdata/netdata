@@ -72,6 +72,7 @@ func eventFileReadTarget(configured string) mssqlXEventReadTarget {
 
 // eventSession is an event session that writes an event to files, and the evidence about what it recorded.
 type eventSession struct {
+	name        string                // as resolved by the server's catalog collation
 	serverStart time.Time             // zero on Azure SQL Database
 	target      mssqlXEventReadTarget // empty when it writes no file
 
@@ -97,7 +98,7 @@ func readEventSession(ctx context.Context, db Queryer, server ServerInfo, name, 
 		server.eventSessionSQL(server.sessionQueries().eventSession),
 		sql.Named("sessionName", name),
 		sql.Named("eventName", event),
-	).Scan(&serverStart, &latencyMs, &file, &session.hasEvent, &session.filtered, &started, &dropped, &target)
+	).Scan(&serverStart, &latencyMs, &file, &session.hasEvent, &session.filtered, &started, &dropped, &target, &session.name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -137,7 +138,8 @@ SELECT
   CONVERT(bigint, x.dropped_event_count) + x.dropped_buffer_count,
   (SELECT TOP (1) CONVERT(nvarchar(max), t.target_data)
     FROM sys.dm_xe_session_targets AS t
-    WHERE t.event_session_address = x.address AND t.target_name = N'event_file')
+    WHERE t.event_session_address = x.address AND t.target_name = N'event_file'),
+  ses.name
 FROM sys.server_event_sessions AS ses
 CROSS JOIN sys.dm_os_sys_info AS i
 LEFT JOIN sys.dm_xe_sessions AS x ON x.name = ses.name
@@ -360,8 +362,10 @@ func recordedTimeRange(params funcapi.RawParams, now time.Time) (after, before t
 	if !params.Has(funcapi.ParamAfter) {
 		after = time.Time{}
 	}
-	// A timeframe that ends now includes what SQL Server records during the request.
-	if now.Sub(before) < time.Second {
+	// Only an omitted or zero bound means through now. A continuation can name this second or a
+	// later one when the SQL Server clock is ahead. Keep that explicit bound exclusive.
+	raw, _ := params.Text(funcapi.ParamBefore) // requestedTimeRange already validated the integer
+	if raw == "" || raw == "0" {
 		before = time.Time{}
 	}
 	return after, before, nil

@@ -248,6 +248,13 @@ func TestErrorInfo_FailedLogins(t *testing.T) {
 			events: []string{login(-time.Minute, reason), login(-time.Minute, "Login failed for user 'report'.")},
 			want:   []any{reason, "Login failed for user 'report'."},
 		},
+		"unpaired reports from different clients": {
+			events: []string{
+				errorEvent(-time.Minute, 18456, 14, client, "client_hostname", "app01"),
+				errorEvent(-time.Minute, 18456, 14, reason, "client_hostname", "app02"),
+			},
+			want: []any{client, reason},
+		},
 		"attempts at different times": {
 			events: []string{login(-time.Minute, client), login(-3*time.Minute, reason)},
 			want:   []any{client, reason},
@@ -290,6 +297,43 @@ func TestErrorInfo_InterleavedFailedLogins(t *testing.T) {
 	server.configuredRing = `<RingBufferTarget truncated="0" totalEventsProcessed="6" eventCount="6">` +
 		strings.Join(events, "") + "</RingBufferTarget>"
 	assert.Equal(t, want, tableRows(t, server.request(t, true, -time.Hour), "Time", "Message"))
+}
+
+func TestErrorInfo_FailedLoginSplitByTimeframe(t *testing.T) {
+	const before = -time.Minute
+	const client = "Login failed for user 'shop'."
+	const reason = client + " Reason: Password did not match."
+	for name, tc := range map[string]struct {
+		hostA, hostB string
+	}{
+		"distinct clients":              {"web01", "web02"},
+		"session without client fields": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Only the newer attempt's short message is inside the window.
+			at := before - time.Millisecond
+			earlier := before - 600*time.Millisecond
+			events := []string{
+				errorEvent(at, 18456, 14, client, "client_hostname", tc.hostA),
+				errorEvent(earlier+time.Millisecond, 18456, 14, reason, "client_hostname", tc.hostB),
+				errorEvent(earlier, 18456, 14, client, "client_hostname", tc.hostB),
+			}
+			server := errorServer{
+				configured:       runningSession(time.Hour),
+				configuredEvents: events,
+				configuredRing: `<RingBufferTarget truncated="0" totalEventsProcessed="4" eventCount="4">` +
+					strings.Join(events, "") + errorEvent(before, 18456, 14, reason, "client_hostname", tc.hostA) +
+					"</RingBufferTarget>",
+			}
+			for _, ring := range []bool{false, true} {
+				rows := tableRows(t, server.request(t, ring, -time.Hour, before), "Time", "Message")
+				assert.Equal(t, [][]any{
+					{deadlockTime(at).UnixMilli(), client},
+					{deadlockTime(earlier + time.Millisecond).UnixMilli(), reason},
+				}, rows)
+			}
+		})
+	}
 }
 
 func TestErrorInfo_MoreErrorsThanTheListHolds(t *testing.T) {
@@ -712,7 +756,7 @@ func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	mock.ExpectQuery("FROM sys.database_event_sessions AS ses").WithArgs("netdata_errors", errorEventName).
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
 		MajorVersion:     12,
