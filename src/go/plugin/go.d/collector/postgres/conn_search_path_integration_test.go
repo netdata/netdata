@@ -5,10 +5,13 @@ package postgres
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,7 +83,7 @@ CREATE EXTENSION pg_stat_statements SCHEMA stats`)
 	require.NoError(t, err)
 	require.Equal(t, []string{"function pg_is_in_recovery as " + monitor}, takeCalls(t, superuser, "evil.calls"))
 
-	refusing, dropping := startPooler(t, dsn, true), startPooler(t, dsn, false)
+	refusing, dropping := startPooler(t, dsn, true, nil), startPooler(t, dsn, false, nil)
 	for name, test := range map[string]struct {
 		dsn, role, matched, target string
 		ownsStats                  bool // the database's owner also owns the schema of pg_stat_statements
@@ -171,7 +174,7 @@ CREATE OPERATOR public.* (LEFTARG = bigint, RIGHTARG = numeric, PROCEDURE = publ
 
 	for name, dsn := range map[string]string{
 		"direct":                  dsn,
-		"pooler refuses the path": startPooler(t, dsn, true),
+		"pooler refuses the path": startPooler(t, dsn, true, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, testRoleDSN(t, dsn, database, monitor, password))
@@ -179,6 +182,89 @@ CREATE OPERATOR public.* (LEFTARG = bigint, RIGHTARG = numeric, PROCEDURE = publ
 
 			assert.Contains(t, committedSeries(c), seriesKey("db_blks_read", "database", database))
 			assert.Empty(t, takeCalls(t, db, "public.calls"), "objects used instead of PostgreSQL's own")
+		})
+	}
+}
+
+// Through a pooler that does not keep the path, the transaction of a query begins one round trip before the query. The
+// work that another session starts or ends in between has no negative age. Run against an isolated PostgreSQL cluster.
+func TestAgesThroughPoolerPostgreSQL(t *testing.T) {
+	const marker = "started_after_begin"
+	cluster := openTestCluster(t, testDSNEnv)
+	database := "ages_" + strings.ToLower(rand.Text())
+	cluster.createDatabase(t, database)
+	app := openTestDB(t, cluster.dsn, database)
+	_, err := app.ExecContext(t.Context(), "CREATE TABLE public.readings AS SELECT 1 AS value")
+	require.NoError(t, err)
+
+	// These run while the pooler holds a query back, outside the test's goroutine.
+	run := func(db *sql.DB, query string, args ...any) {
+		_, err := db.Exec(query, args...)
+		assert.NoError(t, err, query)
+	}
+	waitUntil := func(condition string, args ...any) {
+		assert.Eventually(t, func() bool {
+			var met bool
+			err := app.QueryRow("SELECT EXISTS ("+condition+")", args...).Scan(&met)
+			return err == nil && met
+		}, 10*time.Second, 5*time.Millisecond, condition)
+	}
+
+	for name, refuse := range map[string]bool{
+		"pooler refuses the path": true,
+		"pooler drops the path":   false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sleepers sync.WaitGroup
+			started := 0
+			defer func() {
+				run(cluster.admin, "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'")
+				sleepers.Wait()
+			}()
+			dsn := startPooler(t, cluster.dsn, refuse, func(query string) {
+				switch {
+				case strings.Contains(query, "query_start"):
+					started++
+					statement := fmt.Sprintf("SELECT pg_sleep(60) AS %s_%d", marker, started)
+					sleepers.Go(func() { _, _ = app.Exec(statement) })
+					waitUntil("SELECT FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query = $1", statement)
+				case strings.Contains(query, "last_vacuum"):
+					time.Sleep(1100 * time.Millisecond) // the metric has whole seconds
+					var before time.Time
+					assert.NoError(t, app.QueryRow("SELECT clock_timestamp()").Scan(&before))
+					run(app, "VACUUM public.readings")
+					waitUntil("SELECT FROM pg_stat_user_tables WHERE relname = 'readings' AND last_vacuum >= $1", before)
+				}
+			})
+			c := New()
+			c.DSN = testDatabaseDSN(t, dsn, database)
+			c.Timeout = confopt.Duration(30 * time.Second)
+			require.NoError(t, c.Init(t.Context()))
+			defer c.Cleanup(t.Context())
+
+			require.NoError(t, collectCycle(t, c))
+			series := committedSeries(c)
+			for _, key := range []string{
+				"transaction_running_time_hist_sum",
+				"query_running_time_hist_sum",
+				seriesKey("table_last_vacuum_ago",
+					"database", database, "schema", "public", "table", "readings", "parent_table", ""),
+			} {
+				if assert.Contains(t, series, key) {
+					assert.GreaterOrEqual(t, series[key], 0.0, key)
+				}
+			}
+
+			durations := make(map[string]float64)
+			for _, row := range functionRows(t, callRunningQueries(t, c)) {
+				if query := fmt.Sprint(row["query"]); strings.Contains(query, marker) {
+					durations[query] = row["durationMs"].(float64)
+				}
+			}
+			assert.Len(t, durations, started, "the statements that started before each reading")
+			for query, duration := range durations {
+				assert.GreaterOrEqual(t, duration, 0.0, query)
+			}
 		})
 	}
 }
@@ -202,8 +288,9 @@ func takeCalls(t *testing.T, db *sql.DB, table string) []string {
 }
 
 // startPooler starts a proxy to the server of dsn and returns its DSN. As a connection pooler does, it refuses a
-// startup message that sets a search_path, or drops the setting.
-func startPooler(t *testing.T, dsn string, refuse bool) string {
+// startup message that sets a search_path, or drops the setting. beforeQuery, if any, runs before the proxy forwards a
+// query.
+func startPooler(t *testing.T, dsn string, refuse bool, beforeQuery func(query string)) string {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(dsn)
 	require.NoError(t, err)
@@ -224,7 +311,7 @@ func startPooler(t *testing.T, dsn string, refuse bool) string {
 					return
 				}
 				defer func() { _ = server.Close() }()
-				proxySession(client, server, refuse)
+				proxySession(client, server, refuse, beforeQuery)
 			})
 		}
 	})
@@ -249,7 +336,7 @@ func startPooler(t *testing.T, dsn string, refuse bool) string {
 	return u.String()
 }
 
-func proxySession(client, server net.Conn, refuse bool) {
+func proxySession(client, server net.Conn, refuse bool, beforeQuery func(query string)) {
 	backend := pgproto3.NewBackend(client, client)
 	message, err := backend.ReceiveStartupMessage()
 	if err != nil {
@@ -275,8 +362,28 @@ func proxySession(client, server net.Conn, refuse bool) {
 		return
 	}
 	go func() {
-		_, _ = io.Copy(server, client)
+		forwardMessages(server, client, beforeQuery)
 		_ = server.Close()
 	}()
 	_, _ = io.Copy(client, server)
+}
+
+// forwardMessages sends the client's messages to the server until one side closes its connection.
+func forwardMessages(server io.Writer, client io.Reader, beforeQuery func(query string)) {
+	header := make([]byte, 5) // the type of the message and the length of the rest, with the length itself
+	for {
+		if _, err := io.ReadFull(client, header); err != nil {
+			return
+		}
+		body := make([]byte, binary.BigEndian.Uint32(header[1:])-4)
+		if _, err := io.ReadFull(client, body); err != nil {
+			return
+		}
+		if isQuery := header[0] == 'Q' || header[0] == 'P'; isQuery && beforeQuery != nil {
+			beforeQuery(string(body))
+		}
+		if _, err := server.Write(slices.Concat(header, body)); err != nil {
+			return
+		}
+	}
 }
