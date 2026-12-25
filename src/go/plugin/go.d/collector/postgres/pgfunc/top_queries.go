@@ -208,6 +208,10 @@ func (f *funcTopQueries) resolveColumns(
 		columns: viewCols,
 		period:  undatedPeriod(src),
 	}
+	// Info requests keep the last known period until this request reads it again.
+	if last := f.views.detected(); last.view == src {
+		stats.period = last.period
+	}
 	f.views.store(stats)
 	return stats, cols, nil
 }

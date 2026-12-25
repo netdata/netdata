@@ -105,7 +105,8 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 	}
 }
 
-// A first info request shares its deadline with the data request that follows, so it does not read the period.
+// Without an earlier request, MethodParams detects the view on the deadline that it shares with Handle, so it must not
+// spend time on the period.
 func TestFuncTopQueries_FirstInfoRequestDoesNotReadThePeriod(t *testing.T) {
 	view := pgssSource
 	view.hasInfo = true
@@ -120,6 +121,30 @@ func TestFuncTopQueries_FirstInfoRequestDoesNotReadThePeriod(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Number of Calls, since last reset", sortChoice(t, params, "calls"))
 	require.ErrorContains(t, mock.ExpectationsWereMet(), statsInfoView, "only the read of this view is left")
+}
+
+func TestFuncTopQueries_InfoRequestsKeepThePeriodAfterAFailedRequest(t *testing.T) {
+	view := pgssSource
+	view.hasInfo = true
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock, view)
+	expectViewColumns(mock, view, pgssColumns111)
+	mock.ExpectQuery("GROUP BY").WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery(statsInfoView).WillReturnRows(sqlmock.NewRows([]string{"stats_reset"}).
+		AddRow(time.Date(2026, 12, 20, 14, 5, 9, 0, time.UTC)))
+	expectStatsSource(mock, view)
+	expectViewColumns(mock, view, pgssColumns111)
+	mock.ExpectQuery("GROUP BY").WillReturnError(errors.New("out of memory"))
+	for _, status := range []int{200, 500} {
+		resp := r.Handle(t.Context(), topQueriesMethodID, nil)
+		require.Equal(t, status, resp.Status, resp.Message)
+	}
+
+	params, err := r.MethodParams(t.Context(), topQueriesMethodID)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Number of Calls, since 2026-12-20", sortChoice(t, params, "calls"))
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestWholeUnits(t *testing.T) {
