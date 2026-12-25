@@ -147,10 +147,18 @@ func (r *queryHistoryReader) readDatabase(
 	cols []queryColumn,
 	limit int,
 ) (_ []queryHistoryRow, capturesWaits bool, _ error) {
+	// Compiling the ranking can take SQL Server longer than reading a small Query Store, so spare idle databases from it.
+	active, err := r.ranQueriesSince(ctx, db, query.after)
+	if err != nil || !active {
+		return nil, false, err
+	}
+
 	hasWaits := slices.ContainsFunc(cols, func(c queryColumn) bool { return c.storeColumn == queryStoreWaitColumn })
 	rows, err := r.store.deps.DB().QueryContext(
 		ctx,
-		queryHistorySQL(db, cols, hasWaits, query.sort, limit),
+		queryHistorySQL(db, cols, hasWaits, limit),
+		// Not the name: the driver declares a text with its length, and SQL Server compiles a statement for each length.
+		sql.Named("sort", queryColumnIndex(cols, query.sort)),
 		sql.Named("after", query.after),
 		sql.Named("before", query.before),
 		sql.Named("startedBefore", query.before.Add(-min(query.before.Sub(query.after)/100, queryHistoryLateMoment))),
@@ -177,10 +185,29 @@ func (r *queryHistoryReader) readDatabase(
 	return found, capturesWaits, nil
 }
 
+// ranQueriesSince reports whether Query Store has an execution that ended at after or later. Without one, queryHistorySQL
+// finds nothing. An unreadable Query Store is an error, as it is for the ranking.
+func (r *queryHistoryReader) ranQueriesSince(ctx context.Context, db queryStoreDatabase, after time.Time) (bool, error) {
+	query := fmt.Sprintf(`
+SELECT CASE WHEN EXISTS (
+  SELECT 1 FROM %ssys.query_store_runtime_stats WHERE last_execution_time >= @after
+) THEN 1 ELSE 0 END;`, db.prefix)
+	var active bool
+	err := r.store.deps.DB().QueryRowContext(ctx, query, sql.Named("after", after)).Scan(&active)
+	return active, err
+}
+
 // queryHistorySQL returns a complete local ranking, including query text. A database
 // can only displace rows from other databases once its whole result has been read.
-func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, sortColumn string, limit int) string {
+// @sort is the index of the sort column in cols, so SQL Server compiles one statement for all sort columns.
+func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, limit int) string {
 	expressions := queryHistoryExpressions(cols, db)
+	var sortValues strings.Builder
+	for i, col := range cols {
+		if col.sortChoice {
+			fmt.Fprintf(&sortValues, "\n  WHEN %d THEN CAST(ranked.[%s] AS FLOAT)", i, col.id)
+		}
+	}
 	captureMode := "0"
 	var waitColumns, waitJoins string
 	if hasWaits {
@@ -228,7 +255,9 @@ func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, s
     AND (MIN(s.first_execution_time) < @before
       OR DATEDIFF_BIG(MICROSECOND, @startedBefore, MIN(s.first_execution_time)) < MAX(s.max_duration))
 )
-SELECT TOP %[1]d
+SELECT TOP %[1]d ranked.*
+FROM (
+SELECT
   %[2]s,
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.plan_id END) AS [lastPlan],
   MAX(CASE WHEN rs.execution_rank = 1 THEN rs.query_id END) AS [lastQuery],
@@ -264,7 +293,10 @@ FROM (
   ) AS q ON q.query_id = p.query_id%[6]s
 ) AS rs
 GROUP BY rs.query_hash, rs.query_text_id
-ORDER BY [%[7]s] DESC;`, limit, strings.Join(expressions, ",\n  "), captureMode, waitColumns, db.prefix, waitJoins, sortColumn)
+) AS ranked
+ORDER BY CASE @sort%[7]s
+END DESC;`,
+		limit, strings.Join(expressions, ",\n  "), captureMode, waitColumns, db.prefix, waitJoins, sortValues.String())
 }
 
 // queryHistoryExpressions selects the columns. Query Store has the averages of each interval, so they are weighted by

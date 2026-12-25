@@ -216,6 +216,14 @@ type queryStoreFixture struct {
 }
 
 func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return f.DB.QueryContext(ctx, f.onTables(query), args...)
+}
+
+func (f queryStoreFixture) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return f.DB.QueryRowContext(ctx, f.onTables(query), args...)
+}
+
+func (f queryStoreFixture) onTables(query string) string {
 	query = strings.NewReplacer(
 		"sys.database_query_store_options", "fixture_options",
 		"sys.query_store_runtime_stats_interval", "fixture_intervals",
@@ -225,8 +233,10 @@ func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args 
 		"sys.query_store_query", "fixture_queries",
 		"sys.query_store_plan", "fixture_plans",
 	).Replace(query)
-	// Add the generated CTE to the fixture's WITH clause.
-	return f.DB.QueryContext(ctx, f.rows+", "+strings.TrimPrefix(query, "WITH "), args...)
+	if ctes, ok := strings.CutPrefix(query, "WITH "); ok {
+		return f.rows + ", " + ctes
+	}
+	return f.rows + query
 }
 
 // Every execution uses 2 ms of CPU and 10 reads. Durations are in microseconds.
