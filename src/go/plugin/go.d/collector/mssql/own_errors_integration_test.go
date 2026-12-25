@@ -99,6 +99,19 @@ USE master`, login))
 	mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON dbo.sysjobs TO [%s]; USE master", login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
+	callFunctions := func(statuses ...int) {
+		for _, method := range []string{
+			"top-queries", "query-history", "query-plan", "plan-history", "running-queries", "deadlock-info", "error-info",
+		} {
+			response := callFunction(t.Context(), c.funcRouter, method)
+			assert.Contains(t, statuses, response.Status, "%s: %s", method, response.Message)
+		}
+	}
+	// The Functions that need Query Store refuse a login that cannot open any database.
+	callFunctions(200, 403)
+	mustExec(t, admin, fmt.Sprintf("GRANT CONNECT ANY DATABASE TO [%s]", login))
+	callFunctions(200)
+
 	// Test the distributor's access checks without requiring replication on the test server.
 	distribution := createTestDatabase(t, admin, "distribution")
 	mustExec(t, admin, fmt.Sprintf(`USE [%[1]s];
@@ -129,19 +142,6 @@ USE master`, distribution, login))
 		assert.Equal(t, step.publications, publications, step.grant)
 		assert.Equal(t, step.subscriptions, subscriptions, step.grant)
 	}
-
-	callFunctions := func(statuses ...int) {
-		for _, method := range []string{
-			"top-queries", "query-history", "query-plan", "plan-history", "running-queries", "deadlock-info", "error-info",
-		} {
-			response := callFunction(t.Context(), c.funcRouter, method)
-			assert.Contains(t, statuses, response.Status, "%s: %s", method, response.Message)
-		}
-	}
-	// The Functions that need Query Store refuse a login that cannot open any database.
-	callFunctions(200, 403)
-	mustExec(t, admin, fmt.Sprintf("GRANT CONNECT ANY DATABASE TO [%s]", login))
-	callFunctions(200)
 
 	_, err = c.db.ExecContext(t.Context(), "RAISERROR('last error of the test', 16, 1)")
 	require.Error(t, err)
