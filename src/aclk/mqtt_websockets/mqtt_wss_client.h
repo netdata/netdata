@@ -105,8 +105,8 @@ int mqtt_wss_service(mqtt_wss_client client, int t_ms);
  */
 void mqtt_wss_disconnect(mqtt_wss_client client, int timeout_ms);
 
-/* Close the socket of a failed connection right away, without sending anything: the server sees an
- * abnormal disconnect and publishes the last will. Only for the thread that services the client.
+/* Close the socket of a failed connection right away, without sending an MQTT DISCONNECT or a
+ * WebSocket close. Only for the thread that services the client.
  */
 void mqtt_wss_drop(mqtt_wss_client client);
 
