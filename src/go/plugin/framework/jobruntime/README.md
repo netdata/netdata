@@ -122,8 +122,8 @@ do not all collect at the same second.
   deadline the run overlapped and checks later ticks with the updated retry cadence. Only a collection that starts can
   produce a sample timestamp.
 - The phase determines when the job reads a value. The Agent stores points on `update_every` boundaries
-  and can interpolate between valid readings. An empty or omitted gauge in a committed chart update
-  breaks interpolation for that dimension, even if the update falls between boundaries.
+  and can interpolate between valid readings. For an `absolute` dimension, an empty or omitted `SET` in
+  an accepted chart update breaks interpolation even if the update falls between boundaries.
 
 ## Chart Sample Times
 
