@@ -675,7 +675,8 @@ the monitoring user.
 
 - Write the schema with every function, operator, type and relation: `pg_catalog.to_char(...)`,
   `a OPERATOR(pg_catalog.=) b`, `x::pg_catalog.text`. Avoid syntax that hides an operator, such as `IN (...)`, `LIKE` and
-  `IS DISTINCT FROM`. CockroachDB needs the schema only for functions and relations.
+  `IS DISTINCT FROM`. A name in a string needs it too: `'pg_catalog.pg_class'::pg_catalog.regclass`. CockroachDB needs
+  the schema only for functions and relations.
 - Test it without a server, like `query_names_test.go` in `collector/yugabytedb/yugabytedbfunc`.
 - Find an object of an extension by its membership in the extension (`pg_depend`), not by its name. Another user can create
   an object with the same name.

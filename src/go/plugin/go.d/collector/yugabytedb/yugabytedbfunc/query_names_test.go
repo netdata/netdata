@@ -40,6 +40,9 @@ func TestQueries_NamesHaveSchema(t *testing.T) {
 }
 
 var (
+	// The server also looks up a name in a string that becomes a regclass, regtype or the like.
+	reNameInString = regexp.MustCompile(`'[^'.]*'::pg_catalog\.reg\w+`)
+
 	reString    = regexp.MustCompile(`'[^']*'`)
 	reQualified = regexp.MustCompile(`OPERATOR\(pg_catalog\.[^)]+\)|\bpg_catalog\.\w+|"[^"]+"\."[^"]+"`)
 	// The last line has the syntax that looks up an operator without showing it.
@@ -47,14 +50,15 @@ var (
 		`|::\s*\w+` +
 		`|\b(FROM|JOIN)\s+\w+` +
 		`|[-+*/<>=~!@#%^&|]+` +
-		`|\bDISTINCT\s+FROM\b|\b(I?LIKE|SIMILAR|BETWEEN)\b`)
+		`|\bCASE\s+\w+|\bDISTINCT\s+FROM\b|\b(I?LIKE|SIMILAR|BETWEEN)\b`)
 	// Syntax, and "Q" for a qualified name.
-	reNoLookup = regexp.MustCompile(`^(Q|ANY|WHEN|COALESCE|EXTRACT|FROM)\s*\($|^::Q$|^(FROM|JOIN)\s+Q$`)
+	reNoLookup = regexp.MustCompile(`^(Q|ANY|WHEN|COALESCE|EXTRACT|FROM)\s*\($|^::Q$|^(FROM|JOIN)\s+Q$|^CASE\s+WHEN$`)
 )
 
 // namesWithoutSchema returns the functions, types, relations and operators that a query names without a schema.
 func namesWithoutSchema(query string) []string {
+	names := reNameInString.FindAllString(query, -1)
 	query = reString.ReplaceAllString(query, "''")
 	query = reQualified.ReplaceAllString(query, "Q")
-	return slices.DeleteFunc(reLookup.FindAllString(query, -1), reNoLookup.MatchString)
+	return append(names, slices.DeleteFunc(reLookup.FindAllString(query, -1), reNoLookup.MatchString)...)
 }
