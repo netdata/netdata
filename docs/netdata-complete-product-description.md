@@ -915,7 +915,7 @@ Netdata evaluates alerts on every Agent and Parent, close to the data, with 1,10
 - **Alerting that keeps working.** Evaluation on Agents and Parents continues during network or Cloud outages, with Agent-side delivery as an independent path.
 - **Alerts on behavior, not only thresholds.** Anomaly-rate and rolling-window alerts catch unusual behavior and gradual changes that fixed thresholds miss.
 - **Less noise.** Acknowledgement, hierarchical silencing rules, hysteresis and flood protection keep notifications actionable.
-- **Notifications where teams work.** 30 Agent methods and 16 Cloud integrations reach chat, incident management, ticketing and mobile.
+- **Notifications where teams work.** 31 Agent methods and 16 Cloud integrations reach chat, incident management, ticketing and mobile.
 - **An alert comes with an answer.** One click on an alert, in the UI or in its email, returns whether it is a real problem, what caused it and what it affected; with the AI SRE the report is prepared without anyone asking.
 
 ## Dashboards and Visualization

@@ -6,7 +6,7 @@
     link: 'https://farazsms.com/'
     categories:
       - notify.agent
-    icon_filename: 'farazsms.png'
+    icon_filename: 'sms.svg'
   keywords:
     - Faraz SMS
     - farazsms

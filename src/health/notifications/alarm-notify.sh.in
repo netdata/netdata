@@ -1624,7 +1624,7 @@ json_escape() {
 }
 
 send_farazsms() {
-  local API_KEY="${1}" farazsmssender="${2}" recipients="${3}" title="${4}" message="${5}" httpcode sent=0 user payload
+  local API_KEY="${1}" farazsmssender="${2}" recipients="${3}" title="${4}" message="${5}" httpcode sent=0 user payload body response_file
   if [ "${SEND_FARAZSMS}" = "YES" ] && [ -n "${API_KEY}" ] && [ -n "${farazsmssender}" ] && [ -n "${recipients}" ] && [ -n "${message}" ] && [ -n "${title}" ]; then
     # https://api.farazsms.com/ws/v1/sms/simple
     for user in ${recipients}; do
@@ -1633,18 +1633,47 @@ send_farazsms() {
         "$(json_escape "${user}")" \
         "$(json_escape "${title} ${message}")")
 
-      httpcode=$(docurl -X POST "https://api.farazsms.com/ws/v1/sms/simple" \
+      if [ -z "${curl}" ]; then
+        error "${curl} is unset."
+        return 1
+      fi
+
+      # docurl discards the response body, and curl keeps the first --output, so capture the body here.
+      response_file=$(mktemp /tmp/netdata-health-alarm-notify-XXXXXXXX) || {
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, could not create a temporary file for the API response."
+        continue
+      }
+
+      httpcode=$(${curl} ${curl_options} --write-out "%{http_code}" --output "${response_file}" --silent --show-error \
+        -X POST "https://api.farazsms.com/ws/v1/sms/simple" \
         -H "Api-Key: ${API_KEY}" \
         -H "Content-Type: application/json" \
         -H "Accept: application/json" \
         --data "${payload}")
 
-      if [ "${httpcode}" = "200" ]; then
-        info "sent Faraz SMS to '${user}' for ${notification_description}"
-        sent=$((sent + 1))
-      else
-        error "failed to send Faraz SMS to '${user}' for ${notification_description}, with HTTP response status code ${httpcode}."
+      body=$(cat "${response_file}" 2>/dev/null)
+      rm -f "${response_file}"
+
+      if [ "${debug}" = "1" ]; then
+        echo >&2 "--- BEGIN received response ---"
+        printf >&2 '%s\n' "${body}"
+        echo >&2 "--- END received response ---"
+        echo >&2 "RECEIVED HTTP RESPONSE CODE: ${httpcode}"
       fi
+
+      case "${httpcode}" in
+      2[0-9][0-9])
+        if printf '%s' "${body}" | grep -Fq '"status":"error"' || printf '%s' "${body}" | grep -Fq '"status": "error"'; then
+          error "failed to send Faraz SMS to '${user}' for ${notification_description}, API returned status error with HTTP response status code ${httpcode}."
+        else
+          info "sent Faraz SMS to '${user}' for ${notification_description}"
+          sent=$((sent + 1))
+        fi
+        ;;
+      *)
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, with HTTP response status code ${httpcode}."
+        ;;
+      esac
     done
 
     [ ${sent} -gt 0 ] && return 0
