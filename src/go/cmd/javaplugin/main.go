@@ -77,7 +77,8 @@ func main() {
 		DisableVnodes:           true,
 	})
 	a.Out = safewriter.New(agentOutput{os.Stdout})
-	go watchExecutable(a)
+	replaced := make(chan struct{})
+	go watchExecutable(a, replaced)
 	result := agenthost.Run(a)
 	if result.Err != nil {
 		a.Errorf("plugin exiting after Agent failure: %v", result.Err)
@@ -85,6 +86,13 @@ func main() {
 	}
 	if result.ExitRequired {
 		os.Exit(0)
+	}
+	// Only after the host has joined all frame writers. A normal stop allows
+	// respawn, but a partially replaced installation must wait for an Agent restart.
+	select {
+	case <-replaced:
+		fmt.Fprintln(a.Out, "DISABLE")
+	default:
 	}
 }
 
@@ -101,7 +109,7 @@ func daemonMode() bool {
 
 // A running process can outlive removal or replacement of its executable.
 // Stop all jobs, including any job started after a configuration reload.
-func watchExecutable(a *agent.Agent) {
+func watchExecutable(a *agent.Agent, replaced chan<- struct{}) {
 	path, err := os.Executable()
 	if err != nil {
 		os.Exit(1)
@@ -117,6 +125,7 @@ func watchExecutable(a *agent.Agent) {
 	for {
 		installed, err := os.Stat(path)
 		if err != nil || !os.SameFile(running, installed) {
+			close(replaced)
 			a.Info("java.plugin removed or replaced, stopping Java monitoring")
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			err = a.Terminate(ctx)

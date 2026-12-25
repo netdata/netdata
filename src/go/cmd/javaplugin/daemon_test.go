@@ -49,6 +49,11 @@ type testDaemon struct {
 // the executable. Every successful restore here selects an inactive job.
 func startDaemon(t *testing.T, restore string, liveFile bool) *testDaemon {
 	t.Helper()
+	return launchDaemon(t, os.Args[0], restore, liveFile)
+}
+
+func launchDaemon(t *testing.T, executable, restore string, liveFile bool) *testDaemon {
+	t.Helper()
 	root := t.TempDir()
 	dir := filepath.Join(root, "etc")
 	lib := filepath.Join(root, "lib")
@@ -65,7 +70,7 @@ func startDaemon(t *testing.T, restore string, liveFile bool) *testDaemon {
 	// Send QUIT before canceling the child. Bare EOF is a protocol failure.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDaemonChild$")
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonChild$")
 	cmd.Env = []string{"JAVA_TEST_DAEMON=1", "NETDATA_USER_CONFIG_DIR=" + dir, "NETDATA_STOCK_CONFIG_DIR=" + stock, "NETDATA_LIB_DIR=" + lib, "NETDATA_DYNCFG_RESTORE=" + restore}
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
@@ -174,4 +179,19 @@ func TestDaemonBlocksInvalidSavedJob(t *testing.T) {
 	d.request(t, "invalid", job+"restore "+gen+" 1 enabled saved", 422, `{"live_instrumentation":false,"live_instrumentation":true}`)
 	d.request(t, "restart", job+"restart restore-v1 "+gen+" 2", 503)
 	require.NotContains(t, d.out.String(), "status running")
+}
+
+func TestDaemonStopsRespawnOnBinaryReplacement(t *testing.T) {
+	// Replace only a disposable copy. The running image still refers to the old inode.
+	binary, err := os.ReadFile(os.Args[0])
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "java.plugin")
+	require.NoError(t, os.WriteFile(path, binary, 0700))
+	d := launchDaemon(t, path, "1", false)
+	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	d.request(t, "restore", "config "+jobID+" restore "+gen+" 1 enabled file", 202)
+	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+	require.NoError(t, os.Rename(path, path+".old"))
+	require.NoError(t, os.WriteFile(path, binary, 0700))
+	d.wait(t, "(?m)^DISABLE$")
 }
