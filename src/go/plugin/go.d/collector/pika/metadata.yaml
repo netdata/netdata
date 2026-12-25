@@ -37,7 +37,7 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The collector tries `localhost:9221` by default. When service discovery is enabled, Netdata automatically creates jobs for matching servers.
+            When service discovery is enabled, Netdata automatically creates jobs for matching Pika servers.
 
             - The local network listener rule matches a `pika` process listening on port `9221` (see `go.d/sd/net_listeners.conf`).
             - The Docker rule matches containers using the `pikadb/pika` image (see `go.d/sd/docker.conf`).
