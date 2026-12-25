@@ -213,7 +213,6 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		)),
 		workers: meter.MeasureSetGauge("worker_threads", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "active"},
-			metrix.MeasureFieldSpec{Name: "limit"},
 			metrix.MeasureFieldSpec{Name: "utilization", Float: true},
 		)),
 		tempdbSpace: meter.MeasureSetGauge("tempdb_space", metrix.WithMeasureSetFields(

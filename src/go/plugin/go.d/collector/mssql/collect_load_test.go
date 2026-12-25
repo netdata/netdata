@@ -318,7 +318,7 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 			_, ok := reader.Value(name, nil)
 			assert.Equal(t, cpu, ok, "%s on %s", name, version)
 		}
-		for name, want := range map[string][]float64{"tasks_waiting": {4, 5, 3}, "worker_threads": {6, 8, 75}} {
+		for name, want := range map[string][]float64{"tasks_waiting": {4, 5, 3}, "worker_threads": {6, 75}} {
 			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			assert.Equal(t, want, got.Values, name)

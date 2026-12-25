@@ -51,7 +51,6 @@ groups:
       - tasks_waiting_worker_thread
       - tasks_waiting_busiest_scheduler
       - worker_threads_active
-      - worker_threads_limit
       - worker_threads_utilization
     charts:
       - context: active_sessions
@@ -128,8 +127,6 @@ groups:
         dimensions:
           - selector: worker_threads_active
             name: active
-          - selector: worker_threads_limit
-            name: limit
       - context: worker_thread_utilization
         title: SQL Server worker thread utilization
         units: percentage

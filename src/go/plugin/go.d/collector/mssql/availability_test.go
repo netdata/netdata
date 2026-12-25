@@ -72,7 +72,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 		case available:
 			require.Contains(t, frames["worker_threads"], "SET 'active' = 95\n")
 		default:
-			require.Equal(t, "SET 'active' = \nSET 'limit' = \n", frames["worker_threads"])
+			require.Equal(t, "SET 'active' = \n", frames["worker_threads"])
 			require.Equal(t, "SET 'used' = \n", frames["worker_thread_utilization"])
 			require.Equal(t, "SET 'cpu' = \nSET 'worker_thread' = \n", frames["tasks_waiting"])
 			require.Equal(t, 5, strings.Count(frames["tempdb_space"], " = \n"))

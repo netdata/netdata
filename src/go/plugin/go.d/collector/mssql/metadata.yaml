@@ -3452,7 +3452,6 @@ modules:
               chart_type: line
               dimensions:
                 - name: active
-                - name: limit
             - name: mssql.worker_thread_utilization
               description: SQL Server worker thread utilization
               unit: percentage

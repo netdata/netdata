@@ -137,8 +137,6 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 	if maxWorkers > 0 {
 		used = 100 * float64(workers) / float64(maxWorkers)
 	}
-	m.workers.ObserveOptional(map[string]float64{
-		"active": float64(workers), "limit": float64(maxWorkers), "utilization": used,
-	})
+	m.workers.ObserveOptional(map[string]float64{"active": float64(workers), "utilization": used})
 	return nil
 }
