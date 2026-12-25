@@ -28,14 +28,20 @@ import (
 //
 //	version(1) kind(1) member ID(1+n)
 //
+// Identity request and reply, sent only to verify an alternate join address:
+//
+//	version(1) kind(1) token(16) join address(1+n) sender member ID(1+n) sender advertised address(1+n)
+//
 // The incarnation is chosen at random by each runtime of a member and the sequence counts that runtime's lists from 1,
 // so a receiver can tell a member's newer list from an older one that arrives after it. Units are sorted by ID with
 // no repeats. A unit whose node is known (the node its jobs report into, as the local
 // consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero.
 const (
-	formatVersion byte = 2
-	kindUnitList  byte = 1
-	kindLeaving   byte = 2
+	formatVersion       byte = 2
+	kindUnitList        byte = 1
+	kindLeaving         byte = 2
+	kindIdentityRequest byte = 3
+	kindIdentityReply   byte = 4
 
 	flagCollecting byte = 1
 	flagNode       byte = 2
@@ -249,6 +255,45 @@ func decodeLeaving(b []byte) (string, error) {
 		return "", fmt.Errorf("leaving notice: member ID: %w", err)
 	}
 	return member, nil
+}
+
+// Both senders use their validated local ID and numeric advertised address.
+type identityMessage struct {
+	token   [16]byte
+	via     string
+	member  string
+	address string
+}
+
+func (msg identityMessage) encode(kind byte) []byte {
+	b := append([]byte{formatVersion, kind}, msg.token[:]...)
+	b = appendString(b, msg.via)
+	return appendString(appendString(b, msg.member), msg.address)
+}
+
+func decodeIdentity(b []byte, kind byte) (identityMessage, error) {
+	r := reader{b: b}
+	if err := r.header(kind); err != nil {
+		return identityMessage{}, err
+	}
+	var msg identityMessage
+	copy(msg.token[:], r.take(len(msg.token)))
+	msg.via = r.string()
+	msg.member = r.string()
+	msg.address = r.string()
+	if err := r.finish(); err != nil {
+		return identityMessage{}, err
+	}
+	if err := checkID(msg.member); err != nil {
+		return identityMessage{}, err
+	}
+	if _, _, err := splitIPPort(msg.via); err != nil {
+		return identityMessage{}, errors.New("invalid join address")
+	}
+	if _, _, err := splitIPPort(msg.address); err != nil {
+		return identityMessage{}, errors.New("invalid advertised address")
+	}
+	return msg, nil
 }
 
 // messageKind returns the kind of a message received outside state exchange.

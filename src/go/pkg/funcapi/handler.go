@@ -24,6 +24,10 @@ import (
 //	func (f *funcTopQueries) Handle(ctx context.Context, method string, params ResolvedParams) *FunctionResponse {
 //	    // query database and build response
 //	}
+//
+// The framework calls one handler for several requests at the same time. The handler should return soon after its
+// context ends. If it is still running 15 seconds after its request was cancelled or timed out, the framework answers
+// new requests to the handler with 503 until it returns. A panic closes the handler for good.
 type MethodHandler interface {
 	// MethodParams returns dynamic params for a method.
 	// Return nil to use static params from FunctionConfig.RequiredParams.

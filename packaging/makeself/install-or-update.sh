@@ -252,6 +252,11 @@ for x in ndsudo apps.plugin perf.plugin slabinfo.plugin debugfs.plugin freeipmi.
   fi
 done
 
+if [ -f "usr/libexec/netdata/plugins.d/apps-jvm-reader" ]; then
+  run chown "root:${NETDATA_GROUP}" "usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+  run chmod 0750 "usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+fi
+
 if [ -f "usr/libexec/netdata/plugins.d/netdata-otelcol" ]; then
   run chown "root:${NETDATA_GROUP}" "usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
   run chmod 0750 "usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1

@@ -316,7 +316,7 @@ modules:
               ```
 
               If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
-          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host`: no such host"
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The Netdata host cannot resolve the host name in `url`.
             fix: |

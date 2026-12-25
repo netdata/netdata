@@ -1,13 +1,12 @@
 # Netdata API Permissions and Access Control Analysis
 
 **Verified:** 2026-07-16
-**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 66
-API route registrations in a normal production DBEngine build.
+**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 65
+API route registrations in a normal production build.
 
-The count covers 26 v3, 16 v2, and 24 v1 route-table entries. The v1
-`dbengine_stats` entry is compiled only with `ENABLE_DBENGINE`; without it the
-inventory is 65. Root routes and the `/host/<id>/...` and `/node/<id>/...`
-aliases are dispatch paths, not additional API registrations.
+The count covers 26 v3, 16 v2, and 23 v1 route-table entries. Root routes and
+the `/host/<id>/...` and `/node/<id>/...` aliases are dispatch paths, not
+additional API registrations.
 
 ## Permission System Overview
 
@@ -156,7 +155,7 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 ---
 
-## V1 APIs (24 total) - DEPRECATED
+## V1 APIs (23 total) - DEPRECATED
 
 ### V1 anonymous-data APIs
 
@@ -192,7 +191,6 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 |-----|-----|--------|
 | `/api/v1/info` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 | `/api/v1/aclk` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
-| `/api/v1/dbengine_stats` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 | `/api/v1/ml_info` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 
 ### Special APIs
@@ -214,8 +212,8 @@ access columns. The ACL count is for a production build, where
 |---------|-------:|--------------:|------------------------:|--------------:|-------------------:|
 | v3 | 26 | 6 | 20 | 4 | 2 |
 | v2 | 16 | 3 | 13 | 1 | 2 |
-| v1 | 24 | 0 | 22 | 2 | 0 |
-| **Total** | **66** | **9** | **55** | **7** | **4** |
+| v1 | 23 | 0 | 21 | 2 | 0 |
+| **Total** | **65** | **9** | **54** | **7** | **4** |
 
 The nine `NOCHECK` routes split as follows:
 
@@ -295,7 +293,7 @@ and does not use the direct-client IP allowlist path.
 
 ### Bearer protection
 
-Bearer protection affects all 55 routes requiring
+Bearer protection affects all 54 routes requiring
 `HTTP_ACCESS_ANONYMOUS_DATA`, including four of the nine `NOCHECK` routes. An
 unauthenticated direct request has no access bits while protection is
 enabled and fails those routes. A valid bearer token supplies its stored role

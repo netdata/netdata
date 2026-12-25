@@ -68,10 +68,11 @@ resolution nor direct filtering. Wire semantics belong to the
 ## Process Function providers
 
 Use `agent.Config.ProcessFunctions` (or `composition.Config.ProcessFunctions`) for
-Functions whose data belongs to the plugin process and must remain queryable when
-collection modules are disabled. Each `funcapi.ProcessFunctionProvider` has a stable
+Functions whose handler and data belong to the plugin process. By default these
+Functions remain queryable even with all collectors disabled. Each `funcapi.ProcessFunctionProvider` has a stable
 `ID`, a `Functions func() []FunctionConfig` callback and a `NewHandler func() MethodHandler`
-factory, or a `NewHandlerWithContext func(ProcessFunctionContext) MethodHandler` factory. Exactly one factory is required. Providers require no collector, config schema, discovery provider or scheduled job.
+factory, or a `NewHandlerWithContext func(ProcessFunctionContext) MethodHandler` factory.
+Exactly one factory is required.
 The default public name is `ID:method`; `FunctionName` and `Aliases` retain their normal meaning.
 
 For example, the command composition root can inject an existing history reader.
@@ -115,9 +116,18 @@ Provider primary names and aliases are reserved even while initially unavailable
 collisions with other providers, declared collector Functions or private routes fail
 before publication. Later instance declarations are checked against the same reservations.
 
-`Available` uses the existing process tick even without scheduled jobs. Like collector
-`AgentFunctions`, it delays the first publication only: after publication, false results
-neither withdraw the Function nor prevent dispatch. Handlers own current data availability.
+Set `RunningJobModule` to a collector module name when the provider serves a process-wide
+view of running jobs. For example, both HA providers specify `"group"`. The first job to
+reach publication after startup makes the providers eligible. Detaching the last job
+withdraws their routes. If the last runtime exits before detach, new requests return
+404 and a late availability result cannot republish the routes. An absent or disabled
+module keeps them hidden. Handlers and name reservations survive these transitions.
+The dependency alone does not make `function_only` valid for the module.
+
+`Available` uses the existing process tick even without scheduled jobs. It can delay
+the first publication of a method. Once published, false results do not withdraw
+the method or prevent dispatch. If the last required job leaves, eligibility starts
+again with the next running job and the latest availability observation.
 
 An enabled plugin with providers remains running with zero enabled collectors and skips
 collector discovery. Plugin `enabled: false` still disables everything. Omitting providers
@@ -205,6 +215,11 @@ controller answers 504 without answering `info`, validating the request or calli
 `MethodParams` returned, if any, to the message; that error SHOULD name the setting that controls the timeout. A
 request whose own deadline passes, or which is cancelled, before its handler returns gets 504 (`Deadline exceeded.`)
 or 499 (`Request cancelled.`), whatever the handler returns.
+
+One handler serves several requests at the same time, and a request that ends early does not affect the others. The
+handler SHOULD return soon after its context ends. If it is still running 15 seconds after its request was cancelled or
+timed out, new requests to the handler get 503 until it returns. A panic closes the handler until its job restarts, or
+until the plugin restarts when the handler has no job. In both cases the job stays selectable.
 
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;

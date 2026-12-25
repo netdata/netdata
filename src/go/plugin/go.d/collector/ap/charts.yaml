@@ -1,0 +1,117 @@
+version: v1
+context_namespace: ap
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [device, ssid]
+    groups:
+      - family: clients
+        metrics: [station_clients]
+        charts:
+          - context: clients
+            title: Connected clients
+            units: clients
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_clients
+                name: clients
+
+      - family: traffic
+        chart_defaults:
+          priority: 70001
+        metrics: [station_rx_bytes, station_tx_bytes]
+        charts:
+          - context: net
+            title: Bandwidth
+            units: kilobits/s
+            type: area
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_rx_bytes
+                name: received
+                options:
+                  multiplier: 8
+                  divisor: 1000
+              - selector: station_tx_bytes
+                name: sent
+                options:
+                  multiplier: -8
+                  divisor: 1000
+
+      - family: packets
+        chart_defaults:
+          priority: 70002
+        metrics: [station_rx_packets, station_tx_packets]
+        charts:
+          - context: packets
+            title: Packets
+            units: packets/s
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_rx_packets
+                name: received
+              - selector: station_tx_packets
+                name: sent
+                options:
+                  multiplier: -1
+
+      - family: issues
+        chart_defaults:
+          priority: 70003
+        metrics: [station_tx_retries, station_tx_failed]
+        charts:
+          - context: issues
+            title: Transmit issues
+            units: issues/s
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_tx_retries
+                name: tx retries
+              - selector: station_tx_failed
+                name: tx failures
+                options:
+                  multiplier: -1
+
+      - family: signal
+        chart_defaults:
+          priority: 70004
+        metrics: [station_signal_avg]
+        charts:
+          - context: signal
+            title: Average Signal
+            units: dBm
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_signal_avg
+                name: average signal
+                options:
+                  divisor: 1000
+
+      - family: bitrate
+        chart_defaults:
+          priority: 70005
+        metrics: [station_rx_bitrate, station_tx_bitrate]
+        charts:
+          - context: bitrate
+            title: Bitrate
+            units: Mbps
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: station_rx_bitrate
+                name: receive
+                options:
+                  divisor: 1000
+              - selector: station_tx_bitrate
+                name: transmit
+                options:
+                  multiplier: -1
+                  divisor: 1000

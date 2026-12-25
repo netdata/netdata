@@ -639,3 +639,69 @@ func collectorSampleTimes(wire, typeID string) map[string]string {
 	}
 	return out
 }
+
+// Admission follows store commit, even if the first numeric sample never
+// reaches the Agent. A failed collection emits nothing and preserves admission.
+func TestJobV2OptionalGaugeSampleTimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		store := metrix.NewCollectorStore()
+		meter := store.Write().SnapshotMeter("apache")
+		idle := meter.MeasureSetGauge("workers", metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "idle"}))
+		var out bytes.Buffer
+		var reading map[string]float64
+		var reject, failed, rejected bool
+		job := NewJobV2(JobV2Config{
+			PluginName:  "go.d",
+			ModuleName:  "test",
+			Name:        "job",
+			FullName:    "test_job",
+			UpdateEvery: 10,
+			Out: writeFunc(func(frame []byte) (int, error) {
+				if reject && bytes.Contains(frame, []byte("SET 'idle' = 3")) {
+					rejected = true
+					return 0, errors.New("output rejected")
+				}
+				return out.Write(frame)
+			}),
+			Module: &mockModuleV2{
+				store:    store,
+				template: chartTemplateV2BusyIdle(),
+				collectFunc: func(context.Context) error {
+					meter.Gauge("workers_busy").Observe(7)
+					idle.ObserveOptional(reading)
+					if failed {
+						return errors.New("scrape failed")
+					}
+					return nil
+				},
+			},
+		})
+		require.NoError(t, job.AutoDetectionManaged(t.Context()))
+		for i, run := range []struct {
+			fields         map[string]float64
+			reject, failed bool
+			want           string
+		}{
+			{}, // cold
+			{fields: map[string]float64{"idle": 3}, reject: true},
+			{want: "SET 'idle' = \n"},
+			{want: "SET 'idle' = \n"},
+			{failed: true},
+			{fields: map[string]float64{"idle": 0}, want: "SET 'idle' = 0\n"},
+		} {
+			reading, reject, failed = run.fields, run.reject, run.failed
+			out.Reset()
+			job.runOnce()
+			const begin = "BEGIN 'test_job.workers_idle'\n"
+			if run.want == "" {
+				require.NotContains(t, out.String(), begin)
+			} else {
+				require.Equal(t, 1, bytes.Count(out.Bytes(), []byte(begin)))
+				require.Contains(t, out.String(), begin+run.want+"END "+endAt(start.Add(time.Duration(i)*10*time.Second))+"\n")
+			}
+			time.Sleep(10 * time.Second)
+		}
+		require.True(t, rejected)
+	})
+}

@@ -19,7 +19,14 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		Scheme:      "http",
 		DefaultPort: 80,
 		Default:     New().URL,
-		Credentials: []string{"username", "password", "proxy_username", "proxy_password", "bearer_token_file", "api_key"},
-		Unit:        "target:go.d:typesense:a4c673b33123a8a6f74ec11c20ccb1f1",
+		Credentials: []string{
+			"username",
+			"password",
+			"proxy_username",
+			"proxy_password",
+			"bearer_token_file",
+			"api_key",
+		},
+		Unit: "target:go.d:typesense:a4c673b33123a8a6f74ec11c20ccb1f1",
 	})
 }

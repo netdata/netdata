@@ -4,6 +4,7 @@ package eventjournal
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,17 @@ const (
 
 var testPolicy = Policy{
 	RotationSize: 200 * bytesPerMB,
+}
+
+func openSDKSink(
+	ctx context.Context,
+	dir, source string,
+	policy Policy,
+	scope RetentionScope,
+	host Host,
+	uniqueOwnerRealtime bool,
+) (_ *sdkSink, openErr error) {
+	return openSink(ctx, dir, source, policy, scope, host, uniqueOwnerRealtime, sinkOpen{mode: sdkjournal.LogOpenEager})
 }
 
 func openTestWriter(t *testing.T, dir string) *Writer[*testEvent] {
@@ -210,22 +222,37 @@ func TestRetentionScopeAcrossMachineIDs(t *testing.T) {
 }
 
 func TestWriterReportsImplicitOwnerRetentionFailure(t *testing.T) {
-	for _, operation := range []string{"rotation", "close"} {
-		t.Run(operation, func(t *testing.T) {
+	syncErr := errors.New("active sync failed")
+	for name, tc := range map[string]struct {
+		rotate   bool
+		failSync bool
+		wantLost EntryCounts
+	}{
+		"rotation":                  {rotate: true},
+		"rotation and sync failure": {rotate: true, failSync: true, wantLost: EntryCounts{Primary: 1}},
+		"close":                     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reports []EntryCounts
 			cfg := WriterConfig[*testEvent]{
-				Dir:     t.TempDir(),
-				Source:  testSource,
-				Host:    newTestHost(),
-				Encoder: testEncoder{},
-				Policy:  Policy{MaxSize: 64 * bytesPerMB, RotationDuration: 5 * time.Minute},
+				Dir:       t.TempDir(),
+				Source:    testSource,
+				Host:      newTestHost(),
+				Encoder:   testEncoder{},
+				Policy:    Policy{MaxSize: 64 * bytesPerMB, RotationDuration: 5 * time.Minute},
+				OnFailure: func(_ error, lost EntryCounts) { reports = append(reports, lost) },
 			}
 			writer, err := OpenWriter(t.Context(), cfg)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = writer.Close() })
+			writer.flushInterval = time.Hour
+			if tc.failSync {
+				// Rotation still syncs the first entry through the real SDK.
+				writer.sink = failingSyncSink{writer.sink, syncErr}
+			}
 			require.NoError(t, writer.Start())
 			first := newTestEvent("first event")
 			require.NoError(t, writer.Write(first))
-			require.NoError(t, writer.Flush())
 
 			// A machine ID names a directory. Simulate an obstructed retention
 			// inventory after opening an otherwise healthy stream.
@@ -233,7 +260,7 @@ func TestWriterReportsImplicitOwnerRetentionFailure(t *testing.T) {
 			foreignMachineID[0] ^= 0x80
 			obstruction := filepath.Join(cfg.Dir, foreignMachineID.String())
 			require.NoError(t, os.WriteFile(obstruction, nil, 0o640))
-			if operation == "rotation" {
+			if tc.rotate {
 				next := newTestEvent("rotate the stream")
 				next.realtime = first.realtime + (10 * time.Minute).Microseconds()
 				require.NoError(t, writer.Write(next))
@@ -244,6 +271,13 @@ func TestWriterReportsImplicitOwnerRetentionFailure(t *testing.T) {
 			closed := writer.Close()
 			require.ErrorContains(t, closed, "unexpected root entry")
 			require.Same(t, closed, writer.Close())
+			assert.Equal(t, []EntryCounts{tc.wantLost}, reports)
+			if tc.failSync {
+				assert.ErrorIs(t, closed, syncErr)
+			}
+			if tc.rotate {
+				assert.ElementsMatch(t, []string{"first event", "rotate the stream"}, streamMessages(t, cfg.Dir))
+			}
 		})
 	}
 }

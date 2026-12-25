@@ -62,6 +62,7 @@ set(DAEMON_FILES
         src/daemon/unit_test_bridge.c
         src/daemon/unit_test_bridge.h
         src/daemon/dyncfg/dyncfg.c
+        src/daemon/dyncfg/dyncfg-restore.c
         src/daemon/dyncfg/dyncfg.h
         src/daemon/dyncfg/dyncfg-files.c
         src/daemon/dyncfg/dyncfg-unittest.c
@@ -179,7 +180,6 @@ set(API_PLUGIN_FILES
         src/web/api/v1/api_v1_function.c
         src/web/api/v1/api_v1_manage.c
         src/web/api/v1/api_v1_calls.h
-        src/web/api/v1/api_v1_dbengine.c
         src/web/api/v1/api_v1_config.c
         src/web/api/v1/api_v1_functions.c
         src/web/api/v1/api_v1_weights.c

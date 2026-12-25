@@ -13,8 +13,9 @@ WHERE s.metadata->>'query' IS NOT NULL
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
-const topQueriesHelp = "Top SQL statements from crdb_internal.cluster_statement_statistics, with literals shown as `_`. " +
-	"CockroachDB flushes these statistics every 10 minutes by default, so they cover only the time since the last flush."
+const topQueriesHelp = "The statements that cost the most since the last flush, from the memory of all nodes. " +
+	"CockroachDB flushes every 10 minutes by default, and the numbers start again at zero. " +
+	"The time picker does not change this period."
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -116,7 +117,7 @@ var topQueriesColumns = []queryColumn{
 			GroupBy:   &funcapi.GroupByOptions{},
 		},
 		// The field is stmtTyp before CockroachDB 22.2. Its values are TypeDDL, TypeDML, TypeDCL and TypeTCL.
-		sqlExpr: "regexp_replace(COALESCE(s.metadata->>'stmtType', s.metadata->>'stmtTyp'), '^Type', '')",
+		sqlExpr: "pg_catalog.regexp_replace(COALESCE(s.metadata->>'stmtType', s.metadata->>'stmtTyp'), '^Type', '')",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -194,7 +195,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->>'cnt')::INT8, 0)",
 		sortOpt: true,
-		sortLbl: "Top queries by Executions",
+		sortLbl: "Executions, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -219,7 +220,7 @@ var topQueriesColumns = []queryColumn{
 		sqlExpr:     "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0) * 1000",
 		sortOpt:     true,
 		defaultSort: true,
-		sortLbl:     "Top queries by Total Time",
+		sortLbl:     "Total Time, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -235,14 +236,10 @@ var topQueriesColumns = []queryColumn{
 			DecimalPoints: 2,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * 1000",
 		sortOpt: true,
-		sortLbl: "Top queries by Mean Time",
+		sortLbl: "Mean Time, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -258,10 +255,6 @@ var topQueriesColumns = []queryColumn{
 			DecimalPoints: 2,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->'runLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
@@ -279,10 +272,6 @@ var topQueriesColumns = []queryColumn{
 			DecimalPoints: 2,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->'planLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
@@ -300,10 +289,6 @@ var topQueriesColumns = []queryColumn{
 			DecimalPoints: 2,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->'parseLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
@@ -324,9 +309,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sqlExpr: "CAST(pg_catalog.round(COALESCE((s.statistics->'statistics'->'rowsRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
 		sortOpt: true,
-		sortLbl: "Top queries by Rows Read",
+		sortLbl: "Rows Read, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -344,9 +329,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsWritten'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sqlExpr: "CAST(pg_catalog.round(COALESCE((s.statistics->'statistics'->'rowsWritten'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
 		sortOpt: true,
-		sortLbl: "Top queries by Rows Written",
+		sortLbl: "Rows Written, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -364,9 +349,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'numRows'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sqlExpr: "CAST(pg_catalog.round(COALESCE((s.statistics->'statistics'->'numRows'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
 		sortOpt: true,
-		sortLbl: "Top queries by Rows Returned",
+		sortLbl: "Rows Returned, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -384,9 +369,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Bytes",
 			},
 		},
-		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'bytesRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sqlExpr: "CAST(pg_catalog.round(COALESCE((s.statistics->'statistics'->'bytesRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
 		sortOpt: true,
-		sortLbl: "Top queries by Bytes Read",
+		sortLbl: "Bytes Read, since last flush",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -399,10 +384,6 @@ var topQueriesColumns = []queryColumn{
 			Transform: funcapi.FieldTransformNumber,
 			Sort:      funcapi.FieldSortDescending,
 			Summary:   funcapi.FieldSummaryMax,
-			Chart: &funcapi.ChartOptions{
-				Group: "Retries",
-				Title: "Retries",
-			},
 		},
 		sqlExpr: "COALESCE((s.statistics->'statistics'->>'maxRetries')::INT8, 0)",
 	},

@@ -53,6 +53,33 @@ func restoreOwnerCursor(dir string, backingTail uint64) (*ownerCursorState, erro
 	return state, nil
 }
 
+// recoverOwnerCursor continues after the newest entry that readers can have seen, also if it is in a damaged file.
+func (s *sdkSink) recoverOwnerCursor(dir string, files []sdkjournal.RootRetentionFile, damage *journalDamage) error {
+	var tail uint64
+	for _, file := range files {
+		if damage != nil && file.Path == damage.path && file.TailRealtime > maxJournalRealtime {
+			continue // part of the damage
+		}
+		if file.Entries > 0 {
+			tail = max(tail, file.TailRealtime)
+		}
+	}
+	if tail > maxJournalRealtime {
+		return fmt.Errorf("invalid recovered journal cursor %d in %s", tail, dir)
+	}
+	cursor, err := restoreOwnerCursor(dir, tail)
+	if err != nil {
+		return err
+	}
+	// A process can leave readable entries whose last sync is unknown.
+	// Protect their cursor before the first inventory can expose it.
+	if err := cursor.checkpoint(); err != nil {
+		return err
+	}
+	s.ownerCursor = cursor
+	return nil
+}
+
 func (s *ownerCursorState) checkpoint() error {
 	if s.latest <= s.durable {
 		return nil
@@ -94,9 +121,13 @@ func (s *sdkSink) enforceOwnerSize() error {
 	if before == nil || err != nil {
 		return err
 	}
-	result, err := s.log.MaintainRootRetention(time.Now())
+	var result sdkjournal.RootRetentionResult
+	setAside, err := s.inUse.enforce(func() (err error) {
+		result, err = s.log.MaintainRootRetention(time.Now())
+		return err
+	})
 	s.checkRetention = false
-	if result.DeletedFiles > 0 && result.InventoryValid {
+	if setAside+result.DeletedFiles > 0 && result.InventoryValid {
 		s.recordByteEvictions(before.Files, result.Inventory.Files)
 	}
 	policy := s.log.RootRetentionPolicy()

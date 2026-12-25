@@ -3,12 +3,15 @@
 package mssql
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,7 +19,10 @@ import (
 
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
+	expectIOCycle(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10))
+	expectAvailabilityGroup(m)
+	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
@@ -34,6 +40,29 @@ func TestCollector_Collect(t *testing.T) {
 	}
 
 	reader := c.MetricStore().Read()
+	for name, want := range map[string][]float64{
+		"database_io_operations": {1, 2, 0.4, 0.8},
+		"database_io_latency":    {0.5, 0.25, 0.25, 0.25},
+	} {
+		point, ok := reader.MeasureSet(name, metrix.Labels{
+			"database": "AppDB",
+		})
+		require.True(t, ok, name)
+		assert.Equal(t, want, point.Values, name)
+	}
+	full, ok := reader.MeasureSet("database_time_without_backup", metrix.Labels{"database": "AppDB"})
+	require.True(t, ok)
+	assert.Equal(t, []float64{70}, full.Values)
+	for name, want := range map[string][]float64{
+		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		"tasks_waiting":   {6, 11},
+		"worker_threads":  {95, 576, 100.0 * 95 / 576},
+		"tempdb_space":    {8192, 16384, 24576, 32768, 40960},
+	} {
+		point, ok := reader.MeasureSet(name, nil)
+		require.True(t, ok, name)
+		assert.Equal(t, want, point.Values, name)
+	}
 	for _, area := range []struct {
 		labels metrix.Labels
 		want   map[string]float64
@@ -44,6 +73,8 @@ func TestCollector_Collect(t *testing.T) {
 				"session_connections_user":     15,
 				"session_connections_internal": 26,
 				"blocked_processes":            4,
+				"longest_block_duration":       62.5,
+				"oldest_transaction_age":       725,
 				"batch_requests":               502,
 				"sql_compilations":             20,
 				"sql_recompilations":           9,
@@ -71,12 +102,8 @@ func TestCollector_Collect(t *testing.T) {
 				"os_memory_available":          235,
 				"os_pagefile_used":             510,
 				"os_pagefile_available":        490,
-				"schedulers_online":            8,
-				"scheduler_runnable_tasks":     19,
-				"scheduler_runnable_tasks_max": 6,
-				"scheduler_work_queue":         3,
-				"scheduler_active_workers":     37,
-				"scheduler_current_workers":    61,
+				"cpu_user_ms":                  0,
+				"cpu_system_ms":                0,
 			},
 		},
 		{
@@ -84,21 +111,23 @@ func TestCollector_Collect(t *testing.T) {
 				"database": "AppDB",
 			},
 			want: map[string]float64{
-				"database_active_transactions":       13,
-				"database_transactions":              241,
-				"database_write_transactions":        84,
-				"database_backup_restore_throughput": 555,
-				"database_data_file_size":            9000,
-				"database_io_stall_read":             25,
-				"database_io_stall_write":            30,
-				"database_log_flushes":               7,
-				"database_log_flushed":               290,
-				"database_log_growths":               94,
-				"database_log_truncations":           3,
-				"database_log_shrinks":               2,
-				"database_log_size_used":             257 * 1024,
-				"database_log_size_free":             (1024 - 257) * 1024,
-				"database_log_percent_used":          2509, // hundredths of a percent
+				"database_active_transactions":              13,
+				"database_transactions":                     241,
+				"database_write_transactions":               84,
+				"database_backup_restore_throughput":        555,
+				"database_time_without_backup_differential": 50,
+				"database_time_without_backup_log":          30,
+				"database_data_file_size":                   9000,
+				"database_io_stall_read":                    25,
+				"database_io_stall_write":                   30,
+				"database_log_flushes":                      7,
+				"database_log_flushed":                      290,
+				"database_log_growths":                      94,
+				"database_log_truncations":                  3,
+				"database_log_shrinks":                      2,
+				"database_log_size_used":                    257 * 1024,
+				"database_log_size_free":                    (1024 - 257) * 1024,
+				"database_log_percent_used":                 2509, // hundredths of a percent
 			},
 		},
 		{
@@ -148,86 +177,69 @@ func TestCollector_Collect(t *testing.T) {
 	}, database.States)
 }
 
+// A migration or rollback can change the server behind the same endpoint.
+func TestCollector_ServerVersionChanges(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	deps := functionDeps{
+		collector: c,
+	}
+	for _, major := range []int{16, 15, 16} {
+		version := strconv.Itoa(major) + ".0"
+		expectRequiredOn(m, version)
+		expectOptional(m)
+		expectJobInventory(m).WillReturnRows(jobRows())
+		expectReplication(m)
+
+		require.NoError(t, collectCycle(t, c, t.Context()), version)
+		assert.Equal(t, mssqlfunc.ServerInfo{
+			MajorVersion: major,
+		}, deps.ServerInfo())
+	}
+}
+
 func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	m.ExpectQuery(querySessions).WillReturnRows(sqlmock.NewRows([]string{"user", "system"}).AddRow(999, 20))
-	m.ExpectQuery(queryBlockedProcesses).WillReturnError(errors.New("permission denied"))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
 
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
+		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
+		WillReturnError(errors.New("permission denied"))
+	require.ErrorContains(t, collectCycle(t, c, t.Context()), "oldest transaction query failed: permission denied")
+	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
+	require.True(t, ok)
+	assert.Equal(t, 62.5, value)
+
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 }
 
-func TestCollector_Schedulers(t *testing.T) {
-	tests := map[string]struct {
-		rows *sqlmock.Rows
-		err  error
-		want map[string]float64
-	}{
-		"idle instance has empty queues": {
-			rows: schedulerRows().AddRow(4, 0, 0, 0, 5, 12),
-			want: map[string]float64{
-				"schedulers_online":            4,
-				"scheduler_runnable_tasks":     0,
-				"scheduler_runnable_tasks_max": 0,
-				"scheduler_work_queue":         0,
-				"scheduler_active_workers":     5,
-				"scheduler_current_workers":    12,
-			},
-		},
-		"denied query discards the cycle": {
-			err: errors.New("permission denied"),
-			want: map[string]float64{
-				"schedulers_online":            8,
-				"scheduler_runnable_tasks":     19,
-				"scheduler_runnable_tasks_max": 6,
-				"scheduler_work_queue":         3,
-				"scheduler_active_workers":     37,
-				"scheduler_current_workers":    61,
-			},
-		},
-	}
+func TestCollector_AgesAreNotNegative(t *testing.T) {
+	c, m := mockCollector(t)
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
+		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, -3))
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
+		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
 
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			c, m := mockCollector(t)
-			expectServer(m, "16.0", 1)
-			expectAllMetrics(m)
-			require.NoError(t, collectCycle(t, c, t.Context()))
+	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		return errors.Join(c.collectBlockedProcesses(ctx), c.collectOldestTransaction(ctx))
+	}))
 
-			expectInstanceCounters(m)
-			query := m.ExpectQuery(querySchedulers)
-			if tc.err != nil {
-				query.WillReturnError(tc.err)
-				require.ErrorIs(t, collectCycle(t, c, t.Context()), tc.err)
-			} else {
-				query.WillReturnRows(tc.rows)
-				expectDatabases(m)
-				expectLocks(m)
-				expectWaits(m)
-				expectOptional(m)
-				require.NoError(t, collectCycle(t, c, t.Context()))
-			}
-
-			reader := c.MetricStore().Read(metrix.ReadRaw())
-			for metric, want := range tc.want {
-				got, ok := reader.Value(metric, nil)
-				require.True(t, ok, metric)
-				assert.Equal(t, want, got, metric)
-			}
-
-			if tc.err != nil {
-				expectAllMetrics(m)
-				require.NoError(t, collectCycle(t, c, t.Context()), "the next cycle recovers")
-			}
-		})
+	for _, name := range []string{"longest_block_duration", "oldest_transaction_age"} {
+		value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value(name, nil)
+		require.True(t, ok, name)
+		assert.Zero(t, value, name)
 	}
 }
 
@@ -261,11 +273,11 @@ func TestCollector_Replication(t *testing.T) {
 				"merge_slow_speed":    true,
 			},
 		},
-		"no latency measured and no subscriptions": {
+		"no latency measured and no permission on the subscriptions": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 0)
 				m.ExpectQuery(queryReplicationStatus).
 					WillReturnRows(publicationRows().AddRow("AppDB", "Pub", 1, 0, 0, 999999, 0, 0))
-				m.ExpectQuery(querySubscriptionCount).WillReturnError(errors.New("denied"))
 			},
 			want: map[string]float64{
 				"replication_latency_avg":    0,
@@ -284,12 +296,11 @@ func TestCollector_Replication(t *testing.T) {
 			},
 		},
 		"not a distributor": {
-			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("invalid object name"))
-			},
+			prepare: func(m sqlmock.Sqlmock) { expectReplicationAccess(m, 0, 0) },
 		},
 		"result interrupted": {
 			prepare: func(m sqlmock.Sqlmock) {
+				expectReplicationAccess(m, 1, 1)
 				m.ExpectQuery(queryReplicationStatus).WillReturnRows(publicationRows().
 					AddRow("AppDB", "Pub", 1, 0, 0, 0, 0, 0).
 					RowError(0, errors.New("connection reset")))
@@ -300,9 +311,10 @@ func TestCollector_Replication(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectServer(m, "16.0", 0)
+			expectHadrEnabled(m, 0)
 			expectRequired(m)
-			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+			expectOptional(m)
+			expectJobInventory(m).WillReturnRows(jobRows())
 			test.prepare(m)
 
 			// Replication is optional, so the cycle succeeds in every case.

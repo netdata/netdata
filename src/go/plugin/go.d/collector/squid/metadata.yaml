@@ -6,159 +6,228 @@ modules:
       module_name: squid
       monitored_instance:
         name: Squid
-        link: "https://www.squid-cache.org/"
+        link: https://www.squid-cache.org/
         categories:
           - data-collection.web-servers-and-proxies
-        icon_filename: "squid.png"
+        icon_filename: squid.png
       related_resources:
         integrations:
           list: []
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
       keywords:
         - squid
-        - web delivery
-        - squid caching proxy
+        - proxy server
+        - caching proxy
+        - forward proxy
+        - reverse proxy
+        - web cache
+        - cache manager
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors statistics about the Squid Clients and Servers, like bandwidth and requests.
-        method_description: "It collects metrics from the `squid-internal-mgr/counters` endpoint."
+          Monitor the requests and the bandwidth of a Squid proxy, on the side of its clients and on the side of the servers behind it.
+
+          Use the charts to see how much traffic the proxy handles, how much of it comes from the cache, and when requests start to fail. The client charts show the traffic between Squid and the clients that use it. The server charts show the traffic between Squid and the web servers or other proxies that it gets the content from.
+        method_description: |
+          Every time Netdata collects data, it sends one request to the [cache manager](https://wiki.squid-cache.org/Features/CacheManager/Index) of Squid: `GET /squid-internal-mgr/counters`. Squid answers it on the same port as its clients, usually 3128. Netdata only reads the counters and changes nothing in Squid.
+
+          For details from the access log, such as response times, status codes, and cache result codes, use the [Squid log files collector](/src/go/plugin/go.d/collector/squidlog/integrations/squid_log_files.md) as well.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Squid instances running on localhost that are listening on port 3128.
-            On startup, it tries to collect metrics from:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - https://127.0.0.1:3128
+            - The `net_listeners` discoverer matches a Squid process that listens on port 3128, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of an image named `squid` in a namespace or registry, such as `ubuntu/squid`, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`. By default, Squid in a container rejects requests from outside the container, so allow the address of Netdata first, as Prerequisites shows.
+
+            The discovered jobs use plain HTTP and no credentials. If your Squid listens on another port, uses HTTPS, or requires a password or a proxy login, add a job to `go.d/squid.conf` as the examples show. A job with the same name replaces the discovered one.
         limits:
-          description: ""
+          description: |
+            - Squid counts every request of Netdata as a client request, one per data collection. To leave them out of the Client Requests chart, add `stats_collection deny manager` to `squid.conf`. This needs Squid 3.4 or later: older versions do not start with this line.
+            - Squid counts a request when it finishes. HTTPS traffic that passes through Squid in a tunnel (`CONNECT`) is one request, which appears when the tunnel closes. Its bandwidth appears while the tunnel is open, and it is never a cache hit.
         performance_impact:
-          description: ""
+          description: |
+            Squid answers one small request every second by default. To send fewer requests, raise `update_every`.
+
+            Squid also writes every request of Netdata to its access log. To leave them out, put an `access_log none manager` line above the line that sets your access log in `squid.conf`:
+
+            ```text
+            access_log none manager
+            access_log daemon:/var/log/squid/access.log squid
+            ```
+
+            If your `squid.conf` has no active `access_log` line, add both lines. With only the first one, Squid writes no access log at all.
+
+            These lines also hide the requests to the cache manager that Squid rejects, so add them when Netdata already collects the counters.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Check that Squid shows its counters
+            description: |
+              Netdata needs Squid 3.2 or later. Request the counters from the Netdata host, with the address of your Squid:
+
+              ```bash
+              curl http://127.0.0.1:3128/squid-internal-mgr/counters
+              ```
+
+              - If the answer has lines such as `client_http.requests = 9019`, Squid is ready, and you can skip the next step.
+              - `Access Denied` (HTTP 403) means that Squid does not allow the address of Netdata. Continue with the next step.
+              - `Cache Manager Access Denied` (HTTP 401) means that the cache manager has a password. Set `password` to the value of `cachemgr_passwd` in `squid.conf`.
+              - `Cache Access Denied` (HTTP 407) means that Squid requires a proxy login. Set `proxy_username` and `proxy_password`.
+          - title: Allow the address of Netdata
+            description: |
+              By default, Squid shows its counters only to requests from `127.0.0.1` and `::1`. It rejects Netdata on another host, Netdata in a container with its own network, and Netdata on the host of a Squid container.
+
+              1. Add these lines to `squid.conf`, usually in `/etc/squid`, above the first `http_access` line:
+
+                 ```text
+                 acl netdata src 192.0.2.10
+                 http_access allow netdata manager
+                 ```
+
+                 Replace `192.0.2.10` with the address that Squid sees. If Squid runs in a container and Netdata on its host, this is the gateway of the container network, such as `172.17.0.1`. The access log of Squid shows the address of every rejected request.
+
+                 The rule lets this address read all reports of the cache manager that have no password, not only the counters. It does not let it use the proxy.
+
+                 On Debian and Ubuntu, do not use a file in `/etc/squid/conf.d`: Squid reads these files after the line `http_access deny manager`, so the rule has no effect.
+
+              2. Reload the configuration, which does not stop Squid:
+
+                 ```bash
+                 sudo squid -k reconfigure
+                 ```
+
+                 For Squid in a container, change the `squid.conf` that you mount into it, and restart the container.
+
+              3. Repeat the `curl` command from the previous step.
       configuration:
         file:
-          name: "go.d/squid.conf"
+          name: go.d/squid.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
           folding:
-            title: "Config options"
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Squid server.
               default_value: http://127.0.0.1:3128
               required: true
               group: Target
+              detailed_description: |
+                The address and port in the `http_port` or `https_port` setting of Squid. Use a port without `intercept`, and leave out the path: Netdata adds `/squid-internal-mgr/counters`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Squid checks only the password of its cache manager, so any user name works.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                The password in the `cachemgr_passwd` setting of Squid. Leave it empty if Squid has none.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
-              default_value: ""
-              required: false
-              group: Proxy
-            - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
               detailed_description: |
-                With `proxy_url`, Netdata sends the username and password to that proxy. Without it, Netdata sends them to Squid: set them when Squid requires proxy authentication for its manager pages.
+                Set it only for a proxy between Netdata and the monitored Squid. The address of the monitored Squid belongs in `url`.
+            - name: proxy_username
+              description: Username for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+              detailed_description: |
+                Who receives `proxy_username` and `proxy_password` depends on `proxy_url`:
+
+                - Without `proxy_url`, Netdata sends them to the monitored Squid. Set them if Squid requires a proxy login.
+                - With `proxy_url`, Netdata sends them to that proxy. They replace any credentials in its URL.
+
+                If the proxy environment variables apply to `url`, set `proxy_url` to log in to that proxy, or add the host of Squid to `NO_PROXY` to connect to Squid directly. Otherwise, if `url` starts with `http://`, that proxy receives the login that is meant for Squid.
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:SQUID_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before Squid. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -171,17 +240,40 @@ modules:
                 A job is identified by the host and port of `url`.
         examples:
           folding:
-            enabled: true
             title: Config
+            enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Squid on the same host, with its default port.
               folding:
                 enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:3128
+            - name: Cache manager password
+              description: "`squid.conf` protects the cache manager with a `cachemgr_passwd` line. The password comes from the environment of the Netdata service."
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:3128
+                    username: netdata
+                    password: ${env:SQUID_MANAGER_PASSWORD}
+            - name: Proxy login
+              description: Squid requires a login from everyone who uses it. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:3128
+                    proxy_username: netdata
+                    proxy_password: ${env:SQUID_LOGIN_PASSWORD}
+            - name: HTTPS with a self-signed certificate
+              description: Squid has an `https_port` 3129 with a self-signed certificate.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:3129
+                    tls_skip_verify: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -193,24 +285,168 @@ modules:
                     url: http://127.0.0.1:3128
 
                   - name: remote
-                    url: http://192.0.2.1:3128
+                    url: http://192.0.2.10:3128
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "the access rules of Squid deny Netdata access to the cache manager (HTTP 403 Forbidden): GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 403"
+            cause: |
+              Squid does not allow the address that the request comes from. By default, it allows only `127.0.0.1` and `::1`, so it rejects:
+
+              - Netdata on another host, or in a container with its own network.
+              - Netdata on the same host, if `url` has another address of the host instead of `127.0.0.1`.
+              - Netdata on the host of a Squid container. Its requests reach Squid from the gateway of the container network, such as `172.17.0.1`.
+
+              If the job sets `proxy_url`, that proxy can also reject the request.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 403 Forbidden)`.
+            fix: |
+              If Squid and Netdata run on the same host, set `url` to `http://127.0.0.1:3128`. Otherwise allow the address of Netdata, as Prerequisites shows. Then restart Netdata.
+          - error: "the cache manager password of Squid is missing or wrong (HTTP 401 Unauthorized): GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 401"
+            cause: |
+              `squid.conf` protects the cache manager with `cachemgr_passwd`, and the job has no `password` or a different one.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 401 Unauthorized)`.
+            fix: |
+              Set `password` to the value of `cachemgr_passwd`. Squid ignores the user name. To check the password:
+
+              ```bash
+              curl -u netdata:YOUR_PASSWORD http://127.0.0.1:3128/squid-internal-mgr/counters
+              ```
+          - error: "the proxy login is missing or wrong (HTTP 407 Proxy Authentication Required): GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 407"
+            cause: |
+              Squid requires a login from its clients, and its rule covers the cache manager too:
+
+              - `proxy_username` and `proxy_password` are missing or wrong.
+              - The job sets the login in `username` and `password`. Squid uses these only for the password of the cache manager.
+              - The job sets `proxy_url`, and that proxy rejects the login.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 407 Proxy Authentication Required)`.
+            fix: |
+              Set `proxy_username` and `proxy_password` to a login that Squid accepts. If `proxy_url` has the address of the monitored Squid, remove `proxy_url` and set `url` to that address.
+
+              Instead of using a login, you can allow the address of Netdata without one, as Prerequisites shows.
+          - error: "the server does not provide the Squid counters at the configured URL (HTTP 404 Not Found): GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 404"
+            cause: |
+              - `url` has a path, such as `/squid-internal-mgr/counters`. Netdata adds the path itself.
+              - `squid.conf` disables the counters with `cachemgr_passwd disable`.
+              - `url` points at another web server.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 404 Not Found)`.
+            fix: |
+              Set `url` to the address of Squid without a path, for example `http://127.0.0.1:3128`. If `squid.conf` has a `cachemgr_passwd disable` line for `counters` or `all`, add this line above it, and reload Squid. It opens only the counters, and the other reports stay disabled:
+
+              ```text
+              cachemgr_passwd none counters
+              ```
+          - error: "GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 400"
+            cause: |
+              `url` has a path. Squid then does not recognize the request for its counters.
+            fix: |
+              Set `url` to the address of Squid without a path, for example `http://127.0.0.1:3128`.
+          - error: "the response has no Squid counters"
+            cause: |
+              Another web server answered, or a proxy between Netdata and Squid returned its own page, such as a login page.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer has no lines such as `client_http.requests = 9019`, set `url` to the address of Squid.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Squid is down, it listens on another port or address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Squid listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep squid
+              ```
+
+              If Squid starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Squid did not answer within `timeout`. The message can also start with `net/http: request canceled`. The address in `url` is wrong, a firewall drops the requests of Netdata, or Squid is overloaded.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": read tcp `address`->`address`: read: connection reset by peer"
+            cause: |
+              - `url` starts with `http://`, but Squid serves HTTPS on this port (`https_port`).
+              - The port is only for intercepted traffic (`http_port` with `intercept`), and does not answer direct requests.
+            fix: |
+              If the port serves HTTPS, start `url` with `https://`. Otherwise set `url` to a port from an `http_port` line without `intercept` in `squid.conf`. If there is none, add one, for example `http_port 127.0.0.1:3129`, and restart Squid.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but Squid serves plain HTTP on this port (`http_port`).
+            fix: |
+              Start `url` with `http://`, or set it to a port from an `https_port` line in `squid.conf`.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Squid uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Squid.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": tls: failed to verify certificate: x509: certificate is not valid for any names, but wanted to match `host`"
+            cause: |
+              The certificate of Squid does not contain the host name in `url` as a subject alternative name. If `url` has an IP address, the message ends with `cannot validate certificate for ... because it doesn't contain any IP SANs`.
+            fix: |
+              Create a certificate that has the host name or the IP address in its subject alternative names. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Squid.
+          - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of Squid.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:3128`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:3128`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:3128`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:3128`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:SQUID_MANAGER_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a missing or wrong cache manager password, a missing or wrong proxy login, access that the rules of Squid deny, and a URL without Squid counters.
+            fix: |
+              To see the full message, copy the job to `go.d/squid.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP 401 or 407, which is expected. If the copy fails only with one of these, Netdata reaches Squid, and the original job fails for another reason: Netdata never hides the message about a wrong password. Request the counters with the address and the real login of the job to see what Squid answers:
+
+              ```bash
+              # Password of the cache manager (HTTP 401), curl asks for it
+              curl -i -u netdata http://127.0.0.1:3128/squid-internal-mgr/counters
+
+              # Proxy login (HTTP 407)
+              curl -i -H "Proxy-Authorization: Basic $(printf '%s' 'netdata:YOUR_PASSWORD' | base64 | tr -d '\n')" http://127.0.0.1:3128/squid-internal-mgr/counters
+              ```
+
+              If the job sets `proxy_url`, add `-x` with its value, and use `-U netdata` for the proxy login instead of the header.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Some dimensions are drawn below zero, so that they are easy to tell apart: `out` and `hits` in the bandwidth charts, and `errors` in Squid Client Requests. A value of -10 means 10 per second.
+
+        `hits` is the part that Squid served from its cache. It is included in the client `requests` and `out`.
+
+        The client `errors` are requests that Squid denied or could not complete, for example because a server did not respond. They are included in the client `requests`.
       availability: []
       scopes:
         - name: Squid instance
-          description: "These metrics refer to each monitored Squid instance."
+          description: These metrics refer to each monitored Squid instance.
           labels: []
           metrics:
             - name: squid.clients_net
               description: Squid Client Bandwidth
-              unit: "kilobits/s"
+              unit: kilobits/s
               chart_type: area
               dimensions:
                 - name: in
@@ -218,7 +454,7 @@ modules:
                 - name: hits
             - name: squid.clients_requests
               description: Squid Client Requests
-              unit: "requests/s"
+              unit: requests/s
               chart_type: line
               dimensions:
                 - name: requests
@@ -226,15 +462,14 @@ modules:
                 - name: errors
             - name: squid.servers_net
               description: Squid Server Bandwidth
-              unit: "kilobits/s"
+              unit: kilobits/s
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
             - name: squid.servers_requests
               description: Squid Server Requests
-              unit: "requests/s"
+              unit: requests/s
               chart_type: line
               dimensions:
                 - name: requests
-                - name: errors

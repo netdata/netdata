@@ -30,9 +30,111 @@ groups:
           - selector: session_connections_internal
             name: internal
 
+  - family: load
+    metrics:
+      - active_sessions_cpu
+      - active_sessions_lock
+      - active_sessions_buffer_io
+      - active_sessions_tran_log_io
+      - active_sessions_other_disk_io
+      - active_sessions_network_io
+      - active_sessions_latch
+      - active_sessions_buffer_latch
+      - active_sessions_memory
+      - active_sessions_preemptive
+      - active_sessions_replication
+      - active_sessions_other
+      - active_sessions_parallelism
+      - cpu_user_ms
+      - cpu_system_ms
+      - tasks_waiting_cpu
+      - tasks_waiting_worker_thread
+      - worker_threads_active
+      - worker_threads_limit
+      - worker_threads_utilization
+    charts:
+      - context: active_sessions
+        title: Active sessions by what they do
+        units: sessions
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: active_sessions_cpu
+            name: cpu
+          - selector: active_sessions_lock
+            name: lock
+          - selector: active_sessions_buffer_io
+            name: buffer_io
+          - selector: active_sessions_tran_log_io
+            name: tran_log_io
+          - selector: active_sessions_other_disk_io
+            name: other_disk_io
+          - selector: active_sessions_network_io
+            name: network_io
+          - selector: active_sessions_latch
+            name: latch
+          - selector: active_sessions_buffer_latch
+            name: buffer_latch
+          - selector: active_sessions_memory
+            name: memory
+          - selector: active_sessions_preemptive
+            name: preemptive
+          - selector: active_sessions_replication
+            name: replication
+          - selector: active_sessions_other
+            name: other
+          - selector: active_sessions_parallelism
+            name: parallelism
+      - context: cpu_usage
+        title: CPU usage of SQL Server (100% = 1 core)
+        units: percentage
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cpu_user_ms
+            name: user
+            options:
+              divisor: 10
+          - selector: cpu_system_ms
+            name: system
+            options:
+              divisor: 10
+      - context: tasks_waiting
+        title: Tasks waiting to run
+        units: tasks
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: tasks_waiting_cpu
+            name: cpu
+          - selector: tasks_waiting_worker_thread
+            name: worker_thread
+      - context: worker_threads
+        title: Worker threads
+        units: threads
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: worker_threads_active
+            name: active
+          - selector: worker_threads_limit
+            name: limit
+      - context: worker_thread_utilization
+        title: SQL Server worker thread utilization
+        units: percentage
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: worker_threads_utilization
+            name: used
+
   - family: processes
     metrics:
       - blocked_processes
+      - longest_block_duration
+      - oldest_transaction_age
     charts:
       - context: blocked_processes
         title: Blocked processes
@@ -43,6 +145,24 @@ groups:
         dimensions:
           - selector: blocked_processes
             name: blocked
+      - context: longest_block_duration
+        title: Longest current block
+        units: seconds
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: longest_block_duration
+            name: duration
+      - context: oldest_transaction_age
+        title: Oldest open transaction
+        units: seconds
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: oldest_transaction_age
+            name: age
 
   - family: queries
     metrics:
@@ -311,54 +431,6 @@ groups:
           - selector: os_pagefile_available
             name: available
 
-  - family: schedulers
-    chart_defaults:
-      priority: 70075
-    metrics:
-      - schedulers_online
-      - scheduler_runnable_tasks
-      - scheduler_runnable_tasks_max
-      - scheduler_work_queue
-      - scheduler_active_workers
-      - scheduler_current_workers
-    charts:
-      - context: scheduler_runnable_tasks
-        title: Runnable tasks
-        units: tasks
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: scheduler_runnable_tasks
-            name: total
-          - selector: scheduler_runnable_tasks_max
-            name: max_per_scheduler
-      - context: scheduler_work_queue
-        title: Tasks waiting for a worker
-        units: tasks
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: scheduler_work_queue
-            name: queued
-      - context: scheduler_workers
-        title: Scheduler workers
-        units: workers
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: scheduler_active_workers
-            name: active
-          - selector: scheduler_current_workers
-            name: current
-      - context: schedulers
-        title: Online schedulers
-        units: schedulers
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: schedulers_online
-            name: online
-
   - family: db transactions
     chart_defaults:
       instances:
@@ -489,22 +561,65 @@ groups:
           - selector: database_data_file_size
             name: size
 
+  - family: tempdb
+    chart_defaults:
+      priority: 70039
+    metrics:
+      - tempdb_space_user_objects
+      - tempdb_space_internal_objects
+      - tempdb_space_version_store
+      - tempdb_space_other
+      - tempdb_space_free
+    charts:
+      - context: tempdb_space
+        title: Space in the tempdb data files
+        units: bytes
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: tempdb_space_user_objects
+            name: user_objects
+          - selector: tempdb_space_internal_objects
+            name: internal_objects
+          - selector: tempdb_space_version_store
+            name: version_store
+          - selector: tempdb_space_other
+            name: other
+          - selector: tempdb_space_free
+            name: free
+
   - family: db backup
     chart_defaults:
+      priority: 70040
       instances:
         by_labels: [database]
     metrics:
       - database_backup_restore_throughput
+      - database_time_without_backup_full
+      - database_time_without_backup_differential
+      - database_time_without_backup_log
     charts:
       - context: database_backup_restore_throughput
         title: Backup/Restore throughput
         units: bytes/s
-        priority: 70040
         lifecycle:
           expire_after_cycles: 0
         dimensions:
           - selector: database_backup_restore_throughput
             name: throughput
+      - context: database_time_without_backup
+        title: Time without a backup
+        units: seconds
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_time_without_backup_full
+            name: full
+          - selector: database_time_without_backup_differential
+            name: differential
+          - selector: database_time_without_backup_log
+            name: log
 
   - family: db status
     chart_defaults:
@@ -533,16 +648,24 @@ groups:
 
   - family: db io
     chart_defaults:
+      priority: 70034
       instances:
         by_labels: [database]
     metrics:
       - database_io_stall_read
       - database_io_stall_write
+      - database_io_latency_data_read
+      - database_io_latency_data_write
+      - database_io_latency_log_read
+      - database_io_latency_log_write
+      - database_io_operations_data_read
+      - database_io_operations_data_write
+      - database_io_operations_log_read
+      - database_io_operations_log_write
     charts:
       - context: database_io_stall
         title: Database I/O stall time
         units: ms
-        priority: 70034
         lifecycle:
           expire_after_cycles: 0
         dimensions:
@@ -550,6 +673,34 @@ groups:
             name: read
           - selector: database_io_stall_write
             name: write
+      - context: database_io_latency
+        title: Average time of a database I/O operation
+        units: milliseconds
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_io_latency_data_read
+            name: data_read
+          - selector: database_io_latency_data_write
+            name: data_write
+          - selector: database_io_latency_log_read
+            name: log_read
+          - selector: database_io_latency_log_write
+            name: log_write
+      - context: database_io_operations
+        title: Database I/O operations
+        units: operations/s
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_io_operations_data_read
+            name: data_read
+          - selector: database_io_operations_data_write
+            name: data_write
+          - selector: database_io_operations_log_read
+            name: log_read
+          - selector: database_io_operations_log_write
+            name: log_write
 
   - family: lock stats
     chart_defaults:
@@ -676,7 +827,6 @@ groups:
     chart_defaults:
       instances:
         by_labels: [job_name]
-      label_promotion: []
     metrics:
       - job_enabled
       - job_disabled

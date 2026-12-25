@@ -93,7 +93,9 @@ Why:
   no proxy;
 - `web.NewHTTPRequest(ctx, c.RequestConfig)` and
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
-  authentication, headers, body, and safe path joining;
+  authentication, headers, body, and safe path joining. Both read `bearer_token_file`, so do not build a request in
+  `Init()`: an `Init()` error is not retried, and a token file that appears later would leave the job failed. Check the
+  URL there with `web.ParseURL(c.URL)`;
 - `web` removes the password of `url` and `proxy_url` from its errors, and creates no request for a `url` in which a
   user name and password cannot be recognized, such as one without `http://`. The job log and the dynamic configuration
   reply show a collector's error as it is, unless the job uses secret references. In a collector's own errors and log
@@ -543,26 +545,60 @@ Do not open and seek log files manually unless the collector's source is not a n
 Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
 it through a logs Function, such as received SNMP traps.
 
-- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`. The owner is normally a job; it can also be a
-  whole collector whose jobs share one stream. The owner MUST be a validated single path segment.
+- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`, where `<log dir>` is `pluginconfig.LogDir()`. The
+  owner is normally a job; it can also be a whole collector whose jobs share one stream. The owner MUST be a validated
+  single path segment.
 - Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
-  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
+  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size. The first write
+  error, such as a full disk, stops a `Writer` for good. `OnFailure` reports discarded or unconfirmed entries.
+  Set `IsAuxiliary` to count records outside the producer's normal event pipeline separately. An archive sync
+  confirms earlier entries. With `UniqueOwnerRealtime`, each sync of new entries checkpoints the cursor before
+  readers can rely on it, even if an interrupted append later damages the active header.
+- After an open fails for lack of space or a Windows sharing conflict, a `SharedWriter` retries on the first
+  `Write` at least 10 seconds later. Use it even for a single producer when the job has to survive a storage outage.
+  Call `Open` at job start to report configuration errors. A job that can run without recording events can
+  continue on `IsStorageFailure` errors. Writes during the outage fail.
+- Opening a stream verifies active files and sets damaged files aside with a warning. A transient verification
+  error leaves the file in place. Machine retention stops the open on a header read error before the SDK selects
+  an append target or prunes history. The sequence continues past readable tails in `*.journal~` even after a
+  failed reopen.
 - Shared stream: when every job of a collector writes one stream, build one `SharedWriter` at module composition
   (`collector.NewRegistry`), pass it to jobs through the module `Creator`, and close it from a process-service
   finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs
   before jobs stop. Call `OpenExisting` at process start so retention runs even when no job writes. Jobs stamp
   monotonic time from `HostIdentity.CachedFallback`, because the stream's host stays inside the `SharedWriter`.
+- Use one `JobStore[T]` per namespace when jobs need independent retention and one producer each.
+  Register its `Run` and `Finalize` hooks at module composition. Supply a host identity, an encoder factory,
+  positive size and age limits, and any required directory access restrictions. The encoder must write
+  `_SOURCE_REALTIME_TIMESTAMP` with the same observation time it passes to `SetTimestamp`.
+  - Call `Record(ctx, job, policy)` from the job's run hook and defer `Release(ctx)`. Use the recorder's
+    `MonotonicUsec` for the batch. `Write` handles a full queue. `Flush` confirms pending rows.
+    After failure call `Open` and check for already persisted rows before resuming.
+  - `Release` closes the writer even if cancellation ends the caller's wait. A successor waits for outstanding
+    work on the same stream. The process checks idle histories at startup and hourly using their saved limits.
+    Each pass skips busy streams and reuses observed time ranges for unchanged archives.
+    It removes the job directory only when no retained, set-aside or unknown files remain.
+  - Use `Streams` for discovery, including removed jobs. `JobStream.Inventory` confirms file headers for
+    paging without starting a writer. A terminal without the service can only serve read-only snapshots.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
+  On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
+  deleted after the query ends, or at the next open or maintenance pass if the writer closed before that.
+- To retire an empty stream in the default storage mode, exclude new opens and directory changes, close the
+  writer and call `RetireEmptyStream` with the exact names of any collector-owned state files. The helper
+  checks the writer lease and leaves the stream in place if journal files or unrecognized entries remain.
+  Resume maintenance when the stream still has files waiting for deletion.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
   dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the
   `sql` transform), so the dashboard can highlight it. `LogsConfig.FieldNames` gives fields display names for their
   columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
   `LogsConfig.RowLinks` declares row links (`row_links`) on data responses that have the columns they read.
+- Evaluating: `Scan` reads the entries of one stream that have given field values, through the index of its files. Use
+  it for a table or a total over the collector's own history, and `NewLogsHandler` to show the entries themselves.
 - A Logs Function with live metadata can call `ReadWithLiveMetadata` around `HandleRawWithFiles`.
   It preserves an idle tail's cursor while allowing metadata to change between appends. For an
   observed-time search, validate the scan against the writer's file view before and after the
@@ -622,10 +658,31 @@ Why:
   a part of the password to the host, the network or the database name;
 - these helpers refuse such a DSN or hide its error, and keep other errors, for example a refused connection or a missing
   certificate file;
+- `pgdsn` also makes the server check of pgx (`target_session_attrs`) safe, see
+  [Names In PostgreSQL Queries](#names-in-postgresql-queries);
 - `mssqldsn.OpenConnector` also ends a connection attempt with its context. go-mssqldb does not watch the context in the
   pre-login and the TLS handshake, so a server that accepts the connection and never answers would block the collector.
 
 Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
+
+## Names In PostgreSQL Queries
+
+This applies to PostgreSQL and to the databases that speak its SQL, such as YugabyteDB and CockroachDB.
+
+A query MUST NOT let the `search_path` decide what a name means. The owner of a database can set its `search_path`, and
+other users can add functions and operators to schemas such as `public`. The server runs such a function with the rights of
+the monitoring user.
+
+- Write the schema with every function, operator, type and relation: `pg_catalog.to_char(...)`,
+  `a OPERATOR(pg_catalog.=) b`, `x::pg_catalog.text`. Avoid syntax that hides an operator, such as `IN (...)`, `LIKE` and
+  `IS DISTINCT FROM`. A name in a string needs it too: `'pg_catalog.pg_class'::pg_catalog.regclass`. CockroachDB needs
+  the schema only for functions and relations.
+- Test it without a server, like `query_names_test.go` in `collector/yugabytedb/yugabytedbfunc`.
+- Find an object of an extension by its membership in the extension (`pg_depend`), not by its name. Another user can create
+  an object with the same name.
+- `SET search_path` after connecting is not enough: a connection pooler can run the next query in another session. The
+  `postgres` collector does not write the schemas. Its connector (`conn_search_path.go`) checks that the session keeps the
+  path, and otherwise sets the path in a transaction around each statement.
 
 ## SQL Pool Helpers
 

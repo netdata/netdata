@@ -29,25 +29,40 @@ static inline void log_message_to_stderr(BUFFER *msg, const char *scope) {
 }
 
 static inline buffered_reader_ret_t get_next_line(struct buffered_reader *reader, BUFFER *line, int timeout_ms) {
+    // set once the input has ended, so we do not poll stdin again (e.g. a terminal after Ctrl-D)
+    static buffered_reader_ret_t input_ended = BUFFERED_READER_READ_OK;
+    if(unlikely(input_ended != BUFFERED_READER_READ_OK))
+        return input_ended;
+
     while(true) {
         if(unlikely(!buffered_reader_next_line(reader, line))) {
             buffered_reader_ret_t ret = buffered_reader_read_timeout(reader, STDIN_FILENO, timeout_ms, verbose);
-            if(unlikely(ret != BUFFERED_READER_READ_OK))
+            if(unlikely(ret != BUFFERED_READER_READ_OK)) {
+                if(ret == BUFFERED_READER_READ_EOF || ret == BUFFERED_READER_READ_POLLHUP) {
+                    input_ended = ret;
+
+                    // the input ended without a final newline: return the partial last line first
+                    if(line->len)
+                        break;
+                }
+
                 return ret;
+            }
 
             continue;
         }
-        else {
-            // make sure the buffer is NULL terminated
-            line->buffer[line->len] = '\0';
-
-            // remove the trailing newlines
-            while(line->len && line->buffer[line->len - 1] == '\n')
-                line->buffer[--line->len] = '\0';
-
-            return BUFFERED_READER_READ_OK;
-        }
+        else
+            break;
     }
+
+    // make sure the buffer is NULL terminated
+    line->buffer[line->len] = '\0';
+
+    // remove the trailing newlines
+    while(line->len && line->buffer[line->len - 1] == '\n')
+        line->buffer[--line->len] = '\0';
+
+    return BUFFERED_READER_READ_OK;
 }
 
 static inline size_t copy_replacing_newlines(char *dst, size_t dst_len, const char *src, size_t src_len, const char *newline) {
@@ -239,10 +254,23 @@ static CURLcode journal_remote_send_buffer(CURL* curl, BUFFER *msg) {
     curl_easy_setopt(curl, CURLOPT_READDATA, &upload);
     curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)upload.length);
 
-    return curl_easy_perform(curl);
+    CURLcode res = curl_easy_perform(curl);
+    if(res != CURLE_OK)
+        return res;
+
+    // systemd-journal-remote replies 202 when it accepts the upload
+    long http_code = 0;
+    if(curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code) != CURLE_OK ||
+       http_code < 200 || http_code > 299) {
+        fprintf(stderr, "systemd-journal-remote replied with HTTP code %ld\n", http_code);
+        return CURLE_HTTP_RETURNED_ERROR;
+    }
+
+    return CURLE_OK;
 }
 
 typedef enum {
+    LOG_TO_JOURNAL_REMOTE_OK = 0,
     LOG_TO_JOURNAL_REMOTE_BAD_PARAMS = -1,
     LOG_TO_JOURNAL_REMOTE_CANNOT_INITIALIZE = -2,
     LOG_TO_JOURNAL_REMOTE_CANNOT_SEND = -3,
@@ -337,7 +365,7 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
     size_t msg_partial_fields = 0;
     usec_t msg_started_ut = 0;
 
-    log_to_journal_remote_ret_t ret = 0;
+    log_to_journal_remote_ret_t ret = LOG_TO_JOURNAL_REMOTE_OK;
 
     while(true) {
         buffered_reader_ret_t rc = get_next_line(&reader, line, timeout_ms);
@@ -388,8 +416,11 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             buffer_flush(line);
         }
         else {
-            fprintf(stderr, "cannot read input data, failed with code %d\n", rc);
-            ret = LOG_TO_JOURNAL_REMOTE_CANNOT_READ;
+            // EOF and a closed pipe end the input; anything else is a read error
+            if(rc != BUFFERED_READER_READ_EOF && rc != BUFFERED_READER_READ_POLLHUP) {
+                fprintf(stderr, "cannot read input data, failed with code %d\n", rc);
+                ret = LOG_TO_JOURNAL_REMOTE_CANNOT_READ;
+            }
             break;
         }
     }
@@ -405,6 +436,9 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             res = journal_remote_send_buffer(curl, msg);
             if(res != CURLE_OK) {
                 fprintf(stderr, "journal_remote_send_buffer() failed: %s\n", curl_easy_strerror(res));
+                // a read error is terminal: keep it, so --keep-trying does not restart the input
+                if(ret == LOG_TO_JOURNAL_REMOTE_OK)
+                    ret = LOG_TO_JOURNAL_REMOTE_CANNOT_SEND;
             }
 
             msg_full_events = 0;
@@ -451,12 +485,14 @@ static int help(void) {
             "\n"
             "The program has the following modes of logging:\n"
             "\n"
-            "  * Log to a local systemd-journald or stderr\n"
+            "  * Log to a local systemd-journald\n"
             "\n"
-            "    This is the default mode. If systemd-journald is available, logs will be\n"
-            "    sent to systemd, otherwise logs will be printed on stderr, using logfmt\n"
-            "    formatting. Options --socket and --namespace are available to configure\n"
-            "    the journal destination:\n"
+            "    This is the default mode. Logs are sent to the local systemd-journald.\n"
+            "    If its UNIX socket cannot be opened, the program exits with an error\n"
+            "    before reading its input. On systems without systemd-journald, use\n"
+            "    --url to send logs to a remote systemd-journal-remote instead.\n"
+            "    Options --socket and --namespace are available to configure the\n"
+            "    journal destination:\n"
             "\n"
             "      --socket=PATH\n"
             "        The path of a systemd-journald UNIX socket.\n"
@@ -510,7 +546,9 @@ static int help(void) {
             "        Set the namespace of the messages sent.\n"
             "\n"
             "      --keep-trying\n"
-            "        Keep trying to send the message, if the remote journal is not there.\n"
+            "        Keep reading input after a failed send, instead of exiting. Messages\n"
+            "        not yet sent and input already read are dropped, so the next message\n"
+            "        sent may be incomplete. The exit status is 1.\n"
             "\n"
             "    NEWLINES PROCESSING\n"
             "    systemd-journal logs entries may have newlines in them. However the\n"
@@ -796,10 +834,16 @@ int main(int argc, char *argv[]) {
         if(url && namespace && *namespace)
             snprintfz(global_namespace, sizeof(global_namespace), "_NAMESPACE=%s\n", namespace);
 
+        // a retry restarts with empty buffers, so a failed send stays a failure
+        bool send_failed = false;
         log_to_journal_remote_ret_t rc;
         do {
             rc = log_input_to_journal_remote(url, key, cert, trust, newline, timeout_ms);
+            if(rc == LOG_TO_JOURNAL_REMOTE_CANNOT_SEND)
+                send_failed = true;
         } while(keep_trying && rc == LOG_TO_JOURNAL_REMOTE_CANNOT_SEND);
+
+        return (rc == LOG_TO_JOURNAL_REMOTE_OK && !send_failed) ? 0 : 1;
     }
 
     return log_input_to_journal(socket, namespace, newline, timeout_ms);

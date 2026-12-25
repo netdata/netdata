@@ -39,6 +39,7 @@ func (m *Membership) rejoin(ctx context.Context) {
 		wg.Go(func() { m.rejoinPeer(ctx, entry) })
 	}
 	wg.Wait()
+	m.pruneAliases()
 }
 
 func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
@@ -89,8 +90,10 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	var wg sync.WaitGroup
 	for _, a := range targets {
 		wg.Go(func() {
-			if _, err := ml.Join([]string{a}); err != nil {
+			if joined, err := ml.Join([]string{a}); err != nil {
 				m.log.Limit("ha-peer-join:"+a, 1, logLimitWindow).Debugf("join peer %s at %s: %v", entry, a, err)
+			} else if joined > 0 {
+				m.verifyAddress(a)
 			}
 		})
 	}
@@ -131,6 +134,9 @@ func (m *Membership) forgetDeparted() {
 
 // aliveAt reports whether an alive member has the address. The caller holds mu.
 func (m *Membership) aliveAt(addr string) bool {
+	if r := m.aliasAt(addr); r != nil && r.state == Alive {
+		return true
+	}
 	for _, r := range m.records {
 		if r.address == addr && r.state == Alive {
 			return true

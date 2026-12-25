@@ -540,3 +540,27 @@ func TestGroupLocalRowShowsTheAdvertisedAddress(t *testing.T) {
 	assert.Equal(t, loopback, m.Address)
 	assert.Equal(t, statusListening, m.Status)
 }
+
+func TestGroupAlternatePeerAddress(t *testing.T) {
+	tc := newTestCluster(t, "a", "b")
+	alias := peertest.FreeAddr(t)
+	tc.net.ForwardTCP(alias, tc.addrs["b"])
+	tc.start("b")
+	c := tc.collector("a")
+	c.Peers = []string{alias}
+	r, err := startGroup(t, c)
+	require.NoError(t, err)
+	tc.running["a"] = r
+
+	tc.wait(2*testFailureTimeout+testSlack, "two live rows, no unmatched peer", func() bool {
+		rows := tc.procs["a"].Registry.Groups()[0].Members
+		return len(rows) == 2 && rows[0].Local && rows[1].ID == "b" &&
+			rows[1].Address == tc.addrs["b"] && rows[1].Membership == status.MembershipAlive
+	})
+	got, err := collectSeries(tc, "a")
+	require.NoError(t, err)
+	assert.Equal(t, metrix.SampleValue(2), got["members_alive"])
+	assert.Equal(t, metrix.SampleValue(0), got["members_failed"])
+	assert.Equal(t, metrix.SampleValue(1), got[fmt.Sprintf(`peer_state{peer=%q,peer_state="alive"}`, alias)])
+	assert.Equal(t, metrix.SampleValue(0), got[fmt.Sprintf(`peer_state{peer=%q,peer_state="failed"}`, alias)])
+}

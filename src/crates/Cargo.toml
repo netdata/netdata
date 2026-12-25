@@ -200,12 +200,12 @@ zstd = "0.13"
 
 # Published systemd-journal-sdk crates. Keys use the journal-sdk-* prefix;
 # in-code idents are journal_sdk_*.
-journal-sdk-common = { package = "systemd-journal-sdk-common", version = "0.8.1" }
-journal-sdk-core = { package = "systemd-journal-sdk-core", version = "0.8.1" }
-journal-sdk-host = { package = "systemd-journal-sdk-host", version = "0.8.1" }
-journal-sdk-index = { package = "systemd-journal-sdk-index", version = "0.8.1" }
-journal-sdk-log-writer = { package = "systemd-journal-sdk-log-writer", version = "0.8.1" }
-journal-sdk-registry = { package = "systemd-journal-sdk-registry", version = "0.8.1" }
+journal-sdk-common = { package = "systemd-journal-sdk-common", version = "0.11.0" }
+journal-sdk-core = { package = "systemd-journal-sdk-core", version = "0.11.0" }
+journal-sdk-host = { package = "systemd-journal-sdk-host", version = "0.11.0" }
+journal-sdk-index = { package = "systemd-journal-sdk-index", version = "0.11.0" }
+journal-sdk-log-writer = { package = "systemd-journal-sdk-log-writer", version = "0.11.0" }
+journal-sdk-registry = { package = "systemd-journal-sdk-registry", version = "0.11.0" }
 
 bitvec = "1.0.1"
 etherparse = "0.20.1"

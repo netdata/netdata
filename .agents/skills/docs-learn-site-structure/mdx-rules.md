@@ -31,11 +31,14 @@ Not covered by the transforms, each fails the MDX build:
 
 - `<word>` placeholders in prose (`<service-name>`, `<scope>`), which MDX reads as an unclosed tag (the build reports
   `Expected a closing tag for <word>`);
-- `<` directly followed by a digit (`<100 minutes`; reported as `Unexpected character ... before name`);
+- any other `<` that is not followed by whitespace and more text in the same heading, table cell or paragraph:
+  a digit (`<100 minutes`), a quote (`'<'`), `!` (an HTML comment; step 1 converts only the first `<!--`), `-`
+  (`<--`, `<-->`), or the end of a heading, cell or paragraph. The build reports `Unexpected character ... before name` or
+  `Unexpected end of file before name`; `a < b` and `< =` are text (`@mdx-js/mdx` 3.1.1,
+  `micromark-extension-mdx-jsx` 3.0.2 `lib/factory-tag.js`, `startAfter` and `nameBefore`);
 - generic type syntax (`Vec<u32>`, `List<String>`);
 - any HTML tag in body text that is not meant as JSX;
-- a standalone `}` outside code (nothing escapes it), and operator spellings other than the three exact substrings of
-  step 6, such as `<-->` or `< =`.
+- a standalone `}` outside code (nothing escapes it).
 
 Fixes, in order of preference: wrap the token in inline code (step 4 preserves it); rephrase (`under 100 minutes`);
 escape as `\<` only when the character must read as a less-than sign. Step 6's `<=`, `%<` and `<->` are the exception:

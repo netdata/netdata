@@ -19,6 +19,78 @@ DynCfg for external plugins uses the following plugins.d protocol commands:
 2. `FUNCTION`/`FUNCTION_PAYLOAD_BEGIN`: Received by the plugin to handle configuration commands
 3. `FUNCTION_RESULT_BEGIN`: Sent from the plugin to respond to commands
 
+## Restoring passive collector jobs
+
+The local Agent and the Go job manager negotiate startup for passive collector jobs. The Agent
+exports `NETDATA_DYNCFG_RESTORE=1` to its children. A participating plugin appends three fields
+after the two access masks of a `CONFIG <id> create` line. The Agent selects the saved settings and
+effective enabledness together. A registered job waits for this decision before it can probe or run.
+
+```text
+restore-v1 <generation> <role>
+```
+
+| Role | Meaning |
+|---|---|
+| `template` | Restore each saved named child through this registration, including jobs with no file. |
+| `request` | Select settings and policy for a newly discovered passive job. |
+| `added` | A user Add installed this job. Once the Agent has saved it, send policy for the current settings. |
+| `publish` | Refresh metadata or relist an authorized job. This does not request another startup. |
+
+The generation is a bare token of at most 63 bytes, unique within a plugin connection. A new
+registration gets a fresh token. STATUS and DELETE append `restore-v1 <generation>`. The Agent
+checks the sending connection and generation before applying those frames.
+
+A named stock job can disappear from the tree while its controller still owns retries.
+`CONFIG <id> delete restore-v1 <generation> unlist` keeps a private route for template policy.
+A later DELETE ends that ownership. An authorized relist publishes a new generation and the
+Agent reconciles any outstanding policy against it. Add can replace an unsaved hidden stock
+job with the same identity. A rejected Add preserves its retries. Replacing the template
+retires private routes owned by the previous registration.
+
+If a saved child had to wait for another job to release its output name, the plugin sends
+`CONFIG <id> restore-v1 <template-generation> <previous-revision>` when that child becomes
+eligible. The Agent checks the pending child and issues a fresh decision. The request itself
+does not authorize work.
+
+The following command strings travel inside the existing local Function framing. Only the Agent
+can originate the private restore operation. The optional name selects a child of a template.
+
+```text
+config <id> restore <generation> <revision> <policy> <selection> [<child>]
+config <id> <public-command> [<name>] restore-v1 <generation> <revision>
+```
+
+* The Agent appends the suffix after validating the public request. API callers and streaming
+  parents continue to use existing commands, argument counts and permissions.
+* The revision orders decisions and edits. The child of a template restore publishes as
+  `s<revision>`, the child of an interactive Add as `a<revision>`. A repeated decision reports the
+  committed result without restarting work. The registration generation fences earlier bindings.
+* Policy is `enabled` or `disabled`. A disabled template takes precedence over a child's own
+  preference. Enabling the template preserves individually disabled jobs.
+* Selection is `file`, `saved`, `current` or `blocked`. Only `saved` carries a replacement JSON
+  payload. `current` refers to an already installed binding. `blocked` carries no payload and
+  allows policy `unknown` when the saved flags cannot be determined.
+* A private reply of `202` confirms enabled intent and `298` confirms disabled intent. Runtime
+  health follows separately. A `422` leaves the job blocked. A missing reply leaves the outcome
+  uncertain. Even if the tree says incomplete, work may have started. A subsequent command can
+  request reconciliation. Disable supersedes a pending decision.
+
+If a saved replacement is rejected, the Agent retains it. Correct it with Update or remove a
+removable job. GET can return an inactive reference if one exists. It never returns the malformed
+saved bytes. If files are ambiguous or unreadable, correct the affected local files and restart
+the Agent to reload them. Restarting only the plugin uses the same in-memory inventory.
+
+If saving an Add fails, the new binding stays passive. Correct the storage problem and check
+for an incomplete file before retrying. Restart the plugin to release an unsaved reservation.
+If the write left a damaged file, repair it and restart the Agent. After a failed save, a live
+Update or Disable may have taken effect only in the plugin. Check the error and retry the edit.
+
+Both sides must support this extension for ordered startup. Existing plugins that do not opt in,
+including non-collector configurations, use the original protocol below. With an older Agent the
+Go job manager uses the original registration and startup sequence. That sequence can start the
+file configuration before an override arrives.
+
 ## Implementing DynCfg in External Plugins
 
 ### 1. Register a Configuration
@@ -107,6 +179,9 @@ FUNCTION_PAYLOAD_END
 ```
 
 Used for commands like: `update`, `add`, `test` that require additional data.
+
+`add` and `userconfig` take the job name as one more word (`config <id> add <name>`); `test` may take it too.
+Netdata refuses a command with any other word after it.
 
 Example:
 
@@ -589,7 +664,7 @@ FUNCTION_RESULT_END
 When receiving:
 
 ```
-FUNCTION_PAYLOAD_BEGIN abcd1234 60 "config go.d:nginx add" "member" "netdata-cli" "application/json"
+FUNCTION_PAYLOAD_BEGIN abcd1234 60 "config go.d:nginx add staging" "member" "netdata-cli" "application/json"
 {
   "name": "staging",
   "url": "http://staging:80/stub_status",

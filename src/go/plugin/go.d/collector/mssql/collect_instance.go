@@ -4,14 +4,17 @@ package mssql
 
 import (
 	"context"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 func (c *Collector) collectInstance(ctx context.Context) error {
 	return runInOrder(ctx,
 		c.collectSessions,
 		c.collectBlockedProcesses,
+		c.collectOldestTransaction,
 		c.collectBatchRequests,
 		c.collectCompilations,
 		c.collectSQLErrors,
@@ -20,15 +23,19 @@ func (c *Collector) collectInstance(ctx context.Context) error {
 		c.collectPageSplits,
 		c.collectProcessMemory,
 		c.collectOSMemory,
-		c.collectSchedulers,
 	)
 }
 
 func (c *Collector) collectSessions(ctx context.Context) error {
+	var start time.Time
 	var user, internal int64
-	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal); err != nil {
+	var version string
+	var edition int
+	if err := c.queryRow(ctx, querySessions, "sessions", &start, &user, &internal, &version, &edition); err != nil {
 		return err
 	}
+	c.refreshServerInfo(version, edition)
+	c.forgetOtherServer(start)
 
 	m := &c.metrics.instance
 	m.userConnections.Observe(float64(user))
@@ -37,13 +44,40 @@ func (c *Collector) collectSessions(ctx context.Context) error {
 	return nil
 }
 
+// forgetOtherServer resets I/O baselines and backup history after a restart or server change.
+// Backup chart membership follows database names and can survive the change.
+func (c *Collector) forgetOtherServer(start time.Time) {
+	if start.Equal(c.serverStart) {
+		return
+	}
+	c.serverStart = start
+	c.databaseIO = nil
+	c.backups = backupHistory{}
+}
+
 func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
-	var blocked int64
-	if err := c.queryRow(ctx, queryBlockedProcesses, "blocked processes", &blocked); err != nil {
+	var blocked, longestWaitMs int64
+	err := c.queryRow(ctx, mssqlfunc.QueryBlockedSessions, "blocked processes", &blocked, &longestWaitMs)
+	if err != nil {
 		return err
 	}
 
-	c.metrics.instance.blockedProcesses.Observe(float64(blocked))
+	m := &c.metrics.instance
+	m.blockedProcesses.Observe(float64(blocked))
+	// A wait can start after the server read its clock for this statement.
+	m.longestBlockDuration.Observe(float64(max(0, longestWaitMs)) / 1000)
+	return nil
+}
+
+func (c *Collector) collectOldestTransaction(ctx context.Context) error {
+	var age int64
+	err := c.queryRow(ctx, mssqlfunc.QueryOldestTransaction, "oldest transaction", &age)
+	if err != nil {
+		return err
+	}
+
+	// The start of a transaction is rounded and can be slightly ahead.
+	c.metrics.instance.oldestTransactionAge.Observe(float64(max(0, age)))
 	return nil
 }
 
@@ -164,23 +198,5 @@ func (c *Collector) collectOSMemory(ctx context.Context) error {
 	m.osMemoryAvailable.Observe(float64(available))
 	m.osPagefileUsed.Observe(float64(pagefileUsed))
 	m.osPagefileAvailable.Observe(float64(pagefileAvailable))
-	return nil
-}
-
-func (c *Collector) collectSchedulers(ctx context.Context) error {
-	var online, runnable, runnableMax, workQueue, activeWorkers, currentWorkers int64
-	err := c.queryRow(ctx, querySchedulers, "schedulers",
-		&online, &runnable, &runnableMax, &workQueue, &activeWorkers, &currentWorkers)
-	if err != nil {
-		return err
-	}
-
-	m := &c.metrics.instance
-	m.schedulersOnline.Observe(float64(online))
-	m.schedulerRunnableTasks.Observe(float64(runnable))
-	m.schedulerRunnableMax.Observe(float64(runnableMax))
-	m.schedulerWorkQueue.Observe(float64(workQueue))
-	m.schedulerActiveWorkers.Observe(float64(activeWorkers))
-	m.schedulerCurrentWorkers.Observe(float64(currentWorkers))
 	return nil
 }

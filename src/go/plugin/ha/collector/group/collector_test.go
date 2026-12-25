@@ -190,6 +190,49 @@ func (r *runningGroup) stop(t *testing.T) {
 	}
 }
 
+func TestStartingGroupIsHiddenFromRunningGroups(t *testing.T) {
+	tp := testProc(t)
+	_, err := startGroup(t, newGroup(tp, "running"))
+	require.NoError(t, err)
+	before := tp.Registry.Groups()
+	require.Len(t, before, 1)
+
+	c := newGroup(tp, "starting")
+	c.syncDir = func(string) error {
+		assert.Equal(t, before, tp.Registry.Groups())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := tp.Registry.Control(ctx, c.Name, status.ActionHold)
+		assert.ErrorIs(t, err, status.ErrNotRunning)
+		return os.ErrPermission
+	}
+	_, err = startGroup(t, c)
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.Equal(t, before, tp.Registry.Groups())
+}
+
+func TestCancelledStartupDoesNotPublishGroup(t *testing.T) {
+	tp := testProc(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := newGroup(tp, testGroup)
+	require.NoError(t, c.Init(ctx))
+	require.NoError(t, c.Check(ctx))
+	// Stop during the first decision, after the new epoch is written.
+	c.syncDir = func(dir string) error {
+		if dir == tp.StateDir {
+			cancel()
+		}
+		return nil
+	}
+	err := c.Run(ctx, func() { t.Error("canceled group signaled readiness") })
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, tp.Registry.Groups())
+	_, err = startGroup(t, newGroup(tp, testGroup))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), tp.Registry.Groups()[0].Members[0].Epoch, "replacement continues the decision")
+}
+
 // A group without a listener has nobody to wait for: it takes the active role at
 // every process start, with a higher epoch.
 func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {

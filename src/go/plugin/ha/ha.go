@@ -61,8 +61,9 @@ func New(deps Dependencies) Components {
 		AuthToken: deps.AuthToken,
 		Err:       deps.AuthTokenErr,
 	}, logger.New().With(slog.String("component", "collection ownership")))
+	const groupModule = "group"
 	collectors := collectorapi.Registry{}
-	collectors.Register("group", group.Creator(group.Dependencies{
+	collectors.Register(groupModule, group.Creator(group.Dependencies{
 		Registry: registry,
 		StateDir: filepath.Join(deps.StateDir, "ha"),
 		Member: status.Identity{
@@ -77,14 +78,16 @@ func New(deps Dependencies) Components {
 		DisableVnodes: true,
 		Functions: []funcapi.ProcessFunctionProvider{
 			{
-				ID:         "ha",
-				Functions:  statusfunc.Declarations,
-				NewHandler: func() funcapi.MethodHandler { return statusfunc.New(registry) },
+				ID:               "ha",
+				RunningJobModule: groupModule,
+				Functions:        statusfunc.Declarations,
+				NewHandler:       func() funcapi.MethodHandler { return statusfunc.New(registry) },
 			},
 			{
-				ID:         "ha-control",
-				Functions:  controlfunc.Declarations,
-				NewHandler: func() funcapi.MethodHandler { return controlfunc.New(registry) },
+				ID:               "ha-control",
+				RunningJobModule: groupModule,
+				Functions:        controlfunc.Declarations,
+				NewHandler:       func() funcapi.MethodHandler { return controlfunc.New(registry) },
 			},
 		},
 		Services: []composition.ProcessService{ownership},

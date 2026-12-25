@@ -3,7 +3,6 @@
 package mssql
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -17,13 +16,14 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 	for name, tc := range map[string]struct {
 		version    string
 		edition    int
-		catalog    string
+		firstRead  string // the first read of query-history on this edition
 		permission string
 	}{
-		"SQL Server 2017": {"14.0.3540.1", 3, "server", "VIEW SERVER STATE"},
-		"SQL Server 2022": {"16.0.4265.3", 3, "server", "VIEW SERVER PERFORMANCE STATE"},
-		"Azure Database":  {"12.0.2000.8", 5, "database", "VIEW DATABASE PERFORMANCE STATE"},
-		"Azure MI":        {"16.0.4265.3", 8, "server", "VIEW SERVER PERFORMANCE STATE"},
+		"SQL Server 2017":                {"14.0.3540.1", 3, "sys.all_objects", "VIEW SERVER STATE"},
+		"SQL Server 2022":                {"16.0.4265.3", 3, "sys.all_objects", "VIEW SERVER PERFORMANCE STATE"},
+		"Azure Database":                 {"12.0.2000.8", 5, "sys.database_query_store_options", "VIEW DATABASE PERFORMANCE STATE"},
+		"Azure MI with major version 12": {"12.0.2000.8", 8, "sys.all_objects", "VIEW SERVER STATE"},
+		"Azure MI":                       {"16.0.4265.3", 8, "sys.all_objects", "VIEW SERVER PERFORMANCE STATE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, loadedByMetrics := range []bool{false, true} {
@@ -49,14 +49,17 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 				}
 
 				for range 2 {
-					mock.ExpectQuery(tc.catalog + "_event_session_fields").
-						WillReturnError(errors.New("permission was denied"))
-					response := handler.Handle(context.Background(), "error-info", nil)
+					mock.ExpectQuery(tc.firstRead).WillReturnError(errors.New("permission was denied"))
+					mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs(tc.permission).
+						WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
+					response := callFunction(t.Context(), handler, "query-history")
 					assert.Equal(t, 403, response.Status, response.Message)
 					assert.Contains(t, response.Message, tc.permission)
 				}
 				assert.Equal(t, tc.version, c.currentServerInfo().version)
 				assert.Equal(t, tc.edition, c.currentServerInfo().engineEdition)
+				info := functionDeps{collector: c}.ServerInfo()
+				assert.Equal(t, tc.edition == 8, info.AzureSQLManagedInstance)
 				assert.Nil(t, c.db, "Functions must not open a metrics pool")
 				require.NoError(t, mock.ExpectationsWereMet())
 			}

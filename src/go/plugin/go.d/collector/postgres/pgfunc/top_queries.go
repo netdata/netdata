@@ -17,40 +17,63 @@ import (
 
 const topQueriesMethodID = "top-queries"
 
-// statsViewCache holds the statistics view and its columns that the last Top Queries request detected, so that
-// MethodParams can list the sort options without querying. Every data request detects both again, as Query Plan does,
-// so a Row ID carries the statement identity Query Plan reads from the same view after a grant, an extension update or
-// the installation of the other extension. The lock is never held across a query.
-type statsViewCache struct {
-	mu      sync.RWMutex
+// detectedStats is the statistics view that a Top Queries request detected, its columns and the period it covers.
+type detectedStats struct {
 	view    statsView
 	columns map[string]bool
+	period  statsPeriod
 }
 
-// detected returns the view and its columns that the last request detected, without querying.
-func (c *statsViewCache) detected() (statsView, map[string]bool) {
+// statsViewCache holds what the last Top Queries request detected, so that MethodParams can list the sort options
+// without querying. Every data request detects it again, as Query Plan does, so a Row ID carries the statement identity
+// Query Plan reads from the same view after a grant, an extension update or the installation of the other extension.
+// The lock is never held across a query.
+type statsViewCache struct {
+	mu    sync.RWMutex
+	stats detectedStats
+}
+
+// detected returns what the last request detected, without querying.
+func (c *statsViewCache) detected() detectedStats {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.view, c.columns
+	return c.stats
 }
 
-func (c *statsViewCache) store(view statsView, columns map[string]bool) {
+func (c *statsViewCache) store(stats detectedStats) {
 	c.mu.Lock()
-	c.view, c.columns = view, columns
+	c.stats = stats
 	c.mu.Unlock()
 }
 
-// forget drops the detected statistics view and its columns, so that MethodParams detects them again.
+// forget drops what was detected, so that MethodParams detects it again.
 func (c *statsViewCache) forget() {
-	c.store(statsView{}, nil)
+	c.store(detectedStats{})
 }
 
 // detectStatsView detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. It returns a zero statsView when neither is installed.
+//
+// A grant on the column with the time of the last reset is enough. The column is looked up in pg_attribute, because
+// has_column_privilege fails for the name of a column that another user's view does not have.
 func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
+	const query = `SELECT extname, nspname, untrusted_owner, EXISTS (
+	SELECT 1 FROM pg_catalog.pg_class c
+	JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) c.oid
+	JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
+	WHERE c.relnamespace OPERATOR(pg_catalog.=) provider.extnamespace
+	AND c.relname OPERATOR(pg_catalog.=) '` + statsInfoView + `'
+	AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+	AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+	AND d.refobjid OPERATOR(pg_catalog.=) provider.oid
+	AND d.deptype OPERATOR(pg_catalog.=) 'e'
+	AND a.attname OPERATOR(pg_catalog.=) 'stats_reset'
+	AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+)
+FROM (` + preferredStatsProviderSQL + `) provider`
+
 	var found statsView
-	err := db.QueryRowContext(ctx, `SELECT extname, nspname FROM (`+preferredStatsProviderSQL+`) provider`).
-		Scan(&found.name, &found.schema)
+	err := db.QueryRowContext(ctx, query).Scan(&found.name, &found.schema, &found.untrustedOwner, &found.hasInfo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return statsView{}, nil
 	}
@@ -80,21 +103,23 @@ WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPE
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
-		ID:             topQueriesMethodID,
-		Name:           "Top Queries",
-		UpdateEvery:    10,
-		Help:           "Top SQL queries from pg_stat_statements",
-		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{declaredSortParam()},
+		ID:           topQueriesMethodID,
+		Name:         "Top Queries",
+		UpdateEvery:  10,
+		Help:         "The statements that cost the most, from pg_stat_statements or pg_stat_monitor." + timePickerNote,
+		RequireCloud: true,
+		// The sort options of every column apply until the statistics view is detected.
+		RequiredParams: []funcapi.ParamConfig{sortParam(topQueriesColumns, statsPeriod{})},
 	}
 }
 
-// declaredSortParam returns the sort options of every Top Queries column, which apply until the statistics view is
-// detected.
-func declaredSortParam() funcapi.ParamConfig {
-	param := funcapi.BuildSortParam(topQueriesColumns)
-	for i := range param.Options {
-		param.Options[i].Name = "Top queries by " + param.Options[i].Name
+// sortParam returns the sort options of the columns, each with the period that the numbers cover, when it is known.
+func sortParam(cols []statementColumn, period statsPeriod) funcapi.ParamConfig {
+	param := funcapi.BuildSortParam(cols)
+	if period.choice != "" {
+		for i := range param.Options {
+			param.Options[i].Name += ", " + period.choice
+		}
 	}
 	return param
 }
@@ -120,10 +145,11 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	cols, err := availableColumns(f.views.detected())
+	stats := f.views.detected()
+	cols, err := availableColumns(stats.view, stats.columns)
 	if err != nil {
 		var ok bool
-		if cols, ok = f.detectColumns(ctx); !ok {
+		if stats, cols, ok = f.detectColumns(ctx); !ok {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				// The controller answers 504 with this error: name the option that sets the timeout.
 				return nil, errors.New(f.router.cfg.topQueriesTimeout().String())
@@ -132,49 +158,62 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 			return nil, nil
 		}
 	}
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
+	return []funcapi.ParamConfig{sortParam(cols, stats.period)}, nil
 }
 
-// detectColumns detects the statistics view on a connection of its own and returns its Top Queries columns. It
+// detectColumns detects the statistics view on a connection of its own and returns it with its Top Queries columns. It
 // reports false when the view cannot be used; Handle detects it again and reports why.
-func (f *funcTopQueries) detectColumns(ctx context.Context) ([]statementColumn, bool) {
+func (f *funcTopQueries) detectColumns(ctx context.Context) (detectedStats, []statementColumn, bool) {
 	timeout := f.router.cfg.topQueriesTimeout()
 	conn, _, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
-		return nil, false
+		return detectedStats{}, nil, false
 	}
 	defer func() { _ = conn.Close() }()
-	_, _, cols, resp := f.resolveColumns(ctx, conn, timeout)
-	return cols, resp == nil
+	stats, cols, resp := f.resolveColumns(ctx, conn, timeout)
+	return stats, cols, resp == nil
 }
 
-// resolveColumns detects the statistics view and returns it with its visible columns and its Top Queries columns,
-// keeping what it detects for MethodParams. When the view cannot be used it returns the response that reports why.
+// resolveColumns detects the statistics view and returns it with its Top Queries columns, keeping what it detects for
+// MethodParams. When the view cannot be used it returns the response that reports why.
 func (f *funcTopQueries) resolveColumns(
 	ctx context.Context,
 	db queryer,
 	timeout functionTimeout,
-) (statsView, map[string]bool, []statementColumn, *funcapi.FunctionResponse) {
+) (detectedStats, []statementColumn, *funcapi.FunctionResponse) {
 	src, err := detectStatsView(ctx, db)
 	if err != nil {
-		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect query stats source")
+		return detectedStats{}, nil, timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
 		f.views.forget()
-		return statsView{}, nil, nil, noQueryStatsResponse()
+		return detectedStats{}, nil, noQueryStatsResponse()
+	}
+	if resp := src.refusal(); resp != nil {
+		f.views.forget()
+		return detectedStats{}, nil, resp
 	}
 
 	viewCols, err := readViewColumns(ctx, db, src)
 	if err != nil {
-		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect available columns")
+		return detectedStats{}, nil, timeout.queryError(ctx, err, "failed to detect available columns")
 	}
 	cols, err := availableColumns(src, viewCols)
 	if err != nil {
 		f.views.forget()
-		return statsView{}, nil, nil, funcapi.InternalErrorResponse("%v", err)
+		return detectedStats{}, nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	f.views.store(src, viewCols)
-	return src, viewCols, cols, nil
+	stats := detectedStats{
+		view:    src,
+		columns: viewCols,
+		period:  undatedPeriod(src),
+	}
+	// Info requests keep the last known period until this request reads it again.
+	if last := f.views.detected(); last.view == src {
+		stats.period = last.period
+	}
+	f.views.store(stats)
+	return stats, cols, nil
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -193,7 +232,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
-	src, viewCols, cols, resp := f.resolveColumns(ctx, db, timeout)
+	stats, cols, resp := f.resolveColumns(ctx, db, timeout)
 	if resp != nil {
 		return resp
 	}
@@ -201,9 +240,15 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	sortCol := resolveSortColumn(sortColumn, cols).Name
 	if sortColumn != "" && sortCol != sortColumn {
 		// The request was validated against the declared options because MethodParams could not detect the view.
-		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
+		return funcapi.ErrorResponse(
+			400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, stats.view.name,
+		)
 	}
-	query := rankStatementsSQL(statementsSQL(src, viewCols, cols, identityKeys(viewCols), ""), sortCol, f.router.cfg.topQueriesLimit())
+	query := rankStatementsSQL(
+		statementsSQL(stats.view, stats.columns, cols, identityKeys(stats.columns), ""),
+		sortCol,
+		f.router.cfg.topQueriesLimit(),
+	)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if statsViewGone(err) {
@@ -221,20 +266,19 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		return timeout.queryError(ctx, err, "rows iteration error")
 	}
 
-	cs := topQueriesColumnSet(decorateTopQueriesColumns(cols))
+	// All rows are read, so the connection is free.
+	stats.period = readStatsPeriod(ctx, db, stats.view)
+	f.views.store(stats)
 
-	helpMsg := "Top SQL queries from pg_stat_statements"
-	if src.name == extPgStatMonitor {
-		helpMsg = "Top SQL queries from pg_stat_monitor (includes application, client IP, CPU time, and error info)"
-	}
+	cs := topQueriesColumnSet(decorateTopQueriesColumns(cols))
 
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              helpMsg,
+		Help:              stats.period.help,
 		Columns:           cs.BuildColumns(),
 		Data:              data,
 		DefaultSortColumn: resolveSortColumn("", cols).Name,
-		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
+		RequiredParams:    []funcapi.ParamConfig{sortParam(cols, stats.period)},
 		RowLinks:          f.rowLinks(),
 		ChartingConfig:    cs.BuildCharting(),
 	}

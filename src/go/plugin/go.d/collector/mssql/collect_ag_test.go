@@ -14,7 +14,7 @@ import (
 
 func TestCollector_AvailabilityGroups(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -96,8 +96,8 @@ func activeStates(t *testing.T, reader metrix.Reader, metric string, labels metr
 	return active
 }
 
-// A secondary replica of a cluster without quorum: the optional views fail, and some values
-// are not reported.
+// The primary of a cluster without quorum, while a secondary is stopped: the optional views fail, and
+// SQL Server does not report some values. The rows are those of a real server.
 func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 	for version, databasesQuery := range map[string]string{
 		"12.0": queryAGDatabasesPre2016,
@@ -106,19 +106,21 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 	} {
 		t.Run(version, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectServer(m, version, 1)
-			expectRequired(m)
-			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+			expectHadrEnabled(m, 1)
+			expectRequiredOn(m, version)
+			expectOptional(m)
+			expectJobInventory(m).WillReturnRows(jobRows())
 			expectReplication(m)
 			m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("ag", 2, 1, -1))
 			m.ExpectQuery(queryAGReplicas).WillReturnRows(agReplicaRows().
 				AddRow("ag", "A", "synchronous_commit", "automatic", 1, 1, 2).
 				AddRow("ag", "B", "asynchronous_commit", "manual", 2, 0, -1))
-			m.ExpectQuery(databasesQuery).
-				WillReturnRows(agDatabaseRows().AddRow("ag", "B", "db", 1, 0, 500, 700, 400, 900, 0, -1))
+			m.ExpectQuery(databasesQuery).WillReturnRows(agDatabaseRows().
+				AddRow("ag", "A", "db", 2, 0, nil, nil, nil, nil, nil, nil).
+				AddRow("ag", "B", "db", 0, 0, nil, 700, 400, 900, 0, nil))
 			m.ExpectQuery(queryAGCluster).WillReturnError(errors.New("cluster unavailable"))
 			m.ExpectQuery(queryAGClusterMembers).
-				WillReturnRows(clusterMemberRows().AddRow("A", 1, 1).AddRow("B", 0, 0))
+				WillReturnRows(clusterMemberRows().AddRow("A", 1, 1).AddRow("B", 0, nil))
 			m.ExpectQuery(queryAGFailoverReadiness).WillReturnError(errors.New("no quorum"))
 			m.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("", 1, 0))
 
@@ -134,8 +136,19 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 			redoRate, ok := reader.Value("ag_db_redo_rate", database)
 			require.True(t, ok)
 			assert.Equal(t, 900.0, redoRate)
-			_, ok = reader.Value("ag_db_secondary_lag_seconds", database)
-			assert.False(t, ok, "an unreported lag is a gap")
+			assert.Equal(t, []string{"not_synchronizing"}, activeStates(t, reader, "ag_db_sync_state", database))
+			for _, metric := range []string{"ag_db_log_send_queue_size", "ag_db_secondary_lag_seconds"} {
+				_, ok = reader.Value(metric, database)
+				assert.False(t, ok, metric)
+			}
+			ownDatabase := metrix.Labels{
+				"ag_name":        "ag",
+				"replica_server": "A",
+				"database":       "db",
+			}
+			assert.Equal(t, []string{"synchronized"}, activeStates(t, reader, "ag_db_sync_state", ownDatabase))
+			_, ok = reader.Value("ag_db_redo_rate", ownDatabase)
+			assert.False(t, ok, "the primary does not redo its own log")
 			_, ok = reader.MetricMeta("ag_page_repair_successful")
 			assert.False(t, ok, "repairs of an unknown database have no chart")
 
@@ -161,6 +174,8 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 					"cluster_member": member,
 				}
 				assert.Equal(t, []string{want}, activeStates(t, reader, "ag_cluster_member_state", labels))
+				_, ok = reader.Value("ag_cluster_member_quorum_votes", labels)
+				assert.Equal(t, member == "A", ok, "votes of "+member)
 			}
 		})
 	}
@@ -169,13 +184,14 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	collecttest.CollectPlan(t, c, engine)
 
 	expectRequired(m)
-	m.ExpectQuery(queryJobs).WillReturnError(errors.New("unavailable"))
-	m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("unavailable"))
+	expectOptional(m)
+	expectJobInventory(m).WillReturnError(errors.New("unavailable"))
+	m.ExpectQuery(queryReplicationAccess).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 1, 0, -1))
 	m.ExpectQuery(queryAGReplicas).WillReturnError(errors.New("timeout"))
 

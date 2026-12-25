@@ -17,7 +17,7 @@ What a run does:
 - Builds the package's test binary once (`go test -c`).
 - For each `pg_stat_statements.max` setting (default `500` and `5000`):
   - starts a Percona Server for PostgreSQL 17 with `pg_stat_monitor` and `pg_stat_statements` preloaded;
-  - for each PostgreSQL major version (default 12 to 17), starts the official `postgres:<version>` image with
+  - for each PostgreSQL major version (default 12 to 19), starts the official `postgres:<version>` image with
     `pg_stat_statements` preloaded, runs every test of the package against it and the Percona server, and removes it.
 - Removes every container it started, with its data volume, when it ends, fails or is interrupted.
 - Writes the test output of each run (`pg<version>-max<max>.log`) and `summary.txt` to a new temporary directory, or
@@ -40,7 +40,7 @@ Options:
 - Docker and Go.
 - The images, already pulled: `run.sh` starts containers with `--pull never` and lists the `docker pull` commands
   for any image that is missing:
-  - `postgres:12` to `postgres:17` (the versions you test);
+  - `postgres:12` to `postgres:19` (the versions you test);
   - `percona/percona-distribution-postgresql:17`.
 
 ## What the tests receive
@@ -75,7 +75,7 @@ the test login, create it as the admin and grant that login `USAGE` and `CREATE`
    an `estimate` or `actual` entry for the same database, user, query ID and top-level flag. A scan of `pg_proc`
    can omit this function even when the qualified signature resolves. Check that Query Plan selects the recorded
    plan automatically.
-4. With Plan History enabled, keep the read among the charted statements and repeat it after the first capture.
+4. With Plan Changes enabled, keep the read among the charted statements and repeat it after the first capture.
    Aurora uses the first capture as a baseline. Check the next event for `PGPLAN_SOURCE=aurora` and open its
    Query Plan link. If the ranking also includes an inaccessible database, verify that it does not prevent
    capture of the test statement.

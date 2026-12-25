@@ -33,7 +33,7 @@ and running queries and their plans.
 | Replication | WAL lag per standby, files per replication slot. | |
 | Database load | How many sessions run a statement and what they wait for, across the server and in each database. | PostgreSQL 10 or later. |
 | Query statistics | Queries, execution and planning time, latency and rows, across the server and for the statements that spend the most time. | PostgreSQL 10 or later and `pg_stat_statements`. |
-| Live Data | [Top Queries](#top-queries), [Running Queries](#running-queries), [Query Plan](#query-plan) and [Plan History](#plan-history), opened from the dashboard. | See each Function. |
+| Live Data | [Top Queries](#top-queries), [Running Queries](#running-queries), [Query Plan](#query-plan) and [Plan Changes](#plan-changes), opened from the dashboard. | See each Function. |
 
 
 The collector connects to PostgreSQL with the `dsn` connection string, over TCP or a Unix socket, and only reads
@@ -44,8 +44,12 @@ without running them.
 |:---|:---|:---|
 | Metrics | The DSN database | While the job runs. |
 | Tables and indexes | Each database `collect_databases_matching` selects | While the job runs. |
-| Functions | The DSN database | For each Function request and plan history round. |
+| Functions | The DSN database | For each Function request and Plan Changes round. |
 | Planning | The statement's database | For each estimated plan. |
+
+It can also connect through a connection pooler such as PgBouncer in session or transaction pooling mode, which
+adds up to two round trips to each query. Statement pooling is not supported. With pgagroal, do not set
+`pipeline = transaction`: its clients then share prepared statements, and queries can fail.
 
 :::tip
 
@@ -57,11 +61,11 @@ minutes, and estimated plans are unavailable meanwhile.
 
 Database load is one sample of `pg_stat_activity` per update interval. Query statistics come from
 `pg_stat_statements` in the DSN database, read about every 10 seconds without query text. Top Queries,
-Running Queries and Query Plan can show SQL text. When enabled, Plan History also stores statement text
+Running Queries and Query Plan can show SQL text. When enabled, Plan Changes also stores statement text
 and plans on the Agent's disk. Both can contain literal values.
 
 A server with only `pg_stat_monitor` supports Top Queries and, with version 2.4 or later, Query Plan.
-Query statistics charts and Plan History require `pg_stat_statements`.
+Query statistics charts and Plan Changes require `pg_stat_statements`.
 
 <details><summary>How database load is sampled</summary>
 
@@ -101,12 +105,13 @@ bursts, and a workload that repeats in step with the interval can keep the estim
 
 <details><summary>Netdata's own statements</summary>
 
-Every statement Netdata sends starts with the comment `/* netdata */`, which shows in `pg_stat_activity`, the
-server log and the statement texts the statistics extensions record. The one exception is the check that
-`target_session_attrs` in the DSN makes on each new connection, which the driver sends without it. The comment
-tells Netdata's statements apart from those of applications that share the monitoring role:
+Every statement Netdata sends has the comment `/* netdata */` after its first word, as in
+`SELECT /* netdata */ ...`. It shows in `pg_stat_activity`, the server log and the statement texts the
+statistics extensions record. The one exception is the check that `target_session_attrs` in the DSN makes on
+each new connection, which the driver sends without it. The comment tells Netdata's statements apart from those
+of applications that share the monitoring role:
 
-- They get no per-statement charts and no Plan History plans. Query Plan opens on one of them only when no
+- They get no per-statement charts and no Plan Changes events. Query Plan opens on one of them only when no
   other statement can show a plan.
 - Top Queries lists them, and the server-wide query charts count them.
 
@@ -114,8 +119,8 @@ The collector reads the texts when it selects the statements with their own char
 example because a text holds a character the DSN database's encoding lacks, it warns and keeps the last list
 it read; until one read succeeds, Netdata's statements can take chart slots.
 
-A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version lack the
-comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
+A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version can lack
+the comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
 (PostgreSQL 12 and later), to clear the monitoring role's entries, and with them those of applications that
 use the role, run this in the database where `pg_stat_statements` is installed, as a superuser or a role
 granted `EXECUTE` on the function, replacing `netdata` with the monitoring role:
@@ -139,8 +144,8 @@ This collector supports collecting metrics from multiple instances of this integ
 |:---|:---|
 | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
 | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
-| `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
-| `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan History. Reading a recorded plan needs no separate connection or table grants. |
+| `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. The extension also needs [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). |
+| `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan Changes. Reading a recorded plan needs no separate connection or table grants. |
 | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
 | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
 | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
@@ -215,7 +220,7 @@ selection considers. On the server:
 | Table and index selection | At startup and about every five minutes, while a limit is set | Statistics of every accessible table and the size of every accessible index. |
 | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
 | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. About every five minutes, while `max_statements` is above 0, one more scan reads the query texts on the server to find Netdata's own statements. |
-| Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
+| Plan Changes | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
 | Functions | On request | One statistics query per request; Running Queries reads the server version first. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
 Lower `max_db_tables`, `max_db_indexes` or `max_statements` to reduce the cost. Setting a table or index limit
@@ -258,7 +263,7 @@ created jobs connect again.
 
 #### Enable pg_stat_statements for query statistics (optional)
 
-Query statistics charts and Plan History need `pg_stat_statements` in the database named by `dsn`.
+Query statistics charts and Plan Changes need `pg_stat_statements` in the database named by `dsn`.
 Top Queries and Query Plan also use it unless `pg_stat_monitor` is installed there.
 
 1. Run `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, add it to the existing list.
@@ -271,6 +276,20 @@ Top Queries and Query Plan also use it unless `pg_stat_monitor` is installed the
    ```sql
    CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
    ```
+
+3. Check who owns the extension, its schema, view and functions. Each owner can make the view run other
+   code with the monitoring role's rights, so Netdata reads the extension only when all of them are
+   superusers or roles that can become the monitoring role anyway. In databases created on PostgreSQL 15 or
+   later, the `public` schema belongs to the owner of the database. If an application role owns the DSN
+   database, move the extension to a schema of its own as an administrator:
+
+   ```sql
+   CREATE SCHEMA query_stats;
+   GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+   ALTER EXTENSION pg_stat_statements SET SCHEMA query_stats;
+   ```
+
+   Other users of the view then need `query_stats` in their `search_path` or in the view's name.
 
 The collector detects the extension within five minutes; the job needs no restart.
 
@@ -327,10 +346,10 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Functions** | [functions.top_queries.disabled](#option-functions-functions-top-queries-disabled) | Disable the Top Queries Function. | no | no |
 |  | functions.top_queries.timeout | Query timeout for Top Queries requests, in seconds. 0 uses `timeout`. |  | no |
 |  | [functions.top_queries.limit](#option-functions-functions-top-queries-limit) | Maximum rows Top Queries returns, and statements and recorded plans the Query Plan selectors list. 0 uses the default of 500. | 500 | no |
-|  | [functions.query_plan.disabled](#option-functions-functions-query-plan-disabled) | Disable the Query Plan Function. Plan History stops recording too. | no | no |
+|  | [functions.query_plan.disabled](#option-functions-functions-query-plan-disabled) | Disable the Query Plan Function. Plan Changes stops recording too. | no | no |
 |  | [functions.query_plan.plan_all_statements](#option-functions-functions-query-plan-plan-all-statements) | Also plan statements recorded for roles that cannot assume the monitoring role. Needs a dedicated monitoring role without superuser, server-file or server-program memberships. | no | no |
 |  | [functions.query_plan.timeout](#option-functions-functions-query-plan-timeout) | Time limit for one Query Plan request, in seconds, including the connection to the statement's database. 0 uses `timeout`. |  | no |
-|  | [functions.query_plan.history](#option-functions-functions-query-plan-history) | Record the plans of the statements with their own charts (`max_statements`) in Plan History, every five minutes. | no | no |
+|  | [functions.query_plan.history](#option-functions-functions-query-plan-history) | Record the plans of the statements with their own charts (`max_statements`) in Plan Changes, every five minutes. | no | no |
 
 <a id="option-base-dsn"></a>
 ##### dsn
@@ -408,8 +427,8 @@ five minutes. A selected index stays until another is more than twice as large.
 ##### max_statements
 
 The collector charts the statements that spent the most execution and planning time, chosen again about
-every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
-table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements.
+every five minutes. Netdata's own statements, marked with `/* netdata */`, take no slot. Unlike the
+table and index limits, 0 does not mean unlimited. Plan Changes records the plans of these statements.
 
 
 <a id="option-functions-functions-top-queries-disabled"></a>
@@ -632,9 +651,9 @@ jobs:
 ```
 </details>
 
-###### Record plan history
+###### Record plan changes
 
-Record the plans of the statements that have their own charts in [Plan History](#plan-history), every
+Record the plans of the statements that have their own charts in [Plan Changes](#plan-changes), every
 five minutes.
 
 
@@ -651,7 +670,7 @@ jobs:
 ```
 </details>
 
-###### Record plan history on Aurora PostgreSQL
+###### Record plan changes on Aurora PostgreSQL
 
 Replace the host with your Aurora endpoint and set the paths to the
 [RDS CA bundle for your Region](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.SSL.html)
@@ -920,7 +939,7 @@ Metrics:
 
 Four Functions help troubleshoot the server's statements: [Top Queries](#top-queries) and
 [Running Queries](#running-queries) list them, [Query Plan](#query-plan) shows how PostgreSQL runs one, and
-[Plan History](#plan-history) logs how their plans change.
+[Plan Changes](#plan-changes) logs how their plans change.
 
 
 ### Top Queries
@@ -947,7 +966,7 @@ characters.
 | Require Cloud | yes |
 | Performance | One query of the statistics view per request, on the Functions' own connection and limited by `functions.top_queries.timeout`. The server groups the whole view per statement before it returns the top rows, so the cost grows with the number of statements the extension keeps. |
 | Security | Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`. |
-| Availability | Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema; without either, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504. |
+| Availability | Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema, with [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional); otherwise, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504. |
 
 #### Prerequisites
 
@@ -976,7 +995,7 @@ Turn on `track_io_timing` on the server to fill the block read and write time co
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source. | yes | totalTime |  |
+| Sort By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source. | yes | totalTime |  |
 
 #### Returns
 
@@ -1077,7 +1096,7 @@ GRANT pg_monitor TO netdata;
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the sessions, highest first. Query duration shows the longest-running statements first. | yes | durationMs |  |
+| Sort By | select | The column that ranks the sessions, highest first. Query duration shows the longest-running statements first. | yes | durationMs |  |
 
 #### Returns
 
@@ -1121,7 +1140,7 @@ minutes.
 
 | Plan | Where it comes from | What it holds |
 |:---|:---|:---|
-| Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one, and, like Plan History, compares only the first 512 bytes of a `pg_stat_monitor` plan without values, so plans that differ only further down a long plan are one choice too. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
+| Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one, and, like Plan Changes, compares only the first 512 bytes of a `pg_stat_monitor` plan without values, so plans that differ only further down a long plan are one choice too. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
 | Estimated generic | PostgreSQL plans the statement now, without running it. | The planner's costs and row estimates for unknown parameter values. An execution with particular values can use another plan. |
 
 :::tip
@@ -1159,7 +1178,7 @@ says "recorded plans only".
 | Its text belongs to another user | Grant `pg_read_all_stats` to the monitoring user. |
 | `pg_stat_monitor` shortened its text | Raise `pg_stat_monitor.pgsm_query_max_len`. |
 | `pg_stat_monitor` recorded it in another encoding than the listing database's | Nothing. |
-| The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan History skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
+| The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan Changes skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
 | Its database or role no longer exists | Nothing. |
 
 </details>
@@ -1227,7 +1246,9 @@ pg1.example:5432:shop:netdata:YOUR_PASSWORD
 Query Plan lists statements from `pg_stat_monitor` when it is installed in the DSN database, otherwise
 from `pg_stat_statements` (see [Top Queries](#top-queries)). `pg_stat_monitor` must be version 2.4 or
 later; older versions serve only Top Queries. The monitoring role needs `USAGE` on the extension's
-schema and `SELECT` on its whole view. For example, for `pg_stat_statements` in the `extensions` schema:
+schema and `SELECT` on its whole view, and the extension needs
+[trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). For example, for
+`pg_stat_statements` in the `extensions` schema:
 
 ```sql
 GRANT USAGE ON SCHEMA extensions TO netdata;
@@ -1283,7 +1304,7 @@ lists its recorded plans.
 
 ##### Grant access to application tables for generic estimates
 
-Only generic estimates need a connection to the statement's database. Query Plan and Plan History
+Only generic estimates need a connection to the statement's database. Query Plan and Plan Changes
 read recorded plans from the DSN database, even when the monitoring login cannot connect to the
 statement's database. Leave access to Aurora's internal `rdsadmin` database unchanged.
 
@@ -1318,8 +1339,8 @@ is too broad.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. | yes |  |  |
-| Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
+| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, marked with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. | yes |  |  |
+| Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan Changes events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
 
 #### Returns
 
@@ -1359,7 +1380,7 @@ non-default planner settings it used.
 | Parent | integer |  | hidden | Order of the node's parent. Empty for the top node. |
 | Relationship | string |  | hidden | How the node feeds its parent (`Outer`, `Inner`, `Member`, `InitPlan`, `SubPlan`), or the name of the subplan it computes. A recorded plan shows only subplan names, such as `InitPlan 1` or `CTE c`. |
 
-### Plan History
+### Plan Changes
 
 Logs the plans of the statements that have their own charts, so you can compare a statement's plan before and
 after a slowdown. It opens in the Logs view and records events while a job has `functions.query_plan.history`
@@ -1391,7 +1412,8 @@ runs with Query Plan enabled.
 
 Events of all postgres jobs go to one journal under `postgres/plan-history` in the Agent's log directory.
 Archived files expire 90 days after their newest event, and the shared 1 GiB limit can remove them sooner.
-Events stay readable after the jobs stop.
+Events stay readable after the jobs stop. While the disk is full, events are not stored. Recording goes on
+by itself when there is free space.
 
 :::
 
@@ -1423,17 +1445,17 @@ Events stay readable after the jobs stop.
 
 | Aspect | Description |
 |:-------|:------------|
-| Name | `Postgres:plan-history` |
+| Name | `Postgres:plan-changes` |
 | Require Cloud | yes |
 | Performance | Every five minutes: one read of the statistics view, one more query for each statement with recorded plans, and up to `max_statements` estimated plans, each on its own connection to the statement's database. Capture never uses the metrics connection and skips the round when no connection is free. |
 | Security | Statement text and plans, with their literal values, are stored on the Agent's disk and shown to anyone who can use this node's Functions. Turning capture off keeps the stored events until retention removes them. |
-| Availability | Appears once `go.d.plugin` finds the plan history journal, at startup or while a PostgreSQL job runs. A job records events only when it meets the prerequisites below. |
+| Availability | Appears once `go.d.plugin` finds the journal of Plan Changes, at startup or while a PostgreSQL job runs. A job records events only when it meets the prerequisites below. |
 
 #### Prerequisites
 
-##### Turn on plan history
+##### Turn on Plan Changes
 
-Set `functions.query_plan.history` to `yes` on the job, as in the "Record plan history" example. Capture
+Set `functions.query_plan.history` to `yes` on the job, as in the "Record plan changes" example. Capture
 also needs:
 
 - `max_statements` above 0, and `functions.query_plan.disabled` off;
@@ -1451,7 +1473,7 @@ Keep a statement active enough to have its own chart. Netdata checks charted sta
 every five minutes. On Aurora, the first read of a statement's recorded plans sets a baseline.
 Run the statement again after that read and keep it charted through the next capture.
 
-Plan History appears in Logs once the first event creates the journal. Check the **Plan Source**
+Plan Changes appears in Logs once the first event creates the journal. Check the **Plan Source**
 column for `aurora` or `pg_stat_monitor` for recorded plans, or `generic` for estimates.
 
 
@@ -1636,6 +1658,56 @@ Two queries of one data collection exceeded `timeout`, so Netdata failed the col
 **Fix**
 
 Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
+
+#### error on pinging the Postgres database: setting the search_path in a transaction, as each query needs through a pooler: FATAL: transaction blocks not allowed in statement pooling mode (SQLSTATE 08P01)
+
+**When**
+
+The `dsn` connects to PgBouncer with `pool_mode = statement`.
+
+**Cause**
+
+Through a connection pooler, the collector runs each query in a transaction. Statement pooling refuses transactions.
+
+**Fix**
+
+Connect to PostgreSQL directly, or set `pool_mode` to `session` or `transaction` for the monitoring user or database in the PgBouncer configuration.
+
+#### pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights
+
+**When**
+
+The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
+
+**Cause**
+
+The named role owns the extension, its schema, its view or one of its functions, but is neither a superuser nor a role that can become the monitoring role. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
+
+**Fix**
+
+As a superuser, create the extension again in a schema of its own. If the error names `pg_stat_monitor`, use that name in these commands:
+
+```sql
+BEGIN;
+DROP EXTENSION pg_stat_statements;
+CREATE SCHEMA query_stats;
+GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+CREATE EXTENSION pg_stat_statements SCHEMA query_stats;
+COMMIT;
+```
+
+This keeps the collected statistics, but removes privileges that you granted on the view. `DROP EXTENSION` fails if other objects, such as your own views, use the extension: drop those first and create them again afterwards.
+
+Do not only change the owner of the view or function with `ALTER ... OWNER TO`. That keeps its definition, which the previous owner may have changed.
+
+If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, you can grant them instead:
+
+```sql
+GRANT netdata TO admin_role;
+```
+
+You can also set `dsn` to a database where the extension has such owners. It collects statistics for the whole server.
+
 
 #### PostgreSQL cannot plan the statement from its text: permission denied for table `table`
 

@@ -5,12 +5,15 @@
 package mssql
 
 import (
+	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -20,10 +23,13 @@ import (
 // getDSN returns the DSN from MSSQL_DSN environment variable.
 // If not set, the test is skipped.
 func getDSN(t *testing.T) string {
+	t.Helper()
 	dsn := os.Getenv("MSSQL_DSN")
 	if dsn == "" {
 		t.Skip("MSSQL_DSN environment variable not set")
 	}
+	// Tests put a login with few rights into the URL. With an ODBC string they would keep its login and prove nothing.
+	require.True(t, strings.HasPrefix(dsn, "sqlserver://"), "MSSQL_DSN is not a sqlserver:// URL")
 	return dsn
 }
 
@@ -35,18 +41,19 @@ func TestIntegration_FullCollection(t *testing.T) {
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
-	for range 3 {
+	for i := range 3 {
 		plan := collecttest.CollectPlan(t, c, engine)
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{
 			"batch_requests", "sql_compilations", "sql_recompilations",
-			"user_connections", "blocked_processes", "memory_total",
+			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
-			if metric == "user_connections" || metric == "memory_total" {
+			switch metric {
+			case "user_connections", "memory_total":
 				assert.Positive(t, value, metric)
 			}
 		}
@@ -57,29 +64,47 @@ func TestIntegration_FullCollection(t *testing.T) {
 		if life, ok := reader.Value("buffer_page_life_expectancy", nil); ok {
 			assert.GreaterOrEqual(t, life, 0.0)
 		}
+		// An optional read can fail without failing the cycle. Check actual samples.
+		if c.currentServerInfo().hasProcessCPU() {
+			for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
+				value, ok := reader.Value(name, nil)
+				require.True(t, ok, name)
+				assert.GreaterOrEqual(t, value, 0.0, name)
+			}
+		}
+		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
+			values, ok := reader.MeasureSet(name, nil)
+			require.True(t, ok, name)
+			require.NotEmpty(t, values.Values, name)
+			if name == "worker_threads" {
+				require.Len(t, values.Values, 3)
+				assert.Positive(t, values.Values[1], "worker thread limit")
+			}
+			for _, v := range values.Values {
+				assert.GreaterOrEqual(t, v, 0.0, name)
+			}
+		}
 		for _, name := range []string{"master", "tempdb", "msdb", "model"} {
 			_, ok := reader.StateSet("database_state", metrix.Labels{
 				"database": name,
 			})
 			assert.True(t, ok, name)
 		}
-		schedulers := map[string]float64{}
-		for _, metric := range []string{
-			"schedulers_online", "scheduler_runnable_tasks", "scheduler_runnable_tasks_max",
-			"scheduler_work_queue", "scheduler_active_workers", "scheduler_current_workers",
-		} {
-			value, ok := reader.Value(metric, nil)
-			require.True(t, ok, metric)
-			assert.GreaterOrEqual(t, value, 0.0, metric)
-			schedulers[metric] = value
+		reads, ok := reader.MeasureSet("database_io_operations", metrix.Labels{
+			"database": "tempdb",
+		})
+		require.True(t, ok, "I/O of tempdb")
+		require.NotEmpty(t, reads.Values)
+		if i == 0 {
+			assert.True(t, math.IsNaN(reads.Values[0]), "first read has no rate")
+		} else {
+			assert.GreaterOrEqual(t, reads.Values[0], 0.0)
 		}
-		assert.Positive(t, schedulers["schedulers_online"])
-		assert.LessOrEqual(t, schedulers["scheduler_runnable_tasks_max"], schedulers["scheduler_runnable_tasks"])
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")
 			assert.NotEmpty(t, wait)
-			assert.Equal(t, waitCategory(wait), category)
+			assert.Equal(t, waitcategory.Of(wait), category)
 			assert.Positive(t, value)
 		})
 	}

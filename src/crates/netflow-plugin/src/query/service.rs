@@ -692,15 +692,19 @@ mod tests {
         drop(writer);
 
         // Restore the Online header that an unclean process exit leaves behind.
-        let file = journal_sdk_core::repository::File::from_path(Path::new(&path)).unwrap();
-        let mut journal =
-            journal_sdk_core::JournalFile::<journal_sdk_core::file::MmapMut>::open_for_append(
-                &file,
-                8 * 1024 * 1024,
-            )
-            .expect("open journal header");
-        journal.journal_header_mut().state = journal_sdk_core::file::JournalState::Online as u8;
-        journal.sync().expect("sync Online header");
+        // Write the header state byte directly: `open_for_append` refuses archived files.
+        let mut journal = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open journal for state update");
+        std::io::Seek::seek(&mut journal, std::io::SeekFrom::Start(16))
+            .expect("seek to header state");
+        std::io::Write::write_all(
+            &mut journal,
+            &[journal_sdk_core::file::JournalState::Online as u8],
+        )
+        .expect("write journal state");
+        journal.sync_all().expect("persist journal state");
         drop(journal);
 
         let reopened = Log::new(&tmp.path().join("raw"), writer_config()).expect("reopen writer");

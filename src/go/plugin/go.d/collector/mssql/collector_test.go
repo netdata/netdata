@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
@@ -35,6 +36,27 @@ func TestCollector_Init(t *testing.T) {
 		"empty DSN": {
 			change:  func(cfg *Config) { cfg.DSN = "" },
 			wantErr: "dsn not set",
+		},
+		"session history limits": {
+			change: func(cfg *Config) {
+				cfg.Functions.SessionHistory.Retention.MaxSize = "256MB"
+				cfg.Functions.SessionHistory.Retention.MaxDuration = "1d"
+			},
+		},
+		"empty session history limits": {
+			change: func(cfg *Config) { cfg.Functions.SessionHistory.Retention = mssqlfunc.SessionHistoryRetentionConfig{} },
+		},
+		"session history without room": {
+			change:  func(cfg *Config) { cfg.Functions.SessionHistory.Retention.MaxSize = "255MB" },
+			wantErr: "functions.session_history.retention.max_size must be at least 256MB",
+		},
+		"session history kept forever": {
+			change:  func(cfg *Config) { cfg.Functions.SessionHistory.Retention.MaxDuration = "0" },
+			wantErr: "functions.session_history.retention.max_duration must be at least 1d",
+		},
+		"session history size that is not a size": {
+			change:  func(cfg *Config) { cfg.Functions.SessionHistory.Retention.MaxSize = "big" },
+			wantErr: "functions.session_history.retention.max_size",
 		},
 		"incomplete Azure AD service principal": {
 			change: func(cfg *Config) {
@@ -151,8 +173,9 @@ func TestCollector_Check(t *testing.T) {
 			}
 			require.NoError(t, err)
 
-			// Collection continues on the checked connection and does not read the version again.
-			m.ExpectQuery(queryHadrEnabled).WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(1))
+			// Collection refreshes the version with session counts, without a separate probe.
+			assert.Equal(t, 16, c.currentServerInfo().majorVersion)
+			expectHadrEnabled(m, 1)
 			expectAllMetrics(m)
 			require.NoError(t, collectCycle(t, c, t.Context()))
 		})

@@ -840,15 +840,33 @@ func newContainedControllerTest(
 	initial ...InitialRoute,
 ) (*Controller, *Catalog, error) {
 	t.Helper()
+	return newControllerTestWithProviders(t, epoch, modules, nil, initial...)
+}
+
+func newControllerTestWithProviders(
+	t *testing.T,
+	epoch uint64,
+	modules collectorapi.Registry,
+	providers []funcapi.ProcessFunctionProvider,
+	initial ...InitialRoute,
+) (*Controller, *Catalog, error) {
+	t.Helper()
+	return newControllerTestWithDiagnostics(t, epoch, nil, modules, providers, initial...)
+}
+
+func newControllerTestWithDiagnostics(
+	t *testing.T,
+	epoch uint64,
+	diagnostics jobmgr.DiagnosticObserver,
+	modules collectorapi.Registry,
+	providers []funcapi.ProcessFunctionProvider,
+	initial ...InitialRoute,
+) (*Controller, *Catalog, error) {
+	t.Helper()
 	attempts, err := containment.NewAuthority(nil)
 	require.NoError(t, err)
-	controller, catalog, buildErr := NewContainedController(
-		t.Context(),
-		epoch,
-		attempts,
-		nil,
-		modules,
-		initial...,
+	controller, catalog, buildErr := NewContainedControllerWithProviders(
+		t.Context(), epoch, attempts, diagnostics, modules, providers, initial...,
 	)
 	t.Cleanup(func() {
 		if controller != nil {

@@ -30,6 +30,8 @@ on:
         type: string
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
   REPO_PREFIX: netdata/netdata
 concurrency:
   group: packages-${{ github.ref }}-${{ github.event_name }}
@@ -511,7 +513,7 @@ jobs:
         id: build
         shell: bash
         run: |
-          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e DEM_RUNTIME_PAYLOAD_DIR="${DEM_RUNTIME_PAYLOAD_DIR:-}" -e VERSION=${{ needs.version-check.outputs.version }} \
+          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e NETDATA_RUST_LTO -e DEM_RUNTIME_PAYLOAD_DIR="${DEM_RUNTIME_PAYLOAD_DIR:-}" -e VERSION=${{ needs.version-check.outputs.version }} \
                      -e ENABLE_SENTRY=${{ matrix.bundle_sentry }} -e RELEASE_PIPELINE=${{ env.RELEASE_PIPELINE }} \
                      -e BUILD_DESTINATION=${{ matrix.distro }}${{ matrix.version }}_${{ matrix.arch }} -e UPLOAD_SENTRY=${{ env.UPLOAD_SENTRY }} \
                      -e SENTRY_AUTH_TOKEN=${{ secrets.SENTRY_CLI_TOKEN }} -e NETDATA_SENTRY_DSN=${{ secrets.SENTRY_DSN }} \

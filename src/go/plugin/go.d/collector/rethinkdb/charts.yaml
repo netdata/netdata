@@ -1,0 +1,145 @@
+version: v1
+context_namespace: rethinkdb
+groups:
+  - family: servers
+    metrics: [cluster_servers_stats_request_success, cluster_servers_stats_request_timeout]
+    charts:
+      - context: cluster_servers_stats_request
+        title: Cluster Servers Stats Request
+        units: servers
+        dimensions:
+          - selector: cluster_servers_stats_request_success
+            name: success
+          - selector: cluster_servers_stats_request_timeout
+            name: timeout
+
+  - family: connections
+    chart_defaults:
+      priority: 70001
+    metrics: [cluster_client_connections]
+    charts:
+      - context: cluster_client_connections
+        title: Cluster Client Connections
+        units: connections
+        dimensions:
+          - selector: cluster_client_connections
+            name: connections
+
+  - family: clients
+    chart_defaults:
+      priority: 70002
+    metrics: [cluster_clients_active]
+    charts:
+      - context: cluster_active_clients
+        title: Cluster Active Clients
+        units: clients
+        dimensions:
+          - selector: cluster_clients_active
+            name: active
+
+  - family: queries
+    chart_defaults:
+      priority: 70003
+    metrics: [cluster_queries_total]
+    charts:
+      - context: cluster_queries
+        title: Cluster Queries
+        units: queries/s
+        dimensions:
+          - selector: cluster_queries_total
+            name: queries
+
+  - family: documents
+    chart_defaults:
+      priority: 70004
+    metrics: [cluster_read_docs_total, cluster_written_docs_total]
+    charts:
+      - context: cluster_documents
+        title: Cluster Documents
+        units: documents/s
+        dimensions:
+          - selector: cluster_read_docs_total
+            name: read
+          - selector: cluster_written_docs_total
+            name: written
+            options:
+              multiplier: -1
+
+  - chart_defaults:
+      instances:
+        by_labels: [server_uuid]
+    groups:
+      - family: srv status
+        chart_defaults:
+          priority: 70005
+        metrics: [server_stats_request_status]
+        charts:
+          - context: server_stats_request_status
+            title: Server Stats Request Status
+            units: status
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_stats_request_status
+
+      - family: srv connections
+        chart_defaults:
+          priority: 70006
+        metrics: [server_client_connections]
+        charts:
+          - context: server_client_connections
+            title: Server Client Connections
+            units: connections
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_client_connections
+                name: connections
+
+      - family: srv clients
+        chart_defaults:
+          priority: 70007
+        metrics: [server_clients_active]
+        charts:
+          - context: server_active_clients
+            title: Server Active Clients
+            units: clients
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_clients_active
+                name: active
+
+      - family: srv queries
+        chart_defaults:
+          priority: 70008
+        metrics: [server_queries_total]
+        charts:
+          - context: server_queries
+            title: Server Queries
+            units: queries/s
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_queries_total
+                name: queries
+
+      - family: srv documents
+        chart_defaults:
+          priority: 70009
+        metrics: [server_read_docs_total, server_written_docs_total]
+        charts:
+          - context: server_documents
+            title: Server Documents
+            units: documents/s
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_read_docs_total
+                name: read
+              - selector: server_written_docs_total
+                name: written
+                options:
+                  multiplier: -1

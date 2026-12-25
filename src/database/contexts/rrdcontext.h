@@ -53,10 +53,12 @@ typedef struct rrdinstance_labels_ref {
 } RRDINSTANCE_LABELS_REF;
 
 RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED *ria);
+RRDINSTANCE_LABELS_REF rrdinstance_labels_acquire_held(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED *held1, RRDSET_ACQUIRED *held2);
 void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref);
 
 RRDHOST *rrdinstance_acquired_rrdhost(RRDINSTANCE_ACQUIRED *ria);
 RRDSET_ACQUIRED *rrdinstance_acquired_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
+RRDSET *rrdinstance_rrdset_cached(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED **cache);
 
 bool rrdinstance_acquired_belongs_to_context(RRDINSTANCE_ACQUIRED *ria, RRDCONTEXT_ACQUIRED *rca);
 time_t rrdinstance_acquired_update_every(RRDINSTANCE_ACQUIRED *ria);
@@ -192,6 +194,7 @@ typedef struct query_alerts_counts {    // counts the number of alerts related t
 typedef struct _query_node {
     uint32_t slot;
     RRDHOST *rrdhost;
+    bool pinned;                        // the node holds a pin on rrdhost until query_target_release()
     char node_id[UUID_STR_LEN];
     usec_t duration_ut;
 
@@ -225,6 +228,7 @@ typedef struct _query_instance {
     STRING *id_fqdn;        // never access this directly - it is created on demand via query_instance_id_fqdn()
     STRING *name_fqdn;      // never access this directly - it is created on demand via query_instance_name_fqdn()
     RRDINSTANCE_LABELS_REF labels; // never access this directly - it is acquired on demand via query_instance_labels()
+    RRDSET_ACQUIRED *rsa;   // never access this directly - the chart is acquired on demand via query_instance_rrdset()
     bool labels_acquired;
 
     STORAGE_POINT query_points;
@@ -281,6 +285,10 @@ typedef struct _query_metric {
 
 typedef bool (*qt_interrupt_callback_t)(void *data);
 
+// the interrupt callback can be a syscall (web clients probe their socket): while executing the metrics of a
+// query, rrd2rrdr() calls it on the first metric, then at most this often, plus once after the last metric
+#define QUERY_INTERRUPT_CHECK_EVERY_UT (10 * USEC_PER_MS)
+
 struct group_by_pass {
     RRDR_GROUP_BY group_by;
     char *group_by_label;
@@ -304,7 +312,9 @@ typedef struct query_target_request {
     const char *scope_dimensions;
 
     // selecting / filtering metrics to be queried
-    RRDHOST *host;                      // the host to be queried (can be NULL, hosts will be used)
+    RRDHOST *host;                      // the host to be queried (can be NULL, hosts will be used). The caller MUST
+                                        // keep this host and st->rrdhost (when st is given, it is the one queried)
+                                        // alive from before query_target_create() until query_target_release()
     RRDCONTEXT_ACQUIRED *rca;           // the context to be queried (can be NULL)
     RRDINSTANCE_ACQUIRED *ria;          // the instance to be queried (can be NULL)
     RRDMETRIC_ACQUIRED *rma;            // the metric to be queried (can be NULL)
@@ -653,10 +663,16 @@ STRING *query_instance_name_fqdn(QUERY_INSTANCE *qi, size_t version, const STRIN
 
 // the instance's labels, acquired on first use and held until the query target releases the instance
 RRDLABELS *query_instance_labels(QUERY_INSTANCE *qi);
+RRDSET *query_instance_rrdset(QUERY_INSTANCE *qi);
+RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi);
 
 void query_target_free(void);
 void query_target_release(QUERY_TARGET *qt);
 
+// A target without a host or chart walks the hosts and pins the ones it keeps (see
+// query_scope_foreach_host_pinned()): it waits for rrd_rdlock(), so call it holding no side of the rrd lock and
+// never from a thread an rrd_wrlock() holder can wait on (such as the ACLK sync event loop), and release the target
+// with query_target_release() on the thread that created it.
 QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr);
 
 typedef enum __attribute__((packed)) {
@@ -744,6 +760,11 @@ ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN 
                                   struct query_versions *versions,
                                   char *host_node_id_str);
 
+typedef ssize_t (*foreach_host_pinned_cb_t)(void *data, RRDHOST *host, bool queryable, bool *keep_pin);
+ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
+                                        foreach_host_pinned_cb_t cb, void *data,
+                                        struct query_versions *versions,
+                                        char *host_node_id_str);
 size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
                              RRDHOST ***hosts, struct query_versions *versions);
 void query_scope_hosts_unpin(RRDHOST **hosts, size_t count);

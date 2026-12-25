@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,11 +26,14 @@ func TestArtifacts(t *testing.T) {
 			Defaults: true,
 		})
 
-	// Health writes the unit of the percentage chart as "%".
+	// Health writes the unit of the percentage chart as "%" and counts deadlocks over the lookup window.
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
-		if alerts[i].Units == "%" {
+		switch {
+		case alerts[i].Units == "%":
 			alerts[i].Units = "percentage"
+		case alerts[i].Units == "deadlocks":
+			alerts[i].Units = "deadlocks/s"
 		}
 	}
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
@@ -46,7 +48,7 @@ func TestArtifacts(t *testing.T) {
 func stateSetStates(t *testing.T) map[string][]string {
 	t.Helper()
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
@@ -66,5 +68,5 @@ func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
 	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
 	want.CloudAuth.Provider = want.CloudAuth.ProviderName()
 	// A Function resolves the options the constructor leaves empty when it runs.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["mssql"], want, "functions")
+	collecttest.AssertConfigSchemaDefaults(t, Creator(NewSessionHistory()), want, "functions")
 }

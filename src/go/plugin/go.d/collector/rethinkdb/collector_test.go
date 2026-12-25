@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
-	"strings"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -18,256 +21,313 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataStats, _ = os.ReadFile("testdata/v2.4.4/stats.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataStats": dataStats,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
+	for name, tc := range map[string]struct {
+		configure func(*Collector)
+		wantErr   string
 	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
+		"defaults": {
+			configure: func(*Collector) {},
 		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				return conf
-			}(),
+		"missing address": {
+			configure: func(c *Collector) { c.Address = "" },
+			wantErr:   "'address' not set",
 		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			tc.configure(c)
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				require.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newConn = func(config Config) (rdbConn, error) {
-					return &mockRethinkdbConn{dataStats: dataStats}, nil
-				}
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.newConn = func(config Config) (rdbConn, error) {
-					return &mockRethinkdbConn{dataStats: dataStats}, nil
-				}
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-	}
+func TestCollector_CleanupBeforeInit(t *testing.T) {
+	assert.NotPanics(t, func() { New().Cleanup(t.Context()) })
+}
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
+func TestCollector_CleanupClosesConnectionOnce(t *testing.T) {
+	conn := &mockConn{
+		stats: statsFixture(t),
 	}
+	c := newTestCollector(t, conn)
+	require.NoError(t, c.Check(t.Context()))
+
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+
+	assert.Equal(t, 1, conn.closed)
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() *Collector
-		wantFail bool
+	c := newTestCollector(t, &mockConn{
+		stats: statsFixture(t),
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+
+	assert.Empty(t, samples(c))
+}
+
+func TestCollector_FailedPoll(t *testing.T) {
+	for name, tc := range map[string]struct {
+		connectErr error
+		conn       mockConn
+		wantErr    string
 	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  prepareCaseOk,
+		"connection failed": {
+			connectErr: errors.New("connection refused"),
+			wantErr:    "connection refused",
 		},
-		"fails if error on stats": {
-			wantFail: true,
-			prepare:  prepareCaseErrOnStats,
+		"read failed": {
+			conn: mockConn{
+				stats: statsFixture(t),
+				err:   errors.New("connection reset"),
+			},
+			wantErr: "connection reset",
 		},
-		"fails if error on connect": {
-			wantFail: true,
-			prepare:  prepareCaseErrOnConnect,
+		"empty table": {
+			wantErr: "the stats table is empty",
 		},
-	}
-
-	for name, test := range tests {
+		"not JSON": {
+			conn: mockConn{
+				stats: rows(`{`),
+			},
+			wantErr: "parse a row of the stats table",
+		},
+		"row without an id": {
+			conn: mockConn{
+				stats: rows(`{}`),
+			},
+			wantErr: "a row of the stats table has no id",
+		},
+		"server without a UUID": {
+			conn: mockConn{
+				stats: rows(`{"id":["server"]}`),
+			},
+			wantErr: "a server in the stats table has no UUID",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+			c := newTestCollector(t, &tc.conn)
+			if tc.connectErr != nil {
+				c.connect = func(Config) (dbConn, error) { return nil, tc.connectErr }
 			}
 
-			if m, ok := collr.rdb.(*mockRethinkdbConn); ok {
-				assert.False(t, m.disconnectCalled, "rdb close before cleanup")
-				collr.Cleanup(context.Background())
-				assert.True(t, m.disconnectCalled, "rdb close after cleanup")
-			}
+			require.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestCollector_PollStopsAtTimeout(t *testing.T) {
+	c := newTestCollector(t, &mockConn{
+		hangs: true,
+	})
+	c.Timeout = confopt.Duration(time.Millisecond)
+
+	assert.ErrorIs(t, c.Check(t.Context()), context.DeadlineExceeded)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare     func() *Collector
-		wantMetrics map[string]int64
-		wantCharts  int
-		skipChart   func(chart *collectorapi.Chart, dim *collectorapi.Dim) bool
-	}{
-		"success on valid response": {
-			prepare:    prepareCaseOk,
-			wantCharts: len(clusterCharts) + len(serverChartsTmpl)*3,
-			skipChart: func(chart *collectorapi.Chart, dim *collectorapi.Dim) bool {
-				return strings.HasPrefix(chart.ID, "server_0f74c641-af5f-48d6-a005-35b8983c576a") &&
-					!strings.Contains(chart.ID, "stats_request_status")
-			},
-			wantMetrics: map[string]int64{
-				"cluster_client_connections":            3,
-				"cluster_clients_active":                3,
-				"cluster_queries_total":                 27,
-				"cluster_read_docs_total":               3,
-				"cluster_servers_stats_request_success": 2,
-				"cluster_servers_stats_request_timeout": 1,
-				"cluster_written_docs_total":            3,
-				"server_0f74c641-af5f-48d6-a005-35b8983c576a_stats_request_status_success": 0,
-				"server_0f74c641-af5f-48d6-a005-35b8983c576a_stats_request_status_timeout": 1,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_client_connections":           1,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_clients_active":               1,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_queries_total":                13,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_read_docs_total":              1,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_stats_request_status_success": 1,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_stats_request_status_timeout": 0,
-				"server_b7730db2-4303-4719-aef8-2a3c339c672b_written_docs_total":           1,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_client_connections":           2,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_clients_active":               2,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_queries_total":                14,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_read_docs_total":              2,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_stats_request_status_success": 1,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_stats_request_status_timeout": 0,
-				"server_f325e3c3-22d9-4005-b4b2-1f561d384edc_written_docs_total":           2,
-			},
+	c := newTestCollector(t, &mockConn{
+		stats: statsFixture(t),
+	})
+
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	// The cluster row of the table counts one connection and has no totals: the collector adds up the servers instead.
+	assert.Equal(t, map[string]map[string]float64{
+		"": {
+			"cluster_servers_stats_request_success": 2,
+			"cluster_servers_stats_request_timeout": 1,
+			"cluster_client_connections":            3,
+			"cluster_clients_active":                3,
+			"cluster_queries_total":                 27,
+			"cluster_read_docs_total":               3,
+			"cluster_written_docs_total":            3,
 		},
-		"fails if error on stats": {
-			wantCharts: len(clusterCharts),
-			prepare:    prepareCaseErrOnStats,
+		"some_hostname_182": {
+			"success": 1, "timeout": 0,
+			"client_connections": 1, "clients_active": 1,
+			"queries_total": 13, "read_docs_total": 1, "written_docs_total": 1,
 		},
-		"fails if error on connect": {
-			wantCharts: len(clusterCharts),
-			prepare:    prepareCaseErrOnStats,
+		"pve_deb_work_183": {
+			"success": 1, "timeout": 0,
+			"client_connections": 2, "clients_active": 2,
+			"queries_total": 14, "read_docs_total": 2, "written_docs_total": 2,
 		},
+		"pve_deb_work_184": {
+			"success": 0, "timeout": 1,
+		},
+	}, samples(c))
+}
+
+func TestCollector_ServerTimeoutLeavesGaps(t *testing.T) {
+	c := newTestCollector(t, &mockConn{
+		stats: rows(
+			`{"id":["server","a"],"server":"up"}`,
+			`{"id":["server","b"],"server":"down","error":"Timed out. Unable to retrieve stats."}`,
+		),
+	})
+
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+	gaps := make(map[string]int)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, v float64) {
+		if math.IsNaN(v) {
+			server, _ := labels.Get("server_name")
+			gaps[server]++
+		}
+	})
+	assert.Equal(t, map[string]int{"down": len(queryEngineFields)}, gaps)
+}
+
+func TestCollector_ServerNameFollowsRename(t *testing.T) {
+	conn := &mockConn{}
+	c := newTestCollector(t, conn)
+	engine := collecttest.NewChartEngine(t, c)
+
+	for _, name := range []string{"old", "new"} {
+		conn.stats = rows(fmt.Sprintf(`{"id":["server","uuid"],"server":"%s"}`, name))
+		collecttest.CollectPlan(t, c, engine)
+
+		got := samples(c)
+		assert.Contains(t, got, name)
+		assert.Len(t, got, 2, "the cluster and one server")
 	}
+}
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			assert.Equal(t, test.wantCharts, len(*collr.Charts()))
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDimsSkip(t, collr.Charts(), mx, test.skipChart)
-			}
-
-			if m, ok := collr.rdb.(*mockRethinkdbConn); ok {
-				assert.False(t, m.disconnectCalled, "rdb close before cleanup")
-				collr.Cleanup(context.Background())
-				assert.True(t, m.disconnectCalled, "rdb close after cleanup")
-			}
-		})
+func TestCollector_RunningQueries(t *testing.T) {
+	creator := collectorapi.DefaultRegistry["rethinkdb"]
+	method := creator.SharedFunctions()[0].ID
+	conn := &mockConn{
+		stats: statsFixture(t),
+		jobs: rows(
+			`{"id":["disk_compaction","c1"],"type":"disk_compaction","duration_sec":null,"info":{},"servers":["one"]}`,
+			`{"id":["query","q1"],"type":"query","duration_sec":0.5,"servers":["one","two"],"info":{`+
+				`"client_address":"127.0.0.1","client_port":42,"query":"r.db(\"test\")","user":"admin"}}`,
+		),
 	}
+	c := newTestCollector(t, conn)
+	handler := creator.MethodHandler(runtimeJob{
+		collector: c,
+	})
+
+	assert.Equal(t, 503, handler.Handle(t.Context(), method, nil).Status, "before the job connects")
+
+	require.NoError(t, c.Check(t.Context()))
+	resp := handler.Handle(t.Context(), method, nil)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Equal(t, [][]any{
+		{"[query q1]", `r.db("test")`, 500.0, "query", "admin", "127.0.0.1", int64(42), "one,two"},
+		{"[disk_compaction c1]", "", 0.0, "disk_compaction", "", "", int64(0), "one"},
+	}, resp.Data)
+
+	c.Cleanup(t.Context())
+	assert.Equal(t, 503, handler.Handle(t.Context(), method, nil).Status, "after the job stops")
 }
 
-func prepareCaseOk() *Collector {
-	collr := New()
-	collr.newConn = func(cfg Config) (rdbConn, error) {
-		return &mockRethinkdbConn{dataStats: dataStats}, nil
+func newTestCollector(t *testing.T, conn *mockConn) *Collector {
+	t.Helper()
+	c := New()
+	c.connect = func(Config) (dbConn, error) { return conn, nil }
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+// samples returns the last collected values by server name and metric, without gaps. Cluster metrics have no server name.
+func samples(c *Collector) map[string]map[string]float64 {
+	out := make(map[string]map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(metric string, labels metrix.LabelView, v float64) {
+		if math.IsNaN(v) {
+			return
+		}
+		if field, ok := labels.Get("measure_field"); ok {
+			metric = field
+		} else if state, ok := labels.Get(metric); ok {
+			metric = state
+		}
+		server, _ := labels.Get("server_name")
+		if out[server] == nil {
+			out[server] = make(map[string]float64)
+		}
+		out[server][metric] = v
+	})
+	return out
+}
+
+func statsFixture(t *testing.T) [][]byte {
+	return bytes.Split(bytes.TrimSpace(readFile(t, "testdata/v2.4.4/stats.txt")), []byte("\n"))
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
+func rows(docs ...string) [][]byte {
+	out := make([][]byte, len(docs))
+	for i, doc := range docs {
+		out[i] = []byte(doc)
 	}
-	return collr
+	return out
 }
 
-func prepareCaseErrOnStats() *Collector {
-	collr := New()
-	collr.newConn = func(cfg Config) (rdbConn, error) {
-		return &mockRethinkdbConn{errOnStats: true}, nil
+type mockConn struct {
+	stats  [][]byte
+	jobs   [][]byte
+	err    error
+	hangs  bool
+	closed int
+}
+
+func (m *mockConn) readSystemTable(ctx context.Context, table string) ([][]byte, error) {
+	if m.hangs {
+		<-ctx.Done()
 	}
-	return collr
-}
-
-func prepareCaseErrOnConnect() *Collector {
-	collr := New()
-	collr.newConn = func(cfg Config) (rdbConn, error) {
-		return nil, errors.New("mock failed to connect")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return collr
-}
-
-type mockRethinkdbConn struct {
-	dataStats        []byte
-	errOnStats       bool
-	disconnectCalled bool
-}
-
-func (m *mockRethinkdbConn) stats() ([][]byte, error) {
-	if m.errOnStats {
-		return nil, fmt.Errorf("mock.stats() error")
+	switch table {
+	case "stats":
+		return m.stats, m.err
+	case "jobs":
+		return m.jobs, m.err
 	}
-	return bytes.Split(bytes.TrimSpace(m.dataStats), []byte("\n")), nil
+	return nil, fmt.Errorf("unexpected table %q", table)
 }
 
-func (m *mockRethinkdbConn) jobs(ctx context.Context) ([]map[string]any, error) {
-	return []map[string]any{}, nil
-}
-
-func (m *mockRethinkdbConn) close() error {
-	m.disconnectCalled = true
+func (m *mockConn) close() error {
+	m.closed++
 	return nil
 }
+
+type runtimeJob struct {
+	collectorapi.RuntimeJob
+	collector *Collector
+}
+
+func (j runtimeJob) Collector() any { return j.collector }

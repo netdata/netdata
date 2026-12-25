@@ -3,140 +3,106 @@
 package chrony
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
+	"context"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"github.com/facebook/time/ntp/chrony"
 )
 
-const scaleFactor = 1000000000
+// readings are the replies of one collection.
+type readings struct {
+	collectedAt time.Time
+	tracking    *chrony.ReplyTracking
+	activity    *chrony.ReplyActivity // nil when activityErr is set
+	activityErr error
+	packets     packetTotals
+}
 
-const (
-	// https://github.com/mlichvar/chrony/blob/7daf34675a5a2487895c74d1578241ca91a4eb70/ntp.h#L70-L75
-	leapStatusNormal         = 0
-	leapStatusInsertSecond   = 1
-	leapStatusDeleteSecond   = 2
-	leapStatusUnsynchronised = 3
-)
+// check starts the job only when chronyd answers both requests.
+func (c *Collector) check(ctx context.Context) error {
+	r, err := c.query(ctx)
+	if err != nil {
+		return err
+	}
+	return r.activityErr
+}
 
-func (c *Collector) collect() (map[string]int64, error) {
-	if c.conn == nil {
-		client, err := c.newConn(c.Config)
+func (c *Collector) collect(ctx context.Context) error {
+	r, err := c.query(ctx)
+	if err != nil {
+		return err
+	}
+	if r.activityErr != nil {
+		// The tracking reply is still valid; the activity and packet charts get gaps.
+		c.Limit("chrony:activity", 1, time.Hour).Warning(r.activityErr)
+	}
+
+	c.mx.writeTracking(r.tracking, r.collectedAt)
+	c.mx.writeActivity(r.activity)
+	if c.serverStatsDetected {
+		c.mx.writePackets(r.packets)
+	}
+	return nil
+}
+
+// query fails when it cannot connect, chronyd does not answer the tracking request, or ctx is done. A failed
+// activity request is returned in the readings, and serverstats runs only after a successful one.
+func (c *Collector) query(ctx context.Context) (readings, error) {
+	if err := ctx.Err(); err != nil {
+		return readings{}, err
+	}
+	if c.client == nil {
+		client, err := c.newClient(c.Config)
 		if err != nil {
-			return nil, err
+			return readings{}, fmt.Errorf("connect to chronyd: %w", err)
 		}
-		c.conn = client
+		c.client = client
 	}
 
-	mx := make(map[string]int64)
+	tracking, err := c.client.tracking()
+	if ctx.Err() != nil {
+		return readings{}, ctx.Err()
+	}
+	if err != nil {
+		return readings{}, fmt.Errorf("collect tracking: %w", err)
+	}
+	r := readings{
+		collectedAt: time.Now(),
+		tracking:    tracking,
+		packets:     missingPacketTotals(),
+	}
 
-	if err := c.collectTracking(mx); err != nil {
-		return nil, err
+	activity, err := c.client.activity()
+	if ctx.Err() != nil {
+		return readings{}, ctx.Err()
 	}
-	if err := c.collectActivity(mx); err != nil {
-		return mx, err
+	if err != nil {
+		r.activityErr = fmt.Errorf("collect activity: %w", err)
+		return r, nil
 	}
-	if c.exec != nil {
-		if err := c.collectServerStats(mx); err != nil {
-			c.Warning(err)
-			c.exec = nil
+	r.activity = activity
+
+	if c.chronyc != nil {
+		r.packets, err = c.queryServerStats()
+		if ctx.Err() != nil {
+			return readings{}, ctx.Err()
+		}
+		if err != nil {
+			c.Warningf("collect server stats: %v (disabling serverstats)", err)
+			c.chronyc = nil
 		} else {
-			c.addServerStatsChartsOnce.Do(c.addServerStatsCharts)
+			c.serverStatsDetected = true
 		}
 	}
 
-	return mx, nil
+	return r, nil
 }
 
-func (c *Collector) collectTracking(mx map[string]int64) error {
-	reply, err := c.conn.tracking()
+func (c *Collector) queryServerStats() (packetTotals, error) {
+	output, err := c.chronyc.serverStats()
 	if err != nil {
-		return fmt.Errorf("error on collecting tracking: %v", err)
+		return missingPacketTotals(), err
 	}
-
-	mx["stratum"] = int64(reply.Stratum)
-	mx["leap_status_normal"] = oldmetrix.Bool(reply.LeapStatus == leapStatusNormal)
-	mx["leap_status_insert_second"] = oldmetrix.Bool(reply.LeapStatus == leapStatusInsertSecond)
-	mx["leap_status_delete_second"] = oldmetrix.Bool(reply.LeapStatus == leapStatusDeleteSecond)
-	mx["leap_status_unsynchronised"] = oldmetrix.Bool(reply.LeapStatus == leapStatusUnsynchronised)
-	mx["root_delay"] = int64(reply.RootDelay * scaleFactor)
-	mx["root_dispersion"] = int64(reply.RootDispersion * scaleFactor)
-	mx["skew"] = int64(reply.SkewPPM * scaleFactor)
-	mx["last_offset"] = int64(reply.LastOffset * scaleFactor)
-	mx["rms_offset"] = int64(reply.RMSOffset * scaleFactor)
-	mx["update_interval"] = int64(reply.LastUpdateInterval * scaleFactor)
-	// handle chrony restarts
-	if reply.RefTime.Year() != 1970 {
-		mx["ref_measurement_time"] = time.Now().Unix() - reply.RefTime.Unix()
-	}
-	mx["residual_frequency"] = int64(reply.ResidFreqPPM * scaleFactor)
-	// https://github.com/mlichvar/chrony/blob/5b04f3ca902e5d10aa5948fb7587d30b43941049/client.c#L1706
-	mx["current_correction"] = abs(int64(reply.CurrentCorrection * scaleFactor))
-	mx["frequency"] = abs(int64(reply.FreqPPM * scaleFactor))
-
-	return nil
-}
-
-func (c *Collector) collectActivity(mx map[string]int64) error {
-	reply, err := c.conn.activity()
-	if err != nil {
-		return fmt.Errorf("error on collecting activity: %v", err)
-	}
-
-	mx["online_sources"] = int64(reply.Online)
-	mx["offline_sources"] = int64(reply.Offline)
-	mx["burst_online_sources"] = int64(reply.BurstOnline)
-	mx["burst_offline_sources"] = int64(reply.BurstOffline)
-	mx["unresolved_sources"] = int64(reply.Unresolved)
-
-	return nil
-}
-
-func (c *Collector) collectServerStats(mx map[string]int64) error {
-	bs, err := c.exec.serverStats()
-	if err != nil {
-		return fmt.Errorf("error on collecting server stats: %v", err)
-	}
-
-	sc := bufio.NewScanner(bytes.NewReader(bs))
-	var n int
-
-	for sc.Scan() {
-		key, value, ok := strings.Cut(sc.Text(), ":")
-		if !ok {
-			continue
-		}
-
-		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
-
-		switch key {
-		case "NTP packets received",
-			"NTP packets dropped",
-			"Command packets received",
-			"Command packets dropped":
-			if v, err := strconv.ParseInt(value, 10, 64); err == nil {
-				key = strings.ToLower(strings.ReplaceAll(key, " ", "_"))
-				mx[key] = v
-				n++
-			}
-		}
-	}
-
-	if n == 0 {
-		return errors.New("no server stats metrics found in the response")
-	}
-
-	return nil
-}
-
-func abs(v int64) int64 {
-	if v < 0 {
-		return -v
-	}
-	return v
+	return parseServerStats(output)
 }

@@ -108,9 +108,9 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   keep `FunctionAvailable(functionID)` cheap and non-blocking.
   `funcapi.FunctionConfig.Available` applies to `AgentFunctions` and process providers, not
   job-backed `SharedFunctions` or `InstanceFunctions`.
-- When Function data belongs to the process independently of collector selection, use
-  `src/go/pkg/funcapi/README.md#process-function-providers` for registration, ownership and availability.
-  Intentionally module-bound `Creator.AgentFunctions` remains valid; it still requires an enabled module.
+- For process-owned Functions, including aggregates that require running jobs (`RunningJobModule`), use
+  `src/go/pkg/funcapi/README.md#process-function-providers`. Module-bound `Creator.AgentFunctions` requires
+  an enabled module.
 - `collectorapi.Creator.InstancePolicy` defaults to
   `InstancePolicyPerJob`. Use `InstancePolicySingle` only for collectors that
   are intentionally one canonical job per agent. Single-instance configs MUST
@@ -198,9 +198,10 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
     A `Group` you decoded yourself per job is already owned and needs no clone.
 - For native snapshots, handle `NewTemplateSet` errors where content is selected and retain the resulting pointer.
   Use the live provider and store with `collecttest.AssertChartCoverage`; do not reconstruct a second test-only set.
-- Collectors MUST choose whether an empty observation window omits the family or publishes unavailable fields.
-  Snapshot MeasureSet gauge availability and its effect on chart lifetime are owned by
-  `src/go/pkg/metrix/README.md#field-availability`; do not universally skip all-NaN families.
+- Collectors MUST choose omission or explicit gaps for an empty window. For unavailable gauges use
+  `src/go/pkg/metrix/README.md#field-availability`. Reuse fixed handles for optional or expected observations.
+  For changing entities choose a policy in `src/go/pkg/metrix/README.md#rows-with-changing-membership`.
+  Reuse detection results only where appropriate (`src/go/pkg/metrix/README.md#learning-membership-during-check`).
 - For dynamic surfaces whose label sets churn, `metrix`'s `Vec` handle cache is
   unbounded; cache per-series instruments yourself and evict handles unseen for N
   cycles to stay bounded. Prefer a framework fix if the need is general
@@ -297,8 +298,8 @@ applicable coverage and required validation evidence without creating a new PR/S
 - `Init`, `Check`, `Collect`, and `Cleanup` lifecycle coverage;
 - for a `CollectorV2Runner`: readiness only after acquisition, startup rollback, cancellation and terminal failure;
   `jobruntime.NewJobV2` with `jobruntime.NewManagedRun` drives the real `Run`/tick/emission path from a collector test;
-- explicit metric-store cycle tests with `BeginCycle`, success commit, and abort
-  on expected collection errors;
+- explicit metric-store cycle tests with `BeginCycle`, asserted commit results and abort on collection errors.
+  For gaps verify cold start, failed Check, missing polls, retirement where applicable and recovery at chart output;
 - chart-template schema/decode/validate/compile coverage and the artifact drift checks in
   `src/go/plugin/go.d/pkg/collecttest/artifacts.go` (`./chart-template.md#tests`);
 - chart coverage assertions for fixtures expected to materialize all dimensions;

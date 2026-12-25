@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,6 +82,46 @@ func TestNamedPeerIsJoined(t *testing.T) {
 		return ok && p.State == Alive
 	})
 	assert.Empty(t, g.members["a"].View().Unmatched())
+}
+
+// Only a knows how to join b. The departed record still explains the configured entry but must not stop retries.
+func TestAlternateAddressRejoins(t *testing.T) {
+	for name, departure := range map[string]MemberState{"failure": Failed, "graceful leave": Left} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestGroup(t, "g", "a", "b")
+			alias := peertest.FreeAddr(t)
+			g.net.ForwardTCP(alias, g.addrs["b"])
+			g.cfgs["a"].Peers = []string{alias}
+			g.cfgs["b"].Peers = nil
+			g.start(t, "b")
+			g.start(t, "a")
+
+			wait := func(state MemberState) {
+				t.Helper()
+				g.waitViewOf(t, []string{"a"}, "alternate address matches b "+state.String(), testWait,
+					func(_ string, v View) bool {
+						p, ok := peerByID(v, "b")
+						return ok && p.State == state && p.Address == g.addrs["b"] &&
+							slices.Equal(v.ConfiguredPeers[0].Members, []string{"b"})
+					})
+			}
+			wait(Alive)
+			dials := g.net.Dials(alias)
+			require.Positive(t, dials)
+			for range 3 {
+				g.members["a"].rejoin(t.Context())
+			}
+			assert.Equal(t, dials, g.net.Dials(alias), "no repeated joins while b is alive")
+
+			g.members["b"].Stop(departure == Left)
+			wait(departure)
+			require.Eventually(t, func() bool {
+				return g.net.Dials(alias) > dials
+			}, testFailureTimeout+testSlack, testPoll, "rejoin resumes before the record is forgotten")
+			g.restart(t, "b")
+			wait(Alive)
+		})
+	}
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a

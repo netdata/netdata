@@ -14,7 +14,11 @@ modules:
       keywords:
         - ntpd
         - ntp
-        - time
+        - ntpsec
+        - ntpq
+        - network time protocol
+        - time synchronization
+        - clock offset
       related_resources:
         integrations:
           list: []
@@ -22,11 +26,14 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors the system variables of the local `ntpd` daemon (optional incl. variables of the polled peers)
-          using the NTP Control Message Protocol via UDP socket, similar to `ntpq`,
-          the [standard NTP query program](https://doc.ntp.org/current-stable/ntpq.html).
-        method_description: ""
+        metrics_description: |
+          Monitor how well an NTP daemon keeps the clock of its host in time: the offset, jitter, frequency error and stratum of the clock, and the delay and dispersion to the primary reference clock.
+
+          It works with the reference implementation, ntpd, and with [NTPsec](https://www.ntpsec.org/). Optionally, it also charts each server and peer that the daemon polls, so you see which one is far off or unreachable. For chrony, use the [chrony collector](/src/go/plugin/go.d/collector/chrony/integrations/chrony.md).
+        method_description: |
+          On every collection, Netdata sends NTP control queries (mode 6), the queries of `ntpq`, to the daemon over UDP, by default to `127.0.0.1:123`. The queries only read the variables of the daemon and need no credentials.
+
+          With peer metrics, Netdata also reads the list of the daemon's associations and queries each server and peer by its association. Reference clocks and the `pool` lines themselves have no remote address and get no charts; the servers that a `pool` line brings in do.
       supported_platforms:
         include: []
         exclude: []
@@ -35,14 +42,44 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
+
+            - The `net_listeners` discoverer matches a process named `ntpd`, which NTPsec also uses, or any process that listens on port 123. It creates a job named `local` with the address that the process listens on, usually `127.0.0.1:123`, and peer metrics off. The rule is in `go.d/sd/net_listeners.conf`.
+
+            The rule also matches other NTP servers, such as chrony. They do not answer the queries, so their job fails to start. Add a job yourself for peer metrics, or for a daemon on another host.
         limits:
-          description: ""
+          description: |
+            - Peer charts follow the associations of the daemon with a delay of up to about 3 minutes: a new server gets its charts, and a server that the daemon drops loses them.
+            - Servers and peers that share an address share one set of charts.
+            - A value that the daemon does not report leaves a gap in its chart, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The impact on both hosts is negligible. Netdata sends one small query to the daemon on every collection, which is every second by default. With peer metrics, it sends one more for each server and adds the peer charts of each server, so a daemon with many servers produces many charts. `update_every` lowers the number of queries.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow queries from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than the NTP daemon. Debian, Ubuntu and many other distributions configure ntpd to answer queries only from the same host. A query from another host gets no answer, and the job fails with a timeout.
+
+              1. In `ntp.conf` of the daemon (`/etc/ntp.conf`, or `/etc/ntpsec/ntp.conf` for NTPsec on Debian and Ubuntu), add a `restrict` line for the address of the Netdata host. It allows queries, but no changes:
+
+                 ```text
+                 restrict 192.0.2.10 nomodify
+                 ```
+
+              2. Restart the daemon, for example with `sudo systemctl restart ntp`. The service is `ntpsec` for NTPsec, and `ntpd` on Red Hat and its derivatives.
+
+              3. Allow UDP port 123 from the Netdata host in the firewall of the daemon's host.
+
+              4. If `ntpq` is installed on the Netdata host, check that the daemon answers, with the address of your daemon:
+
+                 ```bash
+                 ntpq -c rv 192.0.2.20
+                 ```
+
+                 `***Request timed out` means that the daemon still does not answer.
       configuration:
         file:
           name: go.d/ntpd.conf
@@ -53,36 +90,35 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: NTP server address (`IP:PORT`).
+              description: Address of the NTP daemon, as `host:port`.
               default_value: 127.0.0.1:123
               required: true
               group: Target
             - name: timeout
-              description: Connection, read, and write timeout (seconds).
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
             - name: collect_peers
-              description: Collect peer metrics.
-              default_value: false
+              description: Also collect the offset, delay, jitter and other timing metrics of each server and peer that the daemon polls.
+              default_value: no
               required: false
-              group: Metrics Selection
-
+              group: Peers
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if the daemon can start later than Netdata. Without retries, a job that cannot query the daemon when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -99,42 +135,88 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: The NTP daemon on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:123
-            - name: With peers metrics
-              description: Collect peers metrics.
+            - name: Servers and peers
+              description: The NTP daemon on the same host, with the charts of each server and peer that it polls.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:123
                     collect_peers: yes
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+              description: The NTP daemons of the local host and of a remote one, which must allow queries from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:123
-                
+
                   - name: remote
-                    address: 203.0.113.0:123
+                    address: 192.0.2.20:123
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of the NTP daemon, for example `127.0.0.1:123`.
+          - error: "connect to ntpd: dial udp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:123`.
+          - error: "connect to ntpd: dial udp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "query ntpd system variables: read udp `local address`->`host:port`: read: connection refused"
+            cause: Nothing listens on that UDP port of the host. The NTP daemon does not run, or listens on another port.
+            fix: Start the daemon, or set `address` to the port it listens on, usually 123.
+          - error: "query ntpd system variables: read udp `local address`->`host:port`: i/o timeout"
+            cause: |
+              The daemon did not answer within `timeout`. Usually one of these:
+
+              - The daemon does not allow queries from the address of the Netdata host. This is the default for queries from another host.
+              - The server on that port is not ntpd or NTPsec. chrony and OpenNTPD, for example, do not answer these queries.
+              - A firewall drops UDP port 123, or the host is down.
+            fix: |
+              Allow queries from the Netdata host as Prerequisites shows, and check that the firewall allows UDP port 123. For chrony, use the [chrony collector](/src/go/plugin/go.d/collector/chrony/integrations/chrony.md) and disable the job of this collector.
+          - error: "ntpd reports no usable system or peer variables"
+            cause: The daemon answers, but reports none of the values that Netdata charts, such as `offset` or `stratum`.
+            fix: Run `ntpq -c rv` with the address of the daemon to see the variables it reports. Netdata supports ntpd and NTPsec.
+          - error: "query ntpd associations: `error`"
+            when: The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
+            cause: The daemon did not return the list of its servers and peers. Their charts have gaps until Netdata reads the list again, within about 3 minutes.
+            fix: If the warning repeats, check the network between the hosts, or raise `timeout`.
+          - error: "query ntpd association `id`: `error`"
+            when: The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
+            cause: The query for one server or peer failed. Its charts have a gap for that collection.
+            fix: If the warning repeats, raise `timeout`.
+          - error: "query ntpd association `id`: ntpd replied with error 4 (unknown association)"
+            when: The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
+            cause: The daemon removed the server or peer after Netdata last read the list, for example a pool server that it replaced.
+            fix: None needed. Netdata reads the list again within about 3 minutes.
+          - error: A server has no peer charts
+            cause: The job does not collect peer metrics, the server is a reference clock, the daemon started to use it less than about 3 minutes ago, or its query failed when Netdata last read the list.
+            fix: Set `collect_peers` to `yes`, or wait for the next read of the list. Reference clocks have no peer charts.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A value that the daemon does not report leaves a gap, not a zero. Some units are specific to NTP:
+
+        | Unit | Meaning |
+        |:---|:---|
+        | `log2` | A power of two, in seconds. A poll exponent of 6 is 64 seconds; a precision of -24 is about 60 nanoseconds. |
+        | `ppm` | Parts per million of the clock frequency. 1 ppm is about 86 milliseconds per day. |
+        | `stratum` | The distance from a reference clock: 1 for a server with its own reference clock, 2 for its clients, and so on. 16 means not synchronized. |
+        | `hmode`, `pmode` | The NTP mode of this host and of the peer: 1 symmetric active, 2 symmetric passive, 3 client, 4 server, 5 broadcast, and 0 before the peer answers. |
+
+        The Peer poll exponent chart names its dimension `hpoll`, although it shows the poll exponent of the peer.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The clock of the host that runs the NTP daemon, as the daemon sees it.
           labels: []
           metrics:
             - name: ntpd.sys_offset
@@ -194,10 +276,10 @@ modules:
               dimensions:
                 - name: precision
         - name: peer
-          description: These metrics refer to the NTPd peer.
+          description: One server or peer that the daemon polls. Only when the job collects peer metrics.
           labels:
             - name: peer_address
-              description: peer's source IP address
+              description: The IP address of the server or peer, for example `203.0.113.1`.
           metrics:
             - name: ntpd.peer_offset
               description: Peer offset
@@ -270,7 +352,7 @@ modules:
               unit: log2
               chart_type: line
               dimensions:
-                - name: ppoll
+                - name: hpoll
             - name: ntpd.peer_precision
               description: Peer precision
               unit: log2

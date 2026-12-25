@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssql
+
+import (
+	"context"
+	"database/sql"
+	"math"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
+
+const tempdbID = 2
+
+type databaseIO struct {
+	id       int64
+	sampleMS int64 // SQL Server's monotonic clock
+	files    map[int64]fileIO
+}
+
+type fileIO struct {
+	guid, handle sql.NullString
+	kind         int
+	read, write  ioTotals
+}
+
+type ioTotals struct {
+	operations int64
+	stallMS    int64
+}
+
+// A database can keep its name while files are replaced or removed. Summing lifetime
+// counters in SQL would hide resets behind activity on other files.
+func (c *Collector) readDatabaseIO(ctx context.Context) (map[string]*databaseIO, error) {
+	current := make(map[string]*databaseIO)
+	err := c.queryRows(ctx, queryDatabaseIO, "database IO", func(rows *sql.Rows) error {
+		var id, sampleMS, fileID int64
+		var name string
+		var f fileIO
+		err := rows.Scan(&id, &name, &sampleMS, &fileID, &f.guid, &f.handle, &f.kind,
+			&f.read.operations, &f.read.stallMS, &f.write.operations, &f.write.stallMS)
+		if err != nil {
+			return err
+		}
+		if !isWorkloadDatabase(name) {
+			return nil
+		}
+		db := current[name]
+		if db == nil {
+			db = &databaseIO{
+				id:       id,
+				sampleMS: sampleMS,
+				files:    make(map[int64]fileIO),
+			}
+			current[name] = db
+		}
+		db.sampleMS = max(db.sampleMS, sampleMS)
+		db.files[fileID] = f
+		return nil
+	})
+	return current, err
+}
+
+func (c *Collector) writeDatabaseIO(current map[string]*databaseIO) {
+	m := &c.metrics.database
+	for name, db := range current {
+		labels := c.metrics.databaseLabels(name)
+		if db.id != tempdbID {
+			// Preserve the original stall chart's cumulative totals for user databases.
+			var read, write int64
+			for _, f := range db.files {
+				read += f.read.stallMS
+				write += f.write.stallMS
+			}
+			m.ioStallRead.ObserveTotal(float64(read), labels)
+			m.ioStallWrite.ObserveTotal(float64(write), labels)
+		}
+		// An explicit empty frame prevents interpolation over a completely idle interval.
+		rates, latencies := db.interval(c.databaseIO[name])
+		m.ioOperations.ObservePoint(metrix.MeasureSetPoint{
+			Values: rates[:],
+		}, labels)
+		m.ioLatency.ObservePoint(metrix.MeasureSetPoint{
+			Values: latencies[:],
+		}, labels)
+	}
+}
+
+// Both charts cover the same pair of successful reads. Fields are in measure set order:
+// data reads and writes, then log reads and writes.
+func (db *databaseIO) interval(prev *databaseIO) (rates, latencies [4]float64) {
+	for i := range rates {
+		rates[i], latencies[i] = math.NaN(), math.NaN()
+	}
+	if prev == nil || prev.id != db.id || db.sampleMS <= prev.sampleMS || len(prev.files) != len(db.files) {
+		return
+	}
+	var changes [4]ioTotals
+	for id, f := range db.files {
+		old, ok := prev.files[id]
+		if !ok || f.guid != old.guid || f.handle != old.handle || f.kind != old.kind {
+			return
+		}
+		offset := 0
+		if f.kind == 1 { // log file
+			offset = 2
+		}
+		if !changes[offset].addDelta(old.read, f.read) || !changes[offset+1].addDelta(old.write, f.write) {
+			return
+		}
+	}
+	seconds := float64(db.sampleMS-prev.sampleMS) / 1000
+	for i, change := range changes {
+		rates[i] = float64(change.operations) / seconds
+		if change.operations > 0 {
+			latencies[i] = float64(change.stallMS) / float64(change.operations)
+		}
+	}
+	return
+}
+
+func (sum *ioTotals) addDelta(old, now ioTotals) bool {
+	if now.operations < old.operations || now.stallMS < old.stallMS {
+		return false
+	}
+	sum.operations += now.operations - old.operations
+	sum.stallMS += now.stallMS - old.stallMS
+	return true
+}

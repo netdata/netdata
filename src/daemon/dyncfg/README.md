@@ -29,6 +29,27 @@ DynCfg consists of several API layers:
 2. **High-level API**: Simplified API for internal plugins and modules
 3. **External Plugin API**: Used by external plugins like go.d.plugin
 
+### Registration and saved state
+
+The daemon inventories saved configurations before plugins register. The inventory preserves
+historical filenames and records ambiguous paths or incomplete data before legacy defaults apply.
+Each node keeps the saved state separate from its published source and current status.
+
+The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
+lets the Agent send settings and enabledness in one decision. The node owner serializes changes
+to an ID and its immediate parent. A dictionary reference protects the node's lifetime, and a
+transport reference protects the handler. Neither reference proves the registration is current.
+Snapshot the command and payload while holding the owner, release it before dispatch, and check
+the registration again on completion. A callback can run inline.
+
+While a template scans its saved jobs, the Agent protects them from orphan removal.
+Inspection returns HTTP 503 until the job has a current handler or a route through the template.
+
+If the Agent cannot finish scanning the saved configuration directory, it cannot tell which
+jobs have saved overrides or were disabled. Jobs using the restore protocol stay stopped, even
+when a configuration file exists. DynCfg also blocks saves and deletions. Check the directory
+and operating system error in the Agent log, restore access and restart the Agent to repeat the scan.
+
 ## Integration Approaches
 
 There are two main ways to integrate with DynCfg:
@@ -123,6 +144,14 @@ Timeouts, lost replies, crashes, and structural failures after a transition can 
 An error on those paths does not prove rejection. The daemon persists the successful reply it observes; a plugin
 `get` result is not evidence of daemon persistence. See [the plugin protocol](../../plugins.d/DYNCFG.md#3-process-commands-and-respond)
 for the mutation response contract.
+
+For inline handlers such as health alerts, DynCfg checks for known storage problems before
+dispatch. If a damaged payload prevents saving Enable or Disable, use Update to replace it
+when the API offers that option. Otherwise repair the saved file locally and restart the Agent.
+
+If a write fails after the handler has applied a change, the API returns HTTP 500. The change
+may still be active in memory. Repair storage and check the live configuration before retrying.
+If Add already created an alert, use Update on that alert instead of adding it again.
 
 ### Source Types
 

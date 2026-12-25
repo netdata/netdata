@@ -117,7 +117,7 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 			"recorded them, one per plan shape, ranked by execution time, up to functions.top_queries.limit; plans that "+
 			"differ only in their literal values are one shape, and so are pg_stat_monitor plans alike in their first "+
 			"%d bytes without values. Each choice sums all the plan IDs of its shape. The choice ID is the plan's "+
-			"fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
+			"fingerprint, the one Plan Changes events carry.", explain.PgsmFingerprintBudget),
 		Selection:       funcapi.ParamSelect,
 		Options:         options,
 		UniqueView:      true,
@@ -174,7 +174,7 @@ func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
 // recordedPlanSummary is one plan shape the provider recorded for the selected statement: its plan IDs with one
 // fingerprint, the summed statistics of their executions, and the text of the plan ID with the most time.
 type recordedPlanSummary struct {
-	// id is the fingerprint, which Plan History events carry, or the engine plan ID of a plan with nothing
+	// id is the fingerprint, which Plan Changes events carry, or the engine plan ID of a plan with nothing
 	// complete to fingerprint.
 	id        string
 	planID    string // the engine plan ID of text

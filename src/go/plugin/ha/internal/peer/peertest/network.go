@@ -21,6 +21,8 @@ import (
 type Network struct {
 	mu      sync.Mutex
 	blocked map[[2]string]bool
+	forward map[string]string
+	dials   map[string]int
 	// holdDials makes a dial to a cut address wait for its timeout, as a dial whose packets are dropped does.
 	holdDials bool
 }
@@ -28,7 +30,23 @@ type Network struct {
 func NewNetwork() *Network {
 	return &Network{
 		blocked: make(map[[2]string]bool),
+		forward: make(map[string]string),
+		dials:   make(map[string]int),
 	}
+}
+
+// ForwardTCP models a second address reaching a member's TCP listener. UDP is unaffected.
+func (n *Network) ForwardTCP(addr, target string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.forward[addr] = target
+}
+
+// Dials counts TCP attempts to addr, including unsuccessful ones, before forwarding.
+func (n *Network) Dials(addr string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.dials[addr]
 }
 
 // Isolate cuts addr from every other address in others.
@@ -116,6 +134,12 @@ func (t *transport) WriteToAddress(b []byte, a memberlist.Address) (time.Time, e
 }
 
 func (t *transport) DialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
+	t.net.mu.Lock()
+	t.net.dials[addr]++
+	if target, ok := t.net.forward[addr]; ok {
+		addr = target
+	}
+	t.net.mu.Unlock()
 	if t.net.isBlocked(t.self, addr) {
 		if t.net.holdsDials() {
 			time.Sleep(timeout)

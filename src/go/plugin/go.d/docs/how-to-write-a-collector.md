@@ -305,8 +305,8 @@ focused files named by operation, for example `collect_metrics.go` or `collect_b
 cycle; the operation files SHOULD own the operation-specific API calls, fail-soft behavior, and merge rules.
 
 Fail-soft behavior MUST be used only when partial data is still truthful. If one optional operation fails, log a
-rate-limited warning and omit or preserve only values that remain honest. If the core operation fails, return an error
-with context.
+rate-limited warning. When a missing reading should leave a gap, report it explicitly. Omitting every series of a
+chart sends no update. If the core operation fails, return an error with context.
 
 `Collect()` MUST preserve context cancellation. If the context is canceled during a partial path, `Collect()` MUST
 return the context error so the runtime aborts the cycle instead of committing a stale or partial frame.
@@ -323,6 +323,11 @@ Use the right instrument:
 
 - `SnapshotGaugeVec` for labeled current values with a bounded, stable identity set; dynamic ingestion can use direct
   labeled `SnapshotMeter.Gauge` handles with the ownership rules above;
+- a reusable snapshot measure-set gauge for a family that can be unavailable. Use `ObserveOptional` for a feature
+  discovered by a reading and `ObserveExpected` when the source already establishes that it applies. For changing
+  entities, use `metrix.Rows` with a complete or partial listing or a bounded number of missing polls. When detection
+  already reads these data, share the observer through `metrix.CheckSnapshot`. See
+  [optional and expected observations](/src/go/pkg/metrix/README.md#optional-and-expected-observations);
 - `Counter.ObserveTotal()` for source counters;
 - `StateSet` SHOULD be used for fixed mutually exclusive states, such as connected vs disconnected or up vs down.
 
@@ -496,6 +501,11 @@ installed Agent: run from a terminal, the plugin ignores `NETDATA_USER_CONFIG_DI
 falls back to the installed Agent's configuration directories, so without `-c` it loads that Agent's configuration and
 runs its jobs of the module. `-c` replaces only the user directory: a file it lacks (`go.d.conf`,
 `go.d/<name>.conf`) is still read from the installed Agent's stock directory.
+
+Keep at least one standard stream attached to a terminal so go.d automatically enables discovered jobs.
+With all three streams redirected, the plugin expects the Agent to enable jobs and can exit when stdin closes.
+If GNU `timeout` suspends the plugin while it reads the terminal, build the binary first and run
+`timeout --foreground 15s ./go.d.plugin -m <name> -d -c ./plugin/go.d/config` from `src/go`.
 
 When the collector uses concurrency or Functions, also run:
 

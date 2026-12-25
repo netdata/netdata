@@ -570,7 +570,8 @@ Operators place profile files under `/etc/netdata/go.d/snmp.trap-profiles/` and 
 
 1. **Same filename in higher-priority directory replaces the lower-priority one entirely.** Operator `ciscosystems.yaml`
    fully replaces stock `ciscosystems.yaml` or installed `ciscosystems.yaml.zst` — copy + edit the whole file to
-   customize one vendor.
+   customize one vendor. When a vendor changes names, its stock filename can stay the same. Use the `file` value
+   in `catalogue.json` to name your replacement.
 2. **Different filename adds entries.** Operator `site-additions.yaml` (different filename) merges its `traps:` into the
    loaded set without touching stock files. Metric-only site profiles can also use a different filename and reference
    stock traps by MIB-qualified trap name in `on_trap`, `problem_trap`, or `clear_trap`.
@@ -626,6 +627,10 @@ By default the helper reads the bundled IANA PEN snapshot from
 current IANA registry before emission. The run also writes review artifacts under `--out-dir`: `traps.jsonl`,
 `extraction-report.json`, `conflicts.json` for duplicate trap OIDs, and `source-conflicts.json` when multiple MIB files
 define the same module name.
+
+For enterprise OIDs, the generator derives the filename from the registered organization. For example, PEN `42`
+(Sun Microsystems) produces `sun-microsystems.yaml`, while PEN `42031` (organization `42`) produces `42.yaml`.
+When regenerating profiles, check that [operator overrides](#operator-overrides) still match the generated filenames.
 
 The generated `catalogue.json` is a required runtime manifest. Each entry records the raw source filename plus its exact
 `mibs`, `trap_oids`, and, when present, `metric_rule_names`. It also records a required `sha256`: exactly 64 lowercase

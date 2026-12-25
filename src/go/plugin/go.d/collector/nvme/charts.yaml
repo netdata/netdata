@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [device]
-      # Keep the MeasureSet field label (measure_field) off the charts.
-      label_promotion: [model_number]
     # Every listed controller is written each cycle, with gaps when its log cannot
     # be read. A chart missing for one cycle belongs to a controller that left the
     # list, so its charts expire right away.

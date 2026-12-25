@@ -5,360 +5,205 @@ package hpssa
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 )
 
-type hpssaController struct {
-	model                   string
-	slot                    string
-	serialNumber            string
-	controllerStatus        string
-	cacheBoardPresent       string
-	cacheStatus             string
-	cacheRatio              string
-	batteryCapacitorCount   string
-	batteryCapacitorStatus  string
-	controllerTemperatureC  string
-	cacheModuleTemperatureC string
-	numberOfPorts           string
-	driverName              string
-	arrays                  map[string]*hpssaArray
-	unassignedDrives        map[string]*hpssaPhysicalDrive
-}
-
-func (c *hpssaController) uniqueKey() string {
-	return fmt.Sprintf("%s/%s", c.model, c.slot)
-}
-
-type hpssaArray struct {
-	cntrl *hpssaController
-
-	id            string
-	interfaceType string
-	unusedSpace   string
-	usedSpace     string
-	status        string
-	arrayType     string
-	logicalDrives map[string]*hpssaLogicalDrive
-}
-
-func (a *hpssaArray) uniqueKey() string {
-	return fmt.Sprintf("%s/%s/%s", a.cntrl.model, a.cntrl.slot, a.id)
-}
-
-type hpssaLogicalDrive struct {
-	cntrl *hpssaController
-	arr   *hpssaArray
-
-	id                string
-	size              string
-	status            string
-	diskName          string
-	uniqueIdentifier  string
-	logicalDriveLabel string
-	driveType         string
-	physicalDrives    map[string]*hpssaPhysicalDrive
-}
-
-func (ld *hpssaLogicalDrive) uniqueKey() string {
-	return fmt.Sprintf("%s/%s/%s/%s", ld.cntrl.model, ld.cntrl.slot, ld.arr.id, ld.id)
-}
-
-type hpssaPhysicalDrive struct {
-	cntrl *hpssaController
-	arr   *hpssaArray
-	ld    *hpssaLogicalDrive
-
-	location            string // port:box:bay
-	status              string
-	driveType           string
-	interfaceType       string
-	size                string
-	serialNumber        string
-	wwid                string
-	model               string
-	currentTemperatureC string
-}
-
-func (pd *hpssaPhysicalDrive) uniqueKey() string {
-	return fmt.Sprintf("%s/%s/%s/%s/%s", pd.cntrl.model, pd.cntrl.slot, pd.arrId(), pd.ldId(), pd.location)
-}
-
-func (pd *hpssaPhysicalDrive) arrId() string {
-	if pd.arr == nil {
-		return "na"
+// parseReport returns the controllers in the output of "ssacli ctrl all show config detail" by slot, at least one.
+func parseReport(output []byte) (map[string]*controller, error) {
+	p := reportParser{
+		controllers: make(map[string]*controller),
 	}
-	return pd.arr.id
-}
-
-func (pd *hpssaPhysicalDrive) ldId() string {
-	if pd.ld == nil {
-		return "na"
-	}
-	return pd.ld.id
-}
-
-func parseSsacliControllersInfo(data []byte) (map[string]*hpssaController, error) {
-	var (
-		cntrl *hpssaController
-		arr   *hpssaArray
-		ld    *hpssaLogicalDrive
-		pd    *hpssaPhysicalDrive
-
-		line       string
-		prevLine   string
-		section    string
-		unassigned bool
-	)
-
-	controllers := make(map[string]*hpssaController)
-
-	sc := bufio.NewScanner(bytes.NewReader(data))
-
+	sc := bufio.NewScanner(bytes.NewReader(output))
+	var prevLine string
 	for sc.Scan() {
+		line := sc.Text()
+		if err := p.parseLine(line, prevLine); err != nil {
+			return nil, err
+		}
 		prevLine = line
-		line = sc.Text()
-
-		switch {
-		case line == "":
-			section = ""
-			continue
-		case strings.HasPrefix(line, "HPE Smart Array"), strings.HasPrefix(line, "Smart Array"):
-			section = "controller"
-
-			v, err := parseControllerLine(line)
-			if err != nil {
-				return nil, err
-			}
-
-			cntrl = v
-			controllers[cntrl.slot] = cntrl
-
-			continue
-		case strings.HasPrefix(line, "   Array:") && cntrl != nil:
-			section = "array"
-			unassigned = false
-
-			arr = parseArrayLine(line)
-			cntrl.arrays[arr.id] = arr
-
-			continue
-		case strings.HasPrefix(line, "      Logical Drive:") && cntrl != nil && arr != nil:
-			section = "logical drive"
-
-			ld = parseLogicalDriveLine(line)
-			arr.logicalDrives[arr.id] = ld
-
-			continue
-		case strings.HasPrefix(line, "      physicaldrive") && prevLine == "":
-			section = "physical drive"
-
-			if unassigned && cntrl == nil {
-				return nil, fmt.Errorf("unassigned drive but controller is nil (line '%s')", line)
-			}
-			if !unassigned && ld == nil {
-				return nil, fmt.Errorf("assigned drive but logical device is nil (line '%s')", line)
-			}
-
-			v, err := parsePhysicalDriveLine(line)
-			if err != nil {
-				return nil, err
-			}
-
-			pd = v
-			if unassigned {
-				cntrl.unassignedDrives[pd.location] = pd
-			} else {
-				ld.physicalDrives[pd.location] = pd
-			}
-
-			continue
-		case strings.HasPrefix(line, "   Unassigned"):
-			unassigned = true
-			continue
-		}
-
-		switch section {
-		case "controller":
-			parseControllerSectionLine(line, cntrl)
-		case "array":
-			parseArraySectionLine(line, arr)
-		case "logical drive":
-			parseLogicalDriveSectionLine(line, ld)
-		case "physical drive":
-			parsePhysicalDriveSectionLine(line, pd)
-		}
 	}
-
-	if len(controllers) == 0 {
-		return nil, fmt.Errorf("no controllers found")
+	// A partial report would retire every device after the unreadable line.
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
-
-	updateHpssaHierarchy(controllers)
-
-	return controllers, nil
+	if len(p.controllers) == 0 {
+		return nil, errors.New("no controllers found")
+	}
+	return p.controllers, nil
 }
 
-func updateHpssaHierarchy(controllers map[string]*hpssaController) {
-	for _, cntrl := range controllers {
-		for _, pd := range cntrl.unassignedDrives {
-			pd.cntrl = cntrl
-		}
-		for _, arr := range cntrl.arrays {
-			arr.cntrl = cntrl
-			for _, ld := range arr.logicalDrives {
-				ld.cntrl = cntrl
-				ld.arr = arr
-				for _, pd := range ld.physicalDrives {
-					pd.cntrl = cntrl
-					pd.arr = arr
-					pd.ld = ld
-				}
-			}
-		}
-	}
+// reportParser reads a report line by line. The report nests by indentation: controllers have arrays and unassigned
+// drives, arrays have logical drives, followed by the physical drives.
+type reportParser struct {
+	controllers map[string]*controller
+
+	// The devices that the current line belongs to.
+	controller   *controller
+	array        *array
+	logicalDrive *logicalDrive
+	unassigned   bool // the physical drives belong to no array
+
+	// The device whose fields the parser reads, up to the next blank line. No device if setField is nil.
+	fieldIndent string
+	setField    func(name, value string)
 }
 
-func parseControllerLine(line string) (*hpssaController, error) {
-	parts := strings.Fields(strings.TrimPrefix(line, "Smart Array "))
-	if len(parts) < 4 {
-		return nil, fmt.Errorf("malformed Smart Array line: '%s'", line)
+func (p *reportParser) parseLine(line, prevLine string) error {
+	switch {
+	case line == "":
+		p.setField = nil
+	case strings.HasPrefix(line, "HPE Smart Array"), strings.HasPrefix(line, "Smart Array"):
+		return p.startController(line)
+	case strings.HasPrefix(line, "   Array:") && p.controller != nil:
+		p.startArray(line)
+	case strings.HasPrefix(line, "      Logical Drive:") && p.array != nil:
+		p.startLogicalDrive(line)
+	case strings.HasPrefix(line, "      physicaldrive") && prevLine == "":
+		// Enclosures list their drives in such lines too, but not after a blank line.
+		return p.startPhysicalDrive(line)
+	case strings.HasPrefix(line, "   Unassigned"):
+		p.unassigned = true
+	default:
+		p.parseField(line)
 	}
-
-	cntrl := &hpssaController{
-		model:            parts[0],
-		slot:             parts[3],
-		arrays:           make(map[string]*hpssaArray),
-		unassignedDrives: make(map[string]*hpssaPhysicalDrive),
-	}
-
-	return cntrl, nil
+	return nil
 }
 
-func parseArrayLine(line string) *hpssaArray {
-	arr := &hpssaArray{
-		id:            getColonSepValue(line),
-		logicalDrives: make(map[string]*hpssaLogicalDrive),
+func (p *reportParser) startController(line string) error {
+	// For example, "HPE Smart Array P408i-a SR Gen10 in Slot 0 (Embedded)".
+	name, location, _ := strings.Cut(line, " in Slot ")
+	_, model, _ := strings.Cut(name, "Smart Array")
+	model = strings.TrimSpace(model)
+	slot, _, _ := strings.Cut(location, " ")
+	if model == "" || slot == "" {
+		return fmt.Errorf("malformed controller line %q", line)
 	}
-
-	return arr
+	ctrl := &controller{
+		model:            model,
+		slot:             slot,
+		arrays:           make(map[string]*array),
+		unassignedDrives: make(map[string]*physicalDrive),
+	}
+	p.controllers[ctrl.slot] = ctrl
+	p.controller = ctrl
+	p.fieldIndent, p.setField = "   ", ctrl.setField
+	return nil
 }
 
-func parseLogicalDriveLine(line string) *hpssaLogicalDrive {
-	ld := &hpssaLogicalDrive{
-		id:             getColonSepValue(line),
-		physicalDrives: make(map[string]*hpssaPhysicalDrive),
+func (p *reportParser) startArray(line string) {
+	arr := &array{
+		id:            valueAfterColon(line),
+		logicalDrives: make(map[string]*logicalDrive),
 	}
-
-	return ld
+	p.controller.arrays[arr.id] = arr
+	p.array = arr
+	p.unassigned = false
+	p.fieldIndent, p.setField = "      ", arr.setField
 }
 
-func parsePhysicalDriveLine(line string) (*hpssaPhysicalDrive, error) {
-	parts := strings.Fields(strings.TrimSpace(line))
+func (p *reportParser) startLogicalDrive(line string) {
+	ld := &logicalDrive{
+		id:             valueAfterColon(line),
+		physicalDrives: make(map[string]*physicalDrive),
+	}
+	p.array.logicalDrives[ld.id] = ld
+	p.logicalDrive = ld
+	p.fieldIndent, p.setField = "         ", ld.setField
+}
+
+func (p *reportParser) startPhysicalDrive(line string) error {
+	parts := strings.Fields(line)
 	if len(parts) != 2 {
-		return nil, fmt.Errorf("malformed physicaldrive line: '%s'", line)
+		return fmt.Errorf("malformed physical drive line %q", line)
 	}
-
-	pd := &hpssaPhysicalDrive{
+	pd := &physicalDrive{
 		location: parts[1],
 	}
-
-	return pd, nil
-}
-
-func parseControllerSectionLine(line string, cntrl *hpssaController) {
-	indent := strings.Repeat(" ", 3)
-
 	switch {
-	case strings.HasPrefix(line, indent+"Serial Number:"):
-		cntrl.serialNumber = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Controller Status:"):
-		cntrl.controllerStatus = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Cache Board Present:"):
-		cntrl.cacheBoardPresent = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Cache Status:"):
-		cntrl.cacheStatus = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Cache Ratio:"):
-		cntrl.cacheRatio = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Controller Temperature (C):"):
-		cntrl.controllerTemperatureC = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Cache Module Temperature (C):"):
-		cntrl.cacheModuleTemperatureC = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Number of Ports:"):
-		cntrl.numberOfPorts = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Driver Name:"):
-		cntrl.driverName = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Battery/Capacitor Count:"):
-		cntrl.batteryCapacitorCount = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Battery/Capacitor Status:"):
-		cntrl.batteryCapacitorStatus = getColonSepValue(line)
+	case p.unassigned && p.controller != nil:
+		p.controller.unassignedDrives[pd.location] = pd
+	case p.unassigned:
+		return fmt.Errorf("unassigned physical drive %s has no controller", pd.location)
+	case p.logicalDrive != nil:
+		p.logicalDrive.physicalDrives[pd.location] = pd
+	default:
+		return fmt.Errorf("physical drive %s has no logical drive", pd.location)
 	}
+	p.fieldIndent, p.setField = "         ", pd.setField
+	return nil
 }
 
-func parseArraySectionLine(line string, arr *hpssaArray) {
-	indent := strings.Repeat(" ", 6)
-
-	switch {
-	case strings.HasPrefix(line, indent+"Interface Type:"):
-		arr.interfaceType = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Unused Space:"):
-		arr.unusedSpace = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Used Space:"):
-		arr.usedSpace = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Status:"):
-		arr.status = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Array Type:"):
-		arr.arrayType = getColonSepValue(line)
+func (p *reportParser) parseField(line string) {
+	if p.setField == nil {
+		return
 	}
-}
-
-func parseLogicalDriveSectionLine(line string, ld *hpssaLogicalDrive) {
-	indent := strings.Repeat(" ", 9)
-
-	switch {
-	case strings.HasPrefix(line, indent+"Size:"):
-		ld.size = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Status:"):
-		ld.status = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Disk Name:"):
-		ld.diskName = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Unique Identifier:"):
-		ld.uniqueIdentifier = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Logical Drive Label:"):
-		ld.logicalDriveLabel = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Drive Type:"):
-		ld.driveType = getColonSepValue(line)
-	}
-}
-
-func parsePhysicalDriveSectionLine(line string, pd *hpssaPhysicalDrive) {
-	indent := strings.Repeat(" ", 9)
-
-	switch {
-	case strings.HasPrefix(line, indent+"Status:"):
-		pd.status = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Drive Type:"):
-		pd.driveType = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Interface Type:"):
-		pd.interfaceType = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Size:"):
-		pd.size = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Serial Number:"):
-		pd.serialNumber = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"WWID:"):
-		pd.wwid = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Model:"):
-		pd.model = getColonSepValue(line)
-	case strings.HasPrefix(line, indent+"Current Temperature (C):"):
-		pd.currentTemperatureC = getColonSepValue(line)
-	}
-}
-
-func getColonSepValue(line string) string {
-	_, after, ok := strings.Cut(line, ":")
+	// The name of a more deeply nested field keeps the rest of its indentation, so it matches no field of the device.
+	field, ok := strings.CutPrefix(line, p.fieldIndent)
 	if !ok {
-		return ""
+		return
 	}
-	return strings.TrimSpace(after)
+	if name, value, ok := strings.Cut(field, ":"); ok {
+		p.setField(name, strings.TrimSpace(value))
+	}
+}
+
+func (c *controller) setField(name, value string) {
+	switch name {
+	case "Controller Status":
+		c.status = value
+	case "Controller Temperature (C)":
+		c.temperature = value
+	case "Cache Board Present":
+		c.cacheBoardPresent = value
+	case "Cache Status":
+		c.cacheStatus = value
+	case "Cache Module Temperature (C)":
+		c.cacheTemperature = value
+	case "Battery/Capacitor Status":
+		c.batteryStatus = value
+	}
+}
+
+func (a *array) setField(name, value string) {
+	switch name {
+	case "Status":
+		a.status = value
+	case "Interface Type":
+		a.interfaceType = value
+	case "Array Type":
+		a.arrayType = value
+	}
+}
+
+func (d *logicalDrive) setField(name, value string) {
+	switch name {
+	case "Status":
+		d.status = value
+	case "Disk Name":
+		d.diskName = value
+	case "Drive Type":
+		d.driveType = value
+	}
+}
+
+func (d *physicalDrive) setField(name, value string) {
+	switch name {
+	case "Status":
+		d.status = value
+	case "Current Temperature (C)":
+		d.temperature = value
+	case "Interface Type":
+		d.interfaceType = value
+	case "Drive Type":
+		d.driveType = value
+	case "Model":
+		d.model = value
+	}
+}
+
+func valueAfterColon(line string) string {
+	_, value, _ := strings.Cut(line, ":")
+	return strings.TrimSpace(value)
 }

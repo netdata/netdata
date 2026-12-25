@@ -3,58 +3,71 @@
 package scaleio
 
 import (
-	"time"
-
 	"context"
+	"fmt"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
 )
 
+// discoveryEvery is the number of polls between two discoveries of storage pools and SDCs.
 const discoveryEvery = 5
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	c.runs += 1
-	if !c.lastDiscoveryOK || c.runs%discoveryEvery == 0 {
-		if err := c.discovery(ctx); err != nil {
-			return nil, err
+func (c *Collector) collect(ctx context.Context) error {
+	stats, err := c.poll(ctx)
+	if err != nil {
+		return err
+	}
+	// An instance keeps its charts until the job stops, so it gets them only after a complete poll. One that is gone
+	// before that leaves no empty charts behind.
+	if err := c.addInstanceCharts(); err != nil {
+		return err
+	}
+	c.writeMetrics(stats)
+	return nil
+}
+
+// poll refreshes the inventory when that is due, and reads the statistics.
+func (c *Collector) poll(ctx context.Context) (*client.SelectedStatistics, error) {
+	c.polls++
+	if c.inventory == nil || c.polls%discoveryEvery == 0 {
+		if err := c.discover(ctx); err != nil {
+			return nil, fmt.Errorf("discover instances: %w", err)
 		}
 	}
 
-	stats, err := c.client.SelectedStatistics(ctx, query)
+	stats, err := c.client.SelectedStatistics(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query statistics: %w", err)
 	}
-
-	mx := metrics{
-		System:      c.collectSystem(stats.System),
-		StoragePool: c.collectStoragePool(stats.StoragePool),
-		Sdc:         c.collectSdc(stats.Sdc),
-	}
-
-	c.updateCharts()
-	return stm.ToMap(mx), nil
+	return stats, nil
 }
 
-func (c *Collector) discovery(ctx context.Context) error {
-	start := time.Now()
-	c.Debugf("starting discovery")
-	ins, err := c.client.Instances(ctx)
+// inventory holds the properties of the discovered instances by ID.
+type inventory struct {
+	pools map[string]client.StoragePool
+	sdcs  map[string]client.SDC
+}
+
+func (c *Collector) discover(ctx context.Context) error {
+	// Without an inventory, the next poll starts with another discovery.
+	c.inventory = nil
+
+	instances, err := c.client.Instances(ctx)
 	if err != nil {
-		c.lastDiscoveryOK = false
 		return err
 	}
-	c.Debugf("discovering: discovered %d storage pools, %d sdcs, it took %s",
-		len(ins.StoragePoolList), len(ins.SdcList), time.Since(start))
+	c.Debugf("discovered %d storage pools and %d SDCs", len(instances.StoragePools), len(instances.SDCs))
 
-	c.discovered.pool = make(map[string]client.StoragePool, len(ins.StoragePoolList))
-	for _, pool := range ins.StoragePoolList {
-		c.discovered.pool[pool.ID] = pool
+	inv := &inventory{
+		pools: make(map[string]client.StoragePool, len(instances.StoragePools)),
+		sdcs:  make(map[string]client.SDC, len(instances.SDCs)),
 	}
-	c.discovered.sdc = make(map[string]client.Sdc, len(ins.SdcList))
-	for _, sdc := range ins.SdcList {
-		c.discovered.sdc[sdc.ID] = sdc
+	for _, pool := range instances.StoragePools {
+		inv.pools[pool.ID] = pool
 	}
-	c.lastDiscoveryOK = true
+	for _, sdc := range instances.SDCs {
+		inv.sdcs[sdc.ID] = sdc
+	}
+	c.inventory = inv
 	return nil
 }

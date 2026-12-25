@@ -12,7 +12,7 @@ import (
 func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 	ms, err := c.scapeVTS(ctx)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 
 	collected := make(map[string]any)
@@ -49,7 +49,6 @@ func (c *Collector) scapeVTS(ctx context.Context) (*vtsMetrics, error) {
 
 	var total vtsMetrics
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &total); err != nil {
-		c.Warning(err)
 		return nil, err
 	}
 

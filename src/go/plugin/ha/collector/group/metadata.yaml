@@ -156,11 +156,13 @@ modules:
               detailed_description: |
                 Set it when `listen` is a wildcard address on a host with several addresses or with only public addresses, or behind address translation such as a Docker port mapping. Without it, a wildcard `listen` advertises one of the host's private addresses, and on a host with only public addresses the listener fails with `no private IP address found`.
             - name: peers
-              description: "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises, as the Address column of its own row in ha-status shows it; another address of that member shows it as an extra failed peer. Requires a listen address."
+              description: "Members to join and rejoin, as host or host:port. Requires a listen address and uses its port when you omit the peer port."
               default_value: ''
               required: false
               detailed_description: |
-                List every member as its own entry, on every member: each entry gets its own peer state chart and `ha_peer_unreachable` alert, and a member that no entry names raises no alert when it fails. An entry whose host name resolves to several members shows the least available of their states.
+                List each member separately for a peer state chart and `ha_peer_unreachable` alert per member. Each member skips its own address. A name that resolves to several members shows the least available of their states.
+
+                Prefer the address the member advertises in `ha-status`. An alternate address must consistently reach the same member. After verifying it, the Agent tracks that member through its advertised address and rejoins through the configured address if the member fails or leaves.
             - name: key
               description: "Shared key of the group: the base64 encoding of 32 random bytes, the same on every member. Required with a listen address. Use a secret reference such as ${store:...} or ${file:...}."
               default_value: ''
@@ -230,10 +232,10 @@ modules:
             fix: |
               Free the port or choose another one; for `no private IP address found` set `advertise`.
           - error: A peer shows as failed although its Agent runs
-            when: The `peers` entry names an address the member does not advertise, so `ha-status` shows the member alive and its entry as an extra failed row.
-            cause: The member is reached through another address than the one it advertises, for example a second interface or address translation.
+            when: "`ha-status` shows a live member and a separate failed row for its configured address."
+            cause: The Agent could not verify which member answers at the alternate address. This can happen when members run different builds or a firewall blocks the identity exchange.
             fix: |
-              Write the `Address` that the member's own row in its `ha-status` shows, or set `advertise` on that member to the address the others use.
+              Use the `Address` shown in the member's own `ha-status` row. Check that all members run the same build and that their advertised addresses accept TCP and UDP from each other.
           - error: "group `name` holds 10000 units, the most a group can: unit `id` is refused"
             cause: This member has reached the group limit. Its collection plugin logs `collecting without coordination` and polls the target independently.
             fix: |
@@ -360,7 +362,7 @@ modules:
               - name: Address
                 type: string
                 unit: ''
-                description: Peer address of the member, or the configured entry of a peer that matches no known member.
+                description: Advertised address of the member, or the configured entry of a peer that matches no known member.
               - name: Local
                 type: string
                 unit: ''
@@ -393,7 +395,7 @@ modules:
           require_cloud: false
           performance: Reads the plugin's own state; no network requests.
           security: Shows member host names and addresses of the groups on this Agent.
-          availability: Available while the plugin runs; lists groups whose job is running.
+          availability: Available while at least one group runs on this Agent.
         - id: takeover
           function_name: ha-takeover
           name: High Availability Takeover
@@ -416,7 +418,7 @@ modules:
           require_cloud: true
           performance: Saves the takeover to the group's state file and informs the members.
           security: Changes which Agent collects the group's targets. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.
         - id: standby
           function_name: ha-standby
           name: High Availability Forced Standby
@@ -439,7 +441,7 @@ modules:
           require_cloud: true
           performance: Saves the hold to the group's state file.
           security: Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.
         - id: resume
           function_name: ha-resume
           name: High Availability Resume
@@ -460,4 +462,4 @@ modules:
           require_cloud: true
           performance: Saves the end of the hold to the group's state file.
           security: Lets this Agent collect the group's targets again. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.

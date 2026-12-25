@@ -7,18 +7,35 @@ import (
 	"math"
 )
 
-func (m *collectorMetrics) writeServerStatus(s *documentServerStatus) {
-	m.writeCommonValues(s)
-	m.writeDocumentValues(&s.Metrics)
-	for _, section := range m.serverSections(s) {
-		section.gauges.observe(section.values)
+func (m *collectorMetrics) writeOptionalStatus(s *documentServerStatus) {
+	cursor := s.Metrics.Cursor
+	m.latency.ObserveOptional(latencyValues(s.OpLatencies))
+	m.networkSlowDNS.ObserveOptional(singleValue(s.Network.NumSlowDNSOperations))
+	m.networkSlowSSL.ObserveOptional(singleValue(s.Network.NumSlowSSLOperations))
+	m.cursorsOpen.ObserveOptional(singleValue(cursor.Open.Total))
+	m.cursorsOpenNoTimeout.ObserveOptional(singleValue(cursor.Open.NoTimeout))
+	m.cursorsOpened.ObserveOptional(singleValue(cursor.TotalOpened))
+	m.cursorsTimedOut.ObserveOptional(singleValue(cursor.TimedOut))
+	m.cursorLifespan.ObserveOptional(cursorLifespanValues(cursor.Lifespan))
+	m.transactions.ObserveOptional(transactionValues(s.Transactions))
+	m.globalLock.ObserveOptional(globalLockValues(s.GlobalLock))
+	m.tcmalloc.ObserveOptional(tcmallocValues(s.TCMalloc))
+	m.tcmallocCPUCache.ObserveOptional(tcmallocCPUCacheValues(s.TCMalloc))
+	m.tickets.ObserveOptional(ticketValues(s.tickets()))
+	m.wiredTiger.ObserveOptional(wiredTigerValues(s.WiredTiger))
+	for i, commit := range commitTypes {
+		var fields map[string]float64
+		if s.Transactions != nil && s.Transactions.CommitTypes != nil {
+			fields = commitValues(commit.from(s.Transactions.CommitTypes))
+		}
+		m.transactionCommits[i].ObserveOptional(fields)
 	}
-}
-
-// noteServerSections remembers the sections the server reports, without publishing them.
-func (m *collectorMetrics) noteServerSections(s *documentServerStatus) {
-	for _, section := range m.serverSections(s) {
-		section.gauges.note(section.values)
+	for i, lock := range lockTypes {
+		var fields map[string]float64
+		if s.Locks != nil {
+			fields = lockValues(lock.from(s.Locks))
+		}
+		m.locks[i].ObserveOptional(fields)
 	}
 }
 
@@ -33,7 +50,7 @@ func (m *collectorMetrics) writeCommonValues(s *documentServerStatus) {
 		"command": float64(s.OpCounters.Command),
 	})
 
-	m.connections.observe(map[string]float64{
+	m.connections.ObserveFields(map[string]float64{
 		"available":                 float64(s.Connections.Available),
 		"current":                   float64(s.Connections.Current),
 		"active":                    valueOrGap(s.Connections.Active),
@@ -51,7 +68,7 @@ func (m *collectorMetrics) writeCommonValues(s *documentServerStatus) {
 	})
 
 	const bytesPerMiB = 1 << 20
-	m.memory.observe(map[string]float64{
+	m.memory.ObserveFields(map[string]float64{
 		"resident": float64(s.Memory.Resident * bytesPerMiB),
 		"virtual":  float64(s.Memory.Virtual * bytesPerMiB),
 	})
@@ -83,54 +100,6 @@ func (m *collectorMetrics) writeDocumentValues(v *documentMetrics) {
 	if indexes := v.QueryExecutor.Scanned; indexes != nil {
 		m.indexesScanned.ObserveTotal(float64(*indexes))
 	}
-}
-
-// serverSection is a part of serverStatus that the server may leave out. values is nil when it did.
-type serverSection struct {
-	gauges *optionalGaugeSet
-	values map[string]float64
-}
-
-// serverSections pairs each optional section with the values of this reply.
-func (m *collectorMetrics) serverSections(s *documentServerStatus) []serverSection {
-	cursor := s.Metrics.Cursor
-
-	sections := []serverSection{
-		{&m.latency, latencyValues(s.OpLatencies)},
-		{&m.networkSlowDNS, singleValue(s.Network.NumSlowDNSOperations)},
-		{&m.networkSlowSSL, singleValue(s.Network.NumSlowSSLOperations)},
-		{&m.cursorsOpen, singleValue(cursor.Open.Total)},
-		{&m.cursorsOpenNoTimeout, singleValue(cursor.Open.NoTimeout)},
-		{&m.cursorsOpened, singleValue(cursor.TotalOpened)},
-		{&m.cursorsTimedOut, singleValue(cursor.TimedOut)},
-		{&m.cursorLifespan, cursorLifespanValues(cursor.Lifespan)},
-		{&m.transactions, transactionValues(s.Transactions)},
-		{&m.globalLock, globalLockValues(s.GlobalLock)},
-		{&m.tcmalloc, tcmallocValues(s.TCMalloc)},
-		{&m.tcmallocCPUCache, tcmallocCPUCacheValues(s.TCMalloc)},
-		{&m.tickets, ticketValues(s.tickets())},
-		{&m.wiredTiger, wiredTigerValues(s.WiredTiger)},
-	}
-	for i, commit := range commitTypes {
-		section := serverSection{
-			gauges: &m.transactionCommits[i],
-		}
-		if s.Transactions != nil && s.Transactions.CommitTypes != nil {
-			section.values = commitValues(commit.from(s.Transactions.CommitTypes))
-		}
-		sections = append(sections, section)
-	}
-	for i, lock := range lockTypes {
-		section := serverSection{
-			gauges: &m.locks[i],
-		}
-		if s.Locks != nil {
-			section.values = lockValues(lock.from(s.Locks))
-		}
-		sections = append(sections, section)
-	}
-
-	return sections
 }
 
 func singleValue(v *int64) map[string]float64 {

@@ -282,9 +282,83 @@
               }
             }
           },
+          "query_plan": {
+            "title": "Query plan",
+            "description": "Shows the execution plans that Query Store recorded for a query.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `query-plan` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `query-plan` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "show_values": {
+                "title": "Show values",
+                "description": "Show the values in a plan that the query text does not show, such as parameter values.",
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "plan_history": {
+            "title": "Plan history",
+            "description": "Lists the queries that changed their execution plan in the timeframe selected in the dashboard.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `plan-history` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `plan-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "limit": {
+                "title": "Limit",
+                "description": "Maximum number of plan changes `plan-history` returns. Zero uses the built-in 500.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000,
+                "default": 500
+              }
+            }
+          },
+          "running_queries": {
+            "title": "Running queries",
+            "description": "Lists what runs on the server now, and which session blocks which.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `running-queries` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `running-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              }
+            }
+          },
           "deadlock_info": {
             "title": "Deadlock info",
-            "description": "Shows the most recent deadlock and the sessions that took part in it.",
+            "description": "Lists past deadlocks and the sessions that took part in them.",
             "type": "object",
             "properties": {
               "disabled": {
@@ -300,6 +374,12 @@
                 "minimum": 0,
                 "default": 30
               },
+              "session_name": {
+                "title": "Session name",
+                "description": "Name of the optional server-scoped Extended Events session that keeps deadlocks for longer.",
+                "type": "string",
+                "default": "netdata_deadlocks"
+              },
               "use_ring_buffer": {
                 "title": "Use ring buffer",
                 "description": "Read deadlocks from the in-memory `ring_buffer` target of the built-in `system_health` session instead of its event files.",
@@ -310,7 +390,7 @@
           },
           "error_info": {
             "title": "Error info",
-            "description": "Lists recent SQL errors captured by an Extended Events session.",
+            "description": "Lists the SQL errors that an Extended Events session recorded.",
             "type": "object",
             "properties": {
               "disabled": {
@@ -337,6 +417,47 @@
                 "description": "Read errors from the in-memory `ring_buffer` target of the session instead of its event files.",
                 "type": "boolean",
                 "default": false
+              }
+            }
+          },
+          "session_history": {
+            "title": "Session history",
+            "description": "Stores what the sessions of SQL Server do every 10 seconds, for `blocking-history` and `session-history`.",
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "title": "Enabled",
+                "description": "Record the running, blocked and blocking sessions, with their query text, on the disk of this Agent.",
+                "type": "boolean",
+                "default": false
+              },
+              "event_session_name": {
+                "title": "Event session name",
+                "description": "Name of the server-scoped Extended Events session that captures `blocked_process_report` events. They fill the times when Netdata could not record.",
+                "type": "string",
+                "minLength": 1,
+                "default": "netdata_blocked_processes"
+              },
+              "retention": {
+                "title": "Retention",
+                "description": "How much history to keep for this job. The oldest rows go first, at whichever limit comes first.",
+                "type": "object",
+                "properties": {
+                  "max_size": {
+                    "title": "Maximum size",
+                    "description": "Disk space for the history of this job, such as `2GB`. At least 256MB.",
+                    "type": "string",
+                    "minLength": 1,
+                    "default": "2GB"
+                  },
+                  "max_duration": {
+                    "title": "Maximum age",
+                    "description": "How long to keep the history of this job, such as `30d`. At least 1 day.",
+                    "type": "string",
+                    "minLength": 1,
+                    "default": "30d"
+                  }
+                }
               }
             }
           }
@@ -426,11 +547,8 @@
         "disabled": {
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
-        "limit": {
-          "ui:help": "The same limit caps the rows `error-info` returns."
-        },
         "time_window_days": {
-          "ui:help": "Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the window selects the plans that last ran within it.\n\nA shorter window makes the query cheaper on a busy server."
+          "ui:help": "Query Store adds up statistics for matching intervals. The plan cache selects plans that last ran within the window and includes all executions since each plan was cached.\n\nA shorter window can reduce the cost of the query on a busy server."
         }
       },
       "query_history": {
@@ -441,12 +559,36 @@
           "ui:help": "When more queries ran in the selected timeframe, the Function returns those that rank highest by the selected sort column."
         }
       },
+      "query_plan": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "show_values": {
+          "ui:help": "A plan holds the parameter values that it was first compiled for, and constants that SQL Server replaced with parameters. They can be personal or business data. When off, the plan shows a question mark for each of them.\n\nTurn it on to find out whether SQL Server compiled a slow plan for an unusual value."
+        }
+      },
+      "plan_history": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "limit": {
+          "ui:help": "When more queries changed their plan in the selected timeframe, the Function returns those that rank highest by the selected sort column."
+        }
+      },
+      "running_queries": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data, and the login and host name of each session. Turn it off where people who can open the dashboard must not see them."
+        }
+      },
       "deadlock_info": {
         "disabled": {
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
+        "session_name": {
+          "ui:help": "Netdata always reads the built-in `system_health` session. It also holds other events, so deadlocks can disappear from it after hours or days.\n\nAn administrator can create a session only for deadlocks. The statements are on the integration page."
+        },
         "use_ring_buffer": {
-          "ui:help": "The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner than from the event files. Reading it also costs the server more CPU."
+          "ui:help": "The ring buffer holds fewer events, costs more CPU to read and empties on restart or failover. Even with this option off, Netdata tries the ring buffer if `system_health` has no file target or SQL Server cannot open its files. The dedicated session still uses its own files."
         }
       },
       "error_info": {
@@ -454,10 +596,23 @@
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "session_name": {
-          "ui:help": "Netdata does not create the session: an administrator does, with the `sql_text` and `query_hash` actions. The statements are on the integration page.\n\nWhen the session cannot be read, the Function falls back to the built-in `system_health` session, which records only some errors."
+          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page.\n\nWhen the session cannot be read, the Function falls back to the built-in `system_health` session, which records only errors of severity 20 and higher and a few others."
         },
         "use_ring_buffer": {
-          "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover, and reading them costs the server more CPU."
+          "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover."
+        }
+      },
+      "session_history": {
+        "enabled": {
+          "ui:help": "The history holds raw query text, which can contain personal or business data, and the login and host name of each session. It is stored in the log directory of Netdata. On Windows, only SYSTEM and Administrators can read it.\n\nTurning it off stops the recording. What is stored stays readable until it reaches the maximum age."
+        },
+        "event_session_name": {
+          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page. If its event has a filter, Netdata cannot tell whether reports are missing.\n\nWithout it Netdata still records. Only the times when the Agent or the connection was down stay empty."
+        },
+        "retention": {
+          "max_size": {
+            "ui:help": "2 GB hold about 30 days of a quiet server, 20 days with 12 active sessions at any time, and 2 days with 100. More space also makes older timeframes slower to open."
+          }
         }
       }
     },

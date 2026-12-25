@@ -64,8 +64,10 @@ func newPlanHistory(root string, host *eventjournal.HostIdentity) *PlanHistory {
 			Policy:  policy,
 			Encoder: pgfunc.PlanEventEncoder{},
 			Name:    "postgres plan history",
-			OnFailure: func(err error) {
-				h.reportFailure(func() { h.Errorf("plan history journal failed, the next event reopens it: %v", err) })
+			OnFailure: func(err error, lost eventjournal.EntryCounts) {
+				h.reportFailure(func() {
+					h.Errorf("plan history journal lost %d event(s) and will retry on a later event: %v", lost.Total(), err)
+				})
 			},
 		},
 		Host: host.Fresh,
@@ -108,7 +110,7 @@ func (h *PlanHistory) Write(ctx context.Context, job string, ev pgfunc.PlanEvent
 	return h.writer.Write(ctx, &ev)
 }
 
-// Available reports whether the Plan History stream directory exists.
+// Available reports whether the Plan Changes stream directory exists.
 func (h *PlanHistory) Available() bool {
 	info, err := os.Stat(h.dir)
 	return err == nil && info.IsDir()

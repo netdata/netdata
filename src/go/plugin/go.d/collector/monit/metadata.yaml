@@ -6,6 +6,7 @@ modules:
       module_name: monit
       monitored_instance:
         name: Monit
+        description: "Monitor the status of Monit service checks and the uptime of the Monit daemon."
         link: https://mmonit.com/monit/
         categories:
           - data-collection.synthetic-testing
@@ -19,37 +20,74 @@ modules:
       keywords:
         - monit
         - mmonit
-        - supervision tool
+        - m/monit
         - monitrc
+        - supervision tool
+        - process supervision
+        - service checks
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors status of Monit's service checks.
-        method_description: |
-          It sends HTTP requests to the Monit `/_status?format=xml&level=full` endpoint.
-      default_behavior:
-        auto_detection:
-          description: |
-            By default, it detects Monit instances running on localhost that are listening on port 2812.
-            On startup, it tries to collect metrics from:
+          Monitor the service checks of Monit, the supervision tool that watches processes, files, directories, filesystems, hosts, networks, programs, and the system itself.
 
-            - http://127.0.0.1:2812
-        limits:
-          description: ""
-        performance_impact:
-          description: ""
-      additional_permissions:
-        description: ""
-      multi_instance: true
+          Netdata shows the status of every check in the Monit configuration (passing, failing, not checked yet, or not monitored) and how long the Monit daemon has been running.
+        method_description: |
+          Every time Netdata collects data, it sends one `GET` request to the Monit HTTP interface: `/_status?format=xml&level=full`, on port 2812 by default. Monit answers with the results of its last check cycle. Netdata only reads the status: it does not run checks, and does not start, stop, or restart services.
       supported_platforms:
         include: []
         exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | An `allow` entry for the Netdata host in the `set httpd` statement of Monit | The statement has `allow` entries for hosts or networks. The configuration file that Monit ships allows `localhost` only. Without such entries, Monit accepts every host. |
+          | A Monit user for `username` and `password`; the `read-only` option is enough | Monit has users in its `set httpd` statement. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+      default_behavior:
+        auto_detection:
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically for Monit on the same host: the `net_listeners` discoverer matches a listener on port 2812, or on any port of a process named `monit`, and creates a job named `local`.
+
+            The job uses `http://`, the discovered address, the user name `admin`, and the password `monit`, which are the credentials in the configuration file that Monit ships. The rule lives in `go.d/sd/net_listeners.conf`. If Monit has other credentials, serves HTTPS, or runs on another host, add a job to `go.d/monit.conf` as the examples show.
+        limits:
+          description: |
+            - Monit updates the results once per check cycle (`set daemon`, 30 seconds in the configuration file that Monit ships). A shorter `update_every` does not show a failure sooner.
+            - Netdata cannot connect to a Monit HTTP interface that listens only on a Unix socket (`set httpd unixsocket`).
+            - Checks of the same type need names that differ in more than dots, spaces, backslashes, and single quotes. Netdata replaces the first three with underscores and drops the quotes when it builds a chart ID, so `app.one` and `app_one` share one. It then shows only one of these checks, and logs a warning that names the other.
+        performance_impact:
+          description: |
+            Monit builds an XML document with all its checks for every request, once per second by default. If Monit has many checks, raise `update_every`, up to the length of its check cycle.
     setup:
       prerequisites:
         list:
-          - title: Enable TCP PORT
-            description:
-              See [Syntax for TCP port](https://mmonit.com/monit/documentation/monit.html#TCP-PORT) for details.
+          - title: Enable the HTTP interface of Monit
+            description: |
+              Netdata reads the status through the [HTTP interface](https://mmonit.com/monit/documentation/monit.html#MONIT-HTTPD) of Monit. In the Monit configuration file (`/etc/monit/monitrc` or `/etc/monitrc`), add a `set httpd` statement, or extend the one that it has. This one accepts connections from the same host, and gives Netdata a user that can only read. Keep a user without `read-only` too: the `monit` command uses the same interface, and needs one to start, stop, or monitor services.
+
+              ```text
+              set httpd port 2812 and
+                  use address localhost
+                  allow localhost
+                  allow admin:"another-strong-password"
+                  allow netdata:"a-strong-password" read-only
+              ```
+
+              If Netdata runs on another host, set `use address` to an address that Netdata can reach, or remove it. If the statement has `allow` entries for hosts, add one with the address of the Netdata host, and keep `allow localhost`: Monit refuses every host that is not in the list.
+
+              Check the file and apply the change:
+
+              ```bash
+              sudo monit -t && sudo monit reload
+              ```
+
+              Then test the connection from the Netdata host. The command asks for the password. If Monit runs on another host, replace `127.0.0.1` with its address:
+
+              ```bash
+              curl -u netdata 'http://127.0.0.1:2812/_status?format=xml'
+              ```
+
+              Set `username` and `password` in the job to the same user, as the read-only user example shows.
       configuration:
         file:
           name: go.d/monit.conf
@@ -60,109 +98,106 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: Base URL of the Monit HTTP interface.
               default_value: http://127.0.0.1:2812
               required: true
               group: Target
+              detailed_description: |
+                Netdata adds the `/_status` path itself. Start the URL with `https://` when the `set httpd` statement of Monit has `with ssl`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
-              default_value: "admin"
+              description: Username of a Monit user.
+              default_value: admin
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                The default user name and password are the ones in the configuration file that Monit ships. A user with the `read-only` option is enough. If Monit has no users in its `set httpd` statement, it ignores both options.
             - name: password
-              description: Password for Basic HTTP authentication.
-              default_value: "monit"
+              description: Password of the Monit user.
+              default_value: monit
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of Monit expects:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:MONIT_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before Monit. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/monit.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -178,52 +213,194 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+            - name: Basic
+              description: Monit on the same host, with the credentials from the configuration file that it ships.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:2812
-                    username: admin
-                    password: monit
+            - name: Read-only user
+              description: A Monit user that can only read the status. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:2812
+                    username: netdata
+                    password: ${env:MONIT_PASSWORD}
+            - name: HTTPS with a private CA
+              description: Monit serves HTTPS with a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: monit
+                    url: https://monit.example.com:2812
+                    username: netdata
+                    password: ${env:MONIT_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: HTTPS with self-signed certificate
-              description: With enabled HTTPS and self-signed certificate.
+              description: A local Monit with a self-signed certificate. Netdata does not check the certificate, so use this only for connections that you trust.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:2812
+                    url: https://127.0.0.1:2812
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+
+                Monit on this host and on a remote one.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:2812
-                
+
                   - name: remote
                     url: http://192.0.2.1:2812
+                    username: netdata
+                    password: ${env:MONIT_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Monit does not run, its configuration has no `set httpd` statement, the interface listens on another port or address, or Netdata runs in a container, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address and port that Monit listens on, and set them in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep monit
+              ```
+
+              If the command prints nothing, enable the HTTP interface as Prerequisites describes. If Monit starts later than Netdata, also set `autodetection_retry`.
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": EOF"
+            cause: |
+              Monit closed the connection without an answer. Either it does not allow connections from the Netdata host, or it serves HTTPS and `url` starts with `http://`. The message can also end with `connection reset by peer`.
+            fix: |
+              Look for `Denied connection from non-authorized client` in the Monit log. If it is there, add an `allow` entry with the address that the line names to the `set httpd` statement, and run `sudo monit reload`. If the statement has `with ssl`, start `url` with `https://`.
+          - error: "request status: GET '`url`' returned HTTP status code: 401"
+            cause: |
+              The user name or password is wrong. A job from service discovery always uses `admin` and `monit`, so it fails when Monit has other credentials.
+            fix: |
+              Set `username` and `password` to a user in the `set httpd` statement of Monit. For a Monit that service discovery found, add a job named `local` with the credentials to `go.d/monit.conf`: it replaces the discovered one.
+          - error: "request status: GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The path in `url` is wrong, for example because `url` already ends with `/_status`, or the address belongs to another web server.
+            fix: |
+              Set `url` to the base address of Monit, without `/_status`: `http://127.0.0.1:2812`. If a reverse proxy serves Monit under a path, keep that path.
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Monit did not answer within `timeout`: the address is wrong, a firewall drops the requests, or the host is overloaded. The end of the message can also read `context deadline exceeded (Client.Timeout exceeded while awaiting headers)` or `context deadline exceeded`.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -u admin -o /dev/null -w '%{http_code} %{time_total}\n' 'http://127.0.0.1:2812/_status?format=xml&level=full'
+              ```
+
+              If it prints status 200 but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
+            fix: |
+              Check the name on the Netdata host, and correct `url` or the DNS configuration:
+
+              ```bash
+              getent hosts monit.example.com
+              ```
+          - error: "request status: error on parsing response from '`url`': XML syntax error on line `line`: `reason`"
+            cause: |
+              The answer is not valid XML. Either `url` points at another web server that answers with an HTML page, or the name of a check contains `&` or `<`: Monit does not escape them, which breaks the whole document.
+            fix: |
+              Look at the answer:
+
+              ```bash
+              curl -u admin 'http://127.0.0.1:2812/_status?format=xml'
+              ```
+
+              If it is an HTML page, correct `url`. If a check has `&` or `<` in its name, rename it in the Monit configuration and run `sudo monit reload`.
+          - error: "'`url`' returned no Monit server status"
+            cause: |
+              The server at `url` answers with XML that is not a Monit status: `url` points at another service.
+            fix: |
+              Set `url` to the address of the Monit HTTP interface, for example `http://127.0.0.1:2812`.
+          - error: "skipping service check \"`name`\": its chart ID is taken by \"`other name`\""
+            cause: |
+              Two checks of the same type have names that differ only in dots, spaces, backslashes, underscores, or single quotes, for example `app.one` and `app_one`. Their charts would have the same ID, so Netdata shows only the second check that the message names.
+            fix: |
+              Rename one of the checks in the Monit configuration, and run `sudo monit reload`.
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but Monit serves plain HTTP on that port. It serves HTTPS only when its `set httpd` statement has `with ssl`.
+            fix: |
+              Start `url` with `http://`, or enable `with ssl` in the Monit configuration.
+          - error: "request status: error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Monit serves HTTPS with a certificate that the Netdata host does not trust: a self-signed certificate, or one signed by a private certificate authority.
+            fix: |
+              Set `tls_ca` to the certificate of that authority, or to the certificate itself if it is self-signed.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:2812`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "request status: error on HTTP request to '`address`': Get \"`address`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:2812`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:2812`.
+          - error: "check configuration: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password, and its scheme is missing, for example `user:password@127.0.0.1:2812`, or written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:MONIT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up password makes the copy fail with HTTP status 401 if Monit has users, which is expected. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The chart of a check disappears when Monit no longer reports the check, for example after you remove it from the Monit configuration, and returns when Monit reports it again.
       availability: []
       scopes:
+        - name: global
+          description: These metrics refer to the Monit daemon at `url`.
+          labels: []
+          metrics:
+            - name: monit.uptime
+              description: Uptime
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: uptime
         - name: service
-          description: These metrics refer to the monitored Service.
+          description: |
+            These metrics refer to a service check in the Monit configuration. The dimension of the current status is 1, and the others are 0:
+
+            - `ok`: no test of the check is in a failed state. A test with a tolerance, such as `for 5 cycles`, fails only after that many failed cycles.
+            - `error`: at least one test failed, or a value that the check watches for changes changed.
+            - `initializing`: Monit has not run the check since it started or since monitoring of the check was turned on. A check with an `every` schedule stays in this status until its first scheduled run.
+            - `not_monitored`: monitoring of the check is off, for example after `monit unmonitor` or `monit stop`.
           labels:
             - name: server_hostname
-              description: Hostname of the Monit server.
+              description: Hostname that Monit reports for its server.
             - name: service_check_name
-              description: Service check name.
+              description: Name of the check in the Monit configuration.
             - name: service_check_type
-              description: Service check type.
+              description: "Type of the check: `directory`, `fifo`, `file`, `filesystem`, `host`, `network`, `process`, `program`, `system`, or `unknown` for a type that Netdata does not know."
           metrics:
             - name: monit.service_check_status
               description: Service Check Status

@@ -199,7 +199,7 @@ modules:
           - error: "whois: connect to whois server failed: dial tcp `address`:43: i/o timeout"
             cause: The Agent host cannot connect to the WHOIS server, usually because a firewall blocks TCP port 43.
             fix: Allow outgoing connections from the Agent host to TCP port 43.
-          - error: "whois: connect to whois server failed: dial tcp: lookup `server`: no such host"
+          - error: "whois: connect to whois server failed: dial tcp: lookup `server` on `resolver`: no such host"
             cause: The Agent host cannot resolve the name of the WHOIS server.
             fix: Fix the DNS resolver of the Agent host. If it resolves other names, the WHOIS server no longer exists, and this integration cannot monitor the domain.
           - error: "whois: read from whois server failed: read tcp `address`: i/o timeout"

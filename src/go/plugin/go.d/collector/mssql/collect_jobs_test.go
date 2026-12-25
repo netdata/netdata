@@ -22,6 +22,7 @@ func TestCollector_JobExecutions(t *testing.T) {
 
 	tests := map[string]struct {
 		disabled bool
+		denied   bool          // the login can read only the jobs, so the other queries are not sent
 		last     *sqlmock.Rows // nil: the query fails
 		current  *sqlmock.Rows // nil: the query fails
 		want     map[string]float64
@@ -95,6 +96,19 @@ func TestCollector_JobExecutions(t *testing.T) {
 				"current_time":    9,
 			},
 		},
+		"no permission on history and activity": {
+			denied: true,
+			want: map[string]float64{
+				"status_unknown":  gap,
+				"status_ok":       gap,
+				"status_warning":  gap,
+				"status_error":    gap,
+				"status_canceled": gap,
+				"duration":        gap,
+				"age":             gap,
+				"current_time":    gap,
+			},
+		},
 		"activity unavailable": {
 			last: historyRows().AddRow("a", 1, 5, 16, 0),
 			want: map[string]float64{
@@ -114,9 +128,15 @@ func TestCollector_JobExecutions(t *testing.T) {
 			if test.disabled {
 				enabled, lastQuery, currentQuery = 0, queryJobLastExecutionsAll, queryJobCurrentExecutionsAll
 			}
-			m.ExpectQuery(queryJobs).WillReturnRows(jobRows().AddRow(" A ", " Backup ", enabled))
-			expectRowsOrError(m.ExpectQuery(lastQuery), test.last)
-			expectRowsOrError(m.ExpectQuery(currentQuery), test.current)
+			jobs := jobRows().AddRow(" A ", " Backup ", enabled)
+			if test.denied {
+				expectJobAccess(m, 1, 0, 0)
+				m.ExpectQuery(queryJobs).WillReturnRows(jobs)
+			} else {
+				expectJobInventory(m).WillReturnRows(jobs)
+				expectRowsOrError(m.ExpectQuery(lastQuery), test.last)
+				expectRowsOrError(m.ExpectQuery(currentQuery), test.current)
+			}
 
 			require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
 				c.collectJobs(ctx)
@@ -152,12 +172,18 @@ func expectRowsOrError(query *sqlmock.ExpectedQuery, rows *sqlmock.Rows) {
 func TestCollector_JobInventory(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectServer(m, "16.0", 0)
+	expectHadrEnabled(m, 0)
+	denied := false
 	// poll collects with the given inventory, or with a failing one when rows is nil.
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {
 		t.Helper()
 		expectRequired(m)
-		expectRowsOrError(m.ExpectQuery(queryJobs), rows)
+		expectOptional(m)
+		if denied {
+			expectJobAccess(m, 0, 0, 0)
+		} else {
+			expectRowsOrError(expectJobInventory(m), rows)
+		}
 		if wantExecutions {
 			m.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("a", 0, 3, 14, 0))
 			m.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows())
@@ -178,8 +204,8 @@ func TestCollector_JobInventory(t *testing.T) {
 	require.NotEmpty(t, copyCharts)
 	assert.Empty(t, removedCharts(plan))
 
-	// The inventory cannot be read: every chart stays and shows a gap.
-	for range 3 {
+	// The query fails, or the login lost its permission: every chart stays and shows a gap.
+	for _, denied = range []bool{false, true, false} {
 		assert.Empty(t, removedCharts(poll(nil, false)))
 		for _, job := range []string{"Backup", "Backup copy"} {
 			values := jobValues(c, job)

@@ -175,10 +175,19 @@ collector chart. See [First-sample storage](../../framework/jobruntime/README.md
   UPS `x` both render `load_usage_x`. Choose base IDs where none starts with another followed by `_`. Test such
   entities together and assert that each has every expected context: chart coverage alone misses a route that lost
   the collision.
+- Check whether a V2 chart can reuse a different entity's V1 ID across an upgrade. The Agent looks up existing charts
+  by `type.id` (`src/database/rrdset-index-id.c`). Moving the username from the start to the end of a chart ID can
+  make V1 user `user_traffic_vpn` and V2 user `vpn_user_traffic` both produce `user_traffic_vpn_user_traffic`.
+  Compare the rendered IDs with the old naming pattern, and avoid the overlap or record why such names do not occur.
 - Check distinct values of a single instance label too. For example, PgBouncer aliases `app.one` and `app_one`
   both produce the suffix `_app_one` (`chartengine/identity.go`). The store retains both series, but the planner
   combines their values in one chart. Compare coexisting instances against V1 and record any accepted loss of
   separation in the manifest and the collector's documented limits.
+- Check the labels the Agent stores as well as the IDs in the chart plan. For example, escaping a dot as `%2E`
+  gives BIND views `office.lan` and `office_2Elan` distinct IDs, but the Agent replaces `%` with `_` in label
+  values. Both views then appear as `office_2Elan` in filters. When encoding an identity, check the escape marker,
+  literal occurrences of that marker, and long common prefixes against `rrdlabels_sanitize_value` in
+  `src/libnetdata/sanitizers/sanitizers-labels.c` and the length limit in `src/database/rrdlabels.h`.
 - Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
   examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
   remain compatible; this permission does not authorize dropping an alert dependency.
@@ -220,6 +229,12 @@ clearer.
   partial collection must be deliberate, tested, and logged without per-cycle spam.
 - `Cleanup(ctx)` MUST preserve existing cleanup behavior and release any V2 Function or client resources added by the
   migration.
+
+Test a completely failed first poll separately from a partial one. After a successful `Check`, V1 can publish
+static chart definitions even when `Collect` returns no metrics. A V2 collection error aborts the cycle before
+chart planning, so definitions wait for a successful cycle. A partial poll can still publish every static chart
+with gaps for unavailable readings. For example, `vcsa` uses snapshot gauge measure sets with `NaN` for those
+readings. Record any difference in chart creation timing in the compatibility manifest.
 
 ## Metrics And Charts
 
@@ -283,6 +298,10 @@ context namespaces, and chart context leaves. V2 autogen also has `engine.autoge
 
 The migration MUST prove that contexts and dimension names match the old contract, including dynamically generated
 instances. Chart and dimension IDs follow "Chart And Dimension IDs"; changed IDs alone are not a migration blocker.
+
+Check whether V1 discovers instances before it finds any usable measurements. Test a valid report that identifies
+a new instance but supplies no values: if V1 creates its charts, V2 publishes them too, with gaps, instead of failing
+the poll. See `TestCollector_Collect` in the LVM collector.
 
 ## Config Rules
 

@@ -1,0 +1,15 @@
+<?xml version='1.0'?>
+<methodResponse>
+<fault>
+<value><struct>
+<member>
+<name>faultCode</name>
+<value><int>1</int></value>
+</member>
+<member>
+<name>faultString</name>
+<value><string>UNKNOWN_METHOD</string></value>
+</member>
+</struct></value>
+</fault>
+</methodResponse>

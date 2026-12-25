@@ -58,7 +58,7 @@ echo '{"status":200,"type":"table","columns":{},"data":[]}' | \
 
 Data responses of the logs Functions that `plugin/go.d/pkg/eventjournal` answers through the journal SDK do not
 match the schema: the SDK lists `facets` as an array and sets `help` to null. Validate their `info` response (it
-passes for `postgres:plan-history`), and check their data by reading entries back through the handler.
+passes for `postgres:plan-changes`), and check their data by reading entries back through the handler.
 
 ## Validate topology v1 fixtures
 
@@ -106,8 +106,8 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 `src/go/`:
 
 ```bash
-go test -tags=integration -race -count=1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+go test -tags=integration -race -count=1 -p 1 -v \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|QueryPlans|PlanHistorySQL|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|DeadlockInfo|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -115,10 +115,51 @@ The SQL tests execute the production aggregation and event-file queries with con
 cases cover Windows, Linux and Azure-style paths and overlapping filename prefixes; wildcard matching alone does not
 isolate a session's rollover files. These cases validate SQL behavior, not live Azure Storage access.
 
-The timeout test briefly occupies the Function pool with `WAITFOR`, then calls each Function with a shorter metrics
-timeout. It verifies that waiting for another Function uses the Function budget. Isolation tests hold one pool's
-connection while exercising the other: all three handlers must succeed with metrics busy, and full metric collection
-must succeed while a real handler queues on the busy Function pool. Additional cases cover concurrent first use and
+Run the plan tests on a disposable SQL Server with a `sysadmin` login. `PlanHistorySQL` uses controlled runtime
+rows in a temporary database to test overlapping executions, interval boundaries and timestamp precision.
+`QueryPlans` forces recompilation against real Query Store and checks plan changes, costs and restricted access.
+The tests drop the databases and login they create.
+
+The Query History tests use a `sysadmin` login to create temporary databases and a restricted login, then drop them.
+They hold a lock for several seconds and independently verify CPU and read totals. SQL Server 2017 and later also
+check wait totals and retained waits after disabling capture. On SQL Server 2016 the wait columns must be absent.
+
+When changing interval selection, compare a fixed window before and after `sys.sp_query_store_flush_db` without
+another execution. The active interval can split one plan and execution type across persisted and in-memory rows.
+The tests put the window boundary between those rows and check that runtime and wait totals stay consistent.
+
+The running-queries test needs a `sysadmin` login: it creates a database and logins with names of their own and drops
+them when it ends. It holds real locks and checks which session each blocked one is nested under, what an idle blocker
+shows, and what a login sees with and without the documented grant. Keep `-p 1`: while one package creates a database,
+SQL Server makes the database list that Functions of the other package read wait, and their short deadlines expire.
+
+The session-totals test checks the blocking and open transaction metrics against real locks, so nothing else may run on
+the server. The running-queries test compares the number of blocked sessions that the metrics count with the rows that
+name a blocker.
+
+The session-sampler and blocking-history tests need the same server for themselves. The sampler test exercises
+parallel workers with different wait types and durations. On SQL Server 2016 only the report recovery subtest
+is skipped. On SQL Server 2017 and later that subtest enables advanced options, sets `blocked process threshold`
+to 5 seconds and creates an Extended Events session. Cleanup restores both previous settings and drops the session.
+Its small event file stays in the SQL Server log folder. Allow about two minutes. The test waits for a real report,
+then releases the lock before the next live sample. It also checks that a blocker seen in reports and live
+samples receives credit only once.
+
+The deadlock tests need a `sysadmin` login. They trigger three deadlocks and read the files, ring buffer and a
+separate event session using only the documented grant. They check repeated deadlocks with different victims,
+a waiting statement beyond the captured batch, and matching reports across a time boundary. A small event file
+stays in the SQL Server log folder. The ring buffer check skips when SQL Server returns only part of the buffer.
+
+Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
+independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
+Agent. SQL Server reports on a best-effort basis, so a successful read cannot prove that every lock wait was reported.
+
+The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
+timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries and Deadlock Info
+connection tests disable idle reuse. Each checks that one physical connection serves the version probe and
+every read in a call on the appropriate pool.
+Isolation tests verify that every handler succeeds while the metrics connection is busy and that metrics collection
+succeeds while a handler queues on the busy Function pool. Additional cases cover concurrent first use and
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.
 A passing controlled-delay test establishes this timeout mode, not the cause of an unrelated production 504.
 

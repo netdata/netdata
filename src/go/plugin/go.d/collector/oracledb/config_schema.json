@@ -1,26 +1,26 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "OracleDB collector configuration.",
+    "title": "Oracle DB collector configuration.",
     "type": "object",
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
+        "default": 0
       },
       "dsn": {
         "title": "DSN",
-        "description": "Oracle server Data Source Name specifying the connection details.",
+        "description": "Connection string of the database, such as `oracle://netdata:password@127.0.0.1:1521/FREEPDB1`: user, password, listener address and port, and service name.",
         "type": "string",
         "default": ""
       },
@@ -29,12 +29,13 @@
         "description": "Query timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
-        "default": 1
+        "default": 2
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
-        "type": "string"
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string",
+        "default": ""
       },
       "ha": {
         "title": "High availability",
@@ -79,29 +80,29 @@
       },
       "functions": {
         "title": "Functions",
-        "description": "Configuration for Netdata functions exposed by this collector.",
+        "description": "Diagnostic queries that run when someone opens a Function in the dashboard, not on every collection.",
         "type": "object",
         "properties": {
           "top_queries": {
-            "title": "Top Queries",
-            "description": "Configuration for the top-queries function.",
+            "title": "Top queries",
+            "description": "Lists the SQL statements in the shared pool with the highest totals, from `V$SQLSTATS`.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the top-queries function.",
+                "description": "Turns off the `top-queries` Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout in seconds. Set to 0 to use the collector's timeout.",
+                "description": "Query timeout for `top-queries` requests, in seconds. Zero uses the job `timeout`.",
                 "type": "number",
                 "minimum": 0
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of queries to return. Set to 0 to use the default (500).",
+                "description": "Maximum number of statements `top-queries` returns. Zero uses the built-in 500.",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
@@ -110,25 +111,25 @@
             }
           },
           "running_queries": {
-            "title": "Running Queries",
-            "description": "Configuration for the running-queries function.",
+            "title": "Running queries",
+            "description": "Lists the SQL statements that user sessions are running right now, from `V$SESSION`.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the running-queries function.",
+                "description": "Turns off the `running-queries` Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout in seconds. Set to 0 to use the collector's timeout.",
+                "description": "Query timeout for `running-queries` requests, in seconds. Zero uses the job `timeout`.",
                 "type": "number",
                 "minimum": 0
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of queries to return. Set to 0 to use the default (500).",
+                "description": "Maximum number of statements `running-queries` returns. Zero uses the built-in 500.",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
@@ -188,8 +189,16 @@
         }
       ]
     },
+    "dsn": {
+      "ui:widget": "password",
+      "ui:placeholder": "oracle://netdata:${env+urienc:ORACLE_PASSWORD}@127.0.0.1:1521/FREEPDB1",
+      "ui:help": "- Service name: `oracle://netdata:password@127.0.0.1:1521/FREEPDB1`\n- SID: `oracle://netdata:password@127.0.0.1:1521/?SID=FREE`\n- TLS listener: `oracle://netdata:password@127.0.0.1:2484/FREEPDB1?SSL=true`. The server certificate is checked against the system's trusted CAs, or against an Oracle auto-login wallet given as `WALLET=/path/to/wallet`, the directory that holds `cwallet.sso`. `SSL VERIFY=false` skips the check.\n\nIn a multitenant database, a job monitors the container it connects to. Connect to the root with a common user (`c##netdata` is written `c%23%23netdata`) for the activity and wait classes of the whole instance, or to a pluggable database (PDB) for its own activity and tablespaces.\n\nThe port is required. Percent-encode reserved characters in the user name and password (`@` as `%40`). The password can come from a secret: `${env+urienc:ORACLE_PASSWORD}` reads it from an environment variable and percent-encodes it."
+    },
+    "timeout": {
+      "ui:help": "Applies to the connection check and to each of the four queries of a collection separately. Decimals are accepted: `0.5` is 500 ms."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -202,26 +211,15 @@
         "ui:placeholder": "dc1"
       }
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "dsn": {
-      "ui:help": "Format is `oracle://username:password@host:port/service`.",
-      "ui:placeholder": "oracle://username:password@host:port/service?param1=value1&...&paramN=valueN",
-      "ui:widget": "password"
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
     "functions": {
       "top_queries": {
         "disabled": {
-          "ui:help": "WARNING: Query text may contain unmasked sensitive literals (PII)."
+          "ui:help": "The Function returns raw SQL text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         }
       },
       "running_queries": {
         "disabled": {
-          "ui:help": "WARNING: Query text may contain unmasked sensitive literals (PII)."
+          "ui:help": "The Function returns raw SQL text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         }
       }
     }

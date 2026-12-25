@@ -3526,7 +3526,7 @@ modules:
         description: ''
     overview:
       data_collection:
-        metrics_description: Monitor Cyberpower PDU (pdu) with Netdata over SNMP. Netdata recognizes the device automatically by its `sysObjectID` (recognized across 1 device identifiers) and collects the metrics this profile declares — on top of the generic SNMP baseline — with no manual OID configuration.
+        metrics_description: Monitor Cyberpower PDU (pdu) with Netdata over SNMP. Netdata recognizes the device automatically by its `sysObjectID` (recognized across 2 device identifiers) and collects the metrics this profile declares — on top of the generic SNMP baseline — with no manual OID configuration.
         method_description: Netdata's SNMP collector matches the device to the **cyberpower-pdu.yaml** profile via `sysObjectID`/`sysDescr`, then polls the OIDs it declares.
       supported_platforms:
         include: []
@@ -10141,13 +10141,13 @@ modules:
       plugin_name: go.d.plugin
       module_name: snmp_traps
       monitored_instance:
-        name: 4Rf Communications Ltd SNMP Traps
+        name: 4RF SNMP Traps
         link: ''
         categories:
           - network-performance-monitoring.traps
         icon_filename: SNMP.png
       keywords:
-        - 4rf-communications-ltd
+        - 4rf
         - snmp
         - trap
         - traps
@@ -10161,8 +10161,8 @@ modules:
         description: ''
     overview:
       data_collection:
-        metrics_description: Receive, decode, and store SNMP traps and INFORMs from 4Rf Communications Ltd devices with Netdata. The bundled 4Rf Communications Ltd trap profile decodes 69 trap definitions across 2 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
-        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the 4Rf Communications Ltd enterprise OID space, and decodes the varbinds using the bundled 4Rf Communications Ltd trap profile. No per-trap configuration.
+        metrics_description: Receive, decode, and store SNMP traps and INFORMs from 4RF devices with Netdata. The bundled 4RF trap profile decodes 69 trap definitions across 2 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
+        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the 4RF enterprise OID space, and decodes the varbinds using the bundled 4RF trap profile. No per-trap configuration.
       supported_platforms:
         include: []
         exclude: []
@@ -10171,7 +10171,7 @@ modules:
         description: ''
       default_behavior:
         auto_detection:
-          description: Traps from 4Rf Communications Ltd devices are decoded automatically once the device is pointed at the Agent's trap listener.
+          description: Traps from 4RF devices are decoded automatically once the device is pointed at the Agent's trap listener.
         limits:
           description: ''
         performance_impact:
@@ -10182,7 +10182,7 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: "Netdata decodes **69 trap definitions** from 4Rf Communications Ltd across **2 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 2 · `crit` 2 · `err` 2 · `warning` 59 · `notice` 3 · `info` 1\n\n**By category:** `state_change` 14 · `config_change` 1 · `diagnostic` 54\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `APRISAXE-EVENTS-4RF` | 66 |\n| `COMMON-4RF` | 3 |\n\n### Sample decoded traps\n\n- `COMMON-4RF::fourRFResetEvent`\n- `COMMON-4RF::fourRFMibBackupStatusEvent`\n- `COMMON-4RF::fouRFUploadStatusEvent`\n- `APRISAXE-EVENTS-4RF::aprisaXEThresholdAlarmEvent`\n- `APRISAXE-EVENTS-4RF::aprisaXERxSynthOutOfLockAlarmEvent`"
+      description: "Netdata decodes **69 trap definitions** from 4RF across **2 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 2 · `crit` 2 · `err` 2 · `warning` 59 · `notice` 3 · `info` 1\n\n**By category:** `state_change` 14 · `config_change` 1 · `diagnostic` 54\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `APRISAXE-EVENTS-4RF` | 66 |\n| `COMMON-4RF` | 3 |\n\n### Sample decoded traps\n\n- `COMMON-4RF::fourRFResetEvent`\n- `COMMON-4RF::fourRFMibBackupStatusEvent`\n- `COMMON-4RF::fouRFUploadStatusEvent`\n- `APRISAXE-EVENTS-4RF::aprisaXEThresholdAlarmEvent`\n- `APRISAXE-EVENTS-4RF::aprisaXERxSynthOutOfLockAlarmEvent`"
       availability: []
       scopes: []
   - meta:
@@ -22337,54 +22337,6 @@ modules:
       plugin_name: go.d.plugin
       module_name: snmp_traps
       monitored_instance:
-        name: Enlogic Systems LLC SNMP Traps
-        link: ''
-        categories:
-          - network-performance-monitoring.traps
-        icon_filename: SNMP.png
-      keywords:
-        - enlogic-systems-llc
-        - snmp
-        - trap
-        - traps
-        - inform
-        - notification
-        - npm
-      related_resources:
-        integrations:
-          list: []
-      info_provided_to_referring_integrations:
-        description: ''
-    overview:
-      data_collection:
-        metrics_description: Receive, decode, and store SNMP traps and INFORMs from Enlogic Systems LLC devices with Netdata. The bundled Enlogic Systems LLC trap profile decodes 148 trap definitions across 2 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
-        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the Enlogic Systems LLC enterprise OID space, and decodes the varbinds using the bundled Enlogic Systems LLC trap profile. No per-trap configuration.
-      supported_platforms:
-        include: []
-        exclude: []
-      multi_instance: true
-      additional_permissions:
-        description: ''
-      default_behavior:
-        auto_detection:
-          description: Traps from Enlogic Systems LLC devices are decoded automatically once the device is pointed at the Agent's trap listener.
-        limits:
-          description: ''
-        performance_impact:
-          description: ''
-    setup: *id006
-    troubleshooting: *id005
-    metrics:
-      folding:
-        title: Metrics
-        enabled: false
-      description: "Netdata decodes **148 trap definitions** from Enlogic Systems LLC across **2 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 2 · `crit` 4 · `err` 8 · `warning` 36 · `notice` 92 · `info` 6\n\n**By category:** `state_change` 40 · `config_change` 39 · `security` 21 · `auth` 16 · `diagnostic` 32\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `ENLOGIC-PDU2-MIB` | 95 |\n| `ENLOGIC-PDU-MIB` | 53 |\n\n### Sample decoded traps\n\n- `ENLOGIC-PDU2-MIB::networkCardStart`\n- `ENLOGIC-PDU2-MIB::networkCardReset`\n- `ENLOGIC-PDU2-MIB::userLogin`\n- `ENLOGIC-PDU2-MIB::userLogoff`\n- `ENLOGIC-PDU2-MIB::userAuthenticationFailed`"
-      availability: []
-      scopes: []
-  - meta:
-      plugin_name: go.d.plugin
-      module_name: snmp_traps
-      monitored_instance:
         name: Enterasys Networks SNMP Traps
         link: ''
         categories:
@@ -28438,54 +28390,6 @@ modules:
       plugin_name: go.d.plugin
       module_name: snmp_traps
       monitored_instance:
-        name: Kevin Ether Boulain SNMP Traps
-        link: ''
-        categories:
-          - network-performance-monitoring.traps
-        icon_filename: SNMP.png
-      keywords:
-        - kevin-ether-boulain
-        - snmp
-        - trap
-        - traps
-        - inform
-        - notification
-        - npm
-      related_resources:
-        integrations:
-          list: []
-      info_provided_to_referring_integrations:
-        description: ''
-    overview:
-      data_collection:
-        metrics_description: Receive, decode, and store SNMP traps and INFORMs from Kevin Ether Boulain devices with Netdata. The bundled Kevin Ether Boulain trap profile decodes 109 trap definitions across 12 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
-        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the Kevin Ether Boulain enterprise OID space, and decodes the varbinds using the bundled Kevin Ether Boulain trap profile. No per-trap configuration.
-      supported_platforms:
-        include: []
-        exclude: []
-      multi_instance: true
-      additional_permissions:
-        description: ''
-      default_behavior:
-        auto_detection:
-          description: Traps from Kevin Ether Boulain devices are decoded automatically once the device is pointed at the Agent's trap listener.
-        limits:
-          description: ''
-        performance_impact:
-          description: ''
-    setup: *id006
-    troubleshooting: *id005
-    metrics:
-      folding:
-        title: Metrics
-        enabled: false
-      description: "Netdata decodes **109 trap definitions** from Kevin Ether Boulain across **12 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 1 · `crit` 25 · `err` 2 · `warning` 34 · `notice` 45 · `info` 1 · `debug` 1\n\n**By category:** `state_change` 10 · `config_change` 3 · `security` 1 · `diagnostic` 94 · `unknown` 1\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `SUN-HW-TRAP-MIB` | 80 |\n| `SUN-PLATFORM-MIB` | 12 |\n| `SUNMANAGEMENTCENTER-TRAP-MIB` | 4 |\n| `TRAPS-SUNMANAGEMENTCENTER-MIB` | 4 |\n| `JVM-MANAGEMENT-MIB` | 2 |\n| `LEAN-MIB` | 1 |\n| `SMA-NOTIFICATION-MIB` | 1 |\n| `SUN-CLUSTER-EVENTS-MIB` | 1 |\n| `SUN-FM-MIB` | 1 |\n| `SUN-SNMP-NETRA-CT-RSC-MIB` | 1 |\n| `SUN-T300-MIB` | 1 |\n| `SUNSTORAGEAGENT-NOTIFICATION-MIB` | 1 |\n\n### Sample decoded traps\n\n- `LEAN-MIB::frPVCConnectStatusChange`\n- `SMA-NOTIFICATION-MIB::statusChange`\n- `SUNMANAGEMENTCENTER-TRAP-MIB::statusChange`\n- `SUNMANAGEMENTCENTER-TRAP-MIB::valueRefresh`\n- `TRAPS-SUNMANAGEMENTCENTER-MIB::event`"
-      availability: []
-      scopes: []
-  - meta:
-      plugin_name: go.d.plugin
-      module_name: snmp_traps
-      monitored_instance:
         name: Knuerr AG SNMP Traps
         link: ''
         categories:
@@ -34241,6 +34145,54 @@ modules:
         title: Metrics
         enabled: false
       description: "Netdata decodes **860 trap definitions** from Nutanix Inc across **1 MIB** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 11 · `crit` 152 · `err` 31 · `warning` 623 · `notice` 42 · `info` 1\n\n**By category:** `state_change` 97 · `config_change` 21 · `security` 19 · `auth` 2 · `license` 17 · `diagnostic` 704\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `NUTANIX-MIB` | 860 |\n\n### Sample decoded traps\n\n- `NUTANIX-MIB::ntxTrap`\n- `NUTANIX-MIB::ntxTrapResolved`\n- `NUTANIX-MIB::ntxTrapClusterRunningOutOfStorageCapacitylowRunway`\n- `NUTANIX-MIB::ntxTrapClusterRunningOutOfCPUCapacitylowRunway`\n- `NUTANIX-MIB::ntxTrapNodeRunningOutOfCPUCapacitylowRunway`"
+      availability: []
+      scopes: []
+  - meta:
+      plugin_name: go.d.plugin
+      module_name: snmp_traps
+      monitored_instance:
+        name: nVent Electric PLC SNMP Traps
+        link: ''
+        categories:
+          - network-performance-monitoring.traps
+        icon_filename: SNMP.png
+      keywords:
+        - nvent-electric-plc
+        - snmp
+        - trap
+        - traps
+        - inform
+        - notification
+        - npm
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ''
+    overview:
+      data_collection:
+        metrics_description: Receive, decode, and store SNMP traps and INFORMs from nVent Electric PLC devices with Netdata. The bundled nVent Electric PLC trap profile decodes 148 trap definitions across 2 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
+        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the nVent Electric PLC enterprise OID space, and decodes the varbinds using the bundled nVent Electric PLC trap profile. No per-trap configuration.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: ''
+      default_behavior:
+        auto_detection:
+          description: Traps from nVent Electric PLC devices are decoded automatically once the device is pointed at the Agent's trap listener.
+        limits:
+          description: ''
+        performance_impact:
+          description: ''
+    setup: *id006
+    troubleshooting: *id005
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: "Netdata decodes **148 trap definitions** from nVent Electric PLC across **2 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 2 · `crit` 4 · `err` 8 · `warning` 36 · `notice` 92 · `info` 6\n\n**By category:** `state_change` 40 · `config_change` 39 · `security` 21 · `auth` 16 · `diagnostic` 32\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `ENLOGIC-PDU2-MIB` | 95 |\n| `ENLOGIC-PDU-MIB` | 53 |\n\n### Sample decoded traps\n\n- `ENLOGIC-PDU2-MIB::networkCardStart`\n- `ENLOGIC-PDU2-MIB::networkCardReset`\n- `ENLOGIC-PDU2-MIB::userLogin`\n- `ENLOGIC-PDU2-MIB::userLogoff`\n- `ENLOGIC-PDU2-MIB::userAuthenticationFailed`"
       availability: []
       scopes: []
   - meta:
@@ -42552,6 +42504,54 @@ modules:
       plugin_name: go.d.plugin
       module_name: snmp_traps
       monitored_instance:
+        name: Sun Microsystems SNMP Traps
+        link: ''
+        categories:
+          - network-performance-monitoring.traps
+        icon_filename: SNMP.png
+      keywords:
+        - sun-microsystems
+        - snmp
+        - trap
+        - traps
+        - inform
+        - notification
+        - npm
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ''
+    overview:
+      data_collection:
+        metrics_description: Receive, decode, and store SNMP traps and INFORMs from Sun Microsystems devices with Netdata. The bundled Sun Microsystems trap profile decodes 109 trap definitions across 12 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
+        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the Sun Microsystems enterprise OID space, and decodes the varbinds using the bundled Sun Microsystems trap profile. No per-trap configuration.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: ''
+      default_behavior:
+        auto_detection:
+          description: Traps from Sun Microsystems devices are decoded automatically once the device is pointed at the Agent's trap listener.
+        limits:
+          description: ''
+        performance_impact:
+          description: ''
+    setup: *id006
+    troubleshooting: *id005
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: "Netdata decodes **109 trap definitions** from Sun Microsystems across **12 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `alert` 1 · `crit` 25 · `err` 2 · `warning` 34 · `notice` 45 · `info` 1 · `debug` 1\n\n**By category:** `state_change` 10 · `config_change` 3 · `security` 1 · `diagnostic` 94 · `unknown` 1\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `SUN-HW-TRAP-MIB` | 80 |\n| `SUN-PLATFORM-MIB` | 12 |\n| `SUNMANAGEMENTCENTER-TRAP-MIB` | 4 |\n| `TRAPS-SUNMANAGEMENTCENTER-MIB` | 4 |\n| `JVM-MANAGEMENT-MIB` | 2 |\n| `LEAN-MIB` | 1 |\n| `SMA-NOTIFICATION-MIB` | 1 |\n| `SUN-CLUSTER-EVENTS-MIB` | 1 |\n| `SUN-FM-MIB` | 1 |\n| `SUN-SNMP-NETRA-CT-RSC-MIB` | 1 |\n| `SUN-T300-MIB` | 1 |\n| `SUNSTORAGEAGENT-NOTIFICATION-MIB` | 1 |\n\n### Sample decoded traps\n\n- `LEAN-MIB::frPVCConnectStatusChange`\n- `SMA-NOTIFICATION-MIB::statusChange`\n- `SUNMANAGEMENTCENTER-TRAP-MIB::statusChange`\n- `SUNMANAGEMENTCENTER-TRAP-MIB::valueRefresh`\n- `TRAPS-SUNMANAGEMENTCENTER-MIB::event`"
+      availability: []
+      scopes: []
+  - meta:
+      plugin_name: go.d.plugin
+      module_name: snmp_traps
+      monitored_instance:
         name: Super Micro Computer Inc SNMP Traps
         link: ''
         categories:
@@ -47256,13 +47256,13 @@ modules:
       plugin_name: go.d.plugin
       module_name: snmp_traps
       monitored_instance:
-        name: Westermo Teleindustri AB SNMP Traps
+        name: Westermo Network Technologies AB SNMP Traps
         link: ''
         categories:
           - network-performance-monitoring.traps
         icon_filename: SNMP.png
       keywords:
-        - westermo-teleindustri-ab
+        - westermo-network-technologies-ab
         - snmp
         - trap
         - traps
@@ -47276,8 +47276,8 @@ modules:
         description: ''
     overview:
       data_collection:
-        metrics_description: Receive, decode, and store SNMP traps and INFORMs from Westermo Teleindustri AB devices with Netdata. The bundled Westermo Teleindustri AB trap profile decodes 56 trap definitions across 7 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
-        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the Westermo Teleindustri AB enterprise OID space, and decodes the varbinds using the bundled Westermo Teleindustri AB trap profile. No per-trap configuration.
+        metrics_description: Receive, decode, and store SNMP traps and INFORMs from Westermo Network Technologies AB devices with Netdata. The bundled Westermo Network Technologies AB trap profile decodes 56 trap definitions across 7 MIBs into structured journal events with named, typed varbinds — searchable and filterable in the Logs tab.
+        method_description: Netdata's SNMP trap listener receives traps on UDP/162, matches them to the Westermo Network Technologies AB enterprise OID space, and decodes the varbinds using the bundled Westermo Network Technologies AB trap profile. No per-trap configuration.
       supported_platforms:
         include: []
         exclude: []
@@ -47286,7 +47286,7 @@ modules:
         description: ''
       default_behavior:
         auto_detection:
-          description: Traps from Westermo Teleindustri AB devices are decoded automatically once the device is pointed at the Agent's trap listener.
+          description: Traps from Westermo Network Technologies AB devices are decoded automatically once the device is pointed at the Agent's trap listener.
         limits:
           description: ''
         performance_impact:
@@ -47297,7 +47297,7 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: "Netdata decodes **56 trap definitions** from Westermo Teleindustri AB across **7 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `emerg` 1 · `crit` 4 · `err` 1 · `warning` 31 · `notice` 17 · `info` 2\n\n**By category:** `state_change` 19 · `security` 2 · `diagnostic` 35\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `WESTERMO-WEOS-MIB` | 32 |\n| `WESTERMO-TRAP-MIB` | 7 |\n| `WESTERMO-EVENT-MIB` | 6 |\n| `WESTERMO-LYNX-MIB` | 4 |\n| `WESTERMO-MRD-300-MIB` | 3 |\n| `WESTERMO-FRNT-MIB` | 2 |\n| `WESTERMO-WEOS-TECHPREVIEW-MIB` | 2 |\n\n### Sample decoded traps\n\n- `WESTERMO-LYNX-MIB::statWarning`\n- `WESTERMO-LYNX-MIB::statNoWarning`\n- `WESTERMO-LYNX-MIB::linkUpChangeWarning`\n- `WESTERMO-LYNX-MIB::linkDownChangeWarning`\n- `WESTERMO-MRD-300-MIB::wirelessState`"
+      description: "Netdata decodes **56 trap definitions** from Westermo Network Technologies AB across **7 MIBs** into structured journal events. A trap is decoded **only if the device actually sends it**; inclusion here means the profile can decode it.\n\n**By severity:** `emerg` 1 · `crit` 4 · `err` 1 · `warning` 31 · `notice` 17 · `info` 2\n\n**By category:** `state_change` 19 · `security` 2 · `diagnostic` 35\n\n### Coverage by MIB\n\n| MIB | Trap definitions |\n|:----|----:|\n| `WESTERMO-WEOS-MIB` | 32 |\n| `WESTERMO-TRAP-MIB` | 7 |\n| `WESTERMO-EVENT-MIB` | 6 |\n| `WESTERMO-LYNX-MIB` | 4 |\n| `WESTERMO-MRD-300-MIB` | 3 |\n| `WESTERMO-FRNT-MIB` | 2 |\n| `WESTERMO-WEOS-TECHPREVIEW-MIB` | 2 |\n\n### Sample decoded traps\n\n- `WESTERMO-LYNX-MIB::statWarning`\n- `WESTERMO-LYNX-MIB::statNoWarning`\n- `WESTERMO-LYNX-MIB::linkUpChangeWarning`\n- `WESTERMO-LYNX-MIB::linkDownChangeWarning`\n- `WESTERMO-MRD-300-MIB::wirelessState`"
       availability: []
       scopes: []
   - meta:

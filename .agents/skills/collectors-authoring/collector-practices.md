@@ -34,9 +34,9 @@ dimension names remain stable.
 
 ### 1.4 Gaps are data
 
-When you cannot measure a value this iteration, emit nothing for that dimension. The dashboard renders the gap; the user
-knows collection is broken. Defaulting to `0` fabricates a working state and hides the bug. Past pain in
-`src/collectors/proc.plugin/proc_net_dev.c` (search `shouldn't use 0 value, but NULL`).
+Use zero only for a measured zero. In go.d V2 an updated chart can blank a missing dimension, but omitting all its
+series sends no update. Use `src/go/pkg/metrix/README.md#optional-and-expected-observations` for explicit gaps.
+The Netdata Agent can still interpolate between readings. Verify the collector's signal separately from storage.
 
 Sources that keep cumulative counters per entry and evict or reset entries independently (`pg_stat_statements`,
 statement-digest tables, plan caches) can lose entries between reads. Compute deltas per entry. A lower counter
@@ -198,11 +198,10 @@ schema checks). Go test shape (table-driven, `map[string]struct{}`) is the root 
   interval is not a completion guarantee; if the collector promises a whole-cycle deadline, that promise is an
   explicit design decision with its own test.
 
-A fresh V1 result map is a current-cycle snapshot, not rebuilding the static metric surface.
-`src/go/plugin/framework/collectorapi/collector.go` defines that return shape; AP
-(`src/go/plugin/go.d/collector/ap/collect.go`) emits fields conditionally. Reusing an uncleared map can fabricate stale
-measurements. Optimize measured material costs while preserving omission semantics; do not mandate pooling or
-persistent result maps. V2 instrument reuse and expensive parser/client reuse remain separate requirements.
+A fresh V1 result map is a current-cycle snapshot (`src/go/plugin/framework/collectorapi/collector.go`). Reusing an
+uncleared map can fabricate stale measurements for fields omitted this cycle. Preserve omission semantics when
+optimizing measured costs. Do not mandate pooling or persistent result maps. V2 instrument reuse and expensive
+parser/client reuse remain separate requirements.
 
 ### 2.3 Error handling
 

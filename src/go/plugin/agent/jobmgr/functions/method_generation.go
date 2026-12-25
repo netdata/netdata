@@ -34,8 +34,9 @@ type methodGeneration struct {
 	methods map[string]funcapi.FunctionConfig // method configs by method ID
 	bundles map[string]*functionBundle        // stable handler bundles by job name; agent uses ""
 
-	selectorMu  *sync.RWMutex // shared with module poll commits for multi-job gated methods
-	cleanupOnce sync.Once     // releases this generation's bundle references once
+	requiredJobs *moduleJobs   // optional live dependency of a process provider
+	selectorMu   *sync.RWMutex // shared with module poll commits for multi-job gated methods
+	cleanupOnce  sync.Once     // releases this generation's bundle references once
 }
 
 func newMethodGeneration(
@@ -139,6 +140,9 @@ func (mg *methodGeneration) handle(ctx context.Context, input HandlerInput) (lif
 	if !ok {
 		return functionErrorResult(404, "unknown method %q", input.Method)
 	}
+	if mg.requiredJobs != nil && !mg.requiredJobs.hasRunning() {
+		return functionErrorResult(404, "unknown function %q", input.Method)
+	}
 	if slices.Contains(input.Args, "info") {
 		selectableJob := mg.sharedJobSelectable()
 		boundInfo := !method.RawRequest && !selectableJob
@@ -155,7 +159,7 @@ func (mg *methodGeneration) handle(ctx context.Context, input HandlerInput) (lif
 	if err != nil {
 		return functionResponseError(err)
 	}
-	return bundle.invoke(ctx, func(callCtx context.Context) (lifecycle.SealedResult, error) {
+	return bundle.invoke(ctx, method.ID, func(callCtx context.Context) (lifecycle.SealedResult, error) {
 		return mg.invokeResolved(callCtx, input, method, jobName, job, bundle.handler)
 	})
 }
@@ -303,7 +307,7 @@ func (mg *methodGeneration) availableJobNames(methodID string) []string {
 		mg.selectorMu.RLock()
 	}
 	for name, bundle := range mg.bundles {
-		if bundle.job != nil && bundle.available(methodID) && bundle.job.IsRunning() {
+		if bundle.available(methodID) {
 			names = append(names, name)
 		}
 	}

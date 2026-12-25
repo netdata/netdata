@@ -7,6 +7,39 @@
 #include "database/rrd.h"
 #include "nrpc/nrpc.h"
 
+// The registration lives in the node, independently of collector health and saved data.
+// Revision zero is reserved for unnegotiated traffic.
+enum dyncfg_phase {
+    DYNCFG_LEGACY,
+    DYNCFG_ADDING,
+    DYNCFG_PENDING,
+    DYNCFG_UNCERTAIN,
+    DYNCFG_ADOPTED,
+    DYNCFG_BLOCKED,
+    DYNCFG_WITHDRAWN,
+};
+
+struct dyncfg_registration {
+    char generation[DYNCFG_GENERATION_SIZE];
+    uint64_t parent;
+    uint64_t binding;
+    uint64_t revision;
+    uint64_t delivery;
+    uint64_t health;
+    uint64_t edit_revision;
+    uint64_t stock_add;
+    usec_t deadline;
+    usec_t edit_deadline;
+    enum dyncfg_phase phase;
+    bool published;
+    bool via_template;
+    bool add_saved;
+    bool hidden;
+    bool disable_requested;
+    bool policy_pending;
+    DYNCFG_CMDS mutation;
+};
+
 typedef struct dyncfg {
     ND_UUID host_uuid;
     STRING *function;
@@ -14,6 +47,7 @@ typedef struct dyncfg {
     STRING *path;
     DYNCFG_CMDS cmds;
     DYNCFG_TYPE type;
+    struct dyncfg_registration registration;
 
     HTTP_ACCESS view_access;
     HTTP_ACCESS edit_access;
@@ -26,10 +60,11 @@ typedef struct dyncfg {
         usec_t modified_ut;
     } current;
 
-    struct {
+    struct dyncfg_saved_state {
         uint32_t saves;
         bool restart_required;
         bool plugin_rejected;
+        bool invalid_payload;
         bool user_disabled;
         DYNCFG_STATUS status;
         DYNCFG_SOURCE_TYPE source_type;
@@ -78,10 +113,42 @@ struct dyncfg_globals {
 
 extern struct dyncfg_globals dyncfg_globals;
 
+// Hold both IDs in a fixed order for parent/child transitions. Release before
+// any dispatch, including synchronous error callbacks and progress reports.
+typedef struct {
+    netdata_mutex_t *first, *second;
+} DYNCFG_GUARD;
+void dyncfg_guards_init(void);
+void dyncfg_guards_destroy(void);
+DYNCFG_GUARD dyncfg_lock(const char *id);
+void dyncfg_unlock(DYNCFG_GUARD *guard);
+#define CLEAN_DYNCFG_GUARD __attribute__((cleanup(dyncfg_unlock))) DYNCFG_GUARD
+
+struct dyncfg_delivery;
+uint64_t dyncfg_revision(void);
+void dyncfg_begin_add(DYNCFG *df, uint64_t parent, uint64_t revision, usec_t deadline);
+bool dyncfg_retire_private_child(const char *id, DYNCFG *df, uint64_t parent);
+bool dyncfg_registration_matches(DYNCFG *df, struct nrpc_transport *transport, const char *generation);
+bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old);
+struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *s, DYNCFG *df);
+void dyncfg_restore_children(const char *id, uint64_t binding, DYNCFG_CMDS cmd);
+void dyncfg_deliver(struct dyncfg_delivery *delivery);
+void dyncfg_restore_result(BUFFER *wb, int code, void *data);
+int dyncfg_restore_dispatch(struct nrpc_request *req, char **words, size_t count);
+bool dyncfg_registration_busy(DYNCFG *df);
+struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd);
+void dyncfg_pending_disable(const char *id, DYNCFG *df, BUFFER *command, BUFFER **payload);
+struct dyncfg_delivery *dyncfg_restore_begin(const char *id, DYNCFG *df, DYNCFG *parent, bool retry);
+DYNCFG *dyncfg_lookup(const char *id);
+DYNCFG *dyncfg_parent(DYNCFG *df);
+bool dyncfg_waiting_for_template(DYNCFG *df);
+
 void dyncfg_load_all(void);
-void dyncfg_file_load(const char *filename);
-void dyncfg_file_save(const char *id, DYNCFG *df);
-void dyncfg_file_delete(const char *id);
+bool dyncfg_file_save(const char *id, DYNCFG *df);
+bool dyncfg_file_delete(const char *id);
+bool dyncfg_file_unsafe(const char *id);
+bool dyncfg_file_present(const char *id);
+void dyncfg_files_shutdown(void);
 bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size);
 
 // Returns the canonical command mask a node should advertise given its type
@@ -95,9 +162,6 @@ bool dyncfg_get_schema(const char *id, BUFFER *dst);
 
 void dyncfg_echo_cb(BUFFER *wb, int code, void *result_cb_data);
 void dyncfg_echo(const DICTIONARY_ITEM *item, DYNCFG *df, const char *id, DYNCFG_CMDS cmd);
-void dyncfg_echo_update(const DICTIONARY_ITEM *item, DYNCFG *df, const char *id);
-void dyncfg_echo_add(const DICTIONARY_ITEM *item_template, const DICTIONARY_ITEM *item_job, DYNCFG *df_template, DYNCFG *df_job, const char *template_id, const char *job_name);
-
 // spec->transport must be the plugin transport when spec->handler_data is one
 // (the pluginsd path and the template fan-out), NULL for every other caller.
 // overwrite_cb stays a separate positional parameter because it discriminates
@@ -109,6 +173,11 @@ const DICTIONARY_ITEM *dyncfg_add_internal(const struct dyncfg_add_spec *spec, b
 
 int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data);
 void dyncfg_cleanup(DYNCFG *v);
+
+// the most words a command may have: "config <id> <cmd>", plus "<name>" for the commands that take one
+static inline size_t dyncfg_cmd_max_words(DYNCFG_CMDS cmd) {
+    return (cmd == DYNCFG_CMD_ADD || cmd == DYNCFG_CMD_TEST || cmd == DYNCFG_CMD_USERCONFIG) ? 4 : 3;
+}
 
 const DICTIONARY_ITEM *dyncfg_get_template_of_new_job(const char *job_id);
 

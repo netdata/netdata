@@ -1,0 +1,194 @@
+version: v1
+context_namespace: chrony
+groups:
+  - family: stratum
+    metrics:
+      - tracking_stratum
+    charts:
+      - context: stratum
+        title: Distance to the reference clock
+        units: level
+        dimensions:
+          - selector: tracking_stratum
+            name: stratum
+  - family: correction
+    metrics:
+      - tracking_current_correction
+    charts:
+      - context: current_correction
+        title: Current correction
+        units: seconds
+        priority: 70001
+        dimensions:
+          - selector: tracking_current_correction
+            name: current_correction
+            options:
+              divisor: 1000000000
+  - family: root
+    metrics:
+      - tracking_root_delay
+      - tracking_root_dispersion
+    charts:
+      - context: root_delay
+        title: Network path delay to stratum-1
+        units: seconds
+        priority: 70002
+        dimensions:
+          - selector: tracking_root_delay
+            name: root_delay
+            options:
+              divisor: 1000000000
+      - context: root_dispersion
+        title: Dispersion accumulated back to stratum-1
+        units: seconds
+        priority: 70003
+        dimensions:
+          - selector: tracking_root_dispersion
+            name: root_dispersion
+            options:
+              divisor: 1000000000
+  - family: offset
+    metrics:
+      - tracking_last_offset
+      - tracking_rms_offset
+    charts:
+      - context: last_offset
+        title: Offset on the last clock update
+        units: seconds
+        priority: 70004
+        dimensions:
+          - selector: tracking_last_offset
+            name: offset
+            options:
+              divisor: 1000000000
+      - context: rms_offset
+        title: Long-term average of the offset value
+        units: seconds
+        priority: 70005
+        dimensions:
+          - selector: tracking_rms_offset
+            name: offset
+            options:
+              divisor: 1000000000
+  - family: frequency
+    metrics:
+      - tracking_frequency
+      - tracking_residual_frequency
+      - tracking_skew
+    charts:
+      - context: frequency
+        title: Frequency
+        units: ppm
+        priority: 70006
+        dimensions:
+          - selector: tracking_frequency
+            name: frequency
+            options:
+              divisor: 1000000000
+      - context: residual_frequency
+        title: Residual frequency
+        units: ppm
+        priority: 70007
+        dimensions:
+          - selector: tracking_residual_frequency
+            name: residual_frequency
+            options:
+              divisor: 1000000000
+      - context: skew
+        title: Skew
+        units: ppm
+        priority: 70008
+        dimensions:
+          - selector: tracking_skew
+            name: skew
+            options:
+              divisor: 1000000000
+  - family: updates
+    metrics:
+      - tracking_update_interval
+      - tracking_ref_measurement_time
+    charts:
+      - context: update_interval
+        title: Interval between the last two clock updates
+        units: seconds
+        priority: 70009
+        dimensions:
+          - selector: tracking_update_interval
+            name: update_interval
+            options:
+              divisor: 1000000000
+      - context: ref_measurement_time
+        title: Time since the last measurement
+        units: seconds
+        priority: 70010
+        dimensions:
+          - selector: tracking_ref_measurement_time
+            name: ref_measurement_time
+  - family: leap status
+    metrics:
+      - leap_status
+    charts:
+      - context: leap_status
+        title: Leap status
+        units: status
+        priority: 70011
+        dimensions:
+          - selector: leap_status{leap_status="normal"}
+            name: normal
+          - selector: leap_status{leap_status="insert_second"}
+            name: insert_second
+          - selector: leap_status{leap_status="delete_second"}
+            name: delete_second
+          - selector: leap_status{leap_status="unsynchronised"}
+            name: unsynchronised
+  - family: activity
+    metrics:
+      - activity_online
+      - activity_offline
+      - activity_burst_online
+      - activity_burst_offline
+      - activity_unresolved
+    charts:
+      - context: activity
+        title: Peers activity
+        units: sources
+        priority: 70012
+        type: stacked
+        dimensions:
+          - selector: activity_online
+            name: online
+          - selector: activity_offline
+            name: offline
+          - selector: activity_burst_online
+            name: burst_online
+          - selector: activity_burst_offline
+            name: burst_offline
+          - selector: activity_unresolved
+            name: unresolved
+  - family: client requests
+    metrics:
+      - packets_ntp_received
+      - packets_ntp_dropped
+      - packets_command_received
+      - packets_command_dropped
+    charts:
+      - context: ntp_packets
+        title: NTP packets
+        units: packets/s
+        priority: 70013
+        algorithm: incremental
+        dimensions:
+          - selector: packets_ntp_received
+            name: received
+          - selector: packets_ntp_dropped
+            name: dropped
+      - context: command_packets
+        title: Command packets
+        units: packets/s
+        priority: 70014
+        algorithm: incremental
+        dimensions:
+          - selector: packets_command_received
+            name: received
+          - selector: packets_command_dropped
+            name: dropped

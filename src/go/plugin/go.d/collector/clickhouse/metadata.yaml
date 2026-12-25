@@ -380,7 +380,7 @@ modules:
           description: |
             Ranks finished queries from the [query log](https://clickhouse.com/docs/en/operations/system-tables/query_log) of the server. Queries that differ only in their literal values count as one, and each row sums up all their runs. Use it to find the queries that take the most time, run most often, or read the most rows.
 
-            The numbers cover everything in the query log, not only a recent period. Failed queries are left out. A new query appears after ClickHouse writes it to the log, 7.5 seconds later by default. Query text is cut at 4096 characters.
+            The numbers cover everything in the query log, which ClickHouse keeps forever unless you set a [`ttl`](https://clickhouse.com/docs/en/operations/system-tables). The time picker of the dashboard does not change this period. Failed queries are left out. A new query appears after ClickHouse writes it to the log, 7.5 seconds later by default. Query text is cut at 4096 characters.
           parameters:
             - id: __job
               name: Instance
@@ -390,16 +390,16 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
-              description: The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned.
+              name: Sort By
+              description: The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. With the results, the choices name the oldest day in the query log, such as `Total Execution Time, since 2026-12-20`.
               type: select
               required: true
               default: totalTime
               options:
-                - {id: calls, name: Top queries by Number of Calls}
-                - {id: totalTime, name: Top queries by Total Execution Time, default: true}
-                - {id: avgTime, name: Top queries by Average Execution Time}
-                - {id: readRows, name: Top queries by Rows Read}
+                - {id: calls, name: "Number of Calls, whole query log"}
+                - {id: totalTime, name: "Total Execution Time, whole query log", default: true}
+                - {id: avgTime, name: "Average Execution Time, whole query log"}
+                - {id: readRows, name: "Rows Read, whole query log"}
           returns:
             description: One row per query, with the totals of all its runs. Servers that do not log one of these values leave out its column.
             columns:

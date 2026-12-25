@@ -31,23 +31,8 @@ func (rds runDiscoveryServices) valid() bool {
 	return rds.Disabled || (rds.Providers != nil && rds.Providers.Len() > 0)
 }
 
-func (rg *runGeneration) startDiscovery(ctx context.Context) error {
-	if rg == nil || ctx == nil || !rg.discovery.valid() {
-		return errors.New("jobmgr composition: invalid discovery start")
-	}
-	if rg.discovery.Disabled {
-		return nil
-	}
-	pipeline, err := agentdiscovery.NewPipelineGeneration(
-		agentdiscovery.PipelineConfig{
-			BuildContext: rg.discovery.BuildContext,
-			Providers:    rg.discovery.Providers,
-		},
-	)
-	if err != nil {
-		return err
-	}
-	inventory, err := jobmgrdiscovery.NewInventoryIndex(
+func (rg *runGeneration) newJobInventory() (*jobmgrdiscovery.InventoryIndex, error) {
+	return jobmgrdiscovery.NewInventoryIndex(
 		jobmgrdiscovery.InventoryConfig{
 			Generation:  rg.run.Generation(),
 			RunJob:      rg.discovery.RunJob,
@@ -66,8 +51,13 @@ func (rg *runGeneration) startDiscovery(ctx context.Context) error {
 						}
 					}
 					observations[i] = joboutput.DiscoveredJobInventory{
-						FullName: inventory.FullName, Version: inventory.Version, Candidates: candidates,
-						Sources: inventory.Sources, AutoEnable: inventory.AutoEnable,
+						FullName:   inventory.FullName,
+						Module:     inventory.Module,
+						Name:       inventory.Name,
+						Version:    inventory.Version,
+						Candidates: candidates,
+						Sources:    inventory.Sources,
+						AutoEnable: inventory.AutoEnable,
 					}
 				}
 				return rg.dyncfg.PlanInventory(joboutput.DiscoveredJobInventoryBatch{
@@ -76,6 +66,25 @@ func (rg *runGeneration) startDiscovery(ctx context.Context) error {
 			},
 		},
 	)
+}
+
+func (rg *runGeneration) startDiscovery(ctx context.Context) error {
+	if rg == nil || ctx == nil || !rg.discovery.valid() {
+		return errors.New("jobmgr composition: invalid discovery start")
+	}
+	if rg.discovery.Disabled {
+		return nil
+	}
+	pipeline, err := agentdiscovery.NewPipelineGeneration(
+		agentdiscovery.PipelineConfig{
+			BuildContext: rg.discovery.BuildContext,
+			Providers:    rg.discovery.Providers,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	inventory, err := rg.newJobInventory()
 	if err != nil {
 		return err
 	}

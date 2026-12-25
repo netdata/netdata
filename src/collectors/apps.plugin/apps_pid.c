@@ -139,6 +139,9 @@ void del_pid_entry(pid_t pid) {
     freez(p->limits_filename);
     freez(p->io_filename);
     freez(p->cmdline_filename);
+#ifdef NETDATA_APPS_JVM
+    string_freez(p->jvm_name);
+#endif
     freez(p->cgroup_filename);
 #if (PROCESSES_HAVE_SMAPS_ROLLUP == 1)
     freez(p->smaps_rollup_filename);

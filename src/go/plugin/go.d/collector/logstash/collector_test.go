@@ -4,238 +4,273 @@ package logstash
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataNodeStatsMetrics, _ = os.ReadFile("testdata/stats.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":       dataConfigJSON,
-		"dataConfigYAML":       dataConfigYAML,
-		"dataNodeStatsMetrics": dataNodeStatsMetrics,
-	} {
-		require.NotNilf(t, data, name)
-
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:9600" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	assert.NotPanics(t, func() { New().Cleanup(context.Background()) })
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (ls *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseValidResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare         func(t *testing.T) (ls *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+		stats []byte
+		want  map[string]float64
 	}{
-		"success on valid response": {
-			prepare:         caseValidResponse,
-			wantNumOfCharts: len(charts) + len(pipelineChartsTmpl),
-			wantMetrics: map[string]int64{
-				"event_duration_in_millis":                                 0,
-				"event_filtered":                                           0,
-				"event_in":                                                 0,
-				"event_out":                                                0,
-				"event_queue_push_duration_in_millis":                      0,
-				"jvm_gc_collectors_eden_collection_count":                  5796,
-				"jvm_gc_collectors_eden_collection_time_in_millis":         45008,
-				"jvm_gc_collectors_old_collection_count":                   7,
-				"jvm_gc_collectors_old_collection_time_in_millis":          3263,
-				"jvm_mem_heap_committed_in_bytes":                          528154624,
-				"jvm_mem_heap_used_in_bytes":                               189973480,
-				"jvm_mem_heap_used_percent":                                35,
-				"jvm_mem_pools_eden_committed_in_bytes":                    69795840,
-				"jvm_mem_pools_eden_used_in_bytes":                         2600120,
-				"jvm_mem_pools_old_committed_in_bytes":                     449642496,
-				"jvm_mem_pools_old_used_in_bytes":                          185944824,
-				"jvm_mem_pools_survivor_committed_in_bytes":                8716288,
-				"jvm_mem_pools_survivor_used_in_bytes":                     1428536,
-				"jvm_threads_count":                                        28,
-				"jvm_uptime_in_millis":                                     699809475,
-				"pipelines_pipeline-1_event_duration_in_millis":            5027018,
-				"pipelines_pipeline-1_event_filtered":                      567639,
-				"pipelines_pipeline-1_event_in":                            567639,
-				"pipelines_pipeline-1_event_out":                           567639,
-				"pipelines_pipeline-1_event_queue_push_duration_in_millis": 84241,
-				"process_open_file_descriptors":                            101,
+		"v7.3.0": {
+			stats: readFile(t, "testdata/v7.3.0/node_stats.json"),
+			want: map[string]float64{
+				"jvm_threads":                             28,
+				"jvm_heap_used_percent":                   35,
+				"jvm_heap_committed_bytes":                528154624,
+				"jvm_heap_used_bytes":                     189973480,
+				"jvm_pool_eden_committed_bytes":           69795840,
+				"jvm_pool_eden_used_bytes":                2600120,
+				"jvm_pool_survivor_committed_bytes":       8716288,
+				"jvm_pool_survivor_used_bytes":            1428536,
+				"jvm_pool_old_committed_bytes":            449642496,
+				"jvm_pool_old_used_bytes":                 185944824,
+				"jvm_gc_eden_collections_total":           5796,
+				"jvm_gc_eden_duration_milliseconds_total": 45008,
+				"jvm_gc_old_collections_total":            7,
+				"jvm_gc_old_duration_milliseconds_total":  3263,
+				"jvm_uptime_milliseconds":                 699809475,
+				"open_file_descriptors":                   101,
+
+				"events_in_total":                               567639,
+				"events_filtered_total":                         567639,
+				"events_out_total":                              567639,
+				"events_duration_milliseconds_total":            5027018,
+				"events_queue_push_duration_milliseconds_total": 84241,
+
+				`pipeline_events_in_total{pipeline="pipeline-1"}`:                               567639,
+				`pipeline_events_filtered_total{pipeline="pipeline-1"}`:                         567639,
+				`pipeline_events_out_total{pipeline="pipeline-1"}`:                              567639,
+				`pipeline_events_duration_milliseconds_total{pipeline="pipeline-1"}`:            5027018,
+				`pipeline_events_queue_push_duration_milliseconds_total{pipeline="pipeline-1"}`: 84241,
 			},
 		},
-		"fail on invalid data response": {
-			prepare:         caseInvalidDataResponse,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on connection refused": {
-			prepare:         caseConnectionRefused,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on 404 response": {
-			prepare:         case404,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
+		"v9.6.0 with several pipelines, one of them broken": {
+			stats: readFile(t, "testdata/v9.6.0/node_stats.json"),
+			want: map[string]float64{
+				"jvm_threads":                             39,
+				"jvm_heap_used_percent":                   44,
+				"jvm_heap_committed_bytes":                536870912,
+				"jvm_heap_used_bytes":                     239602728,
+				"jvm_pool_eden_committed_bytes":           320864256,
+				"jvm_pool_eden_used_bytes":                80740352,
+				"jvm_pool_survivor_committed_bytes":       13631488,
+				"jvm_pool_survivor_used_bytes":            12761392,
+				"jvm_pool_old_committed_bytes":            202375168,
+				"jvm_pool_old_used_bytes":                 146100984,
+				"jvm_gc_eden_collections_total":           13,
+				"jvm_gc_eden_duration_milliseconds_total": 430,
+				"jvm_gc_old_collections_total":            0,
+				"jvm_gc_old_duration_milliseconds_total":  0,
+				"jvm_uptime_milliseconds":                 146215,
+				"open_file_descriptors":                   93,
+
+				"events_in_total":                               11884,
+				"events_filtered_total":                         11633,
+				"events_out_total":                              11633,
+				"events_duration_milliseconds_total":            129011,
+				"events_queue_push_duration_milliseconds_total": 126371,
+
+				`pipeline_events_in_total{pipeline="broken"}`:                               0,
+				`pipeline_events_filtered_total{pipeline="broken"}`:                         0,
+				`pipeline_events_out_total{pipeline="broken"}`:                              0,
+				`pipeline_events_duration_milliseconds_total{pipeline="broken"}`:            0,
+				`pipeline_events_queue_push_duration_milliseconds_total{pipeline="broken"}`: 0,
+
+				`pipeline_events_in_total{pipeline="logs.eu"}`:                               11751,
+				`pipeline_events_filtered_total{pipeline="logs.eu"}`:                         11500,
+				`pipeline_events_out_total{pipeline="logs.eu"}`:                              11500,
+				`pipeline_events_duration_milliseconds_total{pipeline="logs.eu"}`:            128956,
+				`pipeline_events_queue_push_duration_milliseconds_total{pipeline="logs.eu"}`: 126703,
+
+				`pipeline_events_in_total{pipeline="logs_eu"}`:                               129,
+				`pipeline_events_filtered_total{pipeline="logs_eu"}`:                         129,
+				`pipeline_events_out_total{pipeline="logs_eu"}`:                              129,
+				`pipeline_events_duration_milliseconds_total{pipeline="logs_eu"}`:            171,
+				`pipeline_events_queue_push_duration_milliseconds_total{pipeline="logs_eu"}`: 19,
+
+				`pipeline_events_in_total{pipeline="main"}`:                               129,
+				`pipeline_events_filtered_total{pipeline="main"}`:                         129,
+				`pipeline_events_out_total{pipeline="main"}`:                              129,
+				`pipeline_events_duration_milliseconds_total{pipeline="main"}`:            265,
+				`pipeline_events_queue_push_duration_milliseconds_total{pipeline="main"}`: 9,
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/proxy/_node/stats", r.URL.Path)
+				_, _ = w.Write(test.stats)
+			})
+			require.NoError(t, c.Check(t.Context()))
 
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func caseValidResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathNodeStatsAPI:
-				_, _ = w.Write(dataNodeStatsMetrics)
-			default:
-				w.WriteHeader(http.StatusNotFound)
+func TestCollector_PipelineCharts(t *testing.T) {
+	// A chart ID ends with the pipeline name. One name extends another, and duration_main is also the end of a chart ID.
+	const (
+		main         = `"main": {"events": {"in": 1}}`
+		mainBackup   = `"main_backup": {"events": {"in": 2}}`
+		durationMain = `"duration_main": {"events": {"in": 3}}`
+	)
+
+	var pipelines string
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pipelines": {` + pipelines + `}}`))
+	})
+	engine := collecttest.NewChartEngine(t, c)
+
+	pipelines = main + "," + mainBackup + "," + durationMain
+	charts := make(map[string]map[string]string) // chart contexts by ID, by pipeline
+	for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["pipeline"] != "" {
+			pipeline := a.Labels["pipeline"]
+			if charts[pipeline] == nil {
+				charts[pipeline] = make(map[string]string)
 			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+			charts[pipeline][a.ChartID] = a.Meta.Context
+		}
+	}
+	contexts := slices.Sorted(maps.Values(charts["main"]))
+	require.NotEmpty(t, contexts)
+	assert.Equal(t, contexts, slices.Sorted(maps.Values(charts["main_backup"])))
+	assert.Equal(t, contexts, slices.Sorted(maps.Values(charts["duration_main"])))
 
-	return collr, srv.Close
+	pipelines = mainBackup + "," + durationMain
+	var removed []string
+	for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+		if a, ok := action.(chartengine.RemoveChartAction); ok {
+			removed = append(removed, a.ChartID)
+		}
+	}
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(charts["main"])), removed)
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Errors(t *testing.T) {
+	tests := map[string]struct {
+		code    int
+		body    string
+		wantErr string
+	}{
+		"HTTP error": {
+			code:    http.StatusUnauthorized,
+			wantErr: "401",
+		},
+		"not JSON": {
+			code:    http.StatusOK,
+			body:    "<html></html>",
+			wantErr: "error on parsing response",
+		},
+		"wrong type": {
+			code:    http.StatusOK,
+			body:    `{"events": {"in": "unknown"}}`,
+			wantErr: "error on parsing response",
+		},
+	}
 
-	return collr, srv.Close
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.code)
+				_, _ = w.Write([]byte(test.body))
+			})
+
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+		})
+	}
 }
 
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	return collr, func() {}
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func case404(t *testing.T) (*Collector, func()) {
+func readFile(t *testing.T, name string) []byte {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
+}
 
-	return collr, srv.Close
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL + "/proxy"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

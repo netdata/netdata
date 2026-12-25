@@ -7,180 +7,153 @@ package systemdunits
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/coreos/go-systemd/v22/dbus"
 )
 
-const transientProperty = "Transient"
+// unitStates are the unit states that have a dimension.
+var unitStates = []string{"active", "inactive", "activating", "deactivating", "failed"}
 
-const (
-	// https://www.freedesktop.org/software/systemd/man/systemd.html
-	unitStateActive       = "active"
-	unitStateInactive     = "inactive"
-	unitStateActivating   = "activating"
-	unitStateDeactivating = "deactivating"
-	unitStateFailed       = "failed"
-)
-
-var unitStates = []string{
-	unitStateActive,
-	unitStateActivating,
-	unitStateFailed,
-	unitStateInactive,
-	unitStateDeactivating,
+type unit struct {
+	id    string // the name in systemd, for example `dev-disk-by\x2duuid-DE44.device`
+	name  string // "dev-disk-by-uuid-DE44"
+	typ   string // "device"
+	state string // "active"
 }
 
-func (c *Collector) collectUnits(mx map[string]int64, conn systemdConnection) error {
-	var units []dbus.UnitStatus
-	var err error
-
-	if c.systemdVersion >= 230 {
-		// https://github.com/systemd/systemd/pull/3142
-		units, err = c.getLoadedUnitsByPatterns(conn)
-	} else {
-		units, err = c.getLoadedUnits(conn)
+// queryUnits returns the units to monitor.
+func (c *Collector) queryUnits(ctx context.Context) ([]unit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	conn, err := c.openConnection(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	seen := make(map[string]bool)
+	units, err := c.selectUnits(ctx, conn)
+	if err != nil {
+		c.closeConnection()
+		return nil, err
+	}
+	return units, nil
+}
 
-	for _, unit := range units {
-		name, typ, ok := extractUnitNameType(unit.Name)
+func (c *Collector) selectUnits(ctx context.Context, conn systemdConn) ([]unit, error) {
+	listed, err := c.listUnits(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("list units: %w", err)
+	}
+
+	units := make([]unit, 0, len(listed))
+	for _, status := range listed {
+		if status.LoadState != "loaded" {
+			continue
+		}
+		name, typ, ok := splitUnitName(unescapeUnitName(status.Name))
 		if !ok {
 			continue
 		}
-
-		seen[unit.Name] = true
-
-		if c.SkipTransient {
-			if _, ok := c.unitTransient[unit.Name]; !ok {
-				prop, err := c.getUnitTransientProperty(conn, unit.Name)
-				if err != nil {
-					return err
-				}
-				prop = strings.Trim(prop, "\"")
-				c.unitTransient[unit.Name] = prop == "true"
-			}
-			if c.unitTransient[unit.Name] {
-				continue
-			}
-		}
-
-		if !c.seenUnits[unit.Name] {
-			c.seenUnits[unit.Name] = true
-			c.addUnitCharts(name, typ)
-		}
-
-		for _, s := range unitStates {
-			mx[fmt.Sprintf("unit_%s_%s_state_%s", name, typ, s)] = 0
-		}
-		mx[fmt.Sprintf("unit_%s_%s_state_%s", name, typ, unit.ActiveState)] = 1
+		units = append(units, unit{
+			id:    status.Name,
+			name:  name,
+			typ:   typ,
+			state: unitState(status.ActiveState),
+		})
 	}
 
-	for k := range c.seenUnits {
-		if !seen[k] {
-			delete(c.seenUnits, k)
-			if name, typ, ok := extractUnitNameType(k); ok {
-				c.removeUnitCharts(name, typ)
-			}
+	if c.SkipTransient {
+		if units, err = c.dropTransientUnits(ctx, conn, units); err != nil {
+			return nil, err
 		}
 	}
-
-	for k := range c.unitTransient {
-		if !seen[k] {
-			delete(c.unitTransient, k)
-		}
-	}
-
-	return nil
+	c.Debugf("monitoring %d of %d listed units", len(units), len(listed))
+	return units, nil
 }
 
-func (c *Collector) getLoadedUnits(conn systemdConnection) ([]dbus.UnitStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+// listUnits returns the units that match the 'include' patterns.
+func (c *Collector) listUnits(ctx context.Context, conn systemdConn) ([]dbus.UnitStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
-	c.Debugf("calling function 'ListUnits'")
+	if c.systemdVersion >= patternQueriesVersion {
+		return conn.ListUnitsByPatternsContext(ctx, nil, c.Include)
+	}
+
 	units, err := conn.ListUnitsContext(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("error on ListUnits: %v", err)
+		return nil, err
 	}
-
-	for i := range units {
-		units[i].Name = cleanUnitName(units[i].Name)
-	}
-
-	loaded := units[:0]
-	for _, unit := range units {
-		if unit.LoadState == "loaded" && c.unitSr.MatchString(unit.Name) {
-			loaded = append(loaded, unit)
-		}
-	}
-
-	c.Debugf("got total/loaded %d/%d units", len(units), len(loaded))
-
-	return loaded, nil
+	return slices.DeleteFunc(units, func(status dbus.UnitStatus) bool {
+		return !c.unitMatcher.MatchString(unescapeUnitName(status.Name))
+	}), nil
 }
 
-func (c *Collector) getLoadedUnitsByPatterns(conn systemdConnection) ([]dbus.UnitStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+// dropTransientUnits removes the transient units from the list. It asks systemd about each unit once while the unit
+// stays in the list.
+func (c *Collector) dropTransientUnits(ctx context.Context, conn systemdConn, units []unit) ([]unit, error) {
+	transientUnits := make(map[string]bool, len(units))
+	for _, u := range units {
+		transient, ok := c.transientUnits[u.id]
+		if !ok {
+			var err error
+			if transient, err = c.isTransientUnit(ctx, conn, u.id); err != nil {
+				return nil, fmt.Errorf("check whether unit '%s' is transient: %w", u.id, err)
+			}
+		}
+		transientUnits[u.id] = transient
+	}
+	c.transientUnits = transientUnits
+
+	return slices.DeleteFunc(units, func(u unit) bool { return transientUnits[u.id] }), nil
+}
+
+func (c *Collector) isTransientUnit(ctx context.Context, conn systemdConn, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
-	c.Debugf("calling function 'ListUnitsByPatterns'")
-
-	units, err := conn.ListUnitsByPatternsContext(ctx, unitStates, c.Include)
+	prop, err := conn.GetUnitPropertyContext(ctx, id, "Transient")
 	if err != nil {
-		return nil, fmt.Errorf("error on ListUnitsByPatterns: %v", err)
+		return false, err
 	}
-
-	for i := range units {
-		units[i].Name = cleanUnitName(units[i].Name)
-	}
-
-	loaded := units[:0]
-	for _, unit := range units {
-		if unit.LoadState == "loaded" {
-			loaded = append(loaded, unit)
-		}
-	}
-	c.Debugf("got total/loaded %d/%d units", len(units), len(loaded))
-
-	return loaded, nil
+	transient, _ := prop.Value.Value().(bool)
+	return transient, nil
 }
 
-func (c *Collector) getUnitTransientProperty(conn systemdConnection, unit string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
-	defer cancel()
-
-	c.Debugf("calling function 'GetUnitProperty' for unit '%s'", unit)
-
-	prop, err := conn.GetUnitPropertyContext(ctx, unit, transientProperty)
-	if err != nil {
-		return "", fmt.Errorf("error on GetUnitProperty: %v", err)
+// unitState returns the state that the chart shows for a systemd state. systemd defines a unit that is reloading or
+// refreshing as active, and a unit in maintenance as inactive.
+func unitState(activeState string) string {
+	switch activeState {
+	case "reloading", "refreshing":
+		return "active"
+	case "maintenance":
+		return "inactive"
+	default:
+		return activeState
 	}
-
-	return prop.Value.String(), nil
 }
 
-func extractUnitNameType(name string) (string, string, bool) {
-	idx := strings.LastIndexByte(name, '.')
+// splitUnitName splits "ssh.service" into "ssh" and "service".
+func splitUnitName(fullName string) (name, typ string, ok bool) {
+	idx := strings.LastIndexByte(fullName, '.')
 	if idx <= 0 {
 		return "", "", false
 	}
-	return name[:idx], name[idx+1:], true
+	return fullName[:idx], fullName[idx+1:], true
 }
 
-func cleanUnitName(name string) string {
-	// dev-disk-by\x2duuid-DE44\x2dCEE0.device => dev-disk-by-uuid-DE44-CEE0.device
-	if strings.IndexByte(name, '\\') == -1 {
+// unescapeUnitName decodes the escapes that systemd uses in unit names:
+// "dev-disk-by\x2duuid-DE44\x2dCEE0.device" becomes "dev-disk-by-uuid-DE44-CEE0.device".
+func unescapeUnitName(name string) string {
+	if !strings.Contains(name, `\`) {
 		return name
 	}
-	v, err := strconv.Unquote("\"" + name + "\"")
+	unescaped, err := strconv.Unquote(`"` + name + `"`)
 	if err != nil {
 		return name
 	}
-	return v
+	return unescaped
 }

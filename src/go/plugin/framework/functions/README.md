@@ -21,6 +21,11 @@ in [`pkg/funcapi`](../../../pkg/funcapi/README.md).
 
 ## Wire field identity
 
+The [local collector restore exchange](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
+uses the existing Function command field and JSON payload framing. Only negotiated collector
+routes interpret the extra words. A saved child takes the same resource lane as a named Add.
+Keep generation and revision checks inside that lane, including any deferred Restart transaction.
+
 The daemon sanitizes command and source text, then emits it literally inside double quotes. These fields are not Go
 or JSON string literals: backslashes do not escape characters or the closing quote. Embedded double quotes are
 replaced with apostrophes by the daemon before framing.

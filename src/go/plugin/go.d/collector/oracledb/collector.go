@@ -6,156 +6,104 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
-	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/oracledb/oracledbfunc"
 )
 
-//go:embed "config_schema.json"
+//go:embed config_schema.json
 var configSchema string
+
+//go:embed charts.yaml
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("oracledb", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: oracledbMethods,
+		SharedFunctions: oracledbfunc.Methods,
 		MethodHandler:   oracledbFunctionHandler,
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Timeout: confopt.Duration(time.Second * 2),
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: 500,
-				},
-				RunningQueries: RunningQueriesConfig{
-					Limit: 500,
-				},
-			},
-			charts:          globalCharts.Copy(),
-			seenTablespaces: make(map[string]bool),
-			seenWaitClasses: make(map[string]bool),
-		},
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string           `json:"dsn" yaml:"dsn"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Functions          FunctionsConfig  `yaml:"functions,omitempty" json:"functions"`
-
-	charts *collectorapi.Charts
-
-	seenTablespaces map[string]bool
-	seenWaitClasses map[string]bool
-}
-
-type FunctionsConfig struct {
-	TopQueries     TopQueriesConfig     `yaml:"top_queries,omitempty" json:"top_queries"`
-	RunningQueries RunningQueriesConfig `yaml:"running_queries,omitempty" json:"running_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-type RunningQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
-}
-
-func (c Config) runningQueriesTimeout() time.Duration {
-	if c.Functions.RunningQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.RunningQueries.Timeout.Duration()
-}
-
-func (c Config) runningQueriesLimit() int {
-	if c.Functions.RunningQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.RunningQueries.Limit
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	db *sql.DB
+	store   metrix.CollectorStore
+	metrics metrics
 
-	funcRouter *funcRouter
+	// db is the job's connection pool. Collection and the Functions share it for the life of the job.
+	db         *sql.DB
+	funcRouter funcapi.MethodHandler
+
+	// sysMetricsQuery reads the system metrics of the job's container. The first poll chooses it.
+	sysMetricsQuery string
+
+	// probe is what Check read. The first successful poll charts its wait classes and tablespaces even when it
+	// does not read them itself.
+	probe *snapshot
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.validateDSN(); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return err
 	}
-
-	c.funcRouter = newFuncRouter(c)
-
+	// A test sets db before Init.
+	if c.db == nil {
+		db, err := openDB(c.DSN)
+		if err != nil {
+			return err
+		}
+		c.db = db
+	}
+	c.funcRouter = oracledbfunc.NewRouter(c.db, c.Functions, c.Timeout)
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+// Check runs all four queries because each view can need a different grant.
+func (c *Collector) Check(ctx context.Context) error {
+	if err := c.ping(ctx); err != nil {
+		return err
+	}
+	s, err := c.collect(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to collect metrics: %w", err)
+		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
+	c.probe = s
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	s, err := c.collect(ctx)
 	if err != nil {
-		c.Errorf("failed to collect metrics: %v", err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
+	if c.probe != nil {
+		s.addMissingEntities(c.probe)
+		c.probe = nil
 	}
-
-	return mx
+	c.metrics.write(s)
+	return nil
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
@@ -167,4 +115,5 @@ func (c *Collector) Cleanup(ctx context.Context) {
 		}
 		c.db = nil
 	}
+	c.probe = nil
 }

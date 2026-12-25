@@ -81,7 +81,7 @@ Hand-reviewed, because no code checks them:
   sibling (`./mapping.md#file-path-and-slug`).
 - Cross-references are repository-relative `.md` paths, never `learn.netdata.cloud` URLs
   (`./mapping.md#links-between-pages`).
-- Text that MDX reads as a tag (`<word>`, `<` before a digit, generics) is wrapped in inline code or rephrased
-  (`./mdx-rules.md`).
+- Text that MDX reads as a tag (`<word>`, a `<` not followed by a space and more text, generics) is wrapped in inline
+  code or rephrased (`./mdx-rules.md`).
 - Learn paths in committed text use the `${NETDATA_REPOS_DIR}/learn/...` form; facts about learn code carry the
   `owner/repo @ commit` they were verified against.

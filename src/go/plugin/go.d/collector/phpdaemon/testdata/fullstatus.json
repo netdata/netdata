@@ -5,6 +5,6 @@
   "shutdown": 500,
   "preinit": 20,
   "init": 20,
-  "reloading": 100,
+  "reloading": 0,
   "uptime": 15765
 }

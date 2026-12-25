@@ -16,7 +16,7 @@ import (
 )
 
 func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = getDSN(t)
@@ -31,10 +31,45 @@ func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
 			defer busy.Close()
 			waits := c.db.Stats().WaitCount
 
-			response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			response := callFunction(ctx, c.funcRouter, method)
 			assert.Equal(t, 200, response.Status, response.Message)
 			assert.Equal(t, waits, c.db.Stats().WaitCount, "Functions must not wait for the metrics connection")
 		})
+	}
+}
+
+func TestIntegration_RunningQueriesUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "running-queries")
+}
+
+func TestIntegration_DeadlockInfoUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "deadlock-info")
+}
+
+func TestIntegration_ErrorInfoUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "error-info")
+}
+
+func checkOneConnection(t *testing.T, method string) {
+	t.Helper()
+	c := New()
+	c.DSN = getDSN(t)
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	require.NoError(t, c.Check(t.Context()))
+
+	// Any return to the pool between the version probe and the last read forces a new connection.
+	pool := c.functionDB
+	if method == "running-queries" {
+		pool = c.sessionDB
+	}
+	pool.SetMaxIdleConns(0)
+	for calls := int64(1); calls <= 2; calls++ {
+		response := callFunction(t.Context(), c.funcRouter, method)
+		require.Equal(t, 200, response.Status, response.Message)
+		stats := pool.Stats()
+		assert.Zero(t, stats.InUse)
+		assert.Equal(t, calls, stats.MaxIdleClosed)
 	}
 }
 
@@ -55,7 +90,7 @@ func TestIntegration_MetricsDoNotWaitForFunctions(t *testing.T) {
 	functionWaits := c.functionDB.Stats().WaitCount
 	metricWaits := c.db.Stats().WaitCount
 	done := make(chan *funcapi.FunctionResponse, 1)
-	go func() { done <- c.funcRouter.Handle(ctx, "error-info", funcapi.ResolvedParams{}) }()
+	go func() { done <- callFunction(ctx, c.funcRouter, "error-info") }()
 	require.Eventually(
 		t,
 		func() bool { return c.functionDB.Stats().WaitCount > functionWaits },
@@ -85,7 +120,7 @@ func TestIntegration_FunctionPoolConcurrentFirstUse(t *testing.T) {
 	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
 		go func() {
 			<-start
-			done <- c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			done <- callFunction(ctx, c.funcRouter, method)
 		}()
 	}
 	close(start)
@@ -99,7 +134,7 @@ func TestIntegration_FunctionPoolConcurrentFirstUse(t *testing.T) {
 }
 
 func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = getDSN(t)
@@ -107,15 +142,19 @@ func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
 			defer c.Cleanup(context.Background())
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			busy, err := c.functionDB.Conn(ctx)
+			pool := c.functionDB
+			if method == "running-queries" {
+				pool = c.sessionDB
+			}
+			busy, err := pool.Conn(ctx)
 			require.NoError(t, err)
 			defer busy.Close()
-			waits := c.functionDB.Stats().WaitCount
+			waits := pool.Stats().WaitCount
 			done := make(chan *funcapi.FunctionResponse, 1)
-			go func() { done <- c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{}) }()
+			go func() { done <- callFunction(ctx, c.funcRouter, method) }()
 			require.Eventually(
 				t,
-				func() bool { return c.functionDB.Stats().WaitCount > waits },
+				func() bool { return pool.Stats().WaitCount > waits },
 				time.Second,
 				time.Millisecond,
 			)
@@ -130,7 +169,7 @@ func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
 // A request can wait for another Function longer than the metrics timeout,
 // without exhausting its own budget or borrowing the metrics connection.
 func TestIntegration_FunctionTimeoutIndependentOfMetrics(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = getDSN(t)
@@ -139,7 +178,11 @@ func TestIntegration_FunctionTimeoutIndependentOfMetrics(t *testing.T) {
 			c.Timeout = confopt.Duration(10 * time.Millisecond)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			busy, err := c.functionDB.Conn(ctx)
+			pool := c.functionDB
+			if method == "running-queries" {
+				pool = c.sessionDB
+			}
+			busy, err := pool.Conn(ctx)
 			require.NoError(t, err)
 			done := make(chan error, 1)
 			go func() {
@@ -149,9 +192,9 @@ func TestIntegration_FunctionTimeoutIndependentOfMetrics(t *testing.T) {
 			}()
 			defer func() { assert.NoError(t, <-done) }()
 
-			response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+			response := callFunction(ctx, c.funcRouter, method)
 			assert.Equal(t, 200, response.Status, response.Message)
-			assert.Positive(t, c.functionDB.Stats().WaitCount, "the Function must traverse its busy production pool")
+			assert.Positive(t, pool.Stats().WaitCount, "the Function must traverse its busy production pool")
 		})
 	}
 }

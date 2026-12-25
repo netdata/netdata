@@ -355,6 +355,12 @@ loud and success is quiet: entering `Contained`, releasing a contained worker, q
 panic each emit a diagnostic event, while an attempt that admits or returns in time emits none. In long-lived mode,
 `jobmgr.runtime` also projects the current census as aggregate process-attempt gauges.
 
+A cut does not show that a worker ignores cancellation: the cut is the first it hears of it. An attempt can declare a
+`StopGrace`, the time its worker may need to stop. If the worker still runs after that, the attempt is **stuck**: the
+authority calls `OnStuck` once, under the same rules as a containment fence, and logs an error, or an info line when
+`OnStuck` reports that its owner is blocked already. The attempt stays `Contained`. With a stop grace, a cut by the
+caller's own cancellation or deadline is logged at info level only.
+
 Containment fences receive the raw cut cause and execute synchronously before settlement becomes visible. They stay under
 the authority lock to preserve that ordering, so they perform only bounded in-memory state changes: they never re-enter
 the authority or wait for a worker, I/O, or external cleanup. A panic is redacted as `ErrProcessAttemptFencePanic`, joined
@@ -482,7 +488,7 @@ boundary that owns its lifecycle:
 
 | Configuration domain | Identity | Where the winner is enforced |
 | --- | --- | --- |
-| Collector job | canonical `FullName` (module + job name) | the per-job candidate controller, applied with the collector graph transaction |
+| Collector job | exact module and job name | the per-job candidate controller, applied with the collector graph transaction |
 | SecretStore | exposed `kind:name` | initial/pending selection and the Store generation transaction |
 | Service discovery | exposed config key | before materialization and pipeline start |
 | Configured vnode | vnode name | startup files seed the live registry; a DynCfg upsert replaces that name |
@@ -492,11 +498,21 @@ service-discovery pipelines, or vnodes. Configured vnodes do not keep a stack of
 seeds the registry, a DynCfg upsert replaces that name, and removing the DynCfg vnode does not reveal the old file
 value.
 
-A plugin-side DynCfg `add` is replay/upsert-capable because the daemon uses it to restore persisted configurations.
+An older daemon can replay persisted configurations through plugin-side DynCfg `add`.
 Ordinary user duplicate adds remain create-only at the daemon boundary. Removal targets only the current DynCfg
 override and does not immediately reactivate a masked lower-priority source.
 
 ### Collector source-priority event flow
+
+`FullName` is the shared output name and serialization lane. For example, module `a_b` with
+job `c` and module `a` with job `b_c` both produce `a_b_c`. Keep the exact pair on every
+observation and check it before using the lane's graph record or candidate. Only configurations
+of the same pair can be alternatives. This rule also applies on the legacy protocol.
+
+The lane keeps an incumbent through Disable, recovery and temporary unlisting. A competing Add
+is rejected. Competing discoveries produce a diagnostic and retain only their source observations.
+When a single batch introduces multiple valid pairs without an incumbent, none runs. After withdrawal
+the sole remaining pair can acquire the output name under fresh policy. Chart IDs stay unchanged.
 
 One public collector/job name can have several distinct configurations. `discovery/inventory.go` reports one immutable
 observation batch per affected `FullName` for each Apply call. The batch retains ordered versions, candidate/source
@@ -803,6 +819,25 @@ available; a provider's own canceled operation does not by itself mean its calle
 carry the collector's class (`collectorapi.ClassifyLifecycleError`) and retry metadata. Recovery is armed only in
 `AfterApply`, after the corresponding graph mutation commits.
 
+### Ordered collector startup
+
+The [local restore exchange](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs) applies to passive
+collector registrations when both the daemon and plugin participate. A template restore and a direct
+decision both enter the exact job's resource lane. The template supplies authority for a saved named
+child even when there is no corresponding file. A crossing file announcement cannot activate it.
+
+`joboutput/dyncfg_restore.go` validates saved settings, including disabled settings, without probing.
+One transaction commits the selected binding, dependencies, disposition and enabled intent. Only
+post-commit effects can release activation. A failed runtime probe then follows ordinary recovery for
+the selected configuration. A rejected replacement instead blocks activation, including Restart, until
+corrected or removed. Health alone cannot distinguish blocked, passive and adopted jobs.
+
+The registration generation belongs to a publication. Its revision orders decisions and mutations
+within that lifetime. Metadata refreshes and authorized stock relists preserve existing work. A retry
+of the same decision can restate the result without extending a retry deadline. A newer template policy
+can change enabledness while an earlier decision is in flight. Public mutation replies retain their
+existing meanings.
+
 ### DynCfg reply contract
 
 The daemon updates saved configuration or enabledness for user `add`, `update`, `enable` and `disable` commands
@@ -815,7 +850,8 @@ the plugin restarts. Echo replies update status or record rejection without repl
   GET proves its current state, not that the daemon persisted it. This contract does not provide crash durability.
 - **Passive admission.** ADD and disabled UPDATE validate identity, container structure, literal field types, source
   authority, and reference syntax without vnode, Store, or provider lookup. They retain the original raw configuration;
-  active secret-reference field types are checked when the reference resolves. ADD remains passive until ENABLE.
+  active secret-reference field types are checked when the reference resolves. ADD remains passive until the
+  daemon supplies enabled intent through restore or legacy ENABLE.
 - **Interactive UPDATE.** Every failed preflight rejects regardless of `autodetection_retry`: invalid configuration is
   `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. A preflight that
   ends in an ownership wait is not a failure: the edit is adopted with `202` and the job waits in standby. Successful
@@ -1630,14 +1666,19 @@ agent-level module) stages one stable process-owned handler bundle outside contr
   drain;
 - availability polling and handler invocation run as contained attempts outside the controller and process-control
   loops;
-- a handler invocation or availability poll that settles while its callback remains physically live quarantines only
-  its bundle; new callbacks for that bundle are rejected until every callback covered by quarantine physically
-  returns, while unrelated bundles remain available.
-- containment runs the bundle fence before logical settlement becomes observable, so admission cannot race ahead of
-  quarantine while an `Await` caller is waiting to be scheduled.
-- a panic from a handler invocation is recovered at the bundle boundary and permanently closes that bundle. Later
-  requests receive an unavailable response without re-entering the handler or accumulating one process-lifetime
-  quarantine tombstone per request.
+- invocations of one handler run in parallel, so one that is cut leaves the others alone;
+- an invocation or availability poll that is still running `functionStopGrace` (**15 seconds**) after its cut is stuck.
+  Until every stuck callback of the bundle has returned, new requests to it get 503 and polls are skipped. Repeated
+  requests to a handler that never stops can therefore add workers only until the first one counts as stuck. Unrelated
+  bundles are not affected. The grace covers the slowest cooperative handler: the SQL Server driver can wait 10 seconds
+  for the server to confirm a cancel;
+- if a handler invocation panics, recovery permanently closes the bundle before formatting the diagnostic. Later
+  requests get 503 without re-entering the handler or accumulating one process-lifetime quarantine tombstone per
+  request. One error names the Function and the calls that led to the panic. It includes the text of a Go runtime
+  error if its `Error` method returns normally. Otherwise it reports only the original panic type, since the value
+  may contain credentials.
+- a stuck or crashed handler still exists: its job stays published and selectable, and requests without a job keep
+  their default. Only `invoke` rejects, and its message gives the reason.
 
 `functions/bundle.go`, `functions/module_stage.go`, `functions/controller.go`, `containment/authority.go`,
 `process_attempt.go`.
@@ -1652,8 +1693,16 @@ successful observations from still-attached running jobs as one update for job s
 establish readiness while its detach is pending. The controller reconciles publication once if readiness changed.
 Failed or busy polls of live jobs keep their previous capability. Ticks during an active pass skip
 that owner. A contained callback can delay its pass until the attempt deadline, even if the physical callback
-continues running afterward. Temporary callback quarantine controls dispatch and clears when the retained
-callbacks finish. Agent and process Functions retain their existing first-publication policy.
+continues running afterward. Agent and process Functions use `Available` to delay first publication.
+
+A process provider can require a running job of one module with `RunningJobModule`. The factory then stages
+that module's jobs for publication and detach even when the collector declares no Functions. This leaves
+`function_only` eligibility unchanged. On membership changes and availability updates, the
+controller checks running jobs once for all dependent providers and reconciles their routes in one catalog
+transition. A runtime can exit before its queued failure detaches the job. During that interval, dispatch
+checks liveness again before both info and data requests. Each provider keeps its own handler bundle and
+public name reservations throughout. Individual names still use separate wire frames.
+See [process Function providers](../../../pkg/funcapi/README.md#process-function-providers).
 
 Availability callback, contained-attempt, and asynchronous reconciliation failures emit separate fixed diagnostic
 categories through the process observer. Events contain the run generation, sanitized bundle identity, and a safe

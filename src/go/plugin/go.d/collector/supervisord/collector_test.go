@@ -8,10 +8,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 var (
@@ -41,15 +42,21 @@ func TestCollector_Init(t *testing.T) {
 			config: New().Config,
 		},
 		"success on a socket path with an '@'": {
-			config: Config{URL: "unix:///run/supervisor@1.sock"},
+			config: Config{
+				URL: "unix:///run/supervisor@1.sock",
+			},
 		},
 		"fails on unset 'url'": {
 			wantFail: true,
-			config:   Config{URL: ""},
+			config: Config{
+				URL: "",
+			},
 		},
-		"fails on unexpected 'url' scheme": {
+		"fails on unsupported 'url' scheme": {
 			wantFail: true,
-			config:   Config{URL: "tcp://127.0.0.1:9001/RPC2"},
+			config: Config{
+				URL: "tcp://127.0.0.1:9001/RPC2",
+			},
 		},
 	}
 
@@ -74,7 +81,7 @@ func TestCollector_InitErrorHidesURLPassword(t *testing.T) {
 	}{
 		"unexpected scheme": {
 			url:     "tcp://jdoe:x9k4@127.0.0.1:9001/RPC2",
-			wantErr: "unexpected URL scheme: 'tcp'",
+			wantErr: "unsupported URL scheme 'tcp'",
 		},
 		"no scheme": {
 			url:     "jdoe:x9k4@127.0.0.1/RPC2",
@@ -106,189 +113,110 @@ func TestCollector_InitErrorHidesURLPassword(t *testing.T) {
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func(t *testing.T) *Collector
-		wantFail bool
+	for name, test := range map[string]struct {
+		processes []processStatus
+		err       error
 	}{
-		"success on valid response": {
-			prepare: prepareSupervisordSuccessOnGetAllProcessInfo,
-		},
-		"success on zero processes response": {
-			prepare: prepareSupervisordZeroProcessesOnGetAllProcessInfo,
-		},
-		"fails on error": {
-			wantFail: true,
-			prepare:  prepareSupervisordErrorOnGetAllProcessInfo,
-		},
-	}
-
-	for name, test := range tests {
+		"processes":       {processes: processFixture()},
+		"empty inventory": {},
+		"RPC failure":     {err: errors.New("RPC unavailable")},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-			defer collr.Cleanup(context.Background())
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+			client := &mockSupervisorClient{
+				processes: test.processes,
+				err:       test.err,
 			}
+			c := newTestCollector(t, client)
+			assert.ErrorIs(t, c.Check(t.Context()), test.err)
+			assert.Equal(t, 1, client.calls)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 		})
 	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	collr := New()
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-
-	require.NoError(t, collr.Init(context.Background()))
-	m := &mockSupervisorClient{}
-	collr.client = m
-
-	collr.Cleanup(context.Background())
-
-	assert.True(t, m.calledCloseIdleConnections)
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	client := &mockSupervisorClient{}
+	c.client = client
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.True(t, client.closed)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare       func(t *testing.T) *Collector
-		wantCollected map[string]int64
-	}{
-		"success on valid response": {
-			prepare: prepareSupervisordSuccessOnGetAllProcessInfo,
-			wantCollected: map[string]int64{
-				"group_proc1_non_running_processes":  1,
-				"group_proc1_process_00_downtime":    16276,
-				"group_proc1_process_00_exit_status": 0,
-				"group_proc1_process_00_state_code":  200,
-				"group_proc1_process_00_uptime":      0,
-				"group_proc1_running_processes":      0,
-				"group_proc2_non_running_processes":  0,
-				"group_proc2_process_00_downtime":    0,
-				"group_proc2_process_00_exit_status": 0,
-				"group_proc2_process_00_state_code":  20,
-				"group_proc2_process_00_uptime":      2,
-				"group_proc2_process_01_downtime":    0,
-				"group_proc2_process_01_exit_status": 0,
-				"group_proc2_process_01_state_code":  20,
-				"group_proc2_process_01_uptime":      2,
-				"group_proc2_process_02_downtime":    0,
-				"group_proc2_process_02_exit_status": 0,
-				"group_proc2_process_02_state_code":  20,
-				"group_proc2_process_02_uptime":      8,
-				"group_proc2_running_processes":      3,
-				"group_proc3_non_running_processes":  0,
-				"group_proc3_process_00_downtime":    0,
-				"group_proc3_process_00_exit_status": 0,
-				"group_proc3_process_00_state_code":  20,
-				"group_proc3_process_00_uptime":      16291,
-				"group_proc3_running_processes":      1,
-				"non_running_processes":              1,
-				"running_processes":                  4,
-			},
-		},
-		"success on response with zero processes": {
-			prepare: prepareSupervisordZeroProcessesOnGetAllProcessInfo,
-			wantCollected: map[string]int64{
-				"non_running_processes": 0,
-				"running_processes":     0,
-			},
-		},
-		"fails on error on getAllProcessesInfo": {
-			prepare: prepareSupervisordErrorOnGetAllProcessInfo,
-		},
+	client := &mockSupervisorClient{
+		processes: processFixture(),
 	}
+	c := newTestCollector(t, client)
+	require.NoError(t, c.Check(t.Context()))
+	poll := newPoller(t, c)
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-			defer collr.Cleanup(context.Background())
-
-			mx := collr.Collect(context.Background())
-			assert.Equal(t, test.wantCollected, mx)
-			if len(test.wantCollected) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
-		})
+	// The first scheduled poll must use the current inventory, including an empty one.
+	client.processes = nil
+	poll()
+	assertCounts := func(reader metrix.Reader, running, nonRunning float64) {
+		t.Helper()
+		counts, ok := reader.MeasureSet("summary", nil)
+		require.True(t, ok)
+		assert.Equal(t, []float64{running, nonRunning}, counts.Values)
 	}
+	assertCounts(c.MetricStore().Read(), 0, 0)
+
+	client.processes = processFixture()
+	poll()
+	assertCounts(c.MetricStore().Read(), 2, 3)
+	current := c.ChartTemplateSet()
+	before := c.MetricStore().Read().CollectMeta()
+
+	client.err = errors.New("RPC failed")
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, client.err)
+	after := c.MetricStore().Read().CollectMeta()
+	assert.Equal(t, before.LastAttemptSeq+1, after.LastAttemptSeq)
+	assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
+	assert.Same(t, current, c.ChartTemplateSet())
+	_, fresh := c.MetricStore().Read().MeasureSet("summary", nil)
+	assert.False(t, fresh)
+	assertCounts(c.MetricStore().Read(metrix.ReadRaw()), 2, 3)
+
+	client.err = nil
+	client.processes = client.processes[:1]
+	poll()
+	assertCounts(c.MetricStore().Read(), 0, 1)
+	assert.Equal(t, 5, client.calls)
 }
 
-func prepareSupervisordSuccessOnGetAllProcessInfo(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockSupervisorClient{}
-	return collr
+func newTestCollector(t *testing.T, client *mockSupervisorClient) *Collector {
+	t.Helper()
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
+	c.client = client
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	return c
 }
 
-func prepareSupervisordZeroProcessesOnGetAllProcessInfo(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockSupervisorClient{returnZeroProcesses: true}
-	return collr
-}
-
-func prepareSupervisordErrorOnGetAllProcessInfo(t *testing.T) *Collector {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockSupervisorClient{errOnGetAllProcessInfo: true}
-	return collr
+func processFixture() []processStatus {
+	return []processStatus{
+		{group: "web", name: "api.00", state: 200, now: 400, stop: 360},
+		{group: "web_worker", name: "api.00", state: 20, start: 300, now: 400, stop: 260},
+		{group: "web_worker", name: "api_00", state: 100, exitStatus: 7, now: 400, stop: 360},
+		{group: "app.one", name: "worker", state: 0, now: 400},
+		{group: "app_one", name: "worker", state: 20, start: 300, now: 400},
+	}
 }
 
 type mockSupervisorClient struct {
-	errOnGetAllProcessInfo     bool
-	returnZeroProcesses        bool
-	calledCloseIdleConnections bool
+	processes []processStatus
+	err       error
+	calls     int
+	closed    bool
 }
 
-func (m *mockSupervisorClient) getAllProcessInfo() ([]processStatus, error) {
-	if m.errOnGetAllProcessInfo {
-		return nil, errors.New("mock errOnGetAllProcessInfo")
-	}
-	if m.returnZeroProcesses {
-		return nil, nil
-	}
-	info := []processStatus{
-		{
-			name: "00", group: "proc1",
-			start: 1613374760, stop: 1613374762, now: 1613391038,
-			state: 200, stateName: "FATAL",
-			exitStatus: 0,
-		},
-		{
-			name: "00", group: "proc2",
-			start: 1613391036, stop: 1613391036, now: 1613391038,
-			state: 20, stateName: "RUNNING",
-			exitStatus: 0,
-		},
-		{
-			name: "01", group: "proc2",
-			start: 1613391036, stop: 1613391036, now: 1613391038,
-			state: 20, stateName: "RUNNING",
-			exitStatus: 0,
-		},
-		{
-			name: "02", group: "proc2",
-			start: 1613391030, stop: 1613391029, now: 1613391038,
-			state: 20, stateName: "RUNNING",
-			exitStatus: 0,
-		},
-		{
-			name: "00", group: "proc3",
-			start: 1613374747, stop: 0, now: 1613391038,
-			state: 20, stateName: "RUNNING",
-			exitStatus: 0,
-		},
-	}
-	return info, nil
+func (m *mockSupervisorClient) getAllProcessInfo(context.Context) ([]processStatus, error) {
+	m.calls++
+	return m.processes, m.err
 }
 
-func (m *mockSupervisorClient) closeIdleConnections() {
-	m.calledCloseIdleConnections = true
-}
+func (m *mockSupervisorClient) closeIdleConnections() { m.closed = true }

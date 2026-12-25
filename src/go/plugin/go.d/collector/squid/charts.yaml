@@ -1,0 +1,76 @@
+version: v1
+context_namespace: squid
+
+# Keep the existing chart IDs and default order.
+groups:
+  - family: clients
+    metrics:
+      - client_http.kbytes_in
+      - client_http.kbytes_out
+      - client_http.hit_kbytes_out
+      - client_http.requests
+      - client_http.hits
+      - client_http.errors
+    charts:
+      - id: clients_net
+        context: clients_net
+        title: Squid Client Bandwidth
+        units: kilobits/s
+        type: area
+        dimensions:
+          - selector: client_http.kbytes_in
+            name: in
+            options:
+              multiplier: 8
+          - selector: client_http.kbytes_out
+            name: out
+            options:
+              multiplier: -8
+          - selector: client_http.hit_kbytes_out
+            name: hits
+            options:
+              multiplier: -8
+      - id: clients_requests
+        context: clients_requests
+        title: Squid Client Requests
+        units: requests/s
+        priority: 70001
+        dimensions:
+          - selector: client_http.requests
+            name: requests
+          - selector: client_http.hits
+            name: hits
+          - selector: client_http.errors
+            name: errors
+            options:
+              multiplier: -1
+
+  - family: servers
+    metrics:
+      - server.all.kbytes_in
+      - server.all.kbytes_out
+      - server.all.requests
+    charts:
+      - id: servers_net
+        context: servers_net
+        title: Squid Server Bandwidth
+        units: kilobits/s
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: server.all.kbytes_in
+            name: in
+            options:
+              multiplier: 8
+          - selector: server.all.kbytes_out
+            name: out
+            options:
+              multiplier: -8
+      - id: servers_requests
+        context: servers_requests
+        title: Squid Server Requests
+        units: requests/s
+        priority: 70003
+        dimensions:
+          - selector: server.all.requests
+            name: requests

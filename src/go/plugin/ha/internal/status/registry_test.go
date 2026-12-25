@@ -25,15 +25,15 @@ func member(id string, epoch uint64) MemberRow {
 
 func TestRegistry(t *testing.T) {
 	r := NewRegistry()
-	b := r.Publish("b", []MemberRow{member("1", 1)}, nil)
-	a := r.Publish("a", []MemberRow{member("1", 4)}, nil)
+	b := r.Publish(Group{Name: "b", Members: []MemberRow{member("1", 1)}}, nil)
+	a := r.Publish(Group{Name: "a", Members: []MemberRow{member("1", 4)}}, nil)
 	assert.Equal(t, []Group{
 		{Name: "a", Members: []MemberRow{member("1", 4)}},
 		{Name: "b", Members: []MemberRow{member("1", 1)}},
 	}, r.Groups(), "groups are sorted by name")
 
 	// A successor's entry survives its predecessor's late Close.
-	successor := r.Publish("b", []MemberRow{member("1", 2)}, nil)
+	successor := r.Publish(Group{Name: "b", Members: []MemberRow{member("1", 2)}}, nil)
 	b.Close()
 	assert.Equal(t, []Group{
 		{Name: "a", Members: []MemberRow{member("1", 4)}},
@@ -50,11 +50,19 @@ func TestRegistry(t *testing.T) {
 func TestRegistryCopiesRows(t *testing.T) {
 	r := NewRegistry()
 	rows := []MemberRow{member("1", 1)}
-	r.Publish("a", rows, nil)
+	units := []UnitRow{{ID: "manual:x"}}
+	r.Publish(Group{Name: "a", Members: rows, Units: units}, nil)
 	rows[0].Epoch = 9
+	units[0].ID = "changed"
 	got := r.Groups()
 	got[0].Members[0].Epoch = 8
-	assert.Equal(t, []Group{{Name: "a", Members: []MemberRow{member("1", 1)}}}, r.Groups())
+	require.Len(t, got[0].Units, 1)
+	got[0].Units[0].ID = "changed again"
+	assert.Equal(t, []Group{{
+		Name:    "a",
+		Members: []MemberRow{member("1", 1)},
+		Units:   []UnitRow{{ID: "manual:x"}},
+	}}, r.Groups())
 }
 
 // Updates and control requests reach only the current publication of a group.
@@ -67,9 +75,9 @@ func TestRegistryUpdateAndControl(t *testing.T) {
 			return ControlResult{Role: RoleForcedStandby, Epoch: 2, Result: "forced standby"}, nil
 		}
 	}
-	old := r.Publish("a", []MemberRow{member("1", 1)}, hook("old"))
-	current := r.Publish("a", []MemberRow{member("1", 2)}, hook("current"))
-	r.Publish("b", nil, nil)
+	old := r.Publish(Group{Name: "a", Members: []MemberRow{member("1", 1)}}, hook("old"))
+	current := r.Publish(Group{Name: "a", Members: []MemberRow{member("1", 2)}}, hook("current"))
+	r.Publish(Group{Name: "b"}, nil)
 
 	units := []UnitRow{{ID: "manual:x", Owner: Identity{ID: "1"}, Candidates: []Identity{{ID: "1"}}}}
 	old.Update([]MemberRow{member("1", 7)}, nil)
@@ -97,7 +105,7 @@ func TestRegistryUpdateAndControl(t *testing.T) {
 func TestRegistryControlWithoutLock(t *testing.T) {
 	r := NewRegistry()
 	var pub *Publication
-	pub = r.Publish("a", nil, func(context.Context, Action) (ControlResult, error) {
+	pub = r.Publish(Group{Name: "a"}, func(context.Context, Action) (ControlResult, error) {
 		pub.Update([]MemberRow{member("1", 5)}, nil)
 		return ControlResult{}, nil
 	})

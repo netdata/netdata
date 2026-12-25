@@ -6,13 +6,18 @@ modules:
       module_name: powerdns_recursor
       monitored_instance:
         name: PowerDNS Recursor
+        description: "Monitor PowerDNS Recursor incoming and outgoing queries, answer time, timeouts, dropped queries, and cache hits, misses, and sizes."
         link: https://doc.powerdns.com/recursor/
         icon_filename: powerdns.svg
         categories:
           - data-collection.networking
       keywords:
+        - powerdns recursor
         - powerdns
+        - pdns
         - dns
+        - dns resolver
+        - recursive dns
       related_resources:
         integrations:
           list: []
@@ -21,36 +26,99 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors PowerDNS Recursor instances.
-          
-          It collects metrics from [the internal webserver](https://doc.powerdns.com/recursor/http-api/index.html#built-in-webserver-and-http-api).
-          
-          Used endpoints:
-          
-          - [`/api/v1/servers/localhost/statistics`](https://doc.powerdns.com/recursor/common/api/endpoint-statistics.html)
-        method_description: ""
+          Monitor the queries that a PowerDNS Recursor receives and sends, how fast it answers, and how well its caches work.
+
+          You see how many queries arrive from clients per second, how many of them use TCP and IPv6, and how many the Recursor drops, by reason. For the queries that the packet cache cannot answer, you also see how many get an answer in under 1 ms, 1-10 ms, 10-100 ms, 100-1000 ms, or more.
+
+          To find answers, the Recursor queries other DNS servers. You see how many of these queries it sends, how many time out, and how many it does not send because the server failed to answer before (`throttled`). The `udp` dimension of the outgoing questions counts all of them, including those over TCP and TLS.
+
+          For the caches, you see the hits and misses of the packet cache, which holds complete answers, and of the record cache, which holds DNS records. You also see how many entries these two and the negative cache hold. The negative cache remembers which names and records do not exist.
+
+          The values cover the whole server. For PowerDNS Authoritative Server, use the [PowerDNS Authoritative Server collector](/src/go/plugin/go.d/collector/powerdns/integrations/powerdns_authoritative_server.md).
+        method_description: |
+          Every time Netdata collects data, it sends one request to the built-in web server of PowerDNS Recursor, usually on port 8082: `GET /api/v1/servers/localhost/statistics`. If the web server has a password, the request carries it, or the API key in the `X-API-Key` header. Netdata only reads the statistics and changes nothing in PowerDNS Recursor.
+
+          The web server is off by default, and accepts connections only from the same host. Prerequisites show how to enable it.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | The web server password or the API key of PowerDNS Recursor | The web server has a password. Prefer the password: it permits only reading, and the API key also permits changes. |
+          | The address that Netdata connects from, in `webservice.allow_from` (`webserver-allow-from` in the old format) | When it is not `127.0.0.1` or `::1`: Netdata runs on another host or in a container with its own network, or PowerDNS Recursor runs in a container. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one: the `net_listeners` discoverer matches a `pdns_recursor` process that listens on port 8082, the default of its web server, or on port 8081, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            The discovered job sends the placeholder API key `secret`, which works only if the web server has no password. To set your password, add a job named `local` with it to `go.d/powerdns_recursor.conf`; it replaces the discovered job.
         limits:
           description: ""
         performance_impact:
-          description: ""
+          description: |
+            PowerDNS Recursor answers one small request every second by default. To reduce the requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable webserver
+          - title: Enable the PowerDNS Recursor web server
             description: |
-              Follow [webserver](https://doc.powerdns.com/recursor/http-api/index.html#webserver) documentation.
-          - title: Enable HTTP API
-            description: |
-              Follow [HTTP API](https://doc.powerdns.com/recursor/http-api/index.html#enabling-the-api) documentation.
+              Netdata reads the statistics from the built-in web server of PowerDNS Recursor, which is off by default.
+
+              1. Enable the web server in `recursor.conf` or `recursor.yml`, usually in `/etc/powerdns` or `/etc/pdns-recursor`:
+
+                 ```yaml
+                 webservice:
+                   webserver: true
+                   api_key: YOUR_API_KEY
+                   password: YOUR_PASSWORD
+                 ```
+
+                 If your file has the old format, with lines such as `name=value`, use these settings:
+
+                 ```ini
+                 webserver=yes
+                 api-key=YOUR_API_KEY
+                 webserver-password=YOUR_PASSWORD
+                 ```
+
+                 - Set the API key also if you give Netdata only the password: without a key, PowerDNS Recursor 5.3 and earlier reject every request for the statistics.
+                 - Without a password, anyone who can connect to the web server can read the statistics, even with a wrong API key. Do not use a colon in the password, because PowerDNS Recursor then rejects it.
+
+                 PowerDNS Recursor then listens on `127.0.0.1:8082` and accepts requests only from `127.0.0.1` and `::1`. If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and allow the address of Netdata. Add to `webservice`:
+
+                 ```yaml
+                   address: 0.0.0.0
+                   allow_from: ['127.0.0.1', '::1', '192.0.2.10']
+                 ```
+
+                 In the old format:
+
+                 ```ini
+                 webserver-address=0.0.0.0
+                 webserver-allow-from=127.0.0.1,::1,192.0.2.10
+                 ```
+
+                 If PowerDNS Recursor runs in a container and Netdata on its host, listen on `0.0.0.0` too, and allow the container network, for example `172.16.0.0/12`. The official images of version 4.9, and of version 5.3 and later, do this for you when you set the `PDNS_RECURSOR_API_KEY` environment variable: its value becomes both the API key and the password. They then allow every address, so publish the port only where you need it, for example with `-p 127.0.0.1:8082:8082`.
+
+              2. Restart PowerDNS Recursor:
+
+                 ```bash
+                 sudo systemctl restart pdns-recursor
+                 ```
+
+              3. Request the statistics from the Netdata host. The answer must be a JSON list with items such as `"tcp-questions"`.
+
+                 ```bash
+                 curl -u netdata:YOUR_PASSWORD http://127.0.0.1:8082/api/v1/servers/localhost/statistics
+                 ```
+
+                 `Unauthorized` means that PowerDNS Recursor does not accept the password, or has no API key. `Empty reply from server` or `Connection reset by peer` means that `allow_from` does not contain your address.
+
+              See the PowerDNS Recursor documentation of the [web server](https://doc.powerdns.com/recursor/http-api/index.html#webserver) and its [settings](https://doc.powerdns.com/recursor/yamlsettings.html#webservice-webserver) for more.
       configuration:
         file:
           name: go.d/powerdns_recursor.conf
@@ -61,109 +129,108 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
-              default_value: http://127.0.0.1:8081
+              description: URL of the PowerDNS Recursor built-in web server. PowerDNS Recursor uses port 8082 unless you change it.
+              default_value: http://127.0.0.1:8082
               required: true
               group: Target
+              detailed_description: |
+                The address in the `webservice.address` and `webservice.port` settings of PowerDNS Recursor (`webserver-address` and `webserver-port` in the old format), or in `webservice.listen`, which replaces both if you set it (version 5.3 and later). Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS Recursor under one.
+
+                Start the URL with `https://` only if PowerDNS Recursor serves TLS (`webservice.listen`, version 5.3 and later), or for a reverse proxy that adds it.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                PowerDNS Recursor checks only the password, so any user name works. A reverse proxy that requires a login can check both.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              group: Auth
+              detailed_description: |
+                The `webservice.password` setting of PowerDNS Recursor (`webserver-password` in the old format). If the setting holds a hash from `rec_control hash-password`, set the original password here, not the hash.
+
+                PowerDNS Recursor rejects a password that contains a colon. Change the password, or set the API key in `headers`.
+            - name: headers
+              description: "HTTP headers to add to every request. PowerDNS Recursor also accepts its API key, in `X-API-Key`: refer to it as `${env:VARIABLE}` instead of entering its value."
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                A map of header names and values. To use the API key (the `webservice.api_key` setting, `api-key` in the old format) instead of the password:
+
+                ```yaml
+                headers:
+                  X-API-Key: ${env:PDNS_RECURSOR_API_KEY}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before PowerDNS Recursor accepts connections. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/powerdns_recursor.conf`; it replaces the discovered job.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -180,34 +247,175 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: PowerDNS Recursor on the same host, with a web server that has no password.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8081
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+                    url: http://127.0.0.1:8082
+            - name: Web server password
+              description: The web server has a password. PowerDNS Recursor accepts any user name. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8081
-                    username: admin
-                    password: password
+                    url: http://127.0.0.1:8082
+                    username: netdata
+                    password: ${env:PDNS_RECURSOR_PASSWORD}
+            - name: API key
+              description: The web server has a password, and you want to give Netdata the API key instead.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8082
+                    headers:
+                      X-API-Key: ${env:PDNS_RECURSOR_API_KEY}
+            - name: HTTPS with self-signed certificate
+              description: PowerDNS Recursor (version 5.3 or later) with TLS set up in `webservice.listen`, and a certificate that the Netdata host does not trust.
+              config: |
+                jobs:
+                  - name: dns1
+                    url: https://dns1.example.com:8082
+                    username: netdata
+                    password: ${env:PDNS_RECURSOR_PASSWORD}
+                    tls_ca: /etc/netdata/ssl/dns1.pem
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Local and remote instances.
+
+                Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8081
-                
+                    url: http://127.0.0.1:8082
+
                   - name: remote
-                    url: http://203.0.113.0:8081
+                    url: http://192.0.2.1:8082
+                    username: netdata
+                    password: ${env:PDNS_RECURSOR_REMOTE_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. The web server of PowerDNS Recursor is off, which is its default, or listens on another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that PowerDNS Recursor listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep pdns_recursor
+              ```
+
+              If the output shows only port 53, enable the web server as in Prerequisites. If PowerDNS Recursor starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": EOF"
+            cause: |
+              PowerDNS Recursor closed the connection without an answer, because `allow_from` does not contain the address that the request comes from. The message can also end with `connection reset by peer`. By default it allows only `127.0.0.1` and `::1`, so it rejects:
+
+              - Netdata on another host, or in a container with its own network.
+              - Netdata on the host of a PowerDNS Recursor container. Its requests to `127.0.0.1` reach PowerDNS Recursor from the container network gateway, such as `172.17.0.1`.
+            fix: |
+              Add the address of Netdata, or the container network, to the PowerDNS Recursor configuration, and restart PowerDNS Recursor:
+
+              ```yaml
+              webservice:
+                allow_from: ['127.0.0.1', '::1', '192.0.2.10', '172.16.0.0/12']
+              ```
+
+              In the old format:
+
+              ```ini
+              webserver-allow-from=127.0.0.1,::1,192.0.2.10,172.16.0.0/12
+              ```
+
+              Then restart Netdata.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              PowerDNS Recursor did not answer within `timeout`. The message can also end after `context deadline exceeded`, contain `net/http: request canceled`, or end with `i/o timeout`. The address is wrong, a firewall drops the requests, or `url` has the DNS port instead of the web server port.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -o /dev/null -w '%{time_total}\n' -u netdata:YOUR_PASSWORD http://127.0.0.1:8082/api/v1/servers/localhost/statistics
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address, the port, and the firewall.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but PowerDNS Recursor serves plain HTTP.
+            fix: |
+              Start `url` with `http://`. To encrypt the requests, set up TLS in `webservice.listen` (version 5.3 and later), or put a reverse proxy with TLS in front of PowerDNS Recursor.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": net/http: HTTP/1.x transport connection broken: malformed HTTP response `response`"
+            cause: |
+              `url` starts with `http://`, but PowerDNS Recursor serves TLS on this port.
+            fix: |
+              Start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              PowerDNS Recursor, or the reverse proxy in front of it, uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the server certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of PowerDNS Recursor.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of PowerDNS Recursor.
+          - error: "the server rejected the API key or the password (HTTP 401 Unauthorized): GET '`url`/api/v1/servers/localhost/statistics' returned HTTP status code: 401"
+            cause: |
+              - The web server has a password, and the job has none or a wrong one. The job that service discovery creates sends only the placeholder API key `secret`.
+              - The password contains a colon. PowerDNS Recursor then rejects it.
+              - The job sends the hash of the password or of the key. If the PowerDNS Recursor configuration holds a hash from `rec_control hash-password`, the job needs the original value.
+              - PowerDNS Recursor has no API key. Version 5.3 and earlier then reject every request for the statistics, and log `API Key missing in config`.
+              - `url` points at another PowerDNS server. The Authoritative Server listens on port 8081 by default, and does not accept the password of PowerDNS Recursor.
+              - A reverse proxy in front of PowerDNS Recursor rejects `username` and `password`.
+
+              A job that takes the password or the key from a secret reference, such as `${env:PDNS_RECURSOR_PASSWORD}`, logs the message only up to `(HTTP 401 Unauthorized)`.
+            fix: |
+              Check that `url` has the port of PowerDNS Recursor, 8082 unless you changed it. Check the password with the `curl` command from Prerequisites, and set it in `password`, with any `username`. If it contains a colon, change it, or set the API key in `headers` as `X-API-Key`. If PowerDNS Recursor has no API key, set one and restart PowerDNS Recursor. Then restart Netdata.
+          - error: "the server has no PowerDNS Recursor statistics at the configured URL (HTTP 404 Not Found): GET '`url`/api/v1/servers/localhost/statistics' returned HTTP status code: 404"
+            cause: |
+              - `url` has a path, such as `/api/v1`. Netdata adds the whole path itself.
+              - `url` points at another web server.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 404 Not Found)`.
+            fix: |
+              Set `url` to the address of the PowerDNS Recursor web server without a path, for example `http://127.0.0.1:8082`.
+          - error: "the response has no PowerDNS Recursor statistics"
+            cause: |
+              Another PowerDNS server answered: the Authoritative Server and DNSdist have their own statistics at the same path. The Authoritative Server listens on port 8081 by default.
+
+              PowerDNS Recursor itself causes this error only if its `stats_api_disabled_list` setting contains `tcp-questions` or `over-capacity-drops`.
+            fix: |
+              Set `url` to the address of the PowerDNS Recursor web server, by default `http://127.0.0.1:8082`. To monitor the other servers, use the [PowerDNS Authoritative Server](/src/go/plugin/go.d/collector/powerdns/integrations/powerdns_authoritative_server.md) or the [DNSdist](/src/go/plugin/go.d/collector/dnsdist/integrations/dnsdist.md) collector.
+          - error: "error on parsing response from '`url`/api/v1/servers/localhost/statistics': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answered with an HTML page instead of the statistics: `url` points at a server other than PowerDNS Recursor, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not a JSON list with items such as `"tcp-questions"`, set `url` to the address of the PowerDNS Recursor web server.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8082`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8082`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8082`.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8082`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PDNS_RECURSOR_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a rejected API key or password, and a URL without PowerDNS Recursor statistics.
+            fix: |
+              To see the full message, copy the job to `go.d/powerdns_recursor.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP 401, which is expected. If the copy fails only with HTTP 401, Netdata reaches PowerDNS Recursor: run the `curl` command from Prerequisites with the real password and the address in `url` to see what PowerDNS Recursor answers.
     metrics:
       folding:
         title: Metrics
@@ -216,7 +424,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the whole PowerDNS Recursor.
           labels: []
           metrics:
             - name: powerdns_recursor.questions_in

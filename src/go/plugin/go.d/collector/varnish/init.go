@@ -2,12 +2,17 @@
 
 package varnish
 
-func (c *Collector) initVarnishstatBinary() (varnishstatBinary, error) {
-	if c.Config.DockerContainer != "" {
-		return newVarnishstatDockerExecBinary(c.Config, c.Logger), nil
+func (c *Collector) initVarnishstat() varnishstatRunner {
+	if c.DockerContainer != "" {
+		return &dockerVarnishstat{
+			timeout:      c.Timeout.Duration(),
+			instanceName: c.InstanceName,
+			container:    c.DockerContainer,
+		}
 	}
-
-	varnishstat := newVarnishstatExecBinary(c.Config, c.Logger)
-
-	return varnishstat, nil
+	return &ndsudoVarnishstat{
+		Logger:       c.Logger,
+		timeout:      c.Timeout.Duration(),
+		instanceName: c.InstanceName,
+	}
 }

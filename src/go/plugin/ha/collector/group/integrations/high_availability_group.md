@@ -158,7 +158,7 @@ Options apply per group. The job name is the group name: lowercase letters, digi
 | autodetection_retry | How often to retry starting the group when it fails to start, in seconds. Zero disables retries. | 0 | no |
 | listen | IP address and port of the group's peer listener, UDP and TCP, for example 0.0.0.0:7950. Empty: no network; this Agent is the group's only member. |  | no |
 | [advertise](#option-advertise) | IP address and port peers use to reach this Agent, when it differs from the listen address. |  | no |
-| [peers](#option-peers) | Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises, as the Address column of its own row in ha-status shows it; another address of that member shows it as an extra failed peer. Requires a listen address. |  | no |
+| [peers](#option-peers) | Members to join and rejoin, as host or host:port. Requires a listen address and uses its port when you omit the peer port. |  | no |
 | key | Shared key of the group: the base64 encoding of 32 random bytes, the same on every member. Required with a listen address. Use a secret reference such as ${store:...} or ${file:...}. |  | no |
 | [hold_down](#option-hold-down) | How long no active member must be visible before this member takes over, in seconds. While a higher-ranked member also waits to take over, this member waits up to twice as long. Use the same value on every member. | 10 | no |
 | [failure_timeout](#option-failure-timeout) | Longest time this member takes to declare a silent member failed, in seconds. Use the same value on every member. | 5 | no |
@@ -172,7 +172,9 @@ Set it when `listen` is a wildcard address on a host with several addresses or w
 <a id="option-peers"></a>
 ##### peers
 
-List every member as its own entry, on every member: each entry gets its own peer state chart and `ha_peer_unreachable` alert, and a member that no entry names raises no alert when it fails. An entry whose host name resolves to several members shows the least available of their states.
+List each member separately for a peer state chart and `ha_peer_unreachable` alert per member. Each member skips its own address. A name that resolves to several members shows the least available of their states.
+
+Prefer the address the member advertises in `ha-status`. An alternate address must consistently reach the same member. After verifying it, the Agent tracks that member through its advertised address and rejoins through the configured address if the member fails or leaves.
 
 
 <a id="option-hold-down"></a>
@@ -325,7 +327,7 @@ The Members view shows each member's state, role and takeover epoch as this Agen
 | Require Cloud | no |
 | Performance | Reads the plugin's own state; no network requests. |
 | Security | Shows member host names and addresses of the groups on this Agent. |
-| Availability | Available while the plugin runs; lists groups whose job is running. |
+| Availability | Available while at least one group runs on this Agent. |
 
 #### Prerequisites
 
@@ -350,7 +352,7 @@ In the Units view, one row per unit, with the columns `Group`, `Unit`, `Module` 
 | Group | string |  |  | The group, named after its job. |
 | Member | string |  |  | Host name of the member's Agent. |
 | Member ID | string |  | hidden | Unique ID of the member's Agent. |
-| Address | string |  |  | Peer address of the member, or the configured entry of a peer that matches no known member. |
+| Address | string |  |  | Advertised address of the member, or the configured entry of a peer that matches no known member. |
 | Local | string |  |  | yes for this Agent's own member. |
 | Membership | string |  |  | alive, failed or left. |
 | Role | string |  |  | active, pending, standby or forced_standby; empty unless alive. |
@@ -372,7 +374,7 @@ For a planned handover, run `ha-resume` on the new member if it is in forced sta
 | Require Cloud | yes |
 | Performance | Saves the takeover to the group's state file and informs the members. |
 | Security | Changes which Agent collects the group's targets. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 
@@ -404,7 +406,7 @@ For a planned handover, follow the [High Availability Takeover](#high-availabili
 | Require Cloud | yes |
 | Performance | Saves the hold to the group's state file. |
 | Security | Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 
@@ -434,7 +436,7 @@ Ends a forced standby in the chosen group. The member stands by when it sees an 
 | Require Cloud | yes |
 | Performance | Saves the end of the hold to the group's state file. |
 | Security | Lets this Agent collect the group's targets again. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 
@@ -518,15 +520,15 @@ Free the port or choose another one; for `no private IP address found` set `adve
 
 **When**
 
-The `peers` entry names an address the member does not advertise, so `ha-status` shows the member alive and its entry as an extra failed row.
+`ha-status` shows a live member and a separate failed row for its configured address.
 
 **Cause**
 
-The member is reached through another address than the one it advertises, for example a second interface or address translation.
+The Agent could not verify which member answers at the alternate address. This can happen when members run different builds or a firewall blocks the identity exchange.
 
 **Fix**
 
-Write the `Address` that the member's own row in its `ha-status` shows, or set `advertise` on that member to the address the others use.
+Use the `Address` shown in the member's own `ha-status` row. Check that all members run the same build and that their advertised addresses accept TCP and UDP from each other.
 
 
 #### group `name` holds 10000 units, the most a group can: unit `id` is refused

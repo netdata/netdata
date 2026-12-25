@@ -121,10 +121,14 @@ a *leaf* is the innermost family that holds charts.
 
 ## Values
 
-- The float flag belongs on the instrument (`metrix.WithFloat` in `src/go/pkg/metrix/options.go`), decided where the
-  value is produced. When `options.float` is still needed is owned by `src/go/plugin/framework/charttpl/README.md`;
-  the effective flag is the OR of instrument flag, `options.float` and `avg` aggregation
-  (`src/go/plugin/framework/chartengine/matcher.go`).
+- Set the float flag on the instrument with `metrix.WithFloat` (`src/go/pkg/metrix/options.go`).
+  `src/go/plugin/framework/chartengine/matcher.go` also enables it for `avg` aggregation or `options.float`.
+  See `src/go/plugin/framework/charttpl/README.md` for when to force it in the template.
+- Test incremental counters across restarts and target switches. In `src/database/rrdset-collection.c`,
+  `RRD_ALGORITHM_INCREMENTAL` can interpret an integer decrease as wraparound. A float counter treats a
+  decrease as zero, but switching to a higher total still produces a false increase. For a process counter,
+  consider subtracting the first reading of each run and emitting a float counter. See `collectSchedulers` in
+  `src/go/plugin/go.d/collector/mssql/collect_load.go`.
 - Multiplier, divisor and `hidden` are presentation and stay in the template.
 - Aggregation and algorithm overrides follow `./SKILL.md#metrics-and-charts`.
 
@@ -145,11 +149,13 @@ a *leaf* is the innermost family that holds charts.
   stamped by `src/go/plugin/framework/chartemit/`), `_collect_plugin` or `_collect_module`
   (added by the agent in `rrdset_update_permanent_labels`, `src/database/rrdset-index-id.c`). A label whose value
   always equals another label's value is dead.
-- **Identity is not promotion.** `instances.by_labels` labels are always on the chart; listing them in
-  `label_promotion` is noise. When the attached set is the wanted set, omit `label_promotion`; list labels only to
-  promote a strict subset, or `[]` to promote none. Promotion keeps a label only while every series routed to the
-  chart carries the same value for it (`./SKILL.md#chart-label-identity`), which matters when several readings share
-  one chart.
+- **Choose identity first.** Keep `instances.by_labels` and `instances.optional_by_labels` out of promotion lists.
+  Required and present, nonblank optional labels already appear on the chart. Each participating key affects chart
+  IDs and can split a chart into multiple instances (`./SKILL.md#chart-label-identity`).
+- **Promote shared metadata.** Omit `label_promotion` for all eligible labels common to every contributor, list a
+  strict subset to narrow it, or use `[]` for identity alone. Only identity can attach a flattened member label
+  (`measure_field`, `le`, `quantile`, or a StateSet's state key). A chart of one MeasureSet field needs no override
+  (`src/go/plugin/framework/chartengine/README.md#chart-label-intersection`).
 - **Document the set.** `metadata.yaml` documents the attached labels per scope
   (`.agents/skills/collectors-metadata-yaml/metrics.md`). Export the key lists from the collector and tie them to the
   code and the documentation with tests (`measurement.ResourceLabelKeys` and `TestMetadataDocumentsChartLabels` in
@@ -206,7 +212,7 @@ a *leaf* is the innermost family that holds charts.
   `TestCollector_ChartSnapshot`) is the reviewed record instead.
 - **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
   instantiates) as the V1 renderer sends them, so the same metadata checks apply through
-  `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` artifacts test).
+  `collecttest.CheckMetadataMetricsMatchCharts`. See `src/go/plugin/go.d/collector/ethtool/artifacts_test.go`.
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
   expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
   not add `RequiredContexts` that repeat it.

@@ -6,9 +6,11 @@ package mssqlfunc
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	_ "github.com/microsoft/go-mssqldb"
+	"github.com/stretchr/testify/require"
 )
 
 func getDSN(t *testing.T) string {
@@ -17,5 +19,7 @@ func getDSN(t *testing.T) string {
 	if dsn == "" {
 		t.Skip("MSSQL_DSN environment variable not set")
 	}
+	// Tests put a login with few rights into the URL. With an ODBC string they would keep its login and prove nothing.
+	require.True(t, strings.HasPrefix(dsn, "sqlserver://"), "MSSQL_DSN is not a sqlserver:// URL")
 	return dsn
 }

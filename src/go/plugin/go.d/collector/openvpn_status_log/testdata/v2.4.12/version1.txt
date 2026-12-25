@@ -1,0 +1,22 @@
+OpenVPN CLIENT LIST
+Updated,Thu Dec 24 20:58:50 2026
+Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since
+UNDEF,127.0.0.1:37826,1019,3443,Thu Dec 24 20:58:30 2026
+john.doe@example.com,127.0.0.1:42825,2788,3465,Thu Dec 24 20:58:30 2026
+Jane Q Public,127.0.0.1:52898,2781,3321,Thu Dec 24 20:58:30 2026
+Doe, John,127.0.0.1:50804,2777,3465,Thu Dec 24 20:58:30 2026
+laptop-1,127.0.0.1:34436,2776,3465,Thu Dec 24 20:58:30 2026
+laptop-1,127.0.0.1:56070,2776,3321,Thu Dec 24 20:58:30 2026
+UNDEF,127.0.0.1:40895,1017,3299,Thu Dec 24 20:58:30 2026
+ROUTING TABLE
+Virtual Address,Common Name,Real Address,Last Ref
+10.1.0.5,laptop-1,127.0.0.1:56070,Thu Dec 24 20:58:30 2026
+10.1.0.2,john.doe@example.com,127.0.0.1:42825,Thu Dec 24 20:58:30 2026
+10.1.0.8,UNDEF,127.0.0.1:37826,Thu Dec 24 20:58:30 2026
+10.1.0.3,Jane Q Public,127.0.0.1:52898,Thu Dec 24 20:58:30 2026
+10.1.0.7,UNDEF,127.0.0.1:40895,Thu Dec 24 20:58:30 2026
+10.1.0.6,laptop-1,127.0.0.1:34436,Thu Dec 24 20:58:30 2026
+10.1.0.4,Doe, John,127.0.0.1:50804,Thu Dec 24 20:58:30 2026
+GLOBAL STATS
+Max bcast/mcast queue length,7
+END

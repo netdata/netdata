@@ -741,135 +741,102 @@ void add_page_details_from_journal_v2(PGC_PAGE *page, void *JudyL_pptr) {
     pd->status |= PDC_PAGE_DISK_PENDING | PDC_PAGE_SOURCE_JOURNAL_V2 | PDC_PAGE_DATAFILE_ACQUIRED;
 }
 
-// Return a judyL will all pages that have start_time_ut and end_time_ut
-// Pvalue of the judy will be the end time for that page
-// DBENGINE2:
-#define time_delta(finish, pass) do { if(pass) { usec_t t = pass; (pass) = (finish) - (pass); (finish) = t; } } while(0)
-static ALWAYS_INLINE_HOT Pvoid_t get_page_list(
-        struct rrdengine_instance *ctx,
-        METRIC *metric,
-        usec_t start_time_ut,
-        usec_t end_time_ut,
-        time_t *optimal_end_time_s,
-        size_t *pages_to_load_from_disk,
-        PDC_PAGE_STATUS *common_status
-) {
-    *optimal_end_time_s = 0;
-    *pages_to_load_from_disk = 0;
-    *common_status = 0;
+static void prep_query_account_plan(PDC *pdc, size_t query_gaps, size_t pages_total, size_t pages_overlapping) {
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.queries_planned_with_gaps, (query_gaps) ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_total, pages_total, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_main_cache, pdc->pages_found_in_main_cache, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_data_source_main_cache, pdc->pages_found_in_main_cache, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_to_load_from_disk, pdc->pages_to_load_from_disk, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_overlapping_skipped, pages_overlapping, __ATOMIC_RELAXED);
+}
 
-    Pvoid_t JudyL_page_array = (Pvoid_t) NULL;
-
-    time_t wanted_start_time_s = (time_t)(start_time_ut / USEC_PER_SEC);
-    time_t wanted_end_time_s = (time_t)(end_time_ut / USEC_PER_SEC);
-
-    size_t  pages_found_in_main_cache = 0,
-            pages_found_in_open_cache = 0,
-            pages_found_in_journals_v2 = 0,
-            pages_found_pass4 = 0,
-            pages_overlapping = 0,
-            pages_total = 0;
-
-    size_t cache_gaps = 0, query_gaps = 0;
-    bool done_v2 = false, done_open = false, done_pass4 = false;
-
-    usec_t pass1_ut = 0, pass2_ut = 0, pass3_ut = 0, pass4_ut = 0, finish_ut = 0;
+// Fill pdc->page_list_JudyL with the pages the main and the open cache have for the query (memory only).
+// Returns false when they do not cover it: get_page_list_from_journals() has to complete the list.
+static ALWAYS_INLINE_HOT bool get_page_list_from_caches(PDC *pdc) {
+    size_t cache_gaps = 0, query_gaps = 0, pages_total = 0, pages_overlapping = 0, pages_found_pass4 = 0;
+    bool done = false;
 
     // --------------------------------------------------------------
     // PASS 1: Check what the main page cache has available
 
-    pass1_ut = now_monotonic_usec();
-    size_t pages_pass1 = get_page_list_from_pgc(main_cache, metric, ctx, wanted_start_time_s, wanted_end_time_s,
-                                                &JudyL_page_array, &cache_gaps,
-                                                false, PDC_PAGE_SOURCE_MAIN_CACHE);
-    query_gaps += cache_gaps;
-    pages_found_in_main_cache += pages_pass1;
-    pages_total += pages_pass1;
+    usec_t pass1_ut = now_monotonic_usec();
+    size_t pages_found_in_main_cache = get_page_list_from_pgc(
+        main_cache, pdc->metric, pdc->ctx, pdc->start_time_s, pdc->end_time_s,
+        &pdc->page_list_JudyL, &cache_gaps, false, PDC_PAGE_SOURCE_MAIN_CACHE);
 
     if(pages_found_in_main_cache && !cache_gaps) {
-        query_gaps = list_has_time_gaps(ctx, metric, JudyL_page_array, wanted_start_time_s, wanted_end_time_s,
-                                        &pages_total, &pages_found_pass4, pages_to_load_from_disk, &pages_overlapping,
-                                        optimal_end_time_s, false, common_status);
+        query_gaps = list_has_time_gaps(pdc->ctx, pdc->metric, pdc->page_list_JudyL, pdc->start_time_s, pdc->end_time_s,
+                                        &pages_total, &pages_found_pass4, &pdc->pages_to_load_from_disk, &pages_overlapping,
+                                        &pdc->optimal_end_time_s, false, &pdc->common_status);
 
-        if (pages_total && !query_gaps)
-            goto we_are_done;
+        done = pages_total && !query_gaps;
     }
+
+    usec_t pass2_ut = now_monotonic_usec();
+    time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_main_cache_lookup, pass2_ut - pass1_ut);
+    pdc->pages_found_in_main_cache = pages_found_in_main_cache;
 
     // --------------------------------------------------------------
     // PASS 2: Check what the open journal page cache has available
     //         these will be loaded from disk
 
-    pass2_ut = now_monotonic_usec();
-    size_t pages_pass2 = get_page_list_from_pgc(open_cache, metric, ctx, wanted_start_time_s, wanted_end_time_s,
-                                                &JudyL_page_array, &cache_gaps,
-                                                true, PDC_PAGE_SOURCE_OPEN_CACHE);
-    query_gaps += cache_gaps;
-    pages_found_in_open_cache += pages_pass2;
-    pages_total += pages_pass2;
-    done_open = true;
+    if(!done) {
+        size_t pages_found_in_open_cache = get_page_list_from_pgc(
+            open_cache, pdc->metric, pdc->ctx, pdc->start_time_s, pdc->end_time_s,
+            &pdc->page_list_JudyL, &cache_gaps, true, PDC_PAGE_SOURCE_OPEN_CACHE);
 
-    if(pages_found_in_open_cache) {
-        query_gaps = list_has_time_gaps(ctx, metric, JudyL_page_array, wanted_start_time_s, wanted_end_time_s,
-                                        &pages_total, &pages_found_pass4, pages_to_load_from_disk, &pages_overlapping,
-                                        optimal_end_time_s, false, common_status);
+        if(pages_found_in_open_cache) {
+            query_gaps = list_has_time_gaps(pdc->ctx, pdc->metric, pdc->page_list_JudyL, pdc->start_time_s, pdc->end_time_s,
+                                            &pages_total, &pages_found_pass4, &pdc->pages_to_load_from_disk, &pages_overlapping,
+                                            &pdc->optimal_end_time_s, false, &pdc->common_status);
 
-        if (pages_total && !query_gaps)
-            goto we_are_done;
+            done = pages_total && !query_gaps;
+        }
+
+        time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_open_cache_lookup, now_monotonic_usec() - pass2_ut);
+        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_open_cache, pages_found_in_open_cache, __ATOMIC_RELAXED);
     }
+
+    if(done)
+        prep_query_account_plan(pdc, query_gaps, pages_total, pages_overlapping);
+    else
+        // pass 4 will run, but it does not count again the pages found so far
+        pdc->pages_found_pass4 = pages_found_pass4;
+
+    return done;
+}
+
+// Complete the list get_page_list_from_caches() started. This may wait for the disk: the journals are memory mapped files.
+static void get_page_list_from_journals(PDC *pdc) {
+    size_t pages_total = 0, pages_overlapping = 0, pages_found_pass4 = pdc->pages_found_pass4;
 
     // --------------------------------------------------------------
     // PASS 3: Check Journal v2 to fill the gaps
 
-    pass3_ut = now_monotonic_usec();
-    size_t pages_pass3 = get_page_list_from_journal_v2(ctx, metric, start_time_ut, end_time_ut,
-                                                       add_page_details_from_journal_v2, &JudyL_page_array);
-    pages_found_in_journals_v2 += pages_pass3;
-    pages_total += pages_pass3;
-    done_v2 = true;
+    usec_t pass3_ut = now_monotonic_usec();
+    size_t pages_found_in_journals_v2 = get_page_list_from_journal_v2(
+        pdc->ctx, pdc->metric, pdc->start_time_s * USEC_PER_SEC, pdc->end_time_s * USEC_PER_SEC,
+        add_page_details_from_journal_v2, &pdc->page_list_JudyL);
 
     // --------------------------------------------------------------
     // PASS 4: Check the cache again
     //         and calculate the time gaps in the query
     //         THIS IS REQUIRED AFTER JOURNAL V2 LOOKUP
 
-    pass4_ut = now_monotonic_usec();
-    query_gaps = list_has_time_gaps(ctx, metric, JudyL_page_array, wanted_start_time_s, wanted_end_time_s,
-                                    &pages_total, &pages_found_pass4, pages_to_load_from_disk, &pages_overlapping,
-                                    optimal_end_time_s, true, common_status);
-    done_pass4 = true;
+    usec_t pass4_ut = now_monotonic_usec();
+    size_t query_gaps = list_has_time_gaps(
+        pdc->ctx, pdc->metric, pdc->page_list_JudyL, pdc->start_time_s, pdc->end_time_s,
+        &pages_total, &pages_found_pass4, &pdc->pages_to_load_from_disk, &pages_overlapping,
+        &pdc->optimal_end_time_s, true, &pdc->common_status);
+    usec_t finish_ut = now_monotonic_usec();
 
-we_are_done:
-    finish_ut = now_monotonic_usec();
-    time_delta(finish_ut, pass4_ut); // do not change the order
-    time_delta(finish_ut, pass3_ut); // do not change the order
-    time_delta(finish_ut, pass2_ut); // do not change the order
-    time_delta(finish_ut, pass1_ut); // do not change the order
+    time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_journal_v2_lookup, pass4_ut - pass3_ut);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_journal_v2, pages_found_in_journals_v2, __ATOMIC_RELAXED);
 
-    time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_main_cache_lookup, pass1_ut);
+    time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_pass4_lookup, finish_ut - pass4_ut);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_data_source_main_cache_at_pass4, pages_found_pass4, __ATOMIC_RELAXED);
 
-    if(done_open) {
-        time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_open_cache_lookup, pass2_ut);
-        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_open_cache, pages_found_in_open_cache, __ATOMIC_RELAXED);
-    }
-
-    if(done_v2) {
-        time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_journal_v2_lookup, pass3_ut);
-        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_journal_v2, pages_found_in_journals_v2, __ATOMIC_RELAXED);
-    }
-
-    if(done_pass4) {
-        time_and_count_add(&rrdeng_cache_efficiency_stats.prep_time_in_pass4_lookup, pass4_ut);
-        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_data_source_main_cache_at_pass4, pages_found_pass4, __ATOMIC_RELAXED);
-    }
-
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.queries_planned_with_gaps, (query_gaps) ? 1 : 0, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_total, pages_total, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_meta_source_main_cache, pages_found_in_main_cache, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_data_source_main_cache, pages_found_in_main_cache, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_to_load_from_disk, *pages_to_load_from_disk, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_overlapping_skipped, pages_overlapping, __ATOMIC_RELAXED);
-
-    return JudyL_page_array;
+    prep_query_account_plan(pdc, query_gaps, pages_total, pages_overlapping);
 }
 
 ALWAYS_INLINE void rrdeng_prep_wait(PDC *pdc) {
@@ -881,17 +848,8 @@ ALWAYS_INLINE void rrdeng_prep_wait(PDC *pdc) {
     }
 }
 
-ALWAYS_INLINE_HOT void rrdeng_prep_query(struct page_details_control *pdc, bool worker) {
-    if(worker)
-        worker_is_busy(UV_EVENT_DBENGINE_QUERY);
-
-    pdc->page_list_JudyL = get_page_list(pdc->ctx, pdc->metric,
-                                                 pdc->start_time_s * USEC_PER_SEC,
-                                                 pdc->end_time_s * USEC_PER_SEC,
-                                                 &pdc->optimal_end_time_s,
-                                                 &pdc->pages_to_load_from_disk,
-                                                 &pdc->common_status);
-
+// The page list is complete: start loading the pages that are not in memory.
+static void prep_query_route(PDC *pdc) {
     internal_fatal(pdc->pages_to_load_from_disk && !(pdc->common_status & PDC_PAGE_DISK_PENDING),
                    "DBENGINE: PDC reports there are %zu pages to load from disk, "
                    "but none of the pages has the PDC_PAGE_DISK_PENDING flag",
@@ -919,13 +877,19 @@ ALWAYS_INLINE_HOT void rrdeng_prep_query(struct page_details_control *pdc, bool 
     }
     else
         completion_mark_complete(&pdc->page_completion);
+}
 
+// Runs in a worker, for the queries that need the journals.
+void rrdeng_prep_query(PDC *pdc) {
+    worker_is_busy(UV_EVENT_DBENGINE_QUERY);
+
+    get_page_list_from_journals(pdc);
+    prep_query_route(pdc);
     completion_mark_complete(&pdc->prep_completion);
 
     pdc_release_and_destroy_if_unreferenced(pdc, true, true);
 
-    if(worker)
-        worker_is_idle();
+    worker_is_idle();
 }
 
 /**
@@ -949,14 +913,13 @@ ALWAYS_INLINE_HOT void pg_cache_preload(struct rrdeng_query_handle *handle) {
     handle->pdc->metric = mrg_metric_dup(main_mrg, handle->metric);
     if(!handle->pdc->metric) {
         // metric has been deleted, mark completions and return
+        // destroying the pdc also removes this query from the running queries counters
         completion_init(&handle->pdc->prep_completion);
         completion_init(&handle->pdc->page_completion);
         completion_mark_complete(&handle->pdc->prep_completion);
         completion_mark_complete(&handle->pdc->page_completion);
         pdc_release_and_destroy_if_unreferenced(handle->pdc, true, true);
         handle->pdc = NULL;
-        __atomic_sub_fetch(&handle->ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
-        __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
         return;
     }
     handle->pdc->start_time_s = handle->start_time_s;
@@ -966,18 +929,29 @@ ALWAYS_INLINE_HOT void pg_cache_preload(struct rrdeng_query_handle *handle) {
     completion_init(&handle->pdc->prep_completion);
     completion_init(&handle->pdc->page_completion);
 
-    if(ctx_is_available_for_queries(handle->ctx)) {
-        handle->pdc->refcount++; // we get 1 for the query thread and 1 for the prep thread
+    PDC *pdc = handle->pdc;
 
-        if(unlikely(handle->pdc->priority == STORAGE_PRIORITY_SYNCHRONOUS || handle->pdc->priority == STORAGE_PRIORITY_SYNCHRONOUS_FIRST))
-            rrdeng_prep_query(handle->pdc, false);
-        else
-            rrdeng_enq_cmd(handle->ctx, RRDENG_OPCODE_QUERY, handle->pdc, NULL, handle->priority);
+    if(!ctx_is_available_for_queries(pdc->ctx)) {
+        completion_mark_complete(&pdc->page_completion);
+        pdc->prep_done = true;
+        return;
     }
-    else {
-        completion_mark_complete(&handle->pdc->prep_completion);
-        completion_mark_complete(&handle->pdc->page_completion);
+
+    // Looking up the caches is cheaper than handing it to a worker, so it is done here.
+    // The journals may have to be read from disk: workers do it, so that the metrics of a query wait for it in parallel
+    // (synchronous queries do everything in their own thread).
+    if(!get_page_list_from_caches(pdc)) {
+        if(pdc->priority != STORAGE_PRIORITY_SYNCHRONOUS && pdc->priority != STORAGE_PRIORITY_SYNCHRONOUS_FIRST) {
+            pdc_acquire(pdc); // for the worker, it releases it in rrdeng_prep_query()
+            rrdeng_enq_cmd(pdc->ctx, RRDENG_OPCODE_QUERY, pdc, NULL, pdc->priority);
+            return;
+        }
+
+        get_page_list_from_journals(pdc);
     }
+
+    prep_query_route(pdc);
+    pdc->prep_done = true;
 }
 
 /*

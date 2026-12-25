@@ -568,7 +568,7 @@ Level 2 records every operation and can slow down a busy server. Use it only for
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the MongoDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the operations, highest first. Up to `functions.top_queries.limit` operations are returned. | yes | execution_time |  |
+| Sort By | select | The column that ranks the operations, highest first. Up to `functions.top_queries.limit` operations are returned. | yes | execution_time |  |
 
 #### Returns
 
@@ -688,7 +688,7 @@ Nothing accepts connections at that address. MongoDB is stopped, or listens on a
 
 Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach, which `net.bindIp` in its `mongod.conf` sets.
 
-#### init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host`: no such host
+#### init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host` on `resolver`: no such host
 
 **When**
 

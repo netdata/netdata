@@ -7,7 +7,8 @@ import (
 )
 
 type routeCacheEntry[T any] struct {
-	identity metrix.SeriesIdentity
+	seriesID metrix.SeriesID
+	role     metrix.FlattenRole
 	revision uint64
 	values   []T
 	// lastSeenBuild tracks last successful build sequence that observed this series.
@@ -21,7 +22,9 @@ type RetainSeenStats struct {
 	FullDrop      bool
 }
 
-// RouteCache stores resolved routes keyed by metrix series identity.
+// RouteCache stores one result per visible series ID. A change of flatten role
+// can change inferred dimensions even when the name and labels stay the same.
+// Both successful and negative results depend on that role and the revision.
 //
 // The cache is intentionally unbounded and is pruned by RetainSeen(), so
 // lifecycle remains aligned with metrix retention/source-of-truth.
@@ -44,13 +47,17 @@ func NewRouteCache[T any]() *RouteCache[T] {
 	}
 }
 
-func (c *RouteCache[T]) Lookup(identity metrix.SeriesIdentity, revision uint64, buildSeq uint64) ([]T, bool) {
+func (c *RouteCache[T]) Lookup(
+	identity metrix.SeriesIdentity,
+	role metrix.FlattenRole,
+	revision, buildSeq uint64,
+) ([]T, bool) {
 	bucket := c.buckets[identity.Hash64]
 	for i := range bucket {
-		if bucket[i].identity.ID != identity.ID {
+		if bucket[i].seriesID != identity.ID {
 			continue
 		}
-		if bucket[i].revision != revision {
+		if bucket[i].revision != revision || bucket[i].role != role {
 			return nil, false
 		}
 		c.markSeen(&bucket[i], buildSeq)
@@ -64,7 +71,7 @@ func (c *RouteCache[T]) Lookup(identity metrix.SeriesIdentity, revision uint64, 
 func (c *RouteCache[T]) MarkSeenIfPresent(identity metrix.SeriesIdentity, buildSeq uint64) {
 	bucket := c.buckets[identity.Hash64]
 	for i := range bucket {
-		if bucket[i].identity.ID != identity.ID {
+		if bucket[i].seriesID != identity.ID {
 			continue
 		}
 		c.markSeen(&bucket[i], buildSeq)
@@ -72,15 +79,21 @@ func (c *RouteCache[T]) MarkSeenIfPresent(identity metrix.SeriesIdentity, buildS
 	}
 }
 
-func (c *RouteCache[T]) Store(identity metrix.SeriesIdentity, revision uint64, buildSeq uint64, values []T) {
+func (c *RouteCache[T]) Store(
+	identity metrix.SeriesIdentity,
+	role metrix.FlattenRole,
+	revision, buildSeq uint64,
+	values []T,
+) {
 	if !c.beginBuild(buildSeq) {
 		return
 	}
 	bucket := c.buckets[identity.Hash64]
 	for i := range bucket {
-		if bucket[i].identity.ID != identity.ID {
+		if bucket[i].seriesID != identity.ID {
 			continue
 		}
+		bucket[i].role = role
 		bucket[i].revision = revision
 		bucket[i].values = cloneSlice(values)
 		if bucket[i].lastSeenBuild != buildSeq {
@@ -92,7 +105,8 @@ func (c *RouteCache[T]) Store(identity metrix.SeriesIdentity, revision uint64, b
 	}
 
 	entry := routeCacheEntry[T]{
-		identity:      identity,
+		seriesID:      identity.ID,
+		role:          role,
 		revision:      revision,
 		values:        cloneSlice(values),
 		lastSeenBuild: buildSeq,

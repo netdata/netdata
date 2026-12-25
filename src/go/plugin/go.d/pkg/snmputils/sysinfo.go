@@ -19,6 +19,7 @@ import (
 
 	"github.com/netdata/gosnmp"
 
+	"github.com/netdata/netdata/go/plugins/internal/ianapen"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 )
@@ -200,37 +201,24 @@ func getSysInfoChunkPDUs(ctx context.Context, client ScalarClient, version gosnm
 			return packet.VarBinds, nil
 		}
 
-		switch status.Status {
-		case gosnmp.NoSuchName:
-			if version != gosnmp.Version1 {
-				return nil, WithPacketFailure(fmt.Errorf(
-					"get SNMP system scalars: unexpected response error %s for requested SNMP version %s (index %d)",
-					status.Status,
-					version,
-					status.Index,
-				), "get", status)
-			}
-			idx := int(status.Index)
-			if idx < 1 || idx > len(oids) {
-				return nil, WithPacketFailure(fmt.Errorf(
-					"get SNMP system scalars: response error %s with invalid error index %d for %d requested OIDs",
-					status.Status,
-					status.Index,
-					len(oids),
-				), "get", status)
-			}
-
-			next := make([]string, 0, len(oids)-1)
-			next = append(next, oids[:idx-1]...)
-			next = append(next, oids[idx:]...)
-			oids = next
-		default:
+		if _, remaining, ok := DropMissingOID(oids, status); ok {
+			oids = remaining
+			continue
+		}
+		if status.Status == gosnmp.NoSuchName {
 			return nil, WithPacketFailure(fmt.Errorf(
-				"get SNMP system scalars: response error %s (index %d)",
+				"get SNMP system scalars: response error %s with invalid error index %d for %d requested OIDs (SNMPv%s)",
 				status.Status,
 				status.Index,
+				len(oids),
+				version,
 			), "get", status)
 		}
+		return nil, WithPacketFailure(fmt.Errorf(
+			"get SNMP system scalars: response error %s (index %d)",
+			status.Status,
+			status.Index,
+		), "get", status)
 	}
 
 	return nil, nil
@@ -421,33 +409,22 @@ func loadEnterpriseNumbers(path string) (map[string]string, error) {
 
 func parseEnterpriseNumbers(r io.Reader) (map[string]string, error) {
 	mapping := make(map[string]string, 65000)
-	var id string
+	var parser ianapen.Parser
 
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		id, org, ok := parser.ParseLine(sc.Text())
+		if !ok {
 			continue
 		}
-
-		if _, err := strconv.Atoi(line); err == nil {
-			if id == "" {
-				id = line
-				if _, ok := mapping[id]; ok {
-					log.Warningf("skipping duplicate IANA PEN registry entry %q", id)
-					id = ""
-				}
-			}
+		if _, exists := mapping[id]; exists {
+			log.Warningf("skipping duplicate IANA PEN registry entry %q", id)
 			continue
 		}
-		if id != "" {
-			if line == "---none---" || line == "Reserved" || line == "Unassigned" {
-				id = ""
-				continue
-			}
-			mapping[id] = line
-			id = ""
+		if org == "---none---" || org == "Reserved" || org == "Unassigned" {
+			continue
 		}
+		mapping[id] = org
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err

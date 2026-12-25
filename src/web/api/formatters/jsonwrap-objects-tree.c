@@ -3,10 +3,10 @@
 #include "jsonwrap.h"
 #include "jsonwrap-internal.h"
 
-static void rrdset_rrdcalc_entries_v2(BUFFER *wb, RRDINSTANCE_ACQUIRED *ria) {
-    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(ria);
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+static void rrdset_rrdcalc_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi) {
+    RRDSET *st = query_instance_rrdset(qi);
     if(st) {
+        rrdset_touch_last_accessed_time_s(st);
         rw_spinlock_read_lock(&st->alerts.spinlock);
         if(st->alerts.base) {
             buffer_json_member_add_object(wb, "alerts");
@@ -26,7 +26,6 @@ static void rrdset_rrdcalc_entries_v2(BUFFER *wb, RRDINSTANCE_ACQUIRED *ria) {
         }
         rw_spinlock_read_unlock(&st->alerts.spinlock);
     }
-    rrdset_acquired_release(rsa);
 }
 
 void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS options) {
@@ -128,14 +127,14 @@ void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS option
                         buffer_json_member_add_object(wb, rrdinstance_acquired_id(ria));
                         buffer_json_member_add_string(wb, JSKEY(name), query_instance_name(qi));
                         buffer_json_member_add_time_t(wb, JSKEY(update_every), rrdinstance_acquired_update_every(ria));
-                        RRDINSTANCE_LABELS_REF lref = rrdinstance_acquired_labels_acquire(ria);
+                        RRDINSTANCE_LABELS_REF lref = query_instance_labels_acquire(qi);
                         if(lref.labels) {
                             buffer_json_member_add_object(wb, "labels");
                             rrdlabels_to_buffer_json_members(lref.labels, wb);
                             buffer_json_object_close(wb);
                         }
                         rrdinstance_labels_release(&lref);
-                        rrdset_rrdcalc_entries_v2(wb, ria);
+                        rrdset_rrdcalc_entries_v2(wb, qi);
                         buffer_json_member_add_object(wb, "dimensions");
 
                         last_ria = ria;
