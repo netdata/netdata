@@ -108,6 +108,17 @@ func testRoleDSN(t *testing.T, dsn, database, role, password string) string {
 	return dsn + " user=" + role + " password=" + password
 }
 
+// testDatabaseDSN returns dsn with another database.
+func testDatabaseDSN(t *testing.T, dsn, database string) string {
+	t.Helper()
+	if strings.Contains(dsn, "://") {
+		return uriWithDatabase(dsn, database)
+	}
+	dsn, ok := keywordDSNWithDatabase(dsn, database)
+	require.True(t, ok)
+	return dsn
+}
+
 func queryPlanStatementOptions(t *testing.T, response *funcapi.FunctionResponse) []funcapi.ParamOption {
 	t.Helper()
 	for _, param := range response.RequiredParams {
