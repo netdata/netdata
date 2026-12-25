@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,6 +128,37 @@ func TestAPIClient_Close(t *testing.T) {
 	}
 }
 
+func TestAPIClient_CloseWithoutReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pihole := &fakePihole{
+			summary: emptySummary,
+		}
+		c, err := newAPIClient(t.Context(), web.HTTPConfig{
+			RequestConfig: web.RequestConfig{
+				URL:      "http://192.0.2.1",
+				Password: "synthetic",
+			},
+		})
+		require.NoError(t, err)
+		c.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodDelete {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			w := httptest.NewRecorder()
+			pihole.ServeHTTP(w, r)
+			resp := w.Result()
+			resp.Request = r
+			return resp, nil
+		})
+		_, err = c.fetchSummary(t.Context())
+		require.NoError(t, err)
+
+		// The job manager sets no deadline, and the client of this job has no timeout.
+		assert.ErrorIs(t, c.close(context.Background()), context.DeadlineExceeded)
+	})
+}
+
 func TestAPIClient_KeepsSessionAfterFailedCheck(t *testing.T) {
 	pihole := &fakePihole{
 		summary: emptySummary,
@@ -161,6 +193,52 @@ func TestAPIClient_RequestConfig(t *testing.T) {
 	for range 2 {
 		_, err := c.fetchSummary(t.Context())
 		require.NoError(t, err)
+	}
+}
+
+func TestAPIClient_Redirect(t *testing.T) {
+	const lostPassword = "a redirect dropped the password from the login request; " +
+		"set 'url' to the address that it leads to"
+	tests := map[string]struct {
+		status     int
+		wantPublic string
+	}{
+		"301 drops the password": {
+			status:     http.StatusMovedPermanently,
+			wantPublic: lostPassword,
+		},
+		"302 drops the password": {
+			status:     http.StatusFound,
+			wantPublic: lostPassword,
+		},
+		"307 keeps the password": {
+			status: http.StatusTemporaryRedirect,
+		},
+		"308 keeps the password": { // Pi-hole redirects HTTP to HTTPS with it
+			status: http.StatusPermanentRedirect,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.Handle("/pihole/", http.StripPrefix("/pihole", &fakePihole{
+				summary: emptySummary,
+			}))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "/pihole"+r.URL.Path, test.status)
+			})
+			c := newTestClient(t, mux, web.RequestConfig{})
+
+			_, err := c.fetchSummary(t.Context())
+
+			if test.wantPublic == "" {
+				require.NoError(t, err)
+				return
+			}
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+		})
 	}
 }
 
@@ -323,6 +401,10 @@ func (p *fakePihole) login(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"session":{"valid":true,"sid":"KSeYl9auu9UWj2hjUKH/cA="},"took":0}`)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func newTestClient(t *testing.T, handler http.Handler, cfg web.RequestConfig) *apiClient {
 	t.Helper()

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -27,21 +28,25 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		prepare func(*Collector)
-		wantErr string
+		prepare    func(*Collector)
+		wantErr    string
+		wantPublic bool // jobs that use secret references show the message
 	}{
 		"default config with a password": {},
 		"missing URL": {
-			prepare: func(c *Collector) { c.URL = "" },
-			wantErr: "config validation: 'url' not set",
+			prepare:    func(c *Collector) { c.URL = "" },
+			wantErr:    "config validation: 'url' not set",
+			wantPublic: true,
 		},
 		"URL without scheme": {
-			prepare: func(c *Collector) { c.URL = "127.0.0.1:80" },
-			wantErr: "config validation: the URL cannot be parsed",
+			prepare:    func(c *Collector) { c.URL = "127.0.0.1:80" },
+			wantErr:    "config validation: the URL cannot be parsed",
+			wantPublic: true,
 		},
 		"missing password": {
-			prepare: func(c *Collector) { c.Password = "" },
-			wantErr: "config validation: 'password' not set",
+			prepare:    func(c *Collector) { c.Password = "" },
+			wantErr:    "config validation: 'password' not set",
+			wantPublic: true,
 		},
 		"missing TLS CA": {
 			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
@@ -62,6 +67,8 @@ func TestCollector_Init(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+			_, public := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 			c.Cleanup(t.Context())
 		})
 	}

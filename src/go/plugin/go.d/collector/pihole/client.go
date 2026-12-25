@@ -145,6 +145,7 @@ func (c *apiClient) do(ctx context.Context, method, urlPath, body string, dst an
 // statusError is the reason for an unsuccessful response. web.Client adds the status code to the message.
 type statusError struct {
 	code   int
+	method string // of the last request; after a redirect, a POST can become a GET without the body
 	reason string
 }
 
@@ -153,6 +154,11 @@ func (e *statusError) Error() string { return e.reason }
 func hasStatus(err error, code int) bool {
 	statusErr, ok := errors.AsType[*statusError](err)
 	return ok && statusErr.code == code
+}
+
+func lostPasswordInRedirect(err error) bool {
+	statusErr, ok := errors.AsType[*statusError](err)
+	return ok && statusErr.method != http.MethodPost
 }
 
 func checkStatus(resp *http.Response) (bool, error) {
@@ -164,6 +170,7 @@ func checkStatus(resp *http.Response) (bool, error) {
 	_ = json.NewDecoder(resp.Body).Decode(&body) // a proxy can answer with something else
 	return false, &statusError{
 		code:   resp.StatusCode,
+		method: resp.Request.Method,
 		reason: cmp.Or(body.Error.Message, body.Session.Message, http.StatusText(resp.StatusCode)),
 	}
 }
@@ -173,6 +180,8 @@ func checkStatus(resp *http.Response) (bool, error) {
 func explainLoginError(err error) error {
 	var message string
 	switch {
+	case lostPasswordInRedirect(err):
+		message = "a redirect dropped the password from the login request; set 'url' to the address that it leads to"
 	case hasStatus(err, http.StatusUnauthorized):
 		message = "Pi-hole rejected the login; check the password"
 	case hasStatus(err, http.StatusBadRequest): // the web interface is at /admin, but the API is not
