@@ -56,7 +56,8 @@ modules:
           | Planning | The statement's database | For each estimated plan. |
 
           It can also connect through a connection pooler such as PgBouncer in session or transaction pooling mode, which
-          adds up to two round trips to each query. Statement pooling is not supported.
+          adds up to two round trips to each query. Statement pooling is not supported. With pgagroal, do not set
+          `pipeline = transaction`: its clients then share prepared statements, and queries can fail.
 
           :::tip
 
@@ -623,7 +624,7 @@ modules:
             fix: Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
           - error: "error on pinging the Postgres database: setting the search_path in a transaction, as each query needs through a pooler: FATAL: transaction blocks not allowed in statement pooling mode (SQLSTATE 08P01)"
             when: The `dsn` connects to PgBouncer with `pool_mode = statement`.
-            cause: Through a pooler that does not keep session settings, the collector runs each query in a transaction. Statement pooling refuses transactions.
+            cause: Through a connection pooler, the collector runs each query in a transaction. Statement pooling refuses transactions.
             fix: Connect to PostgreSQL directly, or set `pool_mode` to `session` or `transaction` for the monitoring user or database in the PgBouncer configuration.
           - error: "pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights"
             when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.

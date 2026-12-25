@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/binary"
@@ -83,23 +84,23 @@ CREATE EXTENSION pg_stat_statements SCHEMA stats`)
 	require.NoError(t, err)
 	require.Equal(t, []string{"function pg_is_in_recovery as " + monitor}, takeCalls(t, superuser, "evil.calls"))
 
-	refusing, dropping := startPooler(t, dsn, true, nil), startPooler(t, dsn, false, nil)
+	ownPID, resetting := testPooler{ownPID: true}.start(t, dsn), testPooler{}.start(t, dsn)
 	for name, test := range map[string]struct {
 		dsn, role, matched, target string
 		ownsStats                  bool // the database's owner also owns the schema of pg_stat_statements
 	}{
-		"dsn database":                              {dsn: dsn, role: monitor},
-		"matched database":                          {dsn: dsn, role: monitor, matched: database},
-		"dsn database, superuser":                   {dsn: dsn, role: super},
-		"matched database, superuser":               {dsn: dsn, role: super, matched: database},
-		"dsn database, pooler refuses the path":     {dsn: refusing, role: monitor},
-		"matched database, pooler refuses the path": {dsn: refusing, role: monitor, matched: database},
-		"dsn database, pooler drops the path":       {dsn: dropping, role: monitor},
-		"matched database, pooler drops the path":   {dsn: dropping, role: monitor, matched: database},
-		"server check of the driver":                {dsn: dsn, role: monitor, target: "primary"},
-		"server check, pooler refuses the path":     {dsn: refusing, role: monitor, target: "primary"},
-		"server check, pooler drops the path":       {dsn: dropping, role: monitor, target: "primary"},
-		"statistics of an untrusted owner":          {dsn: dsn, role: monitor, ownsStats: true},
+		"dsn database":                                      {dsn: dsn, role: monitor},
+		"matched database":                                  {dsn: dsn, role: monitor, matched: database},
+		"dsn database, superuser":                           {dsn: dsn, role: super},
+		"matched database, superuser":                       {dsn: dsn, role: super, matched: database},
+		"dsn database, pooler with its own process IDs":     {dsn: ownPID, role: monitor},
+		"matched database, pooler with its own process IDs": {dsn: ownPID, role: monitor, matched: database},
+		"dsn database, pooler that resets sessions":         {dsn: resetting, role: monitor},
+		"matched database, pooler that resets sessions":     {dsn: resetting, role: monitor, matched: database},
+		"server check of the driver":                        {dsn: dsn, role: monitor, target: "primary"},
+		"server check, pooler with its own process IDs":     {dsn: ownPID, role: monitor, target: "primary"},
+		"server check, pooler that resets sessions":         {dsn: resetting, role: monitor, target: "primary"},
+		"statistics of an untrusted owner":                  {dsn: dsn, role: monitor, ownsStats: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PGTARGETSESSIONATTRS", test.target)
@@ -173,8 +174,8 @@ CREATE OPERATOR public.* (LEFTARG = bigint, RIGHTARG = numeric, PROCEDURE = publ
 	require.NoError(t, err)
 
 	for name, dsn := range map[string]string{
-		"direct":                  dsn,
-		"pooler refuses the path": startPooler(t, dsn, true, nil),
+		"direct":                          dsn,
+		"pooler with its own process IDs": testPooler{ownPID: true}.start(t, dsn),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, testRoleDSN(t, dsn, database, monitor, password))
@@ -186,8 +187,8 @@ CREATE OPERATOR public.* (LEFTARG = bigint, RIGHTARG = numeric, PROCEDURE = publ
 	}
 }
 
-// Through a pooler that does not keep the path, the transaction of a query begins one round trip before the query. The
-// work that another session starts or ends in between has no negative age. Run against an isolated PostgreSQL cluster.
+// Through a pooler, the transaction of a query begins one round trip before the query. The work that another session
+// starts or ends in between has no negative age. Run against an isolated PostgreSQL cluster.
 func TestAgesThroughPoolerPostgreSQL(t *testing.T) {
 	const marker = "started_after_begin"
 	cluster := openTestCluster(t, testDSNEnv)
@@ -210,9 +211,9 @@ func TestAgesThroughPoolerPostgreSQL(t *testing.T) {
 		}, 10*time.Second, 5*time.Millisecond, condition)
 	}
 
-	for name, refuse := range map[string]bool{
-		"pooler refuses the path": true,
-		"pooler drops the path":   false,
+	for name, pooler := range map[string]testPooler{
+		"pooler with its own process IDs": {ownPID: true},
+		"pooler that resets sessions":     {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sleepers sync.WaitGroup
@@ -221,7 +222,7 @@ func TestAgesThroughPoolerPostgreSQL(t *testing.T) {
 				run(cluster.admin, "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'")
 				sleepers.Wait()
 			}()
-			dsn := startPooler(t, cluster.dsn, refuse, func(query string) {
+			pooler.beforeQuery = func(query string) {
 				switch {
 				case strings.Contains(query, "query_start"):
 					started++
@@ -235,9 +236,9 @@ func TestAgesThroughPoolerPostgreSQL(t *testing.T) {
 					run(app, "VACUUM public.readings")
 					waitUntil("SELECT FROM pg_stat_user_tables WHERE relname = 'readings' AND last_vacuum >= $1", before)
 				}
-			})
+			}
 			c := New()
-			c.DSN = testDatabaseDSN(t, dsn, database)
+			c.DSN = testDatabaseDSN(t, pooler.start(t, cluster.dsn), database)
 			c.Timeout = confopt.Duration(30 * time.Second)
 			require.NoError(t, c.Init(t.Context()))
 			defer c.Cleanup(t.Context())
@@ -287,10 +288,17 @@ func takeCalls(t *testing.T, db *sql.DB, table string) []string {
 	return calls
 }
 
-// startPooler starts a proxy to the server of dsn and returns its DSN. As a connection pooler does, it refuses a
-// startup message that sets a search_path, or drops the setting. beforeQuery, if any, runs before the proxy forwards a
-// query.
-func startPooler(t *testing.T, dsn string, refuse bool, beforeQuery func(query string)) string {
+// testPooler is a proxy to one server that treats sessions as a connection pooler does.
+type testPooler struct {
+	// ownPID sends clients another process ID than the one of the backend. Without it, the proxy passes the ID on and
+	// resets the settings of the session when the transaction that changed them ends.
+	ownPID bool
+	// beforeQuery, if any, runs before the proxy forwards a query.
+	beforeQuery func(query string)
+}
+
+// start starts the proxy to the server of dsn and returns its DSN.
+func (p testPooler) start(t *testing.T, dsn string) string {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(dsn)
 	require.NoError(t, err)
@@ -311,7 +319,7 @@ func startPooler(t *testing.T, dsn string, refuse bool, beforeQuery func(query s
 					return
 				}
 				defer func() { _ = server.Close() }()
-				proxySession(client, server, refuse, beforeQuery)
+				p.proxySession(client, server)
 			})
 		}
 	})
@@ -336,25 +344,12 @@ func startPooler(t *testing.T, dsn string, refuse bool, beforeQuery func(query s
 	return u.String()
 }
 
-func proxySession(client, server net.Conn, refuse bool, beforeQuery func(query string)) {
-	backend := pgproto3.NewBackend(client, client)
-	message, err := backend.ReceiveStartupMessage()
+func (p testPooler) proxySession(client, server net.Conn) {
+	startup, err := pgproto3.NewBackend(client, client).ReceiveStartupMessage()
 	if err != nil {
 		return
 	}
-	if startup, ok := message.(*pgproto3.StartupMessage); ok {
-		if _, ok := startup.Parameters["search_path"]; ok && refuse {
-			backend.Send(&pgproto3.ErrorResponse{
-				Severity: "FATAL",
-				Code:     "08P01",
-				Message:  "unsupported startup parameter: search_path",
-			})
-			_ = backend.Flush()
-			return
-		}
-		delete(startup.Parameters, "search_path")
-	}
-	data, err := message.Encode(nil)
+	data, err := startup.Encode(nil)
 	if err != nil {
 		return
 	}
@@ -362,27 +357,47 @@ func proxySession(client, server net.Conn, refuse bool, beforeQuery func(query s
 		return
 	}
 	go func() {
-		forwardMessages(server, client, beforeQuery)
+		forwardMessages(server, client, p.editFromClient)
 		_ = server.Close()
 	}()
-	_, _ = io.Copy(client, server)
+	forwardMessages(client, server, p.editFromServer)
 }
 
-// forwardMessages sends the client's messages to the server until one side closes its connection.
-func forwardMessages(server io.Writer, client io.Reader, beforeQuery func(query string)) {
-	header := make([]byte, 5) // the type of the message and the length of the rest, with the length itself
+func (p testPooler) editFromClient(kind byte, body []byte) []byte {
+	const query, parse = 'Q', 'P'
+	if p.beforeQuery != nil && (kind == query || kind == parse) {
+		p.beforeQuery(string(body))
+	}
+	if statement, ok := bytes.CutSuffix(body, []byte{0}); ok && !p.ownPID && kind == query &&
+		bytes.HasPrefix(statement, []byte("SET ")) {
+		return slices.Concat(statement, []byte("; RESET ALL\x00"))
+	}
+	return body
+}
+
+func (p testPooler) editFromServer(kind byte, body []byte) []byte {
+	const backendKeyData = 'K'
+	if p.ownPID && kind == backendKeyData {
+		body[0] ^= 0x40 // the first byte of the process ID
+	}
+	return body
+}
+
+// forwardMessages sends the messages that edit returns until one side closes its connection.
+func forwardMessages(to io.Writer, from io.Reader, edit func(kind byte, body []byte) []byte) {
+	const lengthSize = 4 // the length counts itself, but not the byte with the kind
 	for {
-		if _, err := io.ReadFull(client, header); err != nil {
+		header := make([]byte, 1+lengthSize)
+		if _, err := io.ReadFull(from, header); err != nil {
 			return
 		}
-		body := make([]byte, binary.BigEndian.Uint32(header[1:])-4)
-		if _, err := io.ReadFull(client, body); err != nil {
+		body := make([]byte, binary.BigEndian.Uint32(header[1:])-lengthSize)
+		if _, err := io.ReadFull(from, body); err != nil {
 			return
 		}
-		if isQuery := header[0] == 'Q' || header[0] == 'P'; isQuery && beforeQuery != nil {
-			beforeQuery(string(body))
-		}
-		if _, err := server.Write(slices.Concat(header, body)); err != nil {
+		body = edit(header[0], body)
+		binary.BigEndian.PutUint32(header[1:], uint32(len(body)+lengthSize))
+		if _, err := to.Write(slices.Concat(header, body)); err != nil {
 			return
 		}
 	}
