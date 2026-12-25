@@ -84,6 +84,18 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 			change:      "GRANT {monitor} TO {owner} WITH INHERIT FALSE, SET FALSE; ALTER SCHEMA stats OWNER TO {owner}",
 			wantRefused: always,
 		},
+		"an administrator of an administrator of the monitoring role owns the schema": {
+			minVersion: 160000,
+			change: "GRANT {monitor} TO pg_signal_backend WITH ADMIN TRUE; " +
+				"GRANT pg_signal_backend TO {owner} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE; ALTER SCHEMA stats OWNER TO {owner}",
+			wantRefused: never,
+		},
+		"a member that cannot use an administrator of the monitoring role owns the schema": {
+			minVersion: 160000,
+			change: "GRANT {monitor} TO pg_signal_backend WITH ADMIN TRUE; " +
+				"GRANT pg_signal_backend TO {owner} WITH INHERIT FALSE, SET FALSE; ALTER SCHEMA stats OWNER TO {owner}",
+			wantRefused: always,
+		},
 		"the creator of the monitoring role owns the schema": {
 			attributes:  "CREATEROLE",
 			creates:     true,
