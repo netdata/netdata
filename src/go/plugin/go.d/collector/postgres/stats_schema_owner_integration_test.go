@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"strings"
@@ -39,8 +40,10 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 		public      bool   // the extension is in the public schema instead of one of its own
 		attributes  string // of the owner
 		creates     bool   // the owner creates the monitoring role
+		setup       string // runs before the job starts
 		change      string // makes the owner an owner while the job runs
 		wantRefused func(version int) bool
+		wantObject  string // the object that the refusal names, by default the schema
 	}{
 		"a superuser owns the schema": {
 			attributes:  "SUPERUSER",
@@ -55,18 +58,22 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 			public:      true,
 			change:      "ALTER DATABASE {database} OWNER TO {owner}",
 			wantRefused: func(version int) bool { return version >= pgVersion15 },
+			wantObject:  "schema public",
 		},
 		"an ordinary role owns the extension": {
 			change:      "UPDATE pg_extension SET extowner = '{owner}'::regrole WHERE extname = '{provider}'",
 			wantRefused: always,
+			wantObject:  "extension {provider}",
 		},
 		"an ordinary role owns the view": {
 			change:      "ALTER VIEW stats.{provider} OWNER TO {owner}",
 			wantRefused: always,
+			wantObject:  "view stats.{provider}",
 		},
 		"an ordinary role owns the functions": {
 			change:      strings.ReplaceAll(functionsTo, "{role}", "{owner}"),
 			wantRefused: always,
+			wantObject:  "function stats.",
 		},
 		"a member of the monitoring role owns the schema": {
 			change:      "GRANT {monitor} TO {owner}; ALTER SCHEMA stats OWNER TO {owner}",
@@ -82,6 +89,17 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 			creates:     true,
 			change:      "ALTER SCHEMA stats OWNER TO {owner}",
 			wantRefused: never,
+		},
+		"the creator of a monitoring role that became a superuser owns the schema": {
+			attributes:  "CREATEROLE",
+			creates:     true,
+			change:      "ALTER ROLE {monitor} SUPERUSER; ALTER SCHEMA stats OWNER TO {owner}",
+			wantRefused: always,
+		},
+		"a member of the role that the monitoring login switches to owns the schema": {
+			setup:       "ALTER ROLE {monitor} SET role = 'pg_monitor'",
+			change:      "GRANT pg_monitor TO {owner}; ALTER SCHEMA stats OWNER TO {owner}",
+			wantRefused: always,
 		},
 		"a role that could grant itself any role before PostgreSQL 16 owns the schema": {
 			attributes:  "CREATEROLE",
@@ -123,6 +141,9 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 			asAdmin("CREATE SCHEMA IF NOT EXISTS {schema}; GRANT USAGE ON SCHEMA {schema} TO PUBLIC")
 			asAdmin("CREATE EXTENSION {provider} SCHEMA {schema}")
 			asAdmin("GRANT pg_monitor TO {monitor}")
+			if test.setup != "" {
+				asAdmin(test.setup)
+			}
 
 			c := newTestCollector(t, testRoleDSN(t, cluster.dsn, database, monitor, password))
 			c.UpdateEvery = 1
@@ -163,11 +184,13 @@ LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO {role}', f); END LOOP; END $$`
 				return
 			}
 			assert.Empty(t, series, "charts from objects that another role can replace")
+			wantObject := placeholders.Replace(cmp.Or(test.wantObject, "schema stats"))
 			for method, resp := range functions() {
 				assert.Equal(t, 503, resp.Status, method)
-				assert.Contains(t, resp.Message, "role "+owner+" owns ", "%s names the role", method)
+				assert.Contains(t, resp.Message, "role "+owner+" owns "+wantObject, "%s names the role and the object", method)
 			}
 
+			asAdmin("ALTER ROLE {monitor} NOSUPERUSER") // its creator can drop it again
 			asAdmin("ALTER DATABASE {database} OWNER TO CURRENT_USER; ALTER SCHEMA {schema} OWNER TO CURRENT_USER")
 			asAdmin("ALTER VIEW {schema}.{provider} OWNER TO CURRENT_USER")
 			asAdmin(functionsTo)

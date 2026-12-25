@@ -45,9 +45,10 @@ func (s statsView) refusal() *funcapi.FunctionResponse {
 //
 // A check of the objects cannot replace the check of their owners. The owner of the schema can rename it and create
 // another one with its name, also while a transaction holds a lock on the view. The owner of the extension can move it,
-// and the owner of a view or function can redefine it in place. So each of them must be a superuser or a role that can
-// use the monitoring role's rights anyway: a member with those rights or with the ADMIN option, and before PostgreSQL 16
-// every role with CREATEROLE, which can grant itself any role except a superuser.
+// and the owner of a view or function can redefine it in place. So each of them must be able to become the monitoring
+// role anyway: with SET ROLE, or, unless the monitoring role is a superuser, by granting it to itself. The ADMIN option
+// allows that grant, and before PostgreSQL 16 so does CREATEROLE. The monitoring role is the session user, because the
+// code could undo a SET ROLE of the session.
 const UntrustedOwnerSQL = `coalesce((
   SELECT pg_catalog.format('role %I owns %s', o.rolname, owned.object)
   FROM (
@@ -75,11 +76,12 @@ const UntrustedOwnerSQL = `coalesce((
       AND m.refobjid OPERATOR(pg_catalog.=) e.oid AND m.deptype OPERATOR(pg_catalog.=) 'e'
   ) owned
   JOIN pg_catalog.pg_roles o ON o.oid OPERATOR(pg_catalog.=) owned.owner
+  JOIN pg_catalog.pg_roles monitoring ON monitoring.rolname OPERATOR(pg_catalog.=) session_user
   WHERE NOT CASE
     WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 160000
-    THEN pg_catalog.pg_has_role(o.oid, current_user, 'USAGE, SET, MEMBER WITH ADMIN OPTION')
-    ELSE pg_catalog.pg_has_role(o.oid, current_user, 'MEMBER')
-      OR (o.rolcreaterole AND pg_catalog.current_setting('is_superuser') OPERATOR(pg_catalog.=) 'off')
+    THEN pg_catalog.pg_has_role(o.oid, monitoring.oid, 'SET')
+      OR (NOT monitoring.rolsuper AND pg_catalog.pg_has_role(o.oid, monitoring.oid, 'MEMBER WITH ADMIN OPTION'))
+    ELSE pg_catalog.pg_has_role(o.oid, monitoring.oid, 'MEMBER') OR (NOT monitoring.rolsuper AND o.rolcreaterole)
     END
   ORDER BY owned.priority, owned.object
   LIMIT 1
@@ -88,7 +90,8 @@ const UntrustedOwnerSQL = `coalesce((
 // UntrustedOwnerReason says why Netdata does not read an extension for which UntrustedOwnerSQL is not empty.
 func UntrustedOwnerReason(extension, untrustedOwner string) string {
 	return fmt.Sprintf("%s is not read: %s and could make Netdata run other code with the monitoring role's rights. "+
-		"Change the owner, or grant the monitoring role to this role if you trust it with those rights",
+		"Drop the extension and create it again as a superuser in a schema that a superuser owns, or grant the "+
+		"monitoring role to this role if you trust it with those rights",
 		extension, untrustedOwner)
 }
 

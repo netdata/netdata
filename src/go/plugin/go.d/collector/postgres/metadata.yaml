@@ -249,9 +249,9 @@ modules:
 
               3. Check who owns the extension, its schema, view and functions. Each owner can make the view run other
                  code with the monitoring role's rights, so Netdata reads the extension only when all of them are
-                 superusers or roles that can use the monitoring role's rights anyway. In databases created on
-                 PostgreSQL 15 or later, the `public` schema belongs to the owner of the database. If an application
-                 role owns the DSN database, move the extension to a schema of its own as an administrator:
+                 superusers or roles that can become the monitoring role anyway. In databases created on PostgreSQL 15 or
+                 later, the `public` schema belongs to the owner of the database. If an application role owns the DSN
+                 database, move the extension to a schema of its own as an administrator:
 
                  ```sql
                  CREATE SCHEMA query_stats;
@@ -619,19 +619,24 @@ modules:
             fix: Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
           - error: "pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights"
             when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
-            cause: The named role owns the extension, its schema, its view or one of its functions, but is not a superuser and cannot use the monitoring role's rights. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
+            cause: The named role owns the extension, its schema, its view or one of its functions, but is neither a superuser nor a role that can become the monitoring role. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
             fix: |
-              For a schema, move the extension to one that an administrator creates and owns:
+              As a superuser, create the extension again in a schema of its own:
 
               ```sql
+              BEGIN;
+              DROP EXTENSION pg_stat_statements;
               CREATE SCHEMA query_stats;
               GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
-              ALTER EXTENSION pg_stat_statements SET SCHEMA query_stats;
+              CREATE EXTENSION pg_stat_statements SCHEMA query_stats;
+              COMMIT;
               ```
 
-              For a view or function, give it to a superuser with `ALTER VIEW` or `ALTER FUNCTION ... OWNER TO`. An extension keeps its owner, so drop it and create it again as a superuser.
+              This keeps the collected statistics, but removes privileges that you granted on the view. `DROP EXTENSION` fails if other objects, such as your own views, use the extension: drop those first and create them again afterwards.
 
-              If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, grant them instead of changing the owner:
+              Do not only change the owner of the view or function with `ALTER ... OWNER TO`. That keeps its definition, which the previous owner may have changed.
+
+              If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, you can grant them instead:
 
               ```sql
               GRANT netdata TO admin_role;
