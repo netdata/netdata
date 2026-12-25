@@ -85,8 +85,8 @@ func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 		return
 	}
 	s.extra.expectSession(mock, "netdata_deadlocks", deadlockEventName)
-	if errors.Is(s.extra.err, context.Canceled) || errors.Is(s.extra.err, context.DeadlineExceeded) {
-		return
+	if _, answered := s.extra.err.(mssqlDriver.Error); s.extra.err != nil && !answered {
+		return // the connection is gone, or the request ended
 	}
 	if s.health.expectFiles(mock, healthSessionName, useRingBuffer) && s.ring != nil {
 		query := mock.ExpectQuery("t.target_name = N'ring_buffer'")
@@ -935,76 +935,318 @@ func TestDeadlockInfo_ResponseLimits(t *testing.T) {
 	assert.Equal(t, deadlockTime(oldest).UnixMilli(), patterns[2][2])
 }
 
-func TestDeadlockInfo_Errors(t *testing.T) {
-	denied := mssqlDriver.Error{
-		Number:  297,
-		Message: "VIEW SERVER STATE permission was denied",
+// Each of the reads can fail. These errors end the request, whatever the other reads returned.
+func TestDeadlockInfo_AbortedRead(t *testing.T) {
+	const at = -time.Minute
+	recorded := deadlockEvent{at: at, text: eventText(t, at, "procedures")}
+	files := func(change func(*eventSessionState)) eventSessionState {
+		session := runningSession(time.Hour, recorded)
+		change(&session)
+		return session
 	}
-	failed := func(health eventSessionState) deadlockServer { return deadlockServer{health: health} }
-	tests := map[string]struct {
-		server  deadlockServer
-		change  func(*router)
+	health := runningSession(time.Hour, recorded)
+	noHealthFiles := eventSessionState{
+		exists:   true,
+		stopped:  true,
+		filesErr: mssqlDriver.Error{Number: 25718, Message: "no health files"},
+	}
+	reads := map[string]func(err error) deadlockServer{
+		"system_health": func(err error) deadlockServer {
+			return deadlockServer{health: eventSessionState{err: err}}
+		},
+		"files of system_health": func(err error) deadlockServer {
+			return deadlockServer{health: files(func(s *eventSessionState) { s.filesErr = err })}
+		},
+		"rows of system_health": func(err error) deadlockServer {
+			return deadlockServer{health: files(func(s *eventSessionState) { s.rowErr = err })}
+		},
+		"oldest file of system_health": func(err error) deadlockServer {
+			return deadlockServer{health: files(func(s *eventSessionState) { s.oldestErr = err })}
+		},
+		"ring buffer instead of files": func(err error) deadlockServer {
+			return deadlockServer{health: noHealthFiles, ring: err}
+		},
+		"dedicated session": func(err error) deadlockServer {
+			return deadlockServer{health: health, extra: eventSessionState{err: err}}
+		},
+		"files of the dedicated session": func(err error) deadlockServer {
+			return deadlockServer{health: health, extra: files(func(s *eventSessionState) { s.filesErr = err })}
+		},
+		"rows of the dedicated session": func(err error) deadlockServer {
+			return deadlockServer{health: health, extra: files(func(s *eventSessionState) { s.rowErr = err })}
+		},
+		"oldest file of the dedicated session": func(err error) deadlockServer {
+			return deadlockServer{health: health, extra: files(func(s *eventSessionState) { s.oldestErr = err })}
+		},
+		"dedicated session without system_health": func(err error) deadlockServer {
+			return deadlockServer{
+				health: noHealthFiles,
+				ring:   "",
+				extra:  files(func(s *eventSessionState) { s.filesErr = err }),
+			}
+		},
+	}
+	failed := func(err error) string { return "deadlock query failed: " + err.Error() }
+	reset := &net.OpError{Op: "read", Err: errors.New("connection reset")}
+	stream := mssqlDriver.StreamError{InnerError: io.ErrUnexpectedEOF}
+	end := fmt.Errorf("read: %w", io.EOF) // a plain io.EOF is the normal end of the rows
+	failures := map[string]struct {
+		err     error
 		status  int
 		message string
 	}{
-		"no permission": {
+		"timeout": {
+			err:     context.DeadlineExceeded,
+			status:  504,
+			message: "deadlock_info query timed out: the Function timeout is 30s (functions.deadlock_info.timeout)",
+		},
+		"canceled":           {err: context.Canceled, status: 499, message: "query canceled"},
+		"connection closed":  {err: sql.ErrConnDone, status: 500, message: failed(sql.ErrConnDone)},
+		"connection reset":   {err: reset, status: 500, message: failed(reset)},
+		"end of the stream":  {err: end, status: 500, message: failed(end)},
+		"cut off":            {err: io.ErrUnexpectedEOF, status: 500, message: failed(io.ErrUnexpectedEOF)},
+		"interrupted stream": {err: stream, status: 500, message: failed(stream)},
+		"fatal server error": {
+			err:     mssqlDriver.ServerError{},
+			status:  500,
+			message: failed(mssqlDriver.ServerError{}),
+		},
+	}
+	for read, server := range reads {
+		for failure, test := range failures {
+			t.Run(read+"/"+failure, func(t *testing.T) {
+				for _, view := range []string{"deadlocks", "patterns"} {
+					response := server(test.err).request(t, deadlockRequest(view, -time.Hour), nil)
+					assert.Equal(t, test.status, response.Status, view)
+					assert.Equal(t, test.message, response.Message, view)
+				}
+			})
+		}
+	}
+}
+
+func TestDeadlockInfo_Errors(t *testing.T) {
+	const at = -time.Minute
+	recorded := deadlockEvent{at: at, text: eventText(t, at, "procedures")}
+	denied := mssqlDriver.Error{Number: 297, Message: "VIEW SERVER STATE permission was denied"}
+	noFiles := mssqlDriver.Error{Number: 25718, Message: "no such file"}
+	noPermission := missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE")
+	deniedRows, deniedOldest := runningSession(time.Hour, recorded), runningSession(time.Hour, recorded)
+	deniedRows.rowErr, deniedOldest.oldestErr = denied, denied
+
+	tests := map[string]struct {
+		server  deadlockServer
+		status  int
+		message string
+	}{
+		"no permission for the event sessions": {
 			server:  deadlockServer{health: eventSessionState{err: denied}, missingPermission: true},
 			status:  403,
-			message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
+			message: noPermission,
 		},
 		"no permission for the files": {
 			server:  deadlockServer{health: eventSessionState{exists: true, filesErr: denied}, missingPermission: true},
 			status:  403,
-			message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
+			message: noPermission,
 		},
-		"timeout": {
-			server:  failed(eventSessionState{err: context.DeadlineExceeded}),
-			status:  504,
-			message: "functions.deadlock_info.timeout",
+		"no permission after some rows": {
+			server:  deadlockServer{health: deniedRows, missingPermission: true},
+			status:  403,
+			message: noPermission,
 		},
-		"canceled": {
-			server:  failed(eventSessionState{exists: true, filesErr: context.Canceled}),
-			status:  499,
-			message: "canceled",
+		"no permission for the oldest file": {
+			server:  deadlockServer{health: deniedOldest, missingPermission: true},
+			status:  403,
+			message: noPermission,
+		},
+		"no permission for the ring buffer": {
+			server: deadlockServer{
+				health:            eventSessionState{exists: true, filesErr: noFiles},
+				ring:              denied,
+				missingPermission: true,
+			},
+			status:  403,
+			message: noPermission,
+		},
+		"no permission for the only event session": {
+			server:  deadlockServer{extra: eventSessionState{err: denied}, missingPermission: true},
+			status:  403,
+			message: noPermission,
 		},
 		"another error": {
-			server:  failed(eventSessionState{exists: true, filesErr: errors.New("boom")}),
+			server:  deadlockServer{health: eventSessionState{exists: true, filesErr: errors.New("boom")}},
 			status:  500,
-			message: "boom",
+			message: "deadlock query failed: boom",
+		},
+		"neither files nor a ring buffer": {
+			server:  deadlockServer{health: eventSessionState{exists: true, filesErr: noFiles}, ring: ""},
+			status:  500,
+			message: "deadlock query failed: mssql: no such file (25718)",
+		},
+		"no files and a failed ring buffer": {
+			server: deadlockServer{
+				health: eventSessionState{exists: true, filesErr: noFiles},
+				ring:   mssqlDriver.Error{Number: 1205, Message: "ring buffer interrupted"},
+			},
+			status:  500,
+			message: "deadlock query failed: mssql: no such file (25718)",
+		},
+		"no files of the only event session": {
+			server:  deadlockServer{extra: eventSessionState{exists: true, filesErr: noFiles}},
+			status:  500,
+			message: "deadlock query failed: mssql: no such file (25718)",
+		},
+		"no ring buffer and a failed event session": {
+			server: deadlockServer{
+				health: eventSessionState{exists: true, noFile: true},
+				ring:   "",
+				extra:  eventSessionState{exists: true, filesErr: errors.New("boom")},
+			},
+			status:  500,
+			message: "deadlock query failed: boom",
+		},
+		"both event sessions failed": {
+			server: deadlockServer{
+				health: eventSessionState{exists: true, stopped: true, filesErr: noFiles},
+				ring:   "",
+				extra:  eventSessionState{exists: true, filesErr: errors.New("boom")},
+			},
+			status:  500,
+			message: "deadlock query failed: mssql: no such file (25718)",
+		},
+		"the only event session writes no file": {
+			server:  deadlockServer{extra: eventSessionState{exists: true, noFile: true}},
+			status:  503,
+			message: `The event session "netdata_deadlocks" writes no event file.`,
 		},
 		"no event session": {
 			status:  503,
-			message: "no event session that records deadlocks",
-		},
-		"neither files nor a ring buffer": {
-			server: deadlockServer{
-				health: eventSessionState{
-					exists:   true,
-					filesErr: mssqlDriver.Error{Number: 25718, Message: "no such file"},
-				},
-				ring: "",
-			},
-			status:  500,
-			message: "no such file",
+			message: "SQL Server has no event session that records deadlocks",
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
-			router := newTestRouter(db)
-			router.deps.(*testDeps).info = ServerInfo{
-				MajorVersion: 16,
+			for _, view := range []string{"deadlocks", "patterns"} {
+				response := test.server.request(t, deadlockRequest(view, -time.Hour), nil)
+				assert.Equal(t, test.status, response.Status, view)
+				assert.Equal(t, test.message, response.Message, view)
 			}
-			mock.MatchExpectationsInOrder(true)
-			test.server.expect(mock, false)
+		})
+	}
+}
 
-			response := router.HandleRaw(t.Context(), deadlockRequest("", -time.Hour))
+// A failed read that leaves something to show is a notice above it. It hides the times without records, because nobody
+// knows whether they had deadlocks.
+func TestDeadlockInfo_IncompleteRead(t *testing.T) {
+	failure := mssqlDriver.Error{Number: 1205}
+	recorded := func(at time.Duration) deadlockEvent {
+		return deadlockEvent{at: at, text: eventText(t, at, "procedures")}
+	}
+	with := func(session eventSessionState, change func(*eventSessionState)) eventSessionState {
+		change(&session)
+		return session
+	}
+	filesErr := func(s *eventSessionState) { s.filesErr = failure }
+	rowErr := func(s *eventSessionState) { s.rowErr = failure }
+	oldestErr := func(s *eventSessionState) { s.oldestErr = failure }
+	health := runningSession(time.Hour, recorded(-time.Minute))
+	oneDay := runningSession(24*time.Hour, recorded(-12*time.Hour))
+	noHealthFiles := func(number int32) eventSessionState {
+		return eventSessionState{exists: true, stopped: true, filesErr: mssqlDriver.Error{Number: number}}
+	}
 
-			assert.Equal(t, test.status, response.Status)
-			assert.Contains(t, response.Message, test.message)
+	const (
+		healthFailed    = `Cannot read the event session "system_health" (SQL Server error 1205).`
+		healthPartial   = `Netdata could only partially read the event files of "system_health".`
+		healthGone      = `SQL Server could not read the files of "system_health" (error %d) and its ring buffer is unavailable.`
+		dedicatedFailed = `Cannot read the event session "netdata_deadlocks" (SQL Server error 1205).`
+		dedicatedPart   = `Netdata could only partially read the event files of "netdata_deadlocks".`
+	)
+	tests := map[string]struct {
+		server  deadlockServer
+		after   time.Duration
+		notices []string
+	}{
+		"rows of system_health": {
+			server:  deadlockServer{health: with(health, rowErr)},
+			after:   -time.Hour,
+			notices: []string{healthPartial, healthFailed},
+		},
+		"oldest file of system_health": {
+			server:  deadlockServer{health: with(health, oldestErr)},
+			after:   -time.Hour,
+			notices: []string{healthPartial, healthFailed},
+		},
+		"dedicated session": {
+			server:  deadlockServer{health: health, extra: eventSessionState{err: failure}},
+			after:   -time.Hour,
+			notices: []string{dedicatedFailed},
+		},
+		"files of the dedicated session": {
+			server:  deadlockServer{health: health, extra: with(runningSession(time.Hour), filesErr)},
+			after:   -time.Hour,
+			notices: []string{dedicatedFailed},
+		},
+		"rows of the dedicated session, which has more": {
+			server:  deadlockServer{health: runningSession(time.Hour), extra: with(oneDay, rowErr)},
+			after:   -24 * time.Hour,
+			notices: []string{dedicatedPart, dedicatedFailed},
+		},
+		"oldest file of the dedicated session, which has more": {
+			server:  deadlockServer{health: runningSession(time.Hour), extra: with(oneDay, oldestErr)},
+			after:   -24 * time.Hour,
+			notices: []string{dedicatedPart, dedicatedFailed},
+		},
+		"rows of the only event session": {
+			server:  deadlockServer{extra: with(oneDay, rowErr)},
+			after:   -24 * time.Hour,
+			notices: []string{dedicatedPart, dedicatedFailed},
+		},
+		"oldest file of the only event session": {
+			server:  deadlockServer{extra: with(oneDay, oldestErr)},
+			after:   -24 * time.Hour,
+			notices: []string{dedicatedPart, dedicatedFailed},
+		},
+		"no files of system_health": {
+			server:  deadlockServer{health: noHealthFiles(25717), ring: "", extra: health},
+			after:   -time.Hour,
+			notices: []string{fmt.Sprintf(healthGone, 25717)},
+		},
+		"system_health cannot open its files": {
+			server:  deadlockServer{health: noHealthFiles(25718), ring: "", extra: health},
+			after:   -time.Hour,
+			notices: []string{fmt.Sprintf(healthGone, 25718)},
+		},
+		"no files and a failed ring buffer of system_health": {
+			server:  deadlockServer{health: noHealthFiles(25718), ring: failure, extra: health},
+			after:   -time.Hour,
+			notices: []string{fmt.Sprintf(healthGone, 25718)},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			list := tableRows(t, test.server.request(t, deadlockRequest("", test.after), nil), "Deadlock", "Query")
+			want := make([]string, 0, len(test.notices)+3)
+			for i, notice := range test.notices {
+				want = append(want, "May be incomplete")
+				if assert.Less(t, i, len(list)) {
+					assert.Contains(t, list[i][1], notice)
+				}
+			}
+			got := make([]string, len(list))
+			for i, row := range list {
+				got[i] = row[0].(string)
+			}
+			assert.Equal(t, append(want, "2 sessions, 1 victim", "Session 93", "Session 70"), got)
+
+			response := test.server.request(t, deadlockRequest("patterns", test.after), nil)
+			patterns := tableRows(t, response, "Queries", "Deadlocks")
+			require.Len(t, patterns, len(test.notices)+1)
+			for i, notice := range test.notices {
+				assert.Contains(t, patterns[i][0], "May be incomplete. ")
+				assert.Contains(t, patterns[i][0], notice)
+			}
+			assert.Equal(t, 1, patterns[len(patterns)-1][1])
 		})
 	}
 }
@@ -1113,37 +1355,6 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 
 			assert.Equal(t, 500, response.Status)
 			assert.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestDeadlockInfo_OptionalFailures(t *testing.T) {
-	failure := mssqlDriver.Error{Number: 1205, Message: "deadlock victim"}
-	for name, tc := range map[string]struct {
-		extra  eventSessionState
-		status int
-	}{
-		"metadata error":      {eventSessionState{err: failure}, 200},
-		"file error":          {eventSessionState{exists: true, filesErr: failure}, 200},
-		"lookup canceled":     {eventSessionState{err: context.Canceled}, 499},
-		"read timed out":      {eventSessionState{exists: true, filesErr: context.DeadlineExceeded}, 504},
-		"connection lost":     {eventSessionState{exists: true, filesErr: sql.ErrConnDone}, 500},
-		"stream interrupted":  {eventSessionState{exists: true, rowErr: mssqlDriver.StreamError{InnerError: io.ErrUnexpectedEOF}}, 500},
-		"network read failed": {eventSessionState{exists: true, rowErr: &net.OpError{Op: "read", Err: errors.New("connection reset")}}, 500},
-		"fatal server error":  {eventSessionState{exists: true, oldestErr: mssqlDriver.ServerError{}}, 500},
-		"retention EOF":       {eventSessionState{exists: true, oldestErr: io.EOF}, 500},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := deadlockServer{
-				health: runningSession(time.Hour, deadlockEvent{at: -time.Minute, text: eventText(t, -time.Minute, "procedures")}),
-				extra:  tc.extra,
-			}
-			resp := server.request(t, deadlockRequest("", -time.Hour), nil)
-			require.Equal(t, tc.status, resp.Status)
-			if tc.status == 200 {
-				assert.Equal(t, [][]any{{"May be incomplete"}, {"2 sessions, 1 victim"}, {"Session 93"}, {"Session 70"}}, tableRows(t, resp, "Deadlock"))
-				assert.Contains(t, tableRows(t, resp, "Query")[0][0], "1205")
-			}
 		})
 	}
 }
@@ -1257,110 +1468,6 @@ func TestDeadlockInfo_FallbackBeforeRetainedRecords(t *testing.T) {
 	}
 }
 
-func TestDeadlockInfo_LateHealthFailure(t *testing.T) {
-	const at = -time.Minute
-	for name, tc := range map[string]struct {
-		err    error
-		status int
-	}{
-		"query failed":      {mssqlDriver.Error{Number: 1205}, 200},
-		"permission denied": {mssqlDriver.Error{Number: 297}, 403},
-		"lost connection":   {io.ErrUnexpectedEOF, 500},
-		"deadline":          {context.DeadlineExceeded, 504},
-		"canceled":          {context.Canceled, 499},
-	} {
-		for _, retention := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/retention=%t", name, retention), func(t *testing.T) {
-				health := runningSession(time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")})
-				if retention {
-					health.oldestErr = tc.err
-				} else {
-					health.rowErr = tc.err
-				}
-				server := deadlockServer{health: health}
-				for view, column := range map[string]string{"deadlocks": "Deadlock", "patterns": "Deadlocks"} {
-					resp := server.request(t, deadlockRequest(view, -time.Hour), nil)
-					require.Equal(t, tc.status, resp.Status)
-					if tc.status != 200 {
-						continue
-					}
-					rows := tableRows(t, resp, column)
-					if view == "deadlocks" {
-						assert.Contains(t, rows, []any{"2 sessions, 1 victim"})
-						assert.Contains(t, rows, []any{"May be incomplete"})
-						assert.NotContains(t, rows, []any{"Not recorded"})
-					} else {
-						assert.Contains(t, rows, []any{1})
-						assert.Contains(t, tableRows(t, resp, "Queries")[0][0], "May be incomplete")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestDeadlockInfo_RingReadErrorAfterFileFailure(t *testing.T) {
-	server := deadlockServer{
-		health: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing health files"}},
-		ring:   mssqlDriver.Error{Number: 1205, Message: "ring read interrupted"},
-	}
-	resp := server.request(t, deadlockRequest("", -time.Hour), nil)
-	assert.Equal(t, 500, resp.Status)
-	assert.Contains(t, resp.Message, "missing health files")
-	for name, tc := range map[string]struct {
-		err    error
-		status int
-	}{
-		"permission":      {mssqlDriver.Error{Number: 297}, 403},
-		"deadline":        {context.DeadlineExceeded, 504},
-		"connection lost": {sql.ErrConnDone, 500},
-	} {
-		t.Run(name, func(t *testing.T) {
-			failed := server
-			failed.ring = tc.err
-			resp := failed.request(t, deadlockRequest("", -time.Hour), nil)
-			assert.Equal(t, tc.status, resp.Status)
-			assert.NotContains(t, resp.Message, "missing health files")
-		})
-	}
-	server.extra = runningSession(time.Hour, deadlockEvent{at: -time.Minute, text: eventText(t, -time.Minute, "procedures")})
-	resp = server.request(t, deadlockRequest("", -time.Hour), nil)
-	require.Equal(t, 200, resp.Status)
-	rows := tableRows(t, resp, "Deadlock", "Query")
-	assert.Contains(t, rows, []any{"2 sessions, 1 victim", nil})
-	assert.Contains(t, rows[0][1], "25718")
-	assert.Contains(t, rows[0][1], "ring buffer")
-}
-
-func TestDeadlockInfo_LateOptionalFailure(t *testing.T) {
-	const at = -12 * time.Hour
-	failure := mssqlDriver.Error{Number: 1205}
-	for name, health := range map[string]eventSessionState{"with health": runningSession(time.Hour), "only optional": {}} {
-		for _, late := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/oldest=%t", name, late), func(t *testing.T) {
-				extra := runningSession(24*time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")})
-				if late {
-					extra.oldestErr = failure
-				} else {
-					extra.rowErr = failure
-				}
-				server := deadlockServer{health: health, extra: extra}
-				resp := server.request(t, deadlockRequest("", -24*time.Hour), nil)
-				rows := tableRows(t, resp, "Deadlock", "Query")
-				var warning bool
-				for _, row := range rows {
-					assert.NotEqual(t, "Not recorded", row[0])
-					if row[0] == "May be incomplete" && strings.Contains(row[1].(string), "1205") {
-						warning = true
-					}
-				}
-				assert.True(t, warning)
-				assert.Contains(t, rows, []any{"2 sessions, 1 victim", nil})
-			})
-		}
-	}
-}
-
 // SQL Server hashes the graph as nvarchar, without the XE envelope.
 func fileGraphDigest(t *testing.T, event string) []byte {
 	_, graph, ok := strings.Cut(event, "<value>")
@@ -1393,85 +1500,4 @@ func TestDeadlockInfo_RingAndFilesShareIdentity(t *testing.T) {
 		assert.Contains(t, rows, []any{"May be incomplete"})
 		assert.Contains(t, rows, []any{"2 sessions, 1 victim"})
 	})
-}
-
-func TestDeadlockInfo_DedicatedSessionSurvivesMissingHealthTargets(t *testing.T) {
-	const at = -5 * time.Minute
-	for _, number := range []int32{25717, 25718} {
-		t.Run(fmt.Sprint(number), func(t *testing.T) {
-			server := deadlockServer{
-				health: eventSessionState{exists: true, stopped: true, filesErr: mssqlDriver.Error{Number: number, Message: "health files unavailable"}},
-				ring:   "",
-				extra:  runningSession(2*time.Hour, deadlockEvent{at: at, text: eventText(t, at, "procedures")}),
-			}
-			list := tableRows(t, server.request(t, deadlockRequest("", -time.Hour), nil), "Deadlock", "Query")
-			require.Len(t, list, 4)
-			assert.Equal(t, "May be incomplete", list[0][0])
-			assert.Contains(t, list[0][1], "system_health")
-			assert.Contains(t, list[0][1], fmt.Sprint(number))
-			assert.Equal(t, "2 sessions, 1 victim", list[1][0])
-			patterns := tableRows(t, server.request(t, deadlockRequest("patterns", -time.Hour), nil), "Queries", "Deadlocks")
-			require.Len(t, patterns, 2)
-			assert.Contains(t, patterns[0][0], "system_health")
-			assert.Equal(t, 1, patterns[1][1])
-		})
-	}
-}
-
-func TestDeadlockInfo_OnlyDedicatedSessionFails(t *testing.T) {
-	for name, tc := range map[string]struct {
-		server  deadlockServer
-		status  int
-		message string
-	}{
-		"lookup denied": {
-			server: deadlockServer{extra: eventSessionState{err: mssqlDriver.Error{Number: 297}}, missingPermission: true},
-			status: 403, message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
-		},
-		"missing files": {
-			server: deadlockServer{extra: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing dedicated file"}}},
-			status: 500, message: "missing dedicated file",
-		},
-		"missing ring and failed dedicated read": {
-			server: deadlockServer{health: eventSessionState{exists: true, noFile: true}, ring: "", extra: eventSessionState{exists: true, filesErr: errors.New("dedicated read failed")}},
-			status: 500, message: "dedicated read failed",
-		},
-		"no file target": {
-			server: deadlockServer{extra: eventSessionState{exists: true, noFile: true}},
-			status: 503, message: "writes no event file",
-		},
-		"both absent": {status: 503, message: "no event session"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, view := range []string{"deadlocks", "patterns"} {
-				resp := tc.server.request(t, deadlockRequest(view, -time.Hour), nil)
-				assert.Equal(t, tc.status, resp.Status, view)
-				assert.Contains(t, resp.Message, tc.message, view)
-			}
-		})
-	}
-}
-
-func TestDeadlockInfo_HealthAndDedicatedFailures(t *testing.T) {
-	for name, tc := range map[string]struct {
-		err     error
-		status  int
-		message string
-	}{
-		"both unavailable":    {errors.New("dedicated unavailable"), 500, "health files unavailable"},
-		"dedicated timeout":   {context.DeadlineExceeded, 504, "timeout"},
-		"dedicated cancelled": {context.Canceled, 499, "canceled"},
-		"connection gone":     {sql.ErrConnDone, 500, sql.ErrConnDone.Error()},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := deadlockServer{
-				health: eventSessionState{exists: true, stopped: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "health files unavailable"}},
-				ring:   "",
-				extra:  eventSessionState{exists: true, filesErr: tc.err},
-			}
-			resp := server.request(t, deadlockRequest("", -time.Hour), nil)
-			assert.Equal(t, tc.status, resp.Status)
-			assert.Contains(t, resp.Message, tc.message)
-		})
-	}
 }
