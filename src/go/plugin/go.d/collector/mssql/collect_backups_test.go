@@ -266,7 +266,7 @@ func TestCollector_BackupChartsOnlyUpdateForReadableDatabases(t *testing.T) {
 			}
 			expectBackups(m, 0, rows)
 		}
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 		plan := collecttest.CollectPlan(t, c, engine)
 		var got []int64

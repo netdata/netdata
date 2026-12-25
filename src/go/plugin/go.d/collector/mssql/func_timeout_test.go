@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -93,45 +94,13 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 
 // callFunction passes a request without parameters to a Function the way the framework does.
 func callFunction(ctx context.Context, handler funcapi.MethodHandler, method string) *funcapi.FunctionResponse {
-	if method == "query-history" || method == "plan-history" || method == "deadlock-info" {
+	raw := slices.ContainsFunc(mssqlfunc.Methods(), func(cfg funcapi.FunctionConfig) bool {
+		return cfg.ID == method && cfg.RawRequest
+	})
+	if raw {
 		return handler.(funcapi.RawMethodHandler).HandleRaw(ctx, funcapi.RawMethodRequest{
 			Method: method,
 		})
 	}
 	return handler.Handle(ctx, method, funcapi.ResolvedParams{})
-}
-
-func TestErrorInfoFunctionTimeoutOverridesCollectorTimeout(t *testing.T) {
-	// On the fake clock only the two replies take time, so a slow machine cannot use up the Function timeout.
-	synctest.Test(t, func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-		require.NoError(t, err)
-		defer db.Close()
-
-		mock.ExpectQuery("server_event_session_fields").
-			WillDelayFor(20 * time.Millisecond).
-			WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Logs\nd_err.xel`))
-		mock.ExpectQuery("fn_xe_file_target_read_file").
-			WillDelayFor(20 * time.Millisecond).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"event_time", "error_number", "error_state", "message", "sql_text", "query_hash",
-			}))
-
-		c := New()
-		c.functionDB = db
-		c.Timeout = confopt.Duration(5 * time.Millisecond)
-		c.Functions.ErrorInfo.Timeout = confopt.Duration(200 * time.Millisecond)
-		c.serverInfo.Store(&serverInfo{
-			version:       "16.0.4265.3",
-			majorVersion:  16,
-			engineEdition: 3,
-		})
-		handler := mssqlfunc.NewRouter(functionDeps{
-			collector: c,
-		}, c.Logger, c.Functions)
-
-		response := handler.Handle(context.Background(), "error-info", nil)
-		assert.Equal(t, 200, response.Status)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
 }

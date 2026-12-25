@@ -2,6 +2,8 @@
 
 package mssql
 
+import "strings"
+
 const serverInfoColumns = `
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
   CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition`
@@ -389,6 +391,35 @@ WHERE d.database_id > 4
   AND d.replica_id IS NULL
   AND m.mirroring_guid IS NULL
 OPTION (HASH GROUP);
+`
+
+// A refused read would leave an error in SQL Server every cycle. Check all referenced columns, including
+// joins and filters, because SQL Server can grant or deny access per column. Build the two queries once
+// from the fixed identifiers below. A missing database, table or column can give NULL.
+func canSelectColumns(table string, columns ...string) string {
+	checks := make([]string, len(columns))
+	for i, column := range columns {
+		checks[i] = "HAS_PERMS_BY_NAME(N'" + table + "', N'OBJECT', N'SELECT', N'" + column + "', N'COLUMN')"
+	}
+	return "ISNULL(" + strings.Join(checks, " & ") + ", 0)"
+}
+
+var queryJobAccess = `
+SELECT
+  ` + canSelectColumns("msdb.dbo.sysjobs", "job_id", "name", "enabled") + ` AS jobs,
+  ` + canSelectColumns("msdb.dbo.sysjobhistory",
+	"job_id", "instance_id", "run_status", "run_date", "run_time", "run_duration", "step_id") + ` AS history,
+  ` + canSelectColumns("msdb.dbo.sysjobactivity",
+	"job_id", "session_id", "start_execution_date", "stop_execution_date") + ` AS activity;
+`
+
+var queryReplicationAccess = `
+SELECT
+  ` + canSelectColumns("distribution.dbo.MSreplication_monitordata",
+	"publisher_db", "publication", "status", "warning", "worst_latency", "best_latency", "avg_latency",
+	"isagentrunningnow") + ` AS publications,
+  ` + canSelectColumns("distribution.dbo.MSpublications", "publication_id", "publisher_db", "publication") + `
+  & ` + canSelectColumns("distribution.dbo.MSsubscriptions", "publication_id", "subscription_type") + ` AS subscriptions;
 `
 
 const queryJobs = `

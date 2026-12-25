@@ -46,7 +46,7 @@ describes two common table formats. Check the accepted parameters.
 
 | Class | `has_history` | Frontend behavior | Examples |
 |---|---|---|---|
-| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `<db>:error-info` |
+| **Simple Table** | `false` | Backend returns the whole current dataset; frontend filters/sorts/searches in-memory | `processes`, `network-connections`, `network-interfaces`, `block-devices`, `mount-points`, `containers-vms`, `systemd-services`, `netdata-streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `<db>:top-queries`, `<db>:running-queries`, `mysql:deadlock-info`, `mysql:error-info` |
 | **Log Explorer** | `true` | Backend filters / facets / histograms before sending; supports infinite scroll, anchor pagination, delta and PLAY modes | `systemd-journal`, `windows-events`, `macos-logs`, `otel-logs` |
 
 Two additional `type` values are used by purpose-built Functions
@@ -309,6 +309,14 @@ Narrow the timeframe to see rows omitted under `More deadlocks`.
 `Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
 unreadable reports or uncertain periods such as earlier session runs.
 `Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
+`mssql:error-info` lists up to 1,000 errors, newest first, from `after`
+(default oldest event) to `before` (exclusive). For older errors, use the
+`More errors` time in Unix seconds as `before`. Lists may overlap by one
+second. Only the newest 1,000 errors in any one second are accessible.
+Check notices (empty `Error`) before ruling out failures. `system_health`
+omits most ordinary errors. `Application`, `Login`, `Host` and `Database` are
+empty when unrecorded. For failed logins (18456), read `Message` for the login
+and reason. A client timeout raises no SQL Server error.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are

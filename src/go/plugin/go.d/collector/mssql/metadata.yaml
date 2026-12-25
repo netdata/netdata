@@ -92,7 +92,8 @@ modules:
           Functions open their own connections the first time one is used: one for `running-queries` and one that the
           others share. A slow diagnostic query therefore delays neither the metrics nor the list of running queries.
           They still share SQL Server CPU, I/O and locks. The collector never writes to the server: it creates no
-          objects, changes no settings, and leaves the Extended Events sessions it reads untouched.
+          objects, changes no settings, and leaves the Extended Events sessions it reads untouched. SQL Server lists its
+          connections under the application name `Netdata`, unless the DSN sets another one with `app name`.
 
           With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions every 10
           seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it could not
@@ -175,8 +176,9 @@ modules:
             - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
-              `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes. `error-info`
-              returns at most the same number of rows.
+              `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes.
+            - `error-info` returns the newest 1,000 errors of the selected timeframe. Without an event session of your own,
+              it shows only the few errors that `system_health` records. See [Error Info](#error-info).
             - `deadlock-info` lists about 1,000 deadlock and session rows or up to 500 repeated patterns. SQL Server
               controls retention. See [Deadlock Info](#deadlock-info) for how to interpret warnings and retrieve older rows.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
@@ -442,8 +444,6 @@ modules:
               default_value: 500
               required: false
               group: Functions
-              detailed_description: |
-                The same limit caps the rows `error-info` returns.
             - name: functions.top_queries.time_window_days
               description: How many days of query statistics `top-queries` covers. Zero uses the built-in 7 days; -1 covers all retained history.
               default_value: 7
@@ -567,8 +567,9 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                Create the session as described under Live Data. When it cannot be read, `error-info` falls back to the
-                built-in `system_health` session, which records only some errors.
+                Create the session as described under [Error Info](#error-info). When it cannot be read, `error-info` falls
+                back to the built-in `system_health` session, which records only errors of severity 20 and higher and a few
+                others.
             - name: functions.error_info.use_ring_buffer
               description: Read errors from the in-memory `ring_buffer` target of the session instead of its event files.
               default_value: false
@@ -576,8 +577,7 @@ modules:
               group: Functions
               detailed_description: |
                 Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The
-                session must be running. Its events are lost on restart or failover, and reading them costs the server
-                more CPU.
+                session must be running. Its events are lost on restart or failover.
             - name: functions.session_history.enabled
               description: Record the running, blocked and blocking sessions, with their query text, on the disk of this Agent.
               default_value: false
@@ -795,7 +795,7 @@ modules:
               ```
 
               On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
-          - error: "`job metrics will be unavailable: SQL Server Agent jobs query failed: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)`"
+          - error: "`job metrics will be unavailable: the login has no SELECT permission on msdb.dbo.sysjobs`"
             cause: |
               The login has no access to the SQL Server Agent tables in `msdb`. Every other metric keeps being collected;
               the message is logged once.
@@ -965,15 +965,15 @@ modules:
               the session.
             fix: |
               Run the `GRANT` statement from the message as an administrator.
-          - error: "`error-info not enabled: Extended Events session not found or event_file target missing`"
+          - error: "`error-info not enabled: The event session netdata_errors was not found. The event session system_health was not found.`"
             when: |
-              Opening `error-info` in the dashboard; the response is HTTP 503. With `functions.error_info.use_ring_buffer`
-              set, the message ends in `ring_buffer target missing`.
+              Opening `error-info` in the dashboard; the response is HTTP 503. The message gives the reason for each
+              session, for example that it writes no event file.
             cause: |
-              No Extended Events session named by `functions.error_info.session_name` exists with the expected target,
-              and no `system_health` fallback is available.
+              Netdata can read neither the event session named by `functions.error_info.session_name` nor the built-in
+              `system_health` session.
             fix: |
-              Create the session as described in the `error-info` prerequisites under Live Data, or set
+              Create the session as described in the prerequisites of [Error Info](#error-info), or set
               `functions.error_info.session_name` to the name of an existing session and
               `functions.error_info.use_ring_buffer` to match its target.
           - error: "`top_queries query timed out: the Function timeout is 30s (functions.top_queries.timeout)`"
@@ -987,7 +987,7 @@ modules:
               Raise `functions.<name>.timeout`. For `top-queries`, lower `functions.top_queries.time_window_days` or
               `functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create
               the dedicated session from the prerequisites so the read stays within its small rollover files instead of
-              the `system_health` history.
+              the `system_health` history. If you created it before it had a filter, run the upgrade command.
 
               When `running-queries` times out because of blocked requests, find and end the blocking session through
               SQL Server's [dedicated administrator connection](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/diagnostic-connection-for-database-administrators),
@@ -1010,8 +1010,8 @@ modules:
         [Query Plan](#query-plan) shows how SQL Server runs a query, [Plan History](#plan-history) lists the queries that
         got a new execution plan and what that cost or saved,
         [Running Queries](#running-queries) shows what runs now and which session blocks which,
-        [Deadlock Info](#deadlock-info) lists past deadlocks, and [Error Info](#error-info) lists recent SQL
-        errors.
+        [Deadlock Info](#deadlock-info) lists past deadlocks, and [Error Info](#error-info) lists the SQL
+        errors of the selected timeframe.
 
         Two more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
         [Blocking History](#blocking-history) ranks the sessions that blocked others, and
@@ -1029,10 +1029,9 @@ modules:
             | [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The last `functions.top_queries.time_window_days` days. Survives restarts. |
             | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same window. Lost on restart, recompilation and memory pressure. |
 
-            The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
-            empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-            UTF-8 bytes. Query Store skips databases that are offline, held in single-user mode, or on an Always On
-            secondary that the login cannot read.
+            The plan cache has no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
+            version. System databases are left out, and query text is cut at 4096 UTF-8 bytes. Query Store skips databases
+            that are offline, held in single-user mode, or on an Always On secondary that the login cannot read.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
             the plan cache do not have it, because Query Plan reads Query Store.
@@ -1080,39 +1079,6 @@ modules:
                 type: string
                 unit: ""
                 description: "Database the query ran in. On the plan cache, one of the databases that ran it, or empty."
-              - name: Error Attribution
-                type: string
-                unit: ""
-                description: "Whether a recent error was matched to the query: enabled (matched), no_data (none found), not_enabled (the error session cannot be read), or not_supported (its events cannot be read on this server)."
-              - name: Error Number
-                type: integer
-                unit: ""
-                description: "Number of the most recent error matched to the query."
-              - name: Error State
-                type: integer
-                unit: ""
-                visibility: hidden
-                description: "State of the most recent error matched to the query."
-              - name: Error Message
-                type: string
-                unit: ""
-                description: "Text of the most recent error matched to the query."
-              - name: Hash Match Joins
-                type: integer
-                unit: ""
-                description: "Hash Match operators in all stored plans of the query. Query Store only."
-              - name: Merge Joins
-                type: integer
-                unit: ""
-                description: "Merge Join operators in all stored plans of the query. Query Store only."
-              - name: Nested Loops
-                type: integer
-                unit: ""
-                description: "Nested Loops operators in all stored plans of the query. Query Store only."
-              - name: Sorts
-                type: integer
-                unit: ""
-                description: "Sort operators in all stored plans of the query. Query Store only."
               - name: Avg Time
                 type: duration
                 unit: "milliseconds"
@@ -1378,7 +1344,7 @@ modules:
                 visibility: hidden
                 description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
-            One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`.
+            One query per request over all user databases with Query Store on, or over the plan cache. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Limited by `functions.top_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
@@ -3155,12 +3121,21 @@ modules:
         - id: error-info
           name: Error Info
           description: |
-            Lists the most recent SQL errors with their number, message and the query that raised them. Use it to find
-            which query fails and why; [Top Queries](#top-queries) shows the same errors next to the query they belong to.
+            Lists the errors that SQL Server raised in the selected timeframe, the newest first, with the application, the
+            login and the query behind each of them. Use it to find out what fails, since when and for whom. Group the
+            table by Error, Application, Login or Database to see which one has the most.
 
             It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
-            Until then it falls back to the built-in `system_health` session, which records only some errors. The `Source`
-            column shows which session answered.
+            If that session is unavailable, Netdata tries the built-in `system_health` session. It records only errors of
+            severity 20 and higher and a few others. The first row warns about this limit whenever Netdata reads
+            `system_health`, even if you selected it directly and the session returned no errors.
+
+            - It lists severity 11 and higher, and two warnings about slow or failing disks (825 and 833). Messages such as
+              `PRINT` texts are left out.
+            - SQL Server also reports an error that the code of the application catches and handles.
+            - When a client gives up at its own timeout, SQL Server raises no error, so the list does not have it. See
+              [Query History](#query-history) and [Blocking History](#blocking-history) for slow and blocked queries.
+            - A failed login is one row. Its message names the login and the reason, and its Login cell is empty.
           parameters:
             - id: __job
               name: Instance
@@ -3169,42 +3144,81 @@ modules:
               required: false
               default: First available job
               options: []
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: The oldest record
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
           returns:
-            description: One row per error event, newest first, up to `functions.top_queries.limit` rows.
+            description: |
+              One row per error, up to the newest 1,000 of the timeframe. Rows without an error number are notices about the
+              list, such as `Not recorded` for the time before the oldest event.
+
+              To see older errors, end the next timeframe at the time in the `More errors` row. Timeframes use whole
+              seconds, so the lists can overlap by one second. If more than 1,000 errors occur in one second, the list
+              can show only the newest 1,000 from that second. The notice then points to the start of that second.
             columns:
-              - name: Source
-                type: string
-                unit: ""
-                description: "Session the row comes from: configured-session or system-health."
-              - name: Timestamp
+              - name: Time
                 type: timestamp
                 unit: ""
-                description: "When the error was raised."
-              - name: Error Number
+                description: "When the error occurred, by the clock of the server."
+              - name: Error
                 type: integer
                 unit: ""
                 description: "SQL Server error number."
-              - name: Error State
+              - name: Severity
                 type: integer
                 unit: ""
-                description: "SQL Server error state, which tells apart the places that raise the same error."
-              - name: Error Message
+                description: "11 to 16 are errors that the user or the application can correct, from 17 on the server has a problem, and from 20 on SQL Server ends the connection."
+              - name: Message
                 type: string
                 unit: ""
-                description: "Text of the error."
+                description: "The text of the error, or a notice about the list."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Application name from the connection string."
+              - name: Login
+                type: string
+                unit: ""
+                description: "SQL Server login of the session. For a failed login, see the message."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Name of the client computer, as the client reports it."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Current database of the session."
               - name: Query
                 type: string
                 unit: ""
-                description: "Query that raised the error."
+                description: "The text that the client sent, as SQL Server recorded it with the error."
+              - name: State
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Tells apart the places in SQL Server that raise the same error."
               - name: Query Hash
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Hash of the query, which links the error to its row in Top Queries."
+                description: "Hash of the query pattern, the same as in Top Queries."
           performance: |
-            One read of the session's events per request. All retained event files are scanned before the newest rows are returned: about 24 MB with the session from the prerequisites, up to about 1 GB with `system_health` on Standard and Enterprise editions. Limited by `functions.error_info.timeout`.
+            SQL Server scans all retained event files for every request, also for a short timeframe: about 24 MB with the
+            session from the prerequisites, which takes a second or less, and up to about 1 GB with `system_health` on
+            Standard and Enterprise editions. The request is limited by `functions.error_info.timeout`.
           security: |
-            Error messages and query text can hold literal values, such as personal data. Restrict access to authorized people, or turn the Function off with `functions.error_info.disabled`.
+            Error messages and query text can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.error_info.disabled`.
           prerequisites:
             list:
               - title: Create an Extended Events session for error capture
@@ -3216,7 +3230,9 @@ modules:
                   ```sql
                   CREATE EVENT SESSION [netdata_errors] ON SERVER
                   ADD EVENT sqlserver.error_reported(
-                    ACTION(sqlserver.sql_text, sqlserver.query_hash)
+                    ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+                           sqlserver.server_principal_name, sqlserver.database_name)
+                    WHERE severity >= 11 OR error_number = 825 OR error_number = 833
                   )
                   ADD TARGET package0.event_file(
                     SET filename=N'netdata_errors',
@@ -3230,7 +3246,11 @@ modules:
                   GO
                   ```
 
-                  The file size and the number of rollover files bound how much one request has to scan.
+                  The file size and the number of rollover files decide how many errors SQL Server keeps, in this example
+                  roughly 15,000, and how much one request has to scan.
+
+                  To leave out an error, change the first condition of the filter, for example to
+                  `(severity >= 11 AND error_number <> 208)`. Error Info then does not show it.
 
                   **Azure SQL Managed Instance, event files in Azure Blob Storage**
 
@@ -3254,7 +3274,9 @@ modules:
                   ```sql
                   CREATE EVENT SESSION [netdata_errors] ON SERVER
                   ADD EVENT sqlserver.error_reported(
-                    ACTION(sqlserver.sql_text, sqlserver.query_hash)
+                    ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+                           sqlserver.server_principal_name, sqlserver.database_name)
+                    WHERE severity >= 11 OR error_number = 825 OR error_number = 833
                   )
                   ADD TARGET package0.ring_buffer
                   WITH (STARTUP_STATE = ON);
@@ -3267,10 +3289,31 @@ modules:
                   Set `functions.error_info.use_ring_buffer: yes` in the job. If you named the session differently, also set
                   `functions.error_info.session_name`.
 
-                  To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info after about 30 seconds: the
-                  error is listed with `configured-session` as its source.
+                  To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info: the error is listed with your
+                  application and login.
+              - title: Upgrade an event session without application and login
+                description: |
+                  Earlier versions of this page had a session that records only the query, and also every message that is no
+                  error. Error Info then says that the session does not record application, login, host and database. Run
+                  this as an administrator. It changes the session in place and keeps the errors that are already recorded:
+
+                  ```sql
+                  ALTER EVENT SESSION [netdata_errors] ON SERVER DROP EVENT sqlserver.error_reported;
+                  GO
+
+                  ALTER EVENT SESSION [netdata_errors] ON SERVER ADD EVENT sqlserver.error_reported(
+                    ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+                           sqlserver.server_principal_name, sqlserver.database_name)
+                    WHERE severity >= 11 OR error_number = 825 OR error_number = 833
+                  );
+                  GO
+                  ```
+
+                  Errors from before the upgrade stay without these names.
           availability: |
-            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`.
+            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE`
+            (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned
+            off or neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`.
           require_cloud: true
     metrics:
       folding:

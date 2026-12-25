@@ -390,7 +390,7 @@
           },
           "error_info": {
             "title": "Error info",
-            "description": "Lists recent SQL errors captured by an Extended Events session.",
+            "description": "Lists the SQL errors that an Extended Events session recorded.",
             "type": "object",
             "properties": {
               "disabled": {
@@ -547,9 +547,6 @@
         "disabled": {
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
-        "limit": {
-          "ui:help": "The same limit caps the rows `error-info` returns."
-        },
         "time_window_days": {
           "ui:help": "Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the window selects the plans that last ran within it.\n\nA shorter window makes the query cheaper on a busy server."
         }
@@ -599,10 +596,10 @@
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "session_name": {
-          "ui:help": "Netdata does not create the session: an administrator does, with the `sql_text` and `query_hash` actions. The statements are on the integration page.\n\nWhen the session cannot be read, the Function falls back to the built-in `system_health` session, which records only some errors."
+          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page.\n\nWhen the session cannot be read, the Function falls back to the built-in `system_health` session, which records only errors of severity 20 and higher and a few others."
         },
         "use_ring_buffer": {
-          "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover, and reading them costs the server more CPU."
+          "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover."
         }
       },
       "session_history": {
