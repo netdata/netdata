@@ -197,9 +197,9 @@ func TestOpenContinuesAfterDamagedHeader(t *testing.T) {
 					sink := tc.open(t, dir, testPolicy)
 					writeObservedTestRow(t, sink, time.Now(), "new row")
 					require.NoError(t, sink.sync())
-					online, _, err := readJournalHeader(sink.log.ActivePath(), chainHeader)
+					header, err := readJournalHeader(sink.log.ActivePath(), chainHeader)
 					require.NoError(t, err)
-					assert.True(t, online)
+					assert.EqualValues(t, stateOnline, header.state)
 					require.NoError(t, sink.close())
 					if tc.scope == OwnerRetention {
 						setAside := 1
