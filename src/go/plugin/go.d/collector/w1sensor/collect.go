@@ -5,105 +5,88 @@
 package w1sensor
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
-const precision = 10
+func (c *Collector) check(ctx context.Context) error {
+	readings, err := c.readSensors(ctx)
+	if err != nil {
+		return err
+	}
 
-func (c *Collector) readSensors(ctx context.Context) (map[string]float64, error) {
+	c.trackSensors(readings)
+
+	return nil
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	readings, err := c.readSensors(ctx)
+	// Also on an error: a new sensor that was read before the failure gets its chart with the next successful poll.
+	c.trackSensors(readings)
+	if err != nil {
+		return err
+	}
+
+	c.writeTemperatures(readings)
+
+	return nil
+}
+
+// readSensors returns the temperatures by sensor ID, in tenths of a degree Celsius. One sensor it cannot read fails the
+// whole scan. In that case it returns the sensors it read before that one along with the error.
+func (c *Collector) readSensors(ctx context.Context) (map[string]int64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	entries, err := os.ReadDir(c.SensorsPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("find sensors: %w", err)
 	}
 
-	readings := make(map[string]float64)
-	for _, de := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !isW1sensorDir(de.Name()) {
-			c.Debugf("'%s' is not a w1sensor directory, skipping it", filepath.Join(c.SensorsPath, de.Name()))
+	readings := make(map[string]int64)
+	for _, entry := range entries {
+		id := entry.Name()
+		if !isTemperatureSensor(id) {
 			continue
 		}
 
-		filename := filepath.Join(c.SensorsPath, de.Name(), "w1_slave")
-
-		temp, err := readW1sensorTemperature(filename)
-		if err != nil {
-			// ENOTDIR: the entry is a file. Its type is not checked in advance because sysfs lists sensors as symlinks.
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-				c.Debugf("'%s' doesn't have 'w1_slave', skipping it", filepath.Join(c.SensorsPath, de.Name()))
-				continue
-			}
-			return readings, fmt.Errorf("failed to read temperature from '%s': %w", filename, err)
+		// The entry type is no help here: the kernel lists sensors as symlinks. A file in place of a sensor directory
+		// fails with ENOTDIR.
+		temperature, err := readTemperature(filepath.Join(c.SensorsPath, id, "w1_slave"))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			c.Debugf("skipping sensor '%s': it has no w1_slave file", id)
+			continue
 		}
+		if err != nil {
+			return readings, fmt.Errorf("read sensor '%s': %w", id, err)
+		}
+		readings[id] = temperature
 
-		readings[de.Name()] = float64(temp)
+		if err := ctx.Err(); err != nil {
+			return readings, err
+		}
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if len(readings) == 0 {
-		return nil, errors.New("no w1 sensors found")
+		return nil, fmt.Errorf("no temperature sensors found in '%s'", c.SensorsPath)
 	}
+
 	return readings, nil
 }
 
-func readW1sensorTemperature(filename string) (int64, error) {
-	file, err := os.Open(filename)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = file.Close() }()
-
-	sc := bufio.NewScanner(file)
-	sc.Scan()
-	// The second line displays the retained values along with a temperature in milli degrees Centigrade after t=.
-	sc.Scan()
-
-	_, tempStr, ok := strings.Cut(strings.TrimSpace(sc.Text()), "t=")
-	if !ok {
-		return 0, errors.New("no temperature found")
-	}
-
-	v, err := strconv.ParseInt(tempStr, 10, 64)
-	if err != nil {
-		reason := strconv.ErrSyntax
-		if errors.Is(err, strconv.ErrRange) {
-			reason = strconv.ErrRange
-		}
-		return 0, fmt.Errorf("invalid temperature: %w", reason)
-	}
-
-	return int64(float64(v) / 1000 * precision), nil
-}
-
-func isW1sensorDir(dirName string) bool {
-	// Supported family members
-	// Based on linux/drivers/w1/w1_family.h and w1/slaves/w1_therm.c
-	for _, px := range []string{
-		"10-", // W1_THERM_DS18S20
-		"22-", // W1_THERM_DS1822
-		"28-", // W1_THERM_DS18B20
-		"3b-", // W1_THERM_DS1825
-		"42-", // W1_THERM_DS28EA00
-	} {
-		if strings.HasPrefix(dirName, px) {
-			return true
+// trackSensors adds the sensors that are read for the first time. A sensor stays tracked until the job stops, so that
+// it keeps its chart while it is missing.
+func (c *Collector) trackSensors(readings map[string]int64) {
+	for id := range readings {
+		if _, ok := c.sensors[id]; !ok {
+			c.sensors[id] = c.mx.sensorLabels(id)
 		}
 	}
-	return false
 }

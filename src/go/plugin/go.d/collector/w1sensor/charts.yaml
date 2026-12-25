@@ -9,7 +9,9 @@ groups:
       - context: temperature
         title: 1-Wire Temperature Sensor
         units: Celsius
-        label_promotion: [sensor_id]
+        instances:
+          by_labels: [sensor_id]
+        label_promotion: []
         dimensions:
           - selector: sensor_temperature
             name_from_label: dimension
