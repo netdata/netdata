@@ -35,7 +35,7 @@ type statsViewIdentity struct {
 
 const statsViewIdentitySQL = `
 SELECT p.oid, p.extname, p.nspname, COALESCE(c.oid, 0::oid) AS view_oid,
-       COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS can_select, p.extversion
+       COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS can_select, p.extversion, p.untrusted_owner
 FROM (` + preferredStatsProviderSQL + `) p
 LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = p.extnamespace AND c.relname = p.extname AND c.relkind = 'v'
  AND EXISTS (
@@ -45,19 +45,19 @@ LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = p.extnamespace AND c.relname
      AND d.deptype = 'e'
  )`
 
-// ACCESS SHARE keeps the view definition stable. Membership and ACL changes are compatible with
+// ACCESS SHARE keeps the view definition stable. Membership, owner and ACL changes are compatible with
 // that lock, so each statement that returns provider rows also checks them in its own snapshot.
 const verifiedStatsReadSQL = `WITH verified AS MATERIALIZED (
   SELECT EXISTS (
     SELECT 1 FROM (` + statsViewIdentitySQL + `) p
-    WHERE p.oid = $1 AND p.view_oid = $2 AND p.can_select
+    WHERE p.oid = $1 AND p.view_oid = $2 AND p.can_select AND p.untrusted_owner = ''
   ) AS ok
 )
 `
 
 func readStatsViewIdentity(ctx context.Context, tx *sql.Tx) (statsViewIdentity, error) {
 	var v statsViewIdentity
-	err := tx.QueryRowContext(ctx, statsViewIdentitySQL).Scan(&v.extensionOID, &v.name, &v.schema, &v.viewOID, &v.canSelect, &v.extVersion)
+	err := tx.QueryRowContext(ctx, statsViewIdentitySQL).Scan(&v.extensionOID, &v.name, &v.schema, &v.viewOID, &v.canSelect, &v.extVersion, &v.untrustedOwner)
 	return v, err
 }
 
@@ -69,6 +69,9 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	}
 	if err != nil {
 		return statsViewIdentity{}, timeout.queryError(ctx, err, "verifying the query statistics extension")
+	}
+	if resp := view.refusal(); resp != nil {
+		return statsViewIdentity{}, resp
 	}
 	qualified := view.qualifiedView()
 	if view.viewOID == 0 {
@@ -92,6 +95,9 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	locked, err := readStatsViewIdentity(ctx, tx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return statsViewIdentity{}, timeout.queryError(ctx, err, "rechecking statistics view %s", qualified)
+	}
+	if resp := locked.refusal(); resp != nil {
+		return statsViewIdentity{}, resp
 	}
 	if locked.viewOID == view.viewOID && !locked.canSelect {
 		return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan requires view-level SELECT on %s", qualified)

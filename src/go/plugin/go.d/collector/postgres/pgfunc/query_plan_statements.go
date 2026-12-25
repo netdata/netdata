@@ -102,6 +102,14 @@ func (s *statsViewReader) readError(ctx context.Context, err error, operation st
 	if ctx.Err() == nil {
 		qualified := s.view.qualifiedView()
 		if errors.Is(err, errStatsViewChanged) {
+			current, err := readStatsViewIdentity(ctx, s.tx)
+			if err != nil {
+				if resp := s.timeout.interruption(ctx, err); resp != nil {
+					return resp
+				}
+			} else if resp := current.refusal(); resp != nil {
+				return resp
+			}
 			return funcapi.ErrorResponse(503, "The statistics view changed during the request. Check extension membership and view-level SELECT on %s, then retry", qualified)
 		}
 		var pgErr *pgconn.PgError

@@ -203,7 +203,7 @@ const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend
 const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.*SELECT EXISTS \(.*` +
 	`(?:pg_catalog\.)?has_table_privilege\(c\.oid, 'SELECT'\).* ` +
 	preferredStatsProviderPattern + planProviderMembershipPattern +
-	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
+	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select AND p\.untrusted_owner = ''.*AS ok`
 
 var planOwnStatementPattern = `COALESCE\(` + regexp.QuoteMeta(OwnStatementSQL(`s."query"`)) + `, false\)`
 
@@ -232,9 +232,9 @@ func (pt *planTest) expectRankedRead(limit int) *sqlmock.ExpectedQuery {
 }
 
 func (pt *planTest) expectProvider(src statsView, extensionOID, viewOID int, selectable bool, version string) {
-	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion"})
+	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion", "untrusted_owner"})
 	if src.found() {
-		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version)
+		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version, src.untrustedOwner)
 	}
 	pt.mock.ExpectQuery(preferredStatsProviderPattern + planProviderMembershipPattern).
 		WillReturnRows(rows).RowsWillBeClosed()

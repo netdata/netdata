@@ -209,7 +209,7 @@ modules:
           |:---|:---|
           | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
           | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
-          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
+          | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. The extension also needs [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). |
           | `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan Changes. Reading a recorded plan needs no separate connection or table grants. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
           | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
@@ -250,6 +250,20 @@ modules:
                  ```sql
                  CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
                  ```
+
+              3. Check who owns the extension, its schema, view and functions. Each owner can make the view run other
+                 code with the monitoring role's rights, so Netdata reads the extension only when all of them are
+                 superusers or roles that can become the monitoring role anyway. In databases created on PostgreSQL 15 or
+                 later, the `public` schema belongs to the owner of the database. If an application role owns the DSN
+                 database, move the extension to a schema of its own as an administrator:
+
+                 ```sql
+                 CREATE SCHEMA query_stats;
+                 GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+                 ALTER EXTENSION pg_stat_statements SET SCHEMA query_stats;
+                 ```
+
+                 Other users of the view then need `query_stats` in their `search_path` or in the view's name.
 
               The collector detects the extension within five minutes; the job needs no restart.
 
@@ -611,6 +625,32 @@ modules:
             when: The `dsn` connects to PgBouncer with `pool_mode = statement`.
             cause: Through a pooler that does not keep session settings, the collector runs each query in a transaction. Statement pooling refuses transactions.
             fix: Connect to PostgreSQL directly, or set `pool_mode` to `session` or `transaction` for the monitoring user or database in the PgBouncer configuration.
+          - error: "pg_stat_statements is not read: role `role` owns `object` and could make Netdata run other code with the monitoring role's rights"
+            when: The collector, Top Queries or Query Plan finds `pg_stat_statements` or `pg_stat_monitor`.
+            cause: The named role owns the extension, its schema, its view or one of its functions, but is neither a superuser nor a role that can become the monitoring role. In databases created on PostgreSQL 15 or later, the `public` schema belongs to the owner of the database.
+            fix: |
+              As a superuser, create the extension again in a schema of its own. If the error names `pg_stat_monitor`, use that name in these commands:
+
+              ```sql
+              BEGIN;
+              DROP EXTENSION pg_stat_statements;
+              CREATE SCHEMA query_stats;
+              GRANT USAGE ON SCHEMA query_stats TO PUBLIC;
+              CREATE EXTENSION pg_stat_statements SCHEMA query_stats;
+              COMMIT;
+              ```
+
+              This keeps the collected statistics, but removes privileges that you granted on the view. `DROP EXTENSION` fails if other objects, such as your own views, use the extension: drop those first and create them again afterwards.
+
+              Do not only change the owner of the view or function with `ALTER ... OWNER TO`. That keeps its definition, which the previous owner may have changed.
+
+              If you trust the named role with the monitoring role's rights, for example because it is the administrator of a managed service, you can grant them instead:
+
+              ```sql
+              GRANT netdata TO admin_role;
+              ```
+
+              You can also set `dsn` to a database where the extension has such owners. It collects statistics for the whole server.
           - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
             when: Query Plan explains a statement.
             cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.
@@ -766,7 +806,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source.
               type: select
               required: true
@@ -1059,7 +1099,7 @@ modules:
 
                   Turn on `track_io_timing` on the server to fill the block read and write time columns.
           availability: |
-            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema; without either, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
+            Needs `pg_stat_statements` or `pg_stat_monitor` in the DSN database, in any schema, with [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional); otherwise, it returns HTTP 503. A query that exceeds `functions.top_queries.timeout`, or that PostgreSQL cancels, returns HTTP 504.
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -1080,7 +1120,7 @@ modules:
               default: First available job
               options: []
             - id: __sort
-              name: Filter By
+              name: Sort By
               description: The column that ranks the sessions, highest first. Query duration shows the longest-running statements first.
               type: select
               required: true
@@ -1442,7 +1482,9 @@ modules:
                   Query Plan lists statements from `pg_stat_monitor` when it is installed in the DSN database, otherwise
                   from `pg_stat_statements` (see [Top Queries](#top-queries)). `pg_stat_monitor` must be version 2.4 or
                   later; older versions serve only Top Queries. The monitoring role needs `USAGE` on the extension's
-                  schema and `SELECT` on its whole view. For example, for `pg_stat_statements` in the `extensions` schema:
+                  schema and `SELECT` on its whole view, and the extension needs
+                  [trusted owners](#enable-pg_stat_statements-for-query-statistics-optional). For example, for
+                  `pg_stat_statements` in the `extensions` schema:
 
                   ```sql
                   GRANT USAGE ON SCHEMA extensions TO netdata;

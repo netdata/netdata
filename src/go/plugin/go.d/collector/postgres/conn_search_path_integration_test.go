@@ -47,11 +47,15 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 	}
 
 	superuser := openTestDB(t, dsn, database)
-	_, err := superuser.ExecContext(t.Context(), "CREATE EXTENSION pg_stat_statements SCHEMA public")
+	// The collector does not read the extension from a schema of the database's owner, as "public" is from PostgreSQL 15.
+	_, err := superuser.ExecContext(t.Context(), `
+CREATE SCHEMA stats;
+GRANT USAGE ON SCHEMA stats TO PUBLIC;
+CREATE EXTENSION pg_stat_statements SCHEMA stats`)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// The statements of this test would push those of later tests out of the Top Queries list.
-		_, err := superuser.Exec("SELECT public.pg_stat_statements_reset()")
+		_, err := superuser.Exec("SELECT stats.pg_stat_statements_reset()")
 		assert.NoError(t, err)
 	})
 
@@ -77,7 +81,10 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 	require.Equal(t, []string{"function pg_is_in_recovery as " + monitor}, takeCalls(t, superuser, "evil.calls"))
 
 	refusing, dropping := startPooler(t, dsn, true), startPooler(t, dsn, false)
-	for name, test := range map[string]struct{ dsn, role, matched, target string }{
+	for name, test := range map[string]struct {
+		dsn, role, matched, target string
+		ownsStats                  bool // the database's owner also owns the schema of pg_stat_statements
+	}{
 		"dsn database":                              {dsn: dsn, role: monitor},
 		"matched database":                          {dsn: dsn, role: monitor, matched: database},
 		"dsn database, superuser":                   {dsn: dsn, role: super},
@@ -89,9 +96,20 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 		"server check of the driver":                {dsn: dsn, role: monitor, target: "primary"},
 		"server check, pooler refuses the path":     {dsn: refusing, role: monitor, target: "primary"},
 		"server check, pooler drops the path":       {dsn: dropping, role: monitor, target: "primary"},
+		"statistics of an untrusted owner":          {dsn: dsn, role: monitor, ownsStats: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PGTARGETSESSIONATTRS", test.target)
+			wantTopQueries := 200
+			if test.ownsStats {
+				wantTopQueries = 503
+				_, err := superuser.ExecContext(t.Context(), "ALTER SCHEMA stats OWNER TO "+ownerIdent)
+				require.NoError(t, err)
+				defer func() {
+					_, err := superuser.Exec("ALTER SCHEMA stats OWNER TO CURRENT_USER")
+					assert.NoError(t, err)
+				}()
+			}
 			dsnDatabase := database
 			if test.matched != "" {
 				dsnDatabase = ""
@@ -107,15 +125,15 @@ func TestDatabaseOwnerNamesPostgreSQL(t *testing.T) {
 				require.NoError(t, collectCycle(t, c))
 				now = now.Add(2 * slowQueriesInterval)
 			}
-			for _, method := range []string{"top-queries", "running-queries"} {
-				assert.Equal(t, 200, callFunction(t, c, method), method)
-			}
+			assert.Equal(t, wantTopQueries, callFunction(t, c, "top-queries"), "top-queries")
+			assert.Equal(t, 200, callFunction(t, c, "running-queries"), "running-queries")
 			planning, err := functionDeps{collector: c}.ConnectDatabase(t.Context(), database)
 			require.NoError(t, err)
 			require.NoError(t, planning.Close(t.Context()))
 
 			readings := []string{"database", database, "schema", "public", "table", "readings", "parent_table", ""}
 			assert.Contains(t, committedSeries(c), seriesKey("table_n_live_tup", readings...))
+			assert.Equal(t, !test.ownsStats, len(statementSeriesOf(c)) > 0, "query statistics charts")
 			assert.Empty(t, takeCalls(t, superuser, "evil.calls"), "objects used instead of PostgreSQL's own")
 		})
 	}

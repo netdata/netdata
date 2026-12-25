@@ -3,10 +3,65 @@
 package pgfunc
 
 import (
+	"context"
 	"strings"
+	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// The expected queries are complete: nothing reads or locks a view that its owner could replace.
+func TestFunctions_UntrustedStatsOwner(t *testing.T) {
+	src := pgssSource
+	src.untrustedOwner = "role app owns schema extensions"
+	assertRefused := func(t *testing.T, resp *funcapi.FunctionResponse) {
+		t.Helper()
+		assert.Equal(t, 503, resp.Status, resp.Message)
+		assert.Contains(t, resp.Message, "pg_stat_statements is not read: role app owns schema extensions and could")
+	}
+
+	t.Run("Top Queries", func(t *testing.T) {
+		r, mock := newMockRouter(t)
+		// MethodParams falls back to the declared options. Handle checks again and reports why.
+		for range 2 {
+			expectStatsSource(mock, src)
+		}
+		assertRefused(t, callInFrameworkOrder(context.Background(), r, topQueriesMethodID))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Query Plan", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+		pt.mock.ExpectRollback()
+		assertRefused(t, pt.handle(funcapi.RawMethodRequest{}))
+		assert.Empty(t, pt.databases, "a refused statistics view prevents a target dial")
+	})
+
+	t.Run("Query Plan, the owner changes before the lock", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectProvider(pgssSource, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+		pt.expectProviderLock(pgssSource)
+		pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+		pt.mock.ExpectRollback()
+		assertRefused(t, pt.handle(funcapi.RawMethodRequest{}))
+	})
+
+	t.Run("Query Plan, the owner changes after the lock", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+		pt.expectRankedRead(500).WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+		pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+		pt.mock.ExpectRollback()
+		assertRefused(t, pt.handle(funcapi.RawMethodRequest{}))
+	})
+}
 
 func viewColumns(names string) map[string]bool {
 	cols := make(map[string]bool)
@@ -19,9 +74,9 @@ func viewColumns(names string) map[string]bool {
 const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`
 
 func expectStatsSource(mock sqlmock.Sqlmock, src statsView) {
-	rows := sqlmock.NewRows([]string{"extname", "nspname"})
+	rows := sqlmock.NewRows([]string{"extname", "nspname", "untrusted_owner"})
 	if src.found() {
-		rows.AddRow(string(src.name), src.schema)
+		rows.AddRow(string(src.name), src.schema, src.untrustedOwner)
 	}
 	mock.ExpectQuery(preferredStatsProviderPattern).WillReturnRows(rows)
 }
