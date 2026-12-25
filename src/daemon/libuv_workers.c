@@ -101,6 +101,7 @@ void register_libuv_worker_job_names(void) {
 
     // netdatacli
     worker_register_job_name(UV_EVENT_SCHEDULE_CMD, "schedule command");
+    worker_register_job_name(UV_EVENT_DBENGINE_RETENTION_SUMMARY, "retention summary build");
 
     // maintenance
     worker_register_job_name(UV_EVENT_CLEANUP_OBSOLETE_CHARTS, "cleanup obsolete charts");
