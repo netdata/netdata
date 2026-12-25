@@ -46,6 +46,10 @@ func TestIntegration_DeadlockInfoUsesOneConnection(t *testing.T) {
 	checkOneConnection(t, "deadlock-info")
 }
 
+func TestIntegration_ErrorInfoUsesOneConnection(t *testing.T) {
+	checkOneConnection(t, "error-info")
+}
+
 func checkOneConnection(t *testing.T, method string) {
 	t.Helper()
 	c := New()
@@ -86,7 +90,7 @@ func TestIntegration_MetricsDoNotWaitForFunctions(t *testing.T) {
 	functionWaits := c.functionDB.Stats().WaitCount
 	metricWaits := c.db.Stats().WaitCount
 	done := make(chan *funcapi.FunctionResponse, 1)
-	go func() { done <- c.funcRouter.Handle(ctx, "error-info", funcapi.ResolvedParams{}) }()
+	go func() { done <- callFunction(ctx, c.funcRouter, "error-info") }()
 	require.Eventually(
 		t,
 		func() bool { return c.functionDB.Stats().WaitCount > functionWaits },

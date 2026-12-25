@@ -76,11 +76,11 @@ func eventText(t *testing.T, at time.Duration, graph string) string {
 }
 
 func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
-	s.health.expectSession(mock, healthSessionName)
+	s.health.expectSession(mock, healthSessionName, deadlockEventName)
 	if s.health.err != nil {
 		return
 	}
-	s.extra.expectSession(mock, "netdata_deadlocks")
+	s.extra.expectSession(mock, "netdata_deadlocks", deadlockEventName)
 	if errors.Is(s.extra.err, context.Canceled) || errors.Is(s.extra.err, context.DeadlineExceeded) {
 		return
 	}
@@ -103,13 +103,13 @@ func deadlockFileName(name string, created time.Duration) string {
 	return fmt.Sprintf("/log/%s_0_%d.xel", name, deadlockTime(created).UnixNano()/100+116_444_736_000_000_000)
 }
 
-func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name string) {
-	query := mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs(name, "xml_deadlock_report")
+func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event string) {
+	query := mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs(name, event)
 	if s.err != nil {
 		query.WillReturnError(s.err)
 		return
 	}
-	rows := sqlmock.NewRows(make([]string, 8))
+	rows := sqlmock.NewRows(make([]string, 9))
 	if s.exists {
 		file, started, target := any("/log/"+name+".xel"), any(nil), any(nil)
 		if s.noFile {
@@ -121,7 +121,7 @@ func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name string) {
 				target = `<EventFileTarget><File name="` + deadlockFileName(name, s.files[len(s.files)-1]) + `"/></EventFileTarget>`
 			}
 		}
-		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target)
+		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
 	}
 	query.WillReturnRows(rows)
 }
@@ -173,7 +173,7 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 	if len(files) > 0 {
 		rows.AddRow(deadlockFileName(name, files[0]))
 	}
-	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg())
 	if s.oldestErr != nil {
 		oldest.WillReturnError(s.oldestErr)
 		return true
@@ -1098,8 +1098,8 @@ func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
 			defer db.Close()
 			mock.MatchExpectationsInOrder(false)
 			mock.ExpectQuery("sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
-				WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil))
-			eventSessionState{exists: test.dual}.expectSession(mock, "netdata_deadlocks")
+				WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, nil, nil, nil, healthSessionName))
+			eventSessionState{exists: test.dual}.expectSession(mock, "netdata_deadlocks", deadlockEventName)
 			mock.ExpectQuery("WHERE f.object_name").WithArgs("health_0_*.xel", test.from, test.to, test.match).
 				WillReturnError(errors.New("done"))
 

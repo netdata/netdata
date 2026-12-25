@@ -4,6 +4,8 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"testing"
 	"time"
 
@@ -18,8 +20,7 @@ func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 	t.Helper()
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
+	db, mock := newStrictMock(t)
 	c.db = db
 	t.Cleanup(func() {
 		mock.ExpectClose()
@@ -27,6 +28,56 @@ func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	return c, mock
+}
+
+// strictMock fails the test when a query is not the expected one. The collector goes on without the metrics of an
+// optional query that fails, so that the error of the mock alone would stay unnoticed.
+type strictMock struct {
+	mockConn
+	t       testing.TB
+	matched bool // the current query is the expected one
+}
+
+type mockConn interface {
+	driver.Conn
+	driver.ExecerContext
+	driver.QueryerContext
+	driver.NamedValueChecker
+}
+
+func newStrictMock(t testing.TB) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	m := &strictMock{
+		t: t,
+	}
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(m))
+	require.NoError(t, err)
+	_ = db.Close() // the pool below uses the connection of the mock
+	m.mockConn = mock.(mockConn)
+	return sql.OpenDB(m), mock
+}
+
+func (m *strictMock) Connect(context.Context) (driver.Conn, error) { return m, nil }
+
+func (m *strictMock) Driver() driver.Driver { return nil }
+
+func (m *strictMock) Match(expected, actual string) error {
+	err := sqlmock.QueryMatcherEqual.Match(expected, actual)
+	m.matched = err == nil
+	return err
+}
+
+func (m *strictMock) QueryContext(
+	ctx context.Context,
+	query string,
+	args []driver.NamedValue,
+) (driver.Rows, error) {
+	m.matched = false
+	rows, err := m.mockConn.QueryContext(ctx, query, args)
+	if !m.matched {
+		m.t.Errorf("unexpected query: %v", err)
+	}
+	return rows, err
 }
 
 func collectCycle(t testing.TB, c *Collector, ctx context.Context) error {
@@ -61,7 +112,7 @@ func sessionRows() *sqlmock.Rows {
 func expectAllMetrics(mock sqlmock.Sqlmock) {
 	expectRequired(mock)
 	expectOptional(mock)
-	mock.ExpectQuery(queryJobs).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
+	expectJobInventory(mock).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
 	mock.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("j1", 1, 56, 107, 1))
 	mock.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 25))
 	expectReplication(mock)
@@ -224,7 +275,24 @@ func historyRows() *sqlmock.Rows {
 
 func activityRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "runtime"}) }
 
+// expectJobInventory covers a login that can read every job table.
+func expectJobInventory(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
+	expectJobAccess(mock, 1, 1, 1)
+	return mock.ExpectQuery(queryJobs)
+}
+
+func expectJobAccess(mock sqlmock.Sqlmock, jobs, history, activity int) {
+	mock.ExpectQuery(queryJobAccess).WillReturnRows(
+		sqlmock.NewRows([]string{"jobs", "history", "activity"}).AddRow(jobs, history, activity))
+}
+
+func expectReplicationAccess(mock sqlmock.Sqlmock, publications, subscriptions int) {
+	mock.ExpectQuery(queryReplicationAccess).WillReturnRows(
+		sqlmock.NewRows([]string{"publications", "subscriptions"}).AddRow(publications, subscriptions))
+}
+
 func expectReplication(mock sqlmock.Sqlmock) {
+	expectReplicationAccess(mock, 1, 1)
 	mock.ExpectQuery(queryReplicationStatus).
 		WillReturnRows(publicationRows().AddRow("AppDB", "Pub", 3, 69, 55, 2, 10, 4))
 	mock.ExpectQuery(querySubscriptionCount).

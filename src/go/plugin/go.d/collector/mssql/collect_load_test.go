@@ -159,7 +159,7 @@ func TestCollector_OptionalFailureOmitsMeasurements(t *testing.T) {
 	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
 	m.ExpectQuery(queryBackups).WillReturnError(errors.New("permission denied"))
-	m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+	expectJobInventory(m).WillReturnRows(jobRows())
 	expectReplication(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
@@ -187,7 +187,7 @@ func TestCollector_OptionalChartsGapAfterFirstSample(t *testing.T) {
 				m.ExpectQuery(q).WillReturnError(errors.New("permission denied"))
 			}
 		}
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 		plan := collecttest.CollectPlan(t, c, engine)
 		for _, chart := range []string{"active_sessions", "tasks_waiting", "worker_threads", "worker_thread_utilization", "tempdb_space"} {
@@ -272,7 +272,7 @@ func TestCollector_CPUAcrossServerRuns(t *testing.T) {
 		}
 		expectTempdb(m)
 		m.ExpectQuery(queryBackups).WillReturnRows(backupRows())
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 
 		var got map[string]float64

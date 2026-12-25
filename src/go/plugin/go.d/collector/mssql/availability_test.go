@@ -59,7 +59,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 				m.ExpectQuery(q).WillReturnError(errors.New("absent"))
 			}
 		}
-		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
 		frames := chartSamples(t, collecttest.CollectPlan(t, c, engine), sec)
 		require.NotEmpty(t, frames["user_connections"])

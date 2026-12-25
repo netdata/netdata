@@ -215,14 +215,14 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 			AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0),
 	)
 	expectSource := func() {
-		rows := sqlmock.NewRows(make([]string, 8))
+		rows := sqlmock.NewRows(make([]string, 9))
 		if !s.noSession {
 			started, target := s.started, any(nil)
 			if seconds, ok := started.(float64); ok {
 				started = clock(seconds)
 				target = `<EventFileTarget><File name="` + fileName(s.files[len(s.files)-1]) + `"/></EventFileTarget>`
 			}
-			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target)
+			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target, "blocked")
 		}
 		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked", "blocked_process_report").WillReturnRows(rows)
 	}
