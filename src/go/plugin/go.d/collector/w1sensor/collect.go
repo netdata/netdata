@@ -11,7 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 )
 
 func (c *Collector) check(ctx context.Context) error {
@@ -27,34 +29,34 @@ func (c *Collector) check(ctx context.Context) error {
 
 func (c *Collector) collect(ctx context.Context) error {
 	readings, err := c.readSensors(ctx)
-	// Also on an error: a new sensor that was read before the failure gets its chart with the next successful poll.
-	c.trackSensors(readings)
 	if err != nil {
 		return err
 	}
 
+	c.trackSensors(readings)
 	c.writeTemperatures(readings)
 
 	return nil
 }
 
-// readSensors returns the temperatures by sensor ID, in tenths of a degree Celsius. One sensor it cannot read fails the
-// whole scan. In that case it returns the sensors it read before that one along with the error.
+// readSensors returns the temperatures by sensor ID, in tenths of a degree Celsius. It skips a sensor that it cannot
+// read, and fails only if it can read none.
 func (c *Collector) readSensors(ctx context.Context) (map[string]int64, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	entries, err := os.ReadDir(c.SensorsPath)
 	if err != nil {
 		return nil, fmt.Errorf("find sensors: %w", err)
 	}
 
 	readings := make(map[string]int64)
+	var failures []string
 	for _, entry := range entries {
 		id := entry.Name()
 		if !isTemperatureSensor(id) {
 			continue
+		}
+		// A reading takes most of a second.
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 
 		// The entry type is no help here: the kernel lists sensors as symlinks. A file in place of a sensor directory
@@ -65,17 +67,21 @@ func (c *Collector) readSensors(ctx context.Context) (map[string]int64, error) {
 			continue
 		}
 		if err != nil {
-			return readings, fmt.Errorf("read sensor '%s': %w", id, err)
+			failures = append(failures, fmt.Sprintf("read sensor '%s': %v", id, err))
+			continue
 		}
 		readings[id] = temperature
-
-		if err := ctx.Err(); err != nil {
-			return readings, err
-		}
 	}
 
 	if len(readings) == 0 {
+		if len(failures) > 0 {
+			return nil, errors.New(strings.Join(failures, "; "))
+		}
 		return nil, fmt.Errorf("no temperature sensors found in '%s'", c.SensorsPath)
+	}
+	if len(failures) > 0 {
+		c.Limit("w1sensor:read-sensors", 1, time.Hour).
+			Warningf("skipping sensors that cannot be read: %s", strings.Join(failures, "; "))
 	}
 
 	return readings, nil
