@@ -6,6 +6,8 @@ import "github.com/netdata/netdata/go/plugins/pkg/funcapi"
 
 const runningQueriesMethodID = "running-queries"
 
+// The queries name functions with their schema. Without it, the search_path decides whose function runs, and the owner of
+// the database could run their own with the rights of the monitoring user.
 const runningQueriesSQL = `
 SELECT %s
 FROM [SHOW CLUSTER STATEMENTS] AS s
@@ -179,7 +181,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortDescending,
 			Summary:   funcapi.FieldSummaryMax,
 		},
-		sqlExpr: "TO_CHAR(s.start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
+		sqlExpr: "pg_catalog.to_char(s.start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -196,7 +198,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
 		},
-		sqlExpr:     "EXTRACT(EPOCH FROM (clock_timestamp() - s.start)) * 1000",
+		sqlExpr:     "EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - s.start)) * 1000",
 		sortOpt:     true,
 		defaultSort: true,
 		sortLbl:     "Running queries by Elapsed Time",

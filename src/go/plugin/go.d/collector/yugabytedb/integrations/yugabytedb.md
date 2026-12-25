@@ -746,7 +746,7 @@ Find the YSQL statements that load a node, and the ones that run right now, with
 
 Lists the YSQL statements that used the most time on the node, with the number of executions, times, and rows. Use it to find slow or frequent statements.
 
-The numbers cover the time since the statistics were last reset, for example with `pg_stat_statements_reset()`. Statement text is cut at 4096 bytes.
+The numbers cover the time since the statistics of this node were last reset, for example with `pg_stat_statements_reset()`. The time picker of the dashboard does not change this period. Statement text is cut at 4096 bytes.
 
 
 | Aspect | Description |
@@ -770,7 +770,7 @@ The numbers cover the time since the statistics were last reset, for example wit
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the YugabyteDB collection job. | no | First available job |  |
-| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Calls, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Max Time, Top queries by Rows Returned |
+| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. On YugabyteDB 2025.1 and later, the choices name the day of the last reset with the results, such as `Total Time, since 2026-12-20`. | yes | totalTime | Calls, since last reset, Total Time, since last reset (default), Mean Time, since last reset, Max Time, since last reset, Rows Returned, since last reset |
 
 #### Returns
 
@@ -1206,7 +1206,7 @@ Netdata cannot connect, and a part of the password is probably in the place of t
 Percent-encode special characters in the user name and password. Most often it is `@`, which becomes `%40`.
 
 
-#### the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements'), or its schema is not on the search path of the user
+#### the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements')
 
 **When**
 
@@ -1215,7 +1215,7 @@ Someone opens Top Queries.
 
 **Cause**
 
-The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default, or the user cannot find it because it is in a schema of its own.
+The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default.
 
 
 **Fix**
@@ -1226,11 +1226,25 @@ Connect to that database as an administrator, and run:
 CREATE EXTENSION pg_stat_statements;
 ```
 
-If YSQL answers that the extension already exists, add its schema to the search path of the user, here `monitoring`:
+
+#### ERROR: permission denied for schema `schema` (SQLSTATE 42501)
+
+**When**
+
+Someone opens Top Queries.
+
+
+**Cause**
+
+An administrator created the `pg_stat_statements` extension in a schema of its own, and the user in `functions.dsn` has no access to that schema.
+
+
+**Fix**
+
+Connect to the database in `functions.dsn` as an administrator, and run this with the schema from the message, here `monitoring`:
 
 ```sql
 GRANT USAGE ON SCHEMA monitoring TO netdata;
-ALTER ROLE netdata SET search_path = "$user", public, monitoring;
 ```
 
 

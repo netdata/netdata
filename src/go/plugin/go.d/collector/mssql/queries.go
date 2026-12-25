@@ -58,6 +58,7 @@ const querySchedulersWithoutCPU = "SELECT NULL, NULL, " + schedulerColumns
 
 const schedulerColumns = `
   s.runnable_tasks,
+  s.busiest_runnable_tasks,
   s.queued_tasks,
   s.active_workers,
   i.max_workers_count,
@@ -66,6 +67,7 @@ FROM sys.dm_os_sys_info AS i
 CROSS JOIN (
   SELECT
     SUM(CAST(runnable_tasks_count AS bigint)) AS runnable_tasks,
+    MAX(runnable_tasks_count) AS busiest_runnable_tasks,
     SUM(work_queue_count) AS queued_tasks,
     SUM(CAST(active_workers_count AS bigint)) AS active_workers
   FROM sys.dm_os_schedulers

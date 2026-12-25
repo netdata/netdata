@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -252,12 +253,78 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 	}}, true))
 }
 
+func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
+	tests := map[string]struct {
+		deps       *fakeDeps
+		wantChoice string
+		wantHelp   string
+	}{
+		"oldest day": {
+			deps: &fakeDeps{
+				columns:   []string{"query", "event_date"},
+				oldestDay: `{"day":"2026-12-20"}`,
+			},
+			wantChoice: "Number of Calls, since 2026-12-20",
+			wantHelp:   "since 2026-12-20, the oldest day in system.query_log",
+		},
+		"empty log": {
+			deps: &fakeDeps{
+				columns:   []string{"query", "event_date"},
+				oldestDay: `{"day":"1970-01-01"}`,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+		"oldest day cannot be read": {
+			deps: &fakeDeps{
+				columns: []string{"query", "event_date"},
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+		"oldest day is slow": {
+			deps: &fakeDeps{
+				columns:  []string{"query", "event_date"},
+				blockDay: true,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+		"user cannot read the date": {
+			deps: &fakeDeps{
+				columns:   []string{"query"},
+				oldestDay: `{"day":"2026-12-20"}`,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				resp := NewRouter(test.deps, FunctionsConfig{
+					Timeout: confopt.Duration(time.Minute),
+				}).Handle(t.Context(), topQueriesMethodID, nil)
+
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.LessOrEqual(t, time.Since(start), periodReadTimeout)
+				assert.Contains(t, resp.Help, test.wantHelp)
+				require.Len(t, resp.RequiredParams, 1)
+				assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+			})
+		})
+	}
+}
+
 // fakeDeps is a server whose system.query_log has the columns and whose Top Queries result has the rows.
 type fakeDeps struct {
-	columns []string
-	rows    string
-	err     error // of the query of system.query_log
-	block   bool  // that query runs until its context ends
+	columns   []string
+	rows      string
+	oldestDay string // the result row of the query for it, which fails without one
+	blockDay  bool   // that query runs until its context ends
+	err       error  // of the query of system.query_log
+	block     bool   // that query runs until its context ends
 
 	queries []string
 }
@@ -275,6 +342,17 @@ func (d *fakeDeps) QueryJSON(ctx context.Context, query string, dest any) error 
 			return err
 		}
 		return json.Unmarshal(data, dest)
+	}
+
+	if strings.Contains(query, "min(event_date)") {
+		if d.blockDay {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if d.oldestDay == "" {
+			return errors.New("HTTP status code 500")
+		}
+		return json.Unmarshal([]byte(`{"data":[`+d.oldestDay+`]}`), dest)
 	}
 
 	if d.block {
@@ -305,5 +383,14 @@ func assertSortParam(t *testing.T, param funcapi.ParamConfig) {
 	defaults := slices.DeleteFunc(slices.Clone(param.Options), func(o funcapi.ParamOption) bool { return !o.Default })
 	if assert.Len(t, defaults, 1, "default sort options") {
 		assert.Equal(t, "totalTime", defaults[0].ID)
+	}
+}
+
+// The dashboard stacks the columns of a chart in one bar, so only a column that adds up to a total has a chart.
+func TestTopQueries_ChartsOnlyTotals(t *testing.T) {
+	for _, col := range topQueriesColumns {
+		if col.Chart != nil {
+			assert.Equal(t, funcapi.FieldSummarySum, col.Summary, col.Name)
+		}
 	}
 }

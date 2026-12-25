@@ -139,6 +139,10 @@ typedef struct page_details_control {
     PDC_PAGE_STATUS common_status;
     size_t pages_to_load_from_disk;
 
+    // statistics of the preparation, published together when it finishes
+    uint32_t pages_found_in_main_cache;
+    uint32_t pages_found_pass4;
+
     SPINLOCK refcount_spinlock;     // spinlock to protect refcount
     int32_t refcount;               // the number of workers currently working on this request + 1 for the query thread
     size_t executed_with_gaps;
@@ -151,6 +155,19 @@ typedef struct page_details_control {
 } PDC;
 
 PDC *pdc_get(void);
+
+// small objects every metric of a query needs, reused within the thread that released them
+typedef enum {
+    RRDENG_QUERY_OBJECT_PDC = 0,
+    RRDENG_QUERY_OBJECT_PD,
+    RRDENG_QUERY_OBJECT_HANDLE,
+
+    // terminator
+    RRDENG_QUERY_OBJECT_MAX,
+} RRDENG_QUERY_OBJECT;
+
+void *query_object_get(RRDENG_QUERY_OBJECT type, ARAL *ar);
+void query_object_release(RRDENG_QUERY_OBJECT type, ARAL *ar, void *ptr);
 
 struct page_details {
     struct {

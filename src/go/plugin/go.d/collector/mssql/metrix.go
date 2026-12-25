@@ -209,10 +209,10 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		tasksWaiting: meter.MeasureSetGauge("tasks_waiting", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "cpu"},
 			metrix.MeasureFieldSpec{Name: "worker_thread"},
+			metrix.MeasureFieldSpec{Name: "busiest_scheduler"},
 		)),
 		workers: meter.MeasureSetGauge("worker_threads", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "active"},
-			metrix.MeasureFieldSpec{Name: "limit"},
 			metrix.MeasureFieldSpec{Name: "utilization", Float: true},
 		)),
 		tempdbSpace: meter.MeasureSetGauge("tempdb_space", metrix.WithMeasureSetFields(

@@ -697,8 +697,11 @@ For specialized visualizations beyond standard chart types, some functions may u
 
 Charts are computed from table data:
 1. Frontend groups data by selected column
-2. Applies aggregation function (sum, count, avg, etc.)
-3. Renders chart with grouped results
+2. Aggregates each column of the chart by the column's own `summary` (sum, count, mean, etc.)
+3. Renders chart with grouped results. A bar chart stacks the columns of the chart in one bar per group
+
+Chart only columns that add up, such as totals and counts. A chart that also has an average, a minimum or a maximum
+stacks it on top of the total, and the bar has no meaning.
 
 ### Table Row Grouping
 

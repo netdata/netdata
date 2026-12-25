@@ -502,7 +502,7 @@ Find the queries that use the most time and data without leaving Netdata.
 
 Ranks finished queries from the [query log](https://clickhouse.com/docs/en/operations/system-tables/query_log) of the server. Queries that differ only in their literal values count as one, and each row sums up all their runs. Use it to find the queries that take the most time, run most often, or read the most rows.
 
-The numbers cover everything in the query log, not only a recent period. Failed queries are left out. A new query appears after ClickHouse writes it to the log, 7.5 seconds later by default. Query text is cut at 4096 characters.
+The numbers cover everything in the query log, which ClickHouse keeps forever unless you set a [`ttl`](https://clickhouse.com/docs/en/operations/system-tables). The time picker of the dashboard does not change this period. Failed queries are left out. A new query appears after ClickHouse writes it to the log, 7.5 seconds later by default. Query text is cut at 4096 characters.
 
 
 | Aspect | Description |
@@ -536,7 +536,7 @@ SELECT count() FROM system.query_log;
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the ClickHouse collection job. | no | First available job |  |
-| Sort By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. | yes | totalTime | Top queries by Number of Calls, Top queries by Total Execution Time (default), Top queries by Average Execution Time, Top queries by Rows Read |
+| Sort By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. With the results, the choices name the oldest day in the query log, such as `Total Execution Time, since 2026-12-20`. | yes | totalTime | Number of Calls, whole query log, Total Execution Time, whole query log (default), Average Execution Time, whole query log, Rows Read, whole query log |
 
 #### Returns
 
