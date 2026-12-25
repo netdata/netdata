@@ -7,6 +7,7 @@ package mssql
 import (
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +23,13 @@ import (
 // getDSN returns the DSN from MSSQL_DSN environment variable.
 // If not set, the test is skipped.
 func getDSN(t *testing.T) string {
+	t.Helper()
 	dsn := os.Getenv("MSSQL_DSN")
 	if dsn == "" {
 		t.Skip("MSSQL_DSN environment variable not set")
 	}
+	// Tests put a login with few rights into the URL. With an ODBC string they would keep its login and prove nothing.
+	require.True(t, strings.HasPrefix(dsn, "sqlserver://"), "MSSQL_DSN is not a sqlserver:// URL")
 	return dsn
 }
 
