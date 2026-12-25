@@ -168,7 +168,7 @@ bool dyncfg_file_delete(const char *id) {
     return true;
 }
 
-// A replacement must not change who can access the record.
+// Keeps the owner, the group and the permission bits. ACLs are not copied.
 static bool copy_access(int fd, const struct stat *old) {
     struct stat st;
     if(fstat(fd, &st) != 0)
