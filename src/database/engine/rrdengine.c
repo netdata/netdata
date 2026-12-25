@@ -416,13 +416,13 @@ void rrdeng_query_handle_init(void) {
 }
 
 ALWAYS_INLINE struct rrdeng_query_handle *rrdeng_query_handle_get(void) {
-    struct rrdeng_query_handle *handle = aral_mallocz(rrdeng_main.handles.ar);
+    struct rrdeng_query_handle *handle = query_object_get(RRDENG_QUERY_OBJECT_HANDLE, rrdeng_main.handles.ar);
     memset(handle, 0, sizeof(struct rrdeng_query_handle));
     return handle;
 }
 
 ALWAYS_INLINE void rrdeng_query_handle_release(struct rrdeng_query_handle *handle) {
-    aral_freez(rrdeng_main.handles.ar, handle);
+    query_object_release(RRDENG_QUERY_OBJECT_HANDLE, rrdeng_main.handles.ar, handle);
 }
 
 // ----------------------------------------------------------------------------
@@ -2099,7 +2099,7 @@ static void *cache_flush_tp_worker(struct rrdengine_instance *ctx __maybe_unused
 
 static void *query_prep_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
     PDC *pdc = data;
-    rrdeng_prep_query(pdc, true);
+    rrdeng_prep_query(pdc);
     return data;
 }
 
@@ -2676,7 +2676,7 @@ static inline void worker_dispatch_query_prep(struct rrdeng_cmd cmd, bool from_w
     PDC *pdc = cmd.data;
 
     if(from_worker)
-        rrdeng_prep_query(pdc, true);
+        rrdeng_prep_query(pdc);
     else
         work_dispatch(ctx, pdc, NULL, cmd.opcode, query_prep_tp_worker, NULL);
 }
@@ -2781,6 +2781,23 @@ void dbengine_event_loop(void* arg) {
 
             worker_is_busy(opcode);
 
+#if defined(OS_WINDOWS)
+            // the commands of queries: a query covered by the caches sends only its extent reads, or nothing
+            if (opcode == RRDENG_OPCODE_QUERY || opcode == RRDENG_OPCODE_EXTENT_READ) {
+                static int max_timeout_count = 0;
+                // not while draining at shutdown: the async handle is closed when the drain ends
+                if (!rmain->shutdown && uv_hrtime() - last_async_callback > 1000UL * NSEC_PER_MSEC) {
+                    if (++max_timeout_count > 30) {
+                        netdata_log_error("DBENGINE: async callback timeout detected, re-initializing the async handle");
+                        __atomic_store_n(&rmain->async_ready, false, __ATOMIC_RELEASE);
+                        uv_close((uv_handle_t *)&rmain->async, async_closed_cb);
+                        max_timeout_count = 0;
+                    } else
+                        netdata_log_error("DBENGINE: async callback timeout detected count = %d", max_timeout_count);
+                }
+            }
+#endif
+
             switch (opcode) {
                 case RRDENG_OPCODE_MRG_LOAD:
                     work_dispatch(NULL, cmd.data, cmd.completion, cmd.opcode, tier_mrg_load, NULL);
@@ -2790,20 +2807,7 @@ void dbengine_event_loop(void* arg) {
                     worker_dispatch_extent_read(cmd, false);
                     break;
 
-                case RRDENG_OPCODE_QUERY:;
-#if defined(OS_WINDOWS)
-                    static int max_timeout_count = 0;
-                    // not while draining at shutdown: the async handle is closed when the drain ends
-                    if (!rmain->shutdown && uv_hrtime() - last_async_callback > 1000UL * NSEC_PER_MSEC) {
-                        if (++max_timeout_count > 30) {
-                            netdata_log_error("DBENGINE: async callback timeout detected, re-initializing the async handle");
-                            __atomic_store_n(&rmain->async_ready, false, __ATOMIC_RELEASE);
-                            uv_close((uv_handle_t *)&rmain->async, async_closed_cb);
-                            max_timeout_count = 0;
-                        } else
-                            netdata_log_error("DBENGINE: async callback timeout detected count = %d", max_timeout_count);
-                    }
-#endif
+                case RRDENG_OPCODE_QUERY:
                     worker_dispatch_query_prep(cmd, false);
                     break;
 

@@ -27,8 +27,9 @@ import (
 
 // deadlockServer is what SQL Server answers. Times are relative to the request.
 type deadlockServer struct {
-	health, extra eventSessionState
-	ring          any // XML, a query error, or nil when nobody asks for it
+	missingPermission bool
+	health, extra     eventSessionState
+	ring              any // XML, a query error, or nil when nobody asks for it
 }
 
 // eventSessionState is an event session. The zero value is a server without it.
@@ -76,6 +77,9 @@ func eventText(t *testing.T, at time.Duration, graph string) string {
 }
 
 func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	if s.missingPermission {
+		defer expectMissingServerPermission(mock)
+	}
 	s.health.expectSession(mock, healthSessionName, deadlockEventName)
 	if s.health.err != nil {
 		return
@@ -944,14 +948,14 @@ func TestDeadlockInfo_Errors(t *testing.T) {
 		message string
 	}{
 		"no permission": {
-			server:  failed(eventSessionState{err: denied}),
+			server:  deadlockServer{health: eventSessionState{err: denied}, missingPermission: true},
 			status:  403,
-			message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 		"no permission for the files": {
-			server:  failed(eventSessionState{exists: true, filesErr: denied}),
+			server:  deadlockServer{health: eventSessionState{exists: true, filesErr: denied}, missingPermission: true},
 			status:  403,
-			message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 		"timeout": {
 			server:  failed(eventSessionState{err: context.DeadlineExceeded}),
@@ -1421,8 +1425,8 @@ func TestDeadlockInfo_OnlyDedicatedSessionFails(t *testing.T) {
 		message string
 	}{
 		"lookup denied": {
-			server: deadlockServer{extra: eventSessionState{err: mssqlDriver.Error{Number: 297}}},
-			status: 403, message: "GRANT VIEW SERVER PERFORMANCE STATE",
+			server: deadlockServer{extra: eventSessionState{err: mssqlDriver.Error{Number: 297}}, missingPermission: true},
+			status: 403, message: missingServerPermission("monitoring", "VIEW SERVER PERFORMANCE STATE"),
 		},
 		"missing files": {
 			server: deadlockServer{extra: eventSessionState{exists: true, filesErr: mssqlDriver.Error{Number: 25718, Message: "missing dedicated file"}}},

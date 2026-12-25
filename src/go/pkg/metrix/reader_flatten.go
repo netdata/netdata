@@ -13,6 +13,19 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 	// and the series map holds the scalars and every child without growing.
 	var b flattenBlock
 	var need flattenSize
+	// Only the projection holds this index. Each canonical parent reserves
+	// one contiguous range of field descriptors in the existing block.
+	var fields map[*instrumentDescriptor]int
+	var previous *snapshotSeriesIndex
+	if src.collector != nil {
+		previous = src.collector.flatOrderHint.Value()
+		if n := src.collector.measureParentsHint; n > 0 {
+			fields = make(map[*instrumentDescriptor]int, n)
+		}
+	}
+	var rows int
+	var measures flattenSize
+	reserved := 0
 	scalars := 0
 	for _, s := range series {
 		switch {
@@ -20,14 +33,32 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 		case isScalarKind(s.desc.kind):
 			scalars++
 		default:
-			need.add(b.size(s))
+			size := b.size(s)
+			if fields != nil && s.desc.kind == kindMeasureSet && size.descs > 0 {
+				if _, exists := fields[s.desc]; !exists {
+					fields[s.desc] = reserved
+					reserved += size.descs
+				}
+				rows++
+				measures.add(size)
+				continue
+			}
+			need.add(size)
 		}
 	}
 	dst := &readSnapshot{
 		collectMeta: src.collectMeta,
-		series:      make(map[string]*committedSeries, scalars+need.children),
+		series:      make(map[string]*committedSeries, scalars+need.children+measures.children),
 	}
 	b.init(dst, need)
+	var measureBlock flattenBlock
+	var layout *measureLayout
+	if rows > 0 {
+		if previous != nil && previous.measures.matches(series, rows) {
+			layout = previous.measures
+		}
+		measureBlock.prepareMeasures(dst, layout, rows, measures, reserved)
+	}
 	for _, s := range series {
 		if s.desc == nil {
 			continue
@@ -42,37 +73,90 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 		case kindStateSet:
 			b.appendStateSet(s)
 		case kindMeasureSet:
-			b.appendMeasureSet(s)
+			if first, ok := fields[s.desc]; ok {
+				if layout == nil {
+					measureBlock.appendMeasureSet(s, measureBlock.descs[first:reserved])
+				}
+			} else {
+				b.appendMeasureSet(s, nil)
+			}
 		}
 	}
 
-	var hint []*committedSeries
-	if src.collector != nil {
-		// Bound validation by the current projection even after a cardinality drop.
-		if prev := src.collector.flatOrderHint.Value(); prev != nil && len(prev.scalars) == len(dst.series) {
-			hint = prev.scalars
+	if layout != nil {
+		// Validation covers the entire group. Use exactly its original row
+		// order so identity offsets agree, regardless of Go map iteration.
+		for _, row := range layout.rows {
+			measureBlock.appendMeasureSet(series[row.id.key], measureBlock.descs[fields[row.desc]:reserved])
 		}
 	}
+	var hint []*committedSeries
+	if previous != nil && len(previous.scalars) == len(dst.series) {
+		hint = previous.scalars
+	}
 	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta, hint)
+	dst.index.measures = measureBlock.layout
 	return dst
 }
 
 // flattenBlock builds the flattened children of one snapshot's structured series.
-// The snapshot's children share one series block, one descriptor block and one
-// label backing, sized exactly before use so pointers into them stay valid; they
-// all live exactly as long as the flattened snapshot. Each structured series gets
+// Blocks are sized before use so pointers stay valid. Repeated measure sets
+// use a separate block so sharing their identities cannot pin unrelated labels
+// or samples. Each structured series building new identities gets
 // one text allocation holding its children's derived names, canonical labels keys
 // and series keys. Consumers keep series IDs and label values across snapshots
 // (chartengine route caches and dimension names), so text is not shared across
 // series: a retained ID pins only its own series' text. Bucket and quantile label
 // values come from the descriptor schema.
 type flattenBlock struct {
-	dst      *readSnapshot
-	src      *committedSeries
-	children []flattenedChild
-	descs    []instrumentDescriptor
-	labels   []Label
-	text     strings.Builder
+	dst            *readSnapshot
+	src            *committedSeries
+	children       []flattenedChild
+	descs          []instrumentDescriptor
+	labels         []Label
+	text           strings.Builder
+	layout         *measureLayout
+	measureSamples []committedSeries
+	reusing        bool
+}
+
+// A layout owns identities and their label/text backing, never sample
+// values or a previous snapshot. Only the existing weak index hint crosses
+// a commit. If any row changed, release the whole layout and build anew.
+type measureLayout struct {
+	rows []measureRow
+	ids  []seriesIdentity
+}
+
+type measureRow struct {
+	id   *seriesIdentity
+	desc *instrumentDescriptor
+}
+
+func (l *measureLayout) matches(series map[string]*committedSeries, rows int) bool {
+	if l == nil || len(l.rows) != rows {
+		return false
+	}
+	for _, row := range l.rows {
+		s := series[row.id.key]
+		if s == nil || s.seriesIdentity != row.id || s.desc != row.desc || !measureSetFlattenable(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *flattenBlock) prepareMeasures(dst *readSnapshot, layout *measureLayout, rows int, need flattenSize, reserved int) {
+	b.dst = dst
+	b.descs = make([]instrumentDescriptor, reserved)
+	b.measureSamples = make([]committedSeries, 0, need.children)
+	if layout != nil {
+		b.layout = layout
+		b.reusing = true
+		return
+	}
+	b.layout = &measureLayout{rows: make([]measureRow, 0, rows), ids: make([]seriesIdentity, 0, need.children)}
+	b.labels = make([]Label, 0, need.labels)
 }
 
 // flattenedChild keeps a flattened series and its identity in one block entry.
@@ -182,12 +266,21 @@ func (b *flattenBlock) joinName(sep, suffix string) string {
 
 // seriesKey writes makeSeriesKey(src.hostScopeKey, name, labelsKey).
 func (b *flattenBlock) seriesKey(name, labelsKey string) string {
+	start := b.beginKey()
+	b.text.WriteString(name)
+	return b.endKey(start, labelsKey)
+}
+
+func (b *flattenBlock) beginKey() int {
 	start := b.text.Len()
 	if b.src.hostScopeKey != "" {
 		b.text.WriteString(b.src.hostScopeKey)
 		b.text.WriteByte('\xff')
 	}
-	b.text.WriteString(name)
+	return start
+}
+
+func (b *flattenBlock) endKey(start int, labelsKey string) string {
 	if labelsKey != "" {
 		b.text.WriteByte('\xfe')
 		b.text.WriteString(labelsKey)
@@ -209,15 +302,19 @@ func (b *flattenBlock) mergeLabel(key, value string) ([]Label, string, bool) {
 }
 
 func (b *flattenBlock) desc(kind metricKind, name string, meta MetricMeta) *instrumentDescriptor {
-	b.descs = append(b.descs, instrumentDescriptor{
+	b.descs = append(b.descs, b.descriptor(kind, name, meta))
+	return &b.descs[len(b.descs)-1]
+}
+
+func (b *flattenBlock) descriptor(kind metricKind, name string, meta MetricMeta) instrumentDescriptor {
+	return instrumentDescriptor{
 		name:      name,
 		kind:      kind,
 		mode:      b.src.desc.mode,
 		freshness: b.src.desc.freshness,
 		window:    b.src.desc.window,
 		meta:      meta,
-	})
-	return &b.descs[len(b.descs)-1]
+	}
 }
 
 // child publishes one flattened series sharing the source host scope.
@@ -227,18 +324,21 @@ func (b *flattenBlock) child(
 	labelsKey, key string,
 	desc *instrumentDescriptor,
 ) *committedSeries {
-	b.children = append(b.children, flattenedChild{
-		identity: seriesIdentity{
-			id:           SeriesID(key),
-			hash64:       seriesIDHash(SeriesID(key)),
-			key:          key,
-			name:         name,
-			hostScopeKey: b.src.hostScopeKey,
-			hostScope:    b.src.hostScope,
-			labels:       labels,
-			labelsKey:    labelsKey,
-		},
-	})
+	identity := seriesIdentity{
+		id:           SeriesID(key),
+		hash64:       seriesIDHash(SeriesID(key)),
+		key:          key,
+		name:         name,
+		hostScopeKey: b.src.hostScopeKey,
+		hostScope:    b.src.hostScope,
+		labels:       labels,
+		labelsKey:    labelsKey,
+	}
+	if b.layout != nil {
+		b.layout.ids = append(b.layout.ids, identity)
+		return b.measureChild(&b.layout.ids[len(b.layout.ids)-1], desc)
+	}
+	b.children = append(b.children, flattenedChild{identity: identity})
 	child := &b.children[len(b.children)-1]
 	child.series = committedSeries{
 		seriesIdentity:   &child.identity,
@@ -247,6 +347,13 @@ func (b *flattenBlock) child(
 	}
 	b.dst.series[key] = &child.series
 	return &child.series
+}
+
+func (b *flattenBlock) measureChild(id *seriesIdentity, desc *instrumentDescriptor) *committedSeries {
+	b.measureSamples = append(b.measureSamples, committedSeries{seriesIdentity: id, seriesAggregates: noSeriesAggregates, desc: desc})
+	child := &b.measureSamples[len(b.measureSamples)-1]
+	b.dst.series[id.key] = child
+	return child
 }
 
 func histogramFlattenable(src *committedSeries) bool {
@@ -524,7 +631,7 @@ func (b *flattenBlock) appendStateSet(src *committedSeries) {
 
 func measureSetFlattenable(src *committedSeries) bool {
 	schema := src.desc.measureSet
-	return schema != nil && len(src.measureSetValues) == len(schema.fields)
+	return schema != nil && len(src.measureValues()) == len(schema.fields)
 }
 
 func (b *flattenBlock) sizeMeasureSet() flattenSize {
@@ -537,7 +644,7 @@ func (b *flattenBlock) sizeMeasureSet() flattenSize {
 	for _, field := range fields {
 		name := len(src.name) + 1 + len(field.Name)
 		labelsKey := b.labelsKeyLen(MeasureSetFieldLabel, len(field.Name))
-		text += name + labelsKey + b.keyLen(name, labelsKey)
+		text += b.keyLen(name, labelsKey)
 	}
 	return flattenSize{
 		children: len(fields),
@@ -547,11 +654,18 @@ func (b *flattenBlock) sizeMeasureSet() flattenSize {
 	}
 }
 
-func (b *flattenBlock) appendMeasureSet(src *committedSeries) {
+func (b *flattenBlock) appendMeasureSet(src *committedSeries, shared []instrumentDescriptor) {
 	if !measureSetFlattenable(src) {
 		return
 	}
-	b.begin(src, b.size(src))
+	if b.reusing {
+		b.src = src
+	} else {
+		b.begin(src, b.size(src))
+		if b.layout != nil {
+			b.layout.rows = append(b.layout.rows, measureRow{src.seriesIdentity, src.desc})
+		}
+	}
 	schema := src.desc.measureSet
 	kind := MetricKindGauge
 	descKind := kindGauge
@@ -561,20 +675,44 @@ func (b *flattenBlock) appendMeasureSet(src *committedSeries) {
 	}
 
 	fieldMeta := flattenedSeriesMeta(src.meta, kind, MetricKindMeasureSet, FlattenRoleMeasureSetField)
+	values := src.measureValues()
 	hasPrev := src.measureSetHasPrev && len(src.measureSetPreviousValues) == len(schema.fields)
 	for i, field := range schema.fields {
-		labels, labelsKey, ok := b.mergeLabel(MeasureSetFieldLabel, field.Name)
-		if !ok {
-			continue
+		var series *committedSeries
+		if b.reusing {
+			series = b.measureChild(&b.layout.ids[len(b.measureSamples)], nil)
+		} else {
+			// Encode labels once, directly in the key. Both the derived name and
+			// the labels key are slices of the same row-local text.
+			start := b.beginKey()
+			name := b.joinName("_", field.Name)
+			b.text.WriteByte('\xfe')
+			labels, labelsKey, ok := b.mergeLabel(MeasureSetFieldLabel, field.Name)
+			if !ok {
+				continue
+			}
+			key := b.take(start)
+			series = b.child(name, labels, labelsKey, key, nil)
 		}
-		name := b.joinName("_", field.Name)
-		meta := src.desc.meta
-		meta.Float = field.Float
-		series := b.child(name, labels, labelsKey, b.seriesKey(name, labelsKey), b.desc(descKind, name, meta))
-		series.value = src.measureSetValues[i]
+		name := series.name
+		var desc *instrumentDescriptor
+		if shared != nil {
+			desc = &shared[i]
+		}
+		if desc == nil || desc.name == "" {
+			meta := src.desc.meta
+			meta.Float = field.Float
+			if desc == nil {
+				desc = b.desc(descKind, name, meta)
+			} else {
+				*desc = b.descriptor(descKind, name, meta)
+			}
+		}
+		series.desc = desc
+		series.value = values[i]
 		series.meta = fieldMeta
 		if schema.semantics == MeasureSetSemanticsCounter {
-			series.counterCurrent = src.measureSetValues[i]
+			series.counterCurrent = values[i]
 			series.counterCurrentSeq = src.measureSetCurrentSeq
 			if hasPrev {
 				series.counterHasPrev = true

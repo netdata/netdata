@@ -1,0 +1,38 @@
+version: v1
+context_namespace: activemq
+
+groups:
+  - family: Destinations
+    metrics: [enqueued, dequeued, unprocessed, consumers]
+    chart_defaults:
+      instances:
+        by_labels: [destination_type, destination_name]
+    charts:
+      - context: messages
+        title: Messages
+        units: messages/s
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: enqueued
+            name: enqueued
+          - selector: dequeued
+            name: dequeued
+      - context: unprocessed_messages
+        title: Unprocessed Messages
+        units: messages
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: unprocessed
+            name: unprocessed
+      - context: consumers
+        title: Consumers
+        units: consumers
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: consumers
+            name: consumers

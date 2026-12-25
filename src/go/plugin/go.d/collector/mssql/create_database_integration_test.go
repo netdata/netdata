@@ -54,7 +54,7 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 			"database": existing,
 		})
 		assert.True(t, ok, "log size of the existing database")
-		_, ok = c.MetricStore().Read().Value("database_time_without_backup_full", metrix.Labels{
+		_, ok = c.MetricStore().Read().MeasureSet("database_time_without_backup", metrix.Labels{
 			"database": existing,
 		})
 		assert.True(t, ok, "time without a backup of the existing database")
@@ -66,7 +66,7 @@ func TestIntegration_CreateDatabase(t *testing.T) {
 		assert.True(t, ok, "the existing database's backup must remain visible during CREATE DATABASE")
 	})
 	t.Run("top-queries", func(t *testing.T) {
-		response := newCollector(t).funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
+		response := callFunction(t.Context(), newCollector(t).funcRouter, "top-queries")
 		assert.Equal(t, 200, response.Status, response.Message)
 	})
 	t.Run("query-history", func(t *testing.T) {

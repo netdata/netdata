@@ -495,7 +495,7 @@ No additional configuration is required.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Oracle DB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. | yes | totalTime |  |
+| Sort By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. | yes | totalTime |  |
 
 #### Returns
 
@@ -543,7 +543,7 @@ No additional configuration is required.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Oracle DB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the sessions, highest first. Elapsed time shows the longest-running statements first. | yes | lastCallMs |  |
+| Sort By | select | The column that ranks the sessions, highest first. Elapsed time shows the longest-running statements first. | yes | lastCallMs |  |
 
 #### Returns
 

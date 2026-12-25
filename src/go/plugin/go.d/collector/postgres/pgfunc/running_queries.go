@@ -60,7 +60,7 @@ var runningQueriesColumns = []runningQueriesColumn{
 	// === VISIBLE COLUMNS (most important first) ===
 
 	// Key metrics
-	{ColumnMeta: funcapi.ColumnMeta{Name: "durationMs", Tooltip: "Duration", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Sortable: true, Filter: funcapi.FieldFilterRange, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax}, sqlExpr: "(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000)::float8", sortOpt: true, sortLbl: "Query Duration", defaultSort: true},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "durationMs", Tooltip: "Duration", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Sortable: true, Filter: funcapi.FieldFilterRange, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax}, sqlExpr: "(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - query_start)) * 1000)::float8", sortOpt: true, sortLbl: "Query Duration", defaultSort: true},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Sortable: false, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformSQL, Sticky: true, FullWidth: true, Wrap: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}, sqlExpr: "query"},
 
 	// Context: who/where

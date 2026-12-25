@@ -392,11 +392,10 @@ The scope defines the instance that the metric belongs to. An instance is unique
 
 | Dimension | Workers that it counts |
 |---|---|
-| `alive` | All running workers. While phpDaemon restarts its workers gracefully, it counts some of them twice. |
+| `alive` | All running workers, `idle` and `busy` together. It rises for a short time when phpDaemon restarts its workers gracefully, because the new workers start before the old ones end. |
 | `shutdown` | Workers that ended since phpDaemon started. This number grows until phpDaemon restarts, because phpDaemon regularly replaces its workers. |
 | `idle` | Workers that wait for work, and workers that are still starting. |
 | `busy` | Workers that handle a request. One of them is the worker that answers Netdata. |
-| `reloading` | Always zero, because the status page cannot show this number. |
 | `preinit`, `init` | Idle workers that are still starting. |
 | `initialized` | Idle workers that are ready for work. |
 
@@ -415,7 +414,7 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | phpdaemon.workers | Workers | alive, shutdown | workers |
-| phpdaemon.alive_workers | Alive Workers State | idle, busy, reloading | workers |
+| phpdaemon.alive_workers | Alive Workers State | idle, busy | workers |
 | phpdaemon.idle_workers | Idle Workers State | preinit, init, initialized | workers |
 | phpdaemon.uptime | Uptime | time | seconds |
 

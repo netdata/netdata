@@ -411,7 +411,7 @@ modules:
               The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed or logged a problem, and it uses a secret reference such as `${env:PDNS_RECURSOR_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected password, stay visible.
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PDNS_RECURSOR_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a rejected API key or password, and a URL without PowerDNS Recursor statistics.
             fix: |
               To see the full message, copy the job to `go.d/powerdns_recursor.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 

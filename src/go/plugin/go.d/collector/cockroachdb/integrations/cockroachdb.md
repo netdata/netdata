@@ -527,7 +527,7 @@ The numbers cover the time since CockroachDB last moved its statistics to a syst
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the CockroachDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Executions, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Rows Read, Top queries by Rows Written, Top queries by Rows Returned, Top queries by Bytes Read |
+| Sort By | select | The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. | yes | totalTime | Top queries by Executions, Top queries by Total Time (default), Top queries by Mean Time, Top queries by Rows Read, Top queries by Rows Written, Top queries by Rows Returned, Top queries by Bytes Read |
 
 #### Returns
 
@@ -584,7 +584,7 @@ Follow [Create a SQL user](#create-a-sql-user), which grants `VIEWACTIVITYREDACT
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the CockroachDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned. | yes | elapsedMs | Running queries by Elapsed Time (default) |
+| Sort By | select | The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned. | yes | elapsedMs | Running queries by Elapsed Time (default) |
 
 #### Returns
 

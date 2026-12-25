@@ -358,7 +358,7 @@ With any other user, the list has only the query of Netdata itself, or the reque
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the RethinkDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries. Up to `functions.running_queries.limit` rows are returned. | yes | durationMs | Running queries by Duration (default) |
+| Sort By | select | The column that ranks the queries. Up to `functions.running_queries.limit` rows are returned. | yes | durationMs | Running queries by Duration (default) |
 
 #### Returns
 

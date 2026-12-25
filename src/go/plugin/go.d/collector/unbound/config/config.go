@@ -17,7 +17,6 @@ type UnboundConfig struct {
 	certFile   string // control-cert-file
 }
 
-func (c UnboundConfig) Empty() bool                      { return c == UnboundConfig{} }
 func (c UnboundConfig) Cumulative() (bool, bool)         { return c.cumulative == "yes", c.cumulative != "" }
 func (c UnboundConfig) ControlEnabled() (bool, bool)     { return c.enable == "yes", c.enable != "" }
 func (c UnboundConfig) ControlInterface() (string, bool) { return c.iface, c.iface != "" }
@@ -50,9 +49,10 @@ func fromOptions(options []option) *UnboundConfig {
 	return cfg
 }
 
-// Unbound doesn't allow to query stats from unix socket when control-interface is enabled on ip interface.
+// applyControlInterface keeps the first interface, like unbound-control. But an address goes before a Unix socket, which
+// the netdata user often has no access to.
 func applyControlInterface(cfg *UnboundConfig, value string) {
-	if cfg.iface == "" || !isUnixSocket(value) || isUnixSocket(cfg.iface) {
+	if cfg.iface == "" || isUnixSocket(cfg.iface) && !isUnixSocket(value) {
 		cfg.iface = value
 	}
 }

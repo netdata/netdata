@@ -35,8 +35,8 @@ func (r *pollResult) empty() bool {
 		len(r.resolverZones) == 0
 }
 
-// poll reads every available endpoint. It succeeds if at least one of them returned data.
-func (c *Collector) poll(ctx context.Context) (*pollResult, error) {
+// readSnapshot reads every available endpoint. It succeeds if at least one of them returned data.
+func (c *Collector) readSnapshot(ctx context.Context) (*pollResult, error) {
 	if err := c.discover(ctx); err != nil {
 		return nil, explainStatusCode(err)
 	}

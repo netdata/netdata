@@ -755,7 +755,7 @@ Start `url` with `http://` or `https://`: `http://localhost:8989`.
 
 **Cause**
 
-The job failed or logged a problem, and it uses a secret reference such as `${env:MAXSCALE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
+The job failed or logged a problem, and it uses a secret reference such as `${env:MAXSCALE_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: denied access, a REST API that is not found, and a response that is not from the MaxScale REST API.
 
 
 **Fix**

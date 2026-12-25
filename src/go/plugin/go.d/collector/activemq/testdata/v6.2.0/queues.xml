@@ -1,0 +1,25 @@
+<queues>
+
+<queue name="orders.eu">
+  <stats size="0"
+         consumerCount="1"
+         enqueueCount="8"
+         dequeueCount="8"/>
+  <feed>
+    <atom>queueBrowse/orders.eu?view=rss&amp;amp;feedType=atom_1.0</atom>
+    <rss>queueBrowse/orders.eu?view=rss&amp;amp;feedType=rss_2.0</rss>
+  </feed>
+</queue>
+
+<queue name="reports &amp; &lt;exports&gt;">
+  <stats size="5"
+         consumerCount="0"
+         enqueueCount="5"
+         dequeueCount="0"/>
+  <feed>
+    <atom>queueBrowse/reports &amp; &lt;exports&gt;?view=rss&amp;amp;feedType=atom_1.0</atom>
+    <rss>queueBrowse/reports &amp; &lt;exports&gt;?view=rss&amp;amp;feedType=rss_2.0</rss>
+  </feed>
+</queue>
+
+</queues>

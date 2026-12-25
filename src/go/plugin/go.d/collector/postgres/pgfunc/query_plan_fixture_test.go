@@ -203,15 +203,17 @@ const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend
 const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.*SELECT EXISTS \(.*` +
 	`(?:pg_catalog\.)?has_table_privilege\(c\.oid, 'SELECT'\).* ` +
 	preferredStatsProviderPattern + planProviderMembershipPattern +
-	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
+	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select AND p\.untrusted_owner = ''.*AS ok`
+
+var planOwnStatementPattern = `COALESCE\(` + regexp.QuoteMeta(OwnStatementSQL(`s."query"`)) + `, false\)`
 
 // The statement columns follow the recorded plan count of the provider and end with the Query Plan Row ID.
-const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
-	`s\."calls", s\."totalTime", COALESCE\(pg_catalog\.left\(s\."query", 13\) = '/\* netdata \*/', false\),\s+` +
+var planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
+	`s\."calls", s\."totalTime", ` + planOwnStatementPattern + `,\s+` +
 	`s\."queryPlanRowId"\s+` +
 	`FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
-const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
+var planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
 
 const planStatementIDsFilter = `WHERE s\."rowId" = ANY\(\$3::pg_catalog\.text\[\]\)`
@@ -230,9 +232,9 @@ func (pt *planTest) expectRankedRead(limit int) *sqlmock.ExpectedQuery {
 }
 
 func (pt *planTest) expectProvider(src statsView, extensionOID, viewOID int, selectable bool, version string) {
-	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion"})
+	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion", "untrusted_owner"})
 	if src.found() {
-		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version)
+		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version, src.untrustedOwner)
 	}
 	pt.mock.ExpectQuery(preferredStatsProviderPattern + planProviderMembershipPattern).
 		WillReturnRows(rows).RowsWillBeClosed()
@@ -342,7 +344,7 @@ type providerStatement struct {
 	queryID             *int64
 	calls               int64
 	totalTime           float64 // milliseconds
-	own                 bool    // its text starts with the marker
+	own                 bool    // its text has the marker
 }
 
 func shopStatement(rowID, text string) providerStatement {
@@ -438,7 +440,7 @@ func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
 		{kind: "simple", sql: utf8ClientEncodingSQL},
 		{kind: "row", sql: planStartupSQL},
-		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "simple", sql: CatalogSearchPathSQL},
 		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
 	}
 }

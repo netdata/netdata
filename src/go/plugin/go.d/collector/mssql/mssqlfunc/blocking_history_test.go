@@ -346,7 +346,7 @@ func TestBlockingHistory(t *testing.T) {
 				}
 				seen := func(column string) int64 { return row[column].(int64)/1000 - start.Unix() }
 				if row["Blocker"] == "Not recorded" {
-					assert.Nil(t, row["Blocked Session Time"], "zero would say that nothing was blocked")
+					assert.Nil(t, row["Total Wait"], "zero would say that nothing was blocked")
 					assert.Equal(t, map[string]any{"severity": "warning"}, row["rowOptions"])
 					got = append(
 						got,
@@ -357,8 +357,8 @@ func TestBlockingHistory(t *testing.T) {
 				got = append(got, fmt.Sprintf(
 					"%v: %v %v %v %v, %d-%d, %v, %v",
 					row["Blocker"],
-					seconds("Blocked Session Time"),
-					row["Blocked Sessions"],
+					seconds("Total Wait"),
+					row["Most Blocked"],
 					seconds("Blocking Time"),
 					seconds("Longest Wait"),
 					seen("First Seen"),

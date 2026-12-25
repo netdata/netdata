@@ -548,7 +548,7 @@
           "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "time_window_days": {
-          "ui:help": "Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the window selects the plans that last ran within it.\n\nA shorter window makes the query cheaper on a busy server."
+          "ui:help": "Query Store adds up statistics for matching intervals. The plan cache selects plans that last ran within the window and includes all executions since each plan was cached.\n\nA shorter window can reduce the cost of the query on a busy server."
         }
       },
       "query_history": {

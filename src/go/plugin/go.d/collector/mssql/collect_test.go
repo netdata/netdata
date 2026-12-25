@@ -50,6 +50,9 @@ func TestCollector_Collect(t *testing.T) {
 		require.True(t, ok, name)
 		assert.Equal(t, want, point.Values, name)
 	}
+	full, ok := reader.MeasureSet("database_time_without_backup", metrix.Labels{"database": "AppDB"})
+	require.True(t, ok)
+	assert.Equal(t, []float64{70}, full.Values)
 	for name, want := range map[string][]float64{
 		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 		"tasks_waiting":   {6, 11},
@@ -112,7 +115,6 @@ func TestCollector_Collect(t *testing.T) {
 				"database_transactions":                     241,
 				"database_write_transactions":               84,
 				"database_backup_restore_throughput":        555,
-				"database_time_without_backup_full":         70,
 				"database_time_without_backup_differential": 50,
 				"database_time_without_backup_log":          30,
 				"database_data_file_size":                   9000,

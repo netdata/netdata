@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -124,7 +125,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 		return state
 	}
 	original := readSession(t)
-	require.Equal(t, "sample, public", original.path)
+	require.Equal(t, pgfunc.CatalogSearchPath, original.path)
 
 	raw, ok := c.funcRouter.(funcapi.RawMethodHandler)
 	require.True(t, ok)

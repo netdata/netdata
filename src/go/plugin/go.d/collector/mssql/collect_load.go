@@ -8,7 +8,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
 
@@ -82,16 +81,20 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
+		c.metrics.instance.activeSessions.ObserveOptional(nil)
 		return err
 	}
 
-	var counts [len(activities)]float64
+	counts := make(map[string]float64, len(activities))
+	for _, a := range activities {
+		counts[a.dimension] = 0
+	}
 	for _, s := range sessions {
 		if s.user && s.activity != idleActivity {
-			counts[s.activity]++
+			counts[activities[s.activity].dimension]++
 		}
 	}
-	c.metrics.instance.activeSessions.ObservePoint(metrix.MeasureSetPoint{Values: counts[:]})
+	c.metrics.instance.activeSessions.ObserveOptional(counts)
 	return nil
 }
 
@@ -110,11 +113,13 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 	var started time.Time
 	err := c.queryRow(ctx, query, "schedulers",
 		&userMS, &kernelMS, &runnable, &queued, &workers, &maxWorkers, &started)
+	m := &c.metrics.instance
 	if err != nil {
+		m.tasksWaiting.ObserveOptional(nil)
+		m.workers.ObserveOptional(nil)
 		return err
 	}
 
-	m := &c.metrics.instance
 	if userMS.Valid && kernelMS.Valid {
 		// A reconnect can land on a server with higher totals. Use the start time
 		// from this read so the Agent only sees increases within one server run.
@@ -124,12 +129,14 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 		m.cpuUser.ObserveTotal(float64(userMS.Int64 - c.cpuBase.userMS))
 		m.cpuSystem.ObserveTotal(float64(kernelMS.Int64 - c.cpuBase.kernelMS))
 	}
-	m.tasksWaiting.ObservePoint(metrix.MeasureSetPoint{Values: []float64{float64(runnable), float64(queued)}})
+	m.tasksWaiting.ObserveOptional(map[string]float64{"cpu": float64(runnable), "worker_thread": float64(queued)})
 	// The limit can change online. The alert needs the percentage at each sample.
 	used := math.NaN()
 	if maxWorkers > 0 {
 		used = 100 * float64(workers) / float64(maxWorkers)
 	}
-	m.workers.ObservePoint(metrix.MeasureSetPoint{Values: []float64{float64(workers), float64(maxWorkers), used}})
+	m.workers.ObserveOptional(map[string]float64{
+		"active": float64(workers), "limit": float64(maxWorkers), "utilization": used,
+	})
 	return nil
 }

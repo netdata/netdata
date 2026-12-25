@@ -1493,8 +1493,13 @@ int test_dbengine(void) {
     rrd_wrunlock();
 
     // free the ctx only after the event loop finished its work: after-work callbacks use it
-    if(dbengine_shutdown())
+    if(dbengine_shutdown()) {
+        // close the data files too, or they leak with the ctx
+        // hot pages in the open cache keep them in use: make them clean, so that they can be evicted
+        pgc_flush_all_hot_and_dirty_pages(open_cache, (Word_t)ctx);
+        finalize_rrd_files(ctx);
         rrdeng_ctx_free(ctx);
+    }
     else
         errors++;
 

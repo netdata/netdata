@@ -34,9 +34,9 @@ dimension names remain stable.
 
 ### 1.4 Gaps are data
 
-When you cannot measure a value this iteration, emit nothing for that dimension. The dashboard renders the gap; the user
-knows collection is broken. Defaulting to `0` fabricates a working state and hides the bug. Past pain in
-`src/collectors/proc.plugin/proc_net_dev.c` (search `shouldn't use 0 value, but NULL`).
+Use zero only for a measured zero. In go.d V2 an updated chart can blank a missing dimension, but omitting all its
+series sends no update. Use `src/go/pkg/metrix/README.md#optional-and-expected-observations` for explicit gaps.
+The Netdata Agent can still interpolate between readings. Verify the collector's signal separately from storage.
 
 Sources that keep cumulative counters per entry and evict or reset entries independently (`pg_stat_statements`,
 statement-digest tables, plan caches) can lose entries between reads. Compute deltas per entry. A lower counter

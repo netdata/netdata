@@ -49,8 +49,8 @@ func (c *statsViewCache) forget() {
 // pg_stat_monitor. It returns a zero statsView when neither is installed.
 func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	var found statsView
-	err := db.QueryRowContext(ctx, `SELECT extname, nspname FROM (`+preferredStatsProviderSQL+`) provider`).
-		Scan(&found.name, &found.schema)
+	err := db.QueryRowContext(ctx, `SELECT extname, nspname, untrusted_owner FROM (`+preferredStatsProviderSQL+`) provider`).
+		Scan(&found.name, &found.schema, &found.untrustedOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return statsView{}, nil
 	}
@@ -162,6 +162,10 @@ func (f *funcTopQueries) resolveColumns(
 	if !src.found() {
 		f.views.forget()
 		return statsView{}, nil, nil, noQueryStatsResponse()
+	}
+	if resp := src.refusal(); resp != nil {
+		f.views.forget()
+		return statsView{}, nil, nil, resp
 	}
 
 	viewCols, err := readViewColumns(ctx, db, src)

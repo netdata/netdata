@@ -3,69 +3,31 @@
 package pika
 
 import (
-	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
-	"strings"
-
-	"github.com/blang/semver/v4"
 )
 
-const precision = 1000 // float values multiplier and dimensions divisor
-
-func (c *Collector) collect() (map[string]int64, error) {
-	info, err := c.pdb.Info(context.Background(), "all").Result()
+func (c *Collector) collect(ctx context.Context) error {
+	info, err := c.queryInfo(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	if c.server == "" {
-		s, v, err := extractServerVersion(info)
-		if err != nil {
-			return nil, fmt.Errorf("can not extract server app and version: %v", err)
-		}
-		c.server, c.version = s, v
-		c.Debugf(`server="%s",version="%s"`, s, v)
-	}
-
-	if c.server != "pika" {
-		return nil, fmt.Errorf("unsupported server app, want=pika, got=%s", c.server)
-	}
-
-	ms := make(map[string]int64)
-	c.collectInfo(ms, info)
-
-	return ms, nil
+	c.metrics.observe(info)
+	return nil
 }
 
-// pika_version:3.4.0
-var reVersion = regexp.MustCompile(`([a-z]+)_version:(\d+\.\d+\.\d+)`)
-
-func extractServerVersion(info string) (string, *semver.Version, error) {
-	var versionLine string
-	for sc := bufio.NewScanner(strings.NewReader(info)); sc.Scan(); {
-		line := sc.Text()
-		if strings.Contains(line, "_version") {
-			versionLine = strings.TrimSpace(line)
-			break
-		}
-	}
-	if versionLine == "" {
-		return "", nil, errors.New("no version property")
+func (c *Collector) queryInfo(ctx context.Context) (*serverInfo, error) {
+	reply, err := c.client.Info(ctx, "all").Result()
+	// When the job stops during the command, return the cancellation.
+	if err := cmp.Or(ctx.Err(), err); err != nil {
+		return nil, fmt.Errorf("command 'INFO all': %w", err)
 	}
 
-	match := reVersion.FindStringSubmatch(versionLine)
-	if match == nil {
-		return "", nil, fmt.Errorf("can not parse version property '%s'", versionLine)
+	info := parseInfo(reply)
+	if info.version == "" {
+		return nil, errors.New("command 'INFO all': the reply has no pika_version")
 	}
-
-	server, version := match[1], match[2]
-	ver, err := semver.New(version)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return server, ver, nil
+	return info, nil
 }

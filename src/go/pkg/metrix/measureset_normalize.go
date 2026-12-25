@@ -23,6 +23,13 @@ func validateMeasureSetPoint(point MeasureSetPoint, schema *measureSetSchema, al
 
 // Map the complete named shape; the backend validates values for its write mode.
 func measureSetPointFromFields(fields map[string]SampleValue, schema *measureSetSchema) MeasureSetPoint {
+	return measureSetPointInto(fields, schema, nil)
+}
+
+// Snapshot gauges can borrow a small local buffer because staging copies the values.
+const inlineGaugeFields = 8
+
+func measureSetPointInto(fields map[string]SampleValue, schema *measureSetSchema, values []SampleValue) MeasureSetPoint {
 	if schema == nil {
 		panic(errMeasureSetSchema)
 	}
@@ -30,7 +37,11 @@ func measureSetPointFromFields(fields map[string]SampleValue, schema *measureSet
 		panic(errMeasureSetFields)
 	}
 
-	values := make([]SampleValue, len(schema.fields))
+	if len(fields) > len(values) {
+		values = make([]SampleValue, len(fields))
+	} else {
+		values = values[:len(fields)]
+	}
 	for field, value := range fields {
 		idx, ok := schema.index[field]
 		if !ok {

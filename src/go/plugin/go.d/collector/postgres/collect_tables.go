@@ -196,6 +196,7 @@ func (c *Collector) collectTableIOIn(db *sql.DB, statsComplete bool) error {
 	return nil
 }
 
+// The ages need clock_timestamp() for the same reason as those of queryXactQueryRunningTime.
 func queryStatUserTables(filtered bool) string {
 	q := `
 SELECT current_database()                                   as datname,
@@ -213,10 +214,10 @@ SELECT current_database()                                   as datname,
        n_tup_hot_upd,
        n_live_tup,
        n_dead_tup,
-       EXTRACT(epoch from now() - last_vacuum)              as last_vacuum,
-       EXTRACT(epoch from now() - last_autovacuum)          as last_autovacuum,
-       EXTRACT(epoch from now() - last_analyze)             as last_analyze,
-       EXTRACT(epoch from now() - last_autoanalyze)         as last_autoanalyze,
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - last_vacuum)      as last_vacuum,
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - last_autovacuum)  as last_autovacuum,
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - last_analyze)     as last_analyze,
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - last_autoanalyze) as last_autoanalyze,
        pg_total_relation_size(quote_ident(schemaname) || '.' || quote_ident(relname)) as total_relation_size
 FROM pg_stat_user_tables
 LEFT JOIN(

@@ -5,8 +5,6 @@ package mssql
 import (
 	"context"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 func (c *Collector) collectTempdb(ctx context.Context) {
@@ -14,15 +12,18 @@ func (c *Collector) collectTempdb(ctx context.Context) {
 	err := c.queryRow(ctx, queryTempdbSpace, "tempdb space",
 		&userObjects, &internalObjects, &versionStore, &mixedExtents, &free)
 	if err != nil {
+		c.metrics.instance.tempdbSpace.ObserveOptional(nil)
 		if ctx.Err() == nil {
 			c.Limit("mssql:tempdb", 1, time.Hour).Warningf("%v", err)
 		}
 		return
 	}
 
-	c.metrics.instance.tempdbSpace.ObservePoint(metrix.MeasureSetPoint{
-		Values: []float64{
-			float64(userObjects), float64(internalObjects), float64(versionStore), float64(mixedExtents), float64(free),
-		},
+	c.metrics.instance.tempdbSpace.ObserveOptional(map[string]float64{
+		"user_objects":     float64(userObjects),
+		"internal_objects": float64(internalObjects),
+		"version_store":    float64(versionStore),
+		"other":            float64(mixedExtents),
+		"free":             float64(free),
 	})
 }

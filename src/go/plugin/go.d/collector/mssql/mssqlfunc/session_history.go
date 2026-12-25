@@ -140,6 +140,8 @@ var sessionHistoryViewKeys = []string{
 	sessionhistory.FieldLogin,
 	sessionhistory.FieldDatabase,
 	sessionhistory.FieldWaitType,
+	sessionhistory.FieldRootSession,
+	sessionhistory.FieldRootApplication,
 	sessionhistory.FieldQuery,
 }
 
