@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,13 +109,7 @@ func TestTopQueriesUnprivilegedPostgreSQL(t *testing.T) {
 	}
 	require.NoError(t, conn.Close())
 
-	cfg, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err)
-	cfg.User, cfg.Password = "pgplans_monitor", password
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
-
-	c := newTestCollector(t, connStr)
+	c := newTestCollector(t, testRoleDSN(t, dsn, "", "pgplans_monitor", password))
 
 	resp := callTopQueries(t, c, "calls")
 	rows := functionRows(t, resp)
@@ -193,13 +185,8 @@ func TestTopQueriesPeriodIgnoresForeignInfoViewPostgreSQL(t *testing.T) {
 		_, err := db.ExecContext(ctx, stmt)
 		require.NoError(t, err, stmt)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err)
-	cfg.Database = "pgplans_foreigninfo"
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
 
-	resp := callTopQueries(t, newTestCollector(t, connStr), "calls")
+	resp := callTopQueries(t, newTestCollector(t, testDatabaseDSN(t, dsn, "pgplans_foreigninfo")), "calls")
 
 	assert.Equal(t, "Number of Calls, since last reset", sortChoiceName(t, resp, "calls"))
 }
@@ -224,13 +211,7 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 		require.NoError(t, err, stmt)
 	}
 
-	cfg, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err)
-	cfg.Database = "pgplans_extschema"
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
-
-	c := newTestCollector(t, connStr)
+	c := newTestCollector(t, testDatabaseDSN(t, dsn, "pgplans_extschema"))
 	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "totalTime")
@@ -260,13 +241,7 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	_, err := db.ExecContext(ctx, `CREATE EXTENSION pg_stat_statements VERSION '1.10'`)
 	require.NoError(t, err)
 
-	cfg, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err)
-	cfg.Database = "pgplans_extupdate"
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
-
-	c := newTestCollector(t, connStr)
+	c := newTestCollector(t, testDatabaseDSN(t, dsn, "pgplans_extupdate"))
 	require.NoError(t, collectCycle(t, c))
 	assert.NotEmpty(t, functionRows(t, callTopQueries(t, c, "totalTime")))
 

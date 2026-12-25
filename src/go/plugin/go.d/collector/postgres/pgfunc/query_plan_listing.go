@@ -16,7 +16,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
+// CatalogSearchPath makes unqualified names mean PostgreSQL's own objects. PostgreSQL searches pg_temp first unless the
+// path names it.
+const CatalogSearchPath = "pg_catalog, pg_temp"
+
+// CatalogSearchPathSQL sets CatalogSearchPath until the transaction ends.
+const CatalogSearchPathSQL = "SET LOCAL search_path TO " + CatalogSearchPath
 
 const utf8ClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
 
@@ -170,7 +175,7 @@ func (s *statsViewReader) close() {
 
 // open prepares the transaction and checks the listing server before it detects the statistics view.
 func (s *statsViewReader) open(ctx context.Context, grouping statementGrouping) *funcapi.FunctionResponse {
-	if _, err := s.tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
+	if _, err := s.tx.ExecContext(ctx, CatalogSearchPathSQL); err != nil {
 		return s.timeout.queryError(ctx, err, "setting the query statistics search path")
 	}
 	if _, err := s.tx.ExecContext(ctx, utf8ClientEncodingSQL); err != nil {

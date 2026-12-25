@@ -28,17 +28,6 @@ func markStatement(query string) string {
 	return query[:end] + " " + pgfunc.StatementMarker + query[end:]
 }
 
-// markingConnector gives every session of a pool the marker: markedConn.
-type markingConnector struct{ driver.Connector }
-
-func (c markingConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.Connector.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return markedConn{conn}, nil
-}
-
 // markedConn is a driver session that marks every statement it sends (markStatement). database/sql would let the driver
 // send its own BEGIN, COMMIT and ROLLBACK, so markedConn sends them as statements. The optional driver interfaces pass
 // through; where the session lacks one, markedConn answers as database/sql does without it.

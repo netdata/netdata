@@ -440,7 +440,7 @@ func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
 		{kind: "simple", sql: utf8ClientEncodingSQL},
 		{kind: "row", sql: planStartupSQL},
-		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "simple", sql: CatalogSearchPathSQL},
 		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
 	}
 }
