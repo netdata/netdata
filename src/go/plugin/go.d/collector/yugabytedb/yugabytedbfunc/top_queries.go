@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -26,16 +27,14 @@ JOIN pg_catalog.pg_user u ON u.usesysid OPERATOR(pg_catalog.=) s.userid
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
-const topQueriesHelp = "Top SQL queries from pg_stat_statements. " +
-	"WARNING: Query text may contain unmasked literals (potential PII)."
-
 // statementsView is the view that topQueriesSQL reads, in its default schema.
 const statementsView = "pg_catalog.pg_stat_statements"
 
-// statementsViewSQL finds the schema of the pg_stat_statements view and its column with the total time. The view must
-// belong to the extension, because another user can create one with that name.
+// statementsViewSQL finds the schema of the pg_stat_statements view, its column with the total time, and whether the
+// server has the view with the time of the last reset. The first view must belong to the extension, because another user
+// can create one with that name. The second one counts only in pg_catalog, where other users cannot create a view.
 const statementsViewSQL = `
-SELECT n.nspname, a.attname
+SELECT n.nspname, a.attname, pg_catalog.to_regclass('pg_catalog.pg_stat_statements_info'::pg_catalog.text) IS NOT NULL
 FROM pg_catalog.pg_extension e
 JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
 JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.objid
@@ -48,6 +47,8 @@ WHERE e.extname OPERATOR(pg_catalog.=) 'pg_stat_statements'
   AND c.relname OPERATOR(pg_catalog.=) 'pg_stat_statements'
   AND a.attname OPERATOR(pg_catalog.=) ANY (ARRAY['total_exec_time', 'total_time']::pg_catalog.name[])`
 
+const lastResetSQL = `SELECT stats_reset FROM pg_catalog.pg_stat_statements_info`
+
 var errNoStatementStatistics = errors.New("the pg_stat_statements extension is not installed in this database " +
 	"(run 'CREATE EXTENSION pg_stat_statements')")
 
@@ -56,10 +57,35 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
-		Help:           topQueriesHelp,
+		Help:           topQueriesHelp(time.Time{}),
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
+		RequiredParams: []funcapi.ParamConfig{topQueriesSortParam(time.Time{})},
 	}
+}
+
+// topQueriesHelp describes the table with the time of the last reset, or without it when it is zero.
+func topQueriesHelp(lastReset time.Time) string {
+	since := "since the statistics were last reset"
+	if !lastReset.IsZero() {
+		since = fmt.Sprintf("since %s UTC, when the statistics were last reset",
+			lastReset.UTC().Format("2006-01-02 15:04"))
+	}
+	return "The statements that cost the most on this node " + since + ", from pg_stat_statements. " +
+		"The time picker does not change this period. " +
+		"WARNING: Query text may contain unmasked literals (potential PII)."
+}
+
+// topQueriesSortParam returns the sort options, each with the period that the numbers cover.
+func topQueriesSortParam(lastReset time.Time) funcapi.ParamConfig {
+	period := "since last reset"
+	if !lastReset.IsZero() {
+		period = "since " + lastReset.UTC().Format(time.DateOnly)
+	}
+	param := funcapi.BuildSortParam(topQueriesColumns)
+	for i := range param.Options {
+		param.Options[i].Name += ", " + period
+	}
+	return param
 }
 
 func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *queryTable {
@@ -68,30 +94,45 @@ func newFuncTopQueries(db *lazyDB, cfg QueryConfig, timeout time.Duration) *quer
 		function: topQueriesFunctionConfig(),
 		columns:  topQueriesColumns,
 		sql:      topQueriesSQL,
-		adaptSQL: adaptTopQueriesSQL,
+		adapt:    adaptTopQueries,
 		disabled: cfg.Disabled,
 		timeout:  cfg.timeoutOr(timeout),
 		limit:    cfg.rowLimit(),
 	}
 }
 
-// adaptTopQueriesSQL makes the query fit the server. The view can be in another schema than pg_catalog. PostgreSQL 13
-// renamed the time columns, such as total_time to total_exec_time. YugabyteDB versions that are based on PostgreSQL 11
-// have the old names.
-func adaptTopQueriesSQL(ctx context.Context, db *sql.DB, query string) (string, error) {
+// adaptTopQueries makes the table fit the server. The view can be in another schema than pg_catalog. PostgreSQL 13
+// renamed the time columns, such as total_time to total_exec_time, and PostgreSQL 14 added the time of the last reset.
+// YugabyteDB versions that are based on PostgreSQL 11 have the old names and no such time.
+func adaptTopQueries(ctx context.Context, db *sql.DB, view tableView) (tableView, error) {
 	var schema, column string
-	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&schema, &column)
+	var hasInfo bool
+	err := db.QueryRowContext(ctx, statementsViewSQL).Scan(&schema, &column, &hasInfo)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", errNoStatementStatistics
+		return tableView{}, errNoStatementStatistics
 	}
 	if err != nil {
-		return "", err
+		return tableView{}, err
 	}
-	query = strings.Replace(query, statementsView, pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(), 1)
 	if column == "total_time" {
-		query = strings.ReplaceAll(query, "_exec_time", "_time")
+		view.query = strings.ReplaceAll(view.query, "_exec_time", "_time")
 	}
-	return query, nil
+	view.query = strings.Replace(view.query, statementsView, pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(), 1)
+	if hasInfo {
+		view.describe = describeLastReset
+	}
+	return view, nil
+}
+
+// describeLastReset names the time of the last reset. Without it, the declared texts still say what the numbers cover.
+func describeLastReset(ctx context.Context, db *sql.DB, view tableView) tableView {
+	var lastReset time.Time
+	if err := db.QueryRowContext(ctx, lastResetSQL).Scan(&lastReset); err != nil {
+		return view
+	}
+	view.help = topQueriesHelp(lastReset)
+	view.params = []funcapi.ParamConfig{topQueriesSortParam(lastReset)}
+	return view
 }
 
 var topQueriesColumns = []queryColumn{
@@ -177,7 +218,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.calls",
 		sortOpt: true,
-		sortLbl: "Top queries by Calls",
+		sortLbl: "Calls",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -201,7 +242,7 @@ var topQueriesColumns = []queryColumn{
 		sqlExpr:     "s.total_exec_time",
 		sortOpt:     true,
 		defaultSort: true,
-		sortLbl:     "Top queries by Total Time",
+		sortLbl:     "Total Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -216,14 +257,10 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.mean_exec_time",
 		sortOpt: true,
-		sortLbl: "Top queries by Mean Time",
+		sortLbl: "Mean Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -238,10 +275,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMin,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.min_exec_time",
 	},
@@ -258,14 +291,10 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.max_exec_time",
 		sortOpt: true,
-		sortLbl: "Top queries by Max Time",
+		sortLbl: "Max Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -285,7 +314,7 @@ var topQueriesColumns = []queryColumn{
 		},
 		sqlExpr: "s.rows",
 		sortOpt: true,
-		sortLbl: "Top queries by Rows Returned",
+		sortLbl: "Rows Returned",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -300,10 +329,6 @@ var topQueriesColumns = []queryColumn{
 			Transform:     funcapi.FieldTransformDuration,
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
 		},
 		sqlExpr: "s.stddev_exec_time",
 	},

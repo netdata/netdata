@@ -504,7 +504,7 @@ modules:
           description: |
             Lists the SQL statements that used the most time in the cluster, with the number of executions, times, and rows. Use it to find slow or frequent statements, and statements that read many more rows than they return.
 
-            The numbers cover the time since CockroachDB last moved its statistics to a system table, which it does every 10 minutes by default. Statement text is cut at 4096 bytes.
+            The numbers cover the time since the last flush: every 10 minutes by default, CockroachDB moves its statistics from memory to a system table, and the numbers start again at zero. The time picker of the dashboard does not change this period. Statement text is cut at 4096 bytes.
           parameters:
             - id: __job
               name: Instance
@@ -515,18 +515,18 @@ modules:
               options: []
             - id: __sort
               name: Sort By
-              description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned.
+              description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. The choices name the period.
               type: select
               required: true
               default: totalTime
               options:
-                - {id: executions, name: Top queries by Executions}
-                - {id: totalTime, name: Top queries by Total Time, default: true}
-                - {id: meanTime, name: Top queries by Mean Time}
-                - {id: rowsRead, name: Top queries by Rows Read}
-                - {id: rowsWritten, name: Top queries by Rows Written}
-                - {id: rowsReturned, name: Top queries by Rows Returned}
-                - {id: bytesRead, name: Top queries by Bytes Read}
+                - {id: executions, name: "Executions, since last flush"}
+                - {id: totalTime, name: "Total Time, since last flush", default: true}
+                - {id: meanTime, name: "Mean Time, since last flush"}
+                - {id: rowsRead, name: "Rows Read, since last flush"}
+                - {id: rowsWritten, name: "Rows Written, since last flush"}
+                - {id: rowsReturned, name: "Rows Returned, since last flush"}
+                - {id: bytesRead, name: "Bytes Read, since last flush"}
           returns:
             description: One row per statement and application. Statements that differ only in their values are one statement. It can have more rows when it runs in different transactions.
             columns:

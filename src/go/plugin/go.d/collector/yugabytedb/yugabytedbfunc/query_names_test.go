@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -22,9 +23,10 @@ func TestQueries_NamesHaveSchema(t *testing.T) {
 	})))
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	mock.ExpectQuery("view").WillReturnRows(sqlmock.NewRows([]string{"nspname", "attname"}).
-		AddRow("monitoring", "total_exec_time"))
+	mock.ExpectQuery("view").WillReturnRows(sqlmock.NewRows([]string{"nspname", "attname", "info"}).
+		AddRow("monitoring", "total_exec_time", true))
 	mock.ExpectQuery("top").WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery("last reset").WillReturnRows(sqlmock.NewRows([]string{"stats_reset"}).AddRow(time.Now()))
 	mock.ExpectQuery("running").WillReturnRows(sqlmock.NewRows(nil))
 	router := NewRouter(&testDeps{db: db}, FunctionsConfig{}, testTimeout)
 
@@ -33,7 +35,7 @@ func TestQueries_NamesHaveSchema(t *testing.T) {
 		assert.Equal(t, 200, resp.Status, resp.Message)
 	}
 
-	require.NotEmpty(t, queries)
+	require.NoError(t, mock.ExpectationsWereMet())
 	for _, query := range queries {
 		assert.Empty(t, namesWithoutSchema(query), query)
 	}
