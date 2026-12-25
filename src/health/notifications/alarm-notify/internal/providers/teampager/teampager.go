@@ -4,8 +4,11 @@ package teampager
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode"
 
 	notifyevent "github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/event"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/httpclient"
@@ -50,8 +53,17 @@ func renderTeamPager(event notifyevent.Event) teampagerEvent {
 	}
 	return teampagerEvent{
 		Summary: event.Node + " " + event.Status + ": " + event.Summary,
-		Message: notifymsg.PlainText(event, true), DedupKey: "netdata-" + event.IncidentID, Status: status,
+		Message: notifymsg.PlainText(event, true), DedupKey: dedupKey(event.IncidentID), Status: status,
 	}
+}
+
+// TeamPager accepts trimmed keys of up to 256 characters without control characters.
+func dedupKey(incidentID string) string {
+	key := "netdata-" + incidentID
+	if len(key) <= 256 && strings.TrimSpace(key) == key && strings.IndexFunc(key, unicode.IsControl) == -1 {
+		return key
+	}
+	return fmt.Sprintf("netdata-%x", sha256.Sum256([]byte(incidentID)))
 }
 
 func (s *Sender) Send(ctx context.Context, event notifyevent.Event) error {

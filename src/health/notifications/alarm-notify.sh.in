@@ -218,7 +218,12 @@ docurl() {
 
   if [ "${debug}" = "1" ]; then
     echo >&2 "--- BEGIN curl command ---"
-    printf >&2 "%q " ${curl} "${@}"
+    local arg args=()
+    for arg in "${@}"; do
+      [[ "${arg}" == "X-Webhook-Key: "* ]] && arg="X-Webhook-Key: [redacted]"
+      args+=("${arg}")
+    done
+    printf >&2 "%q " ${curl} "${args[@]}"
     echo >&2
     echo >&2 "--- END curl command ---"
 
@@ -2637,6 +2642,8 @@ teampager_json_string() {
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
   s="${s//$'\t'/\\t}"
+  # drop the remaining C0 control characters, as the Agent does for its arguments
+  s="${s//[$'\001'-$'\037']/}"
   printf '"%s"' "${s}"
 }
 
@@ -2654,7 +2661,7 @@ send_teampager() {
 Value: ${value_string}
 Chart: ${chart}
 ${goto_url}"),
-    "dedupKey" : $(teampager_json_string "netdata-${host}-${alarm_id}"),
+    "dedupKey" : $(teampager_json_string "netdata-${host:0:200}-${alarm_id}"),
     "status" : "${teampager_status}"
   }
 EOF

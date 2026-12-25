@@ -1390,7 +1390,9 @@ ASCII without whitespace and is sent in the `X-Webhook-Key` header, never in the
 rejected.
 
 `summary` contains the node, current status and summary; `message` contains the same plain-text details and
-navigation URL as SIGNL4. `dedupKey` is `netdata-` followed by the exact `incident_id`, and `status` is `firing` for
+navigation URL as SIGNL4. `dedupKey` is `netdata-` followed by the exact `incident_id`; when that key would exceed
+256 bytes, or has control characters or surrounding whitespace, the `incident_id` is replaced by its SHA-256 hex.
+`status` is `firing` for
 WARNING/CRITICAL or `resolved` for CLEAR: TeamPager opens one page per key and resolves it on recovery.
 HTTP 200–299 is accepted; response bodies are closed without reading them. There are no retries or redirects.
 

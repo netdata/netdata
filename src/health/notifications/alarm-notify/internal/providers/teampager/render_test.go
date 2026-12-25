@@ -41,6 +41,28 @@ func TestRenderIncidentEvents(t *testing.T) {
 	}
 }
 
+func TestDedupKey(t *testing.T) {
+	long := strings.Repeat("x", 249)
+	for name, test := range map[string]struct{ id, want string }{
+		"plain":           {id: "incident", want: "netdata-incident"},
+		"longest kept":    {id: long[:248], want: "netdata-" + long[:248]},
+		"too long":        {id: long},
+		"control":         {id: "incident\x01"},
+		"trailing spaces": {id: "incident "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := dedupKey(test.id)
+			if test.want != "" {
+				assert.Equal(t, test.want, got)
+				return
+			}
+			assert.Regexp(t, "^netdata-[0-9a-f]{64}$", got)
+			assert.Equal(t, got, dedupKey(test.id))
+			assert.NotEqual(t, got, dedupKey(test.id+"x"))
+		})
+	}
+}
+
 func TestSend(t *testing.T) {
 	for name, test := range map[string]struct {
 		code int

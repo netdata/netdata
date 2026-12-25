@@ -125,7 +125,7 @@ HipChat is excluded from the Go migration by explicit approval following its
 
 ## Bash providers
 
-All 31 `send_*` functions are accounted for, including providers absent from integration metadata. HipChat is
+All 32 `send_*` functions are accounted for, including providers absent from integration metadata. HipChat is
 explicitly excluded; each remaining provider's current API and Bash behavior must be checked when its implementation
 is scoped. This is not a claim that all legacy remote services remain available.
 
