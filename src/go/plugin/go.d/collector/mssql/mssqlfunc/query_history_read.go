@@ -312,8 +312,8 @@ func queryHistoryExpressions(cols []queryColumn, db queryStoreDatabase) []string
 			expression = col.expression
 		case col.id == queryColumnText:
 			expression = fmt.Sprintf(
-				"(SELECT LEFT(qt.query_sql_text, %d) FROM %ssys.query_store_query_text qt WHERE qt.query_text_id = rs.query_text_id)",
-				maxQueryTextLength+1,
+				"(SELECT %s FROM %ssys.query_store_query_text qt WHERE qt.query_text_id = rs.query_text_id)",
+				queryTextSQL("qt.query_sql_text"),
 				db.prefix,
 			)
 		case col.id == queryColumnDatabase:

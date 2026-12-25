@@ -91,6 +91,7 @@ func TestScanQueryColumns(t *testing.T) {
 	}
 	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"query", "totalTime", "calls", "lastPlan"}).
 		AddRow(strings.Repeat("q", maxQueryTextLength+1), 12.5, 7, 3).
+		AddRow("(@a int"+strings.Repeat(",@b decimal(18,2)", 500)+")SELECT 1", 2.5, 1, 4).
 		AddRow(nil, nil, nil, nil))
 	rows, err := db.Query("SELECT")
 	require.NoError(t, err)
@@ -101,6 +102,7 @@ func TestScanQueryColumns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{
 		{strings.Repeat("q", maxQueryTextLength-3) + "...", 12.5, int64(7), int64(3)},
+		{"SELECT 1", 2.5, int64(1), int64(4)},
 		{nil, nil, nil, int64(0)},
 	}, data)
 }

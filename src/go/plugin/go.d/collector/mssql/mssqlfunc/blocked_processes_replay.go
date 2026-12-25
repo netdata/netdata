@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -402,7 +401,7 @@ func (p *reportedProcess) row(id int, databases map[int]string) *sessionRow {
 		transactionID:    p.Transaction,
 		database:         cmp.Or(p.Database, databases[p.DatabaseID]),
 		text: sessionText{
-			sql: strmutil.TruncateText(p.Query, maxQueryTextLength),
+			sql: tableQueryText(p.Query),
 		},
 		session: &sessionInfo{
 			userProcess: true,

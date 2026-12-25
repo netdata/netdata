@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -337,7 +336,7 @@ func parseErrorEvent(event string) (*reportedError, error) {
 		case "message":
 			e.message = text
 		case "sql_text":
-			e.query = strmutil.TruncateText(text, maxQueryTextLength)
+			e.query = tableQueryText(text)
 		case "query_hash":
 			e.queryHash = hexQueryHash(text)
 		case "client_app_name":

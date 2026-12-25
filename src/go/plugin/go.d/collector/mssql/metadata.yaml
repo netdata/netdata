@@ -1052,10 +1052,15 @@ modules:
             | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans still cached that last ran within the period. Totals include all executions since each plan was cached, even before the period. Restart, recompilation or eviction removes those statistics. |
 
             If a saved sort is unavailable after a source change, Top Queries uses the default sort, normally Total Time.
-            The first rows also name any databases whose Query Store could not be read, and explain why. The plan cache has
-            no lock waits and no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
-            version. An empty cell means that the value is not available. System databases are left out, and query text is
-            cut at 4096 UTF-8 bytes.
+            The first rows also name any databases whose Query Store could not be read, and explain why. When the numbers
+            come from Query Store, the help text names the databases where it is off, because their queries are missing
+            here. The plan cache has no lock waits and no standard deviation, memory, log or tempdb columns. Columns also
+            follow the SQL Server version. An empty cell means that the value is not available. System databases are left
+            out.
+
+            Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+            query once for each set of parameter types, so several rows can show the same text.
+            [Query Plan](#query-plan) shows the text with the list.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
             the plan cache do not have it, because Query Plan reads Query Store.
@@ -1085,7 +1090,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
+                description: "Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
@@ -1450,13 +1455,18 @@ modules:
             - The first rows name any databases that could not be read and explain why. Check database access and
               permissions, online status, single-user or restricted-user mode and whether the availability replica allows
               reads.
+            - The help text names the databases where Query Store is off, because their queries are missing here.
 
             An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
             every matching interval but none of that kind for this query. Positive totals can be partial if some
             intervals lack wait data. Sorting by waits flags databases with matching queries, capture currently off
             and no values for the selected wait column.
 
-            System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
+            System databases are left out. Columns follow the SQL Server version.
+
+            Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+            query once for each set of parameter types, so several rows can show the same text.
+            [Query Plan](#query-plan) shows the text with the list.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution. The Plan
             History action opens [Plan History](#plan-history) with the plan changes of that query in the same timeframe.
@@ -1500,7 +1510,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
+                description: "Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
@@ -2072,7 +2082,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so."
+                description: "Query text without its parameter list, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so."
               - name: Extra CPU
                 type: duration
                 unit: "milliseconds"
@@ -2224,7 +2234,8 @@ modules:
               Managed Instance use the server's time zone rules for timestamps and idle time. During a repeated hour,
               SQL Server uses the offset before the clock change. Older versions only expose the current offset, so
               timestamps and idle time can be off across a clock change.
-            - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
+            - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened. The parameter list
+              at the start of the text, such as `(@id int)`, is left out.
             - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
             The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
@@ -2614,8 +2625,8 @@ modules:
               during gaps in sampling. They lack request counters and login times. Reporting is best effort.
               A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
               above the rows for missing history after retention.
-            - Query text is cut at 4096 UTF-8 bytes. For an idle session it is the last text that it ran, which may not be the
-              statement that took the lock.
+            - Query text is cut at 4096 UTF-8 bytes, without the parameter list at its start, such as `(@id int)`. For an
+              idle session it is the last text that it ran, which may not be the statement that took the lock.
           parameters:
             - id: server
               name: Server
@@ -3273,7 +3284,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "The text that the client sent, as SQL Server recorded it with the error."
+                description: "The text that the client sent, as SQL Server recorded it with the error, without its parameter list."
               - name: State
                 type: integer
                 unit: ""

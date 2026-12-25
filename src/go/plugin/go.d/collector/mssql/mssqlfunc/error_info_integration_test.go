@@ -74,7 +74,8 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 	fail := func(t *testing.T, n int) {
 		t.Helper()
 		_, err := client.ExecContext(t.Context(), fmt.Sprintf(
-			"PRINT '%[1]s print'; RAISERROR('%[1]s info', 10, 1); RAISERROR('%[1]s', 16, 3)", mark(n)))
+			"PRINT @text; RAISERROR('%[1]s info', 10, 1); RAISERROR('%[1]s', 16, 3)", mark(n)),
+			sql.Named("text", mark(n)+" print"))
 		require.ErrorContains(t, err, mark(n))
 	}
 	failedLogin := func(t *testing.T, name string) {
@@ -140,7 +141,8 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 			row := rows[0]
 			assert.Equal(t, []any{50000, 16, mark(2), "nd-errors", lab.login, lab.database, 3}, row[:len(columns)])
 			assert.NotNil(t, row[len(columns)])
-			assert.Contains(t, row[len(columns)+1], "RAISERROR")
+			assert.Contains(t, row[len(columns)+1], "PRINT @text; RAISERROR")
+			assert.NotContains(t, row[len(columns)+1], "nvarchar", "the parameter list")
 		})
 	}
 	t.Run("a timeframe without errors", func(t *testing.T) {

@@ -16,8 +16,6 @@ import (
 	"time"
 
 	mssqlDriver "github.com/microsoft/go-mssqldb"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // sessionRow is a request that runs on the server, or a session without one. Session IDs are
@@ -633,6 +631,7 @@ const sessionTextBatch = 50
 var querySessionTexts = buildSessionTextsSQL()
 
 // Use a non-SC collation so SUBSTRING counts UTF-16 code units, even for surrogate pairs.
+// A batch can start with a parameter list. The statement after a long one must not be cut off, see tableQueryText.
 func buildSessionTextsSQL() string {
 	slots := make([]string, sessionTextBatch)
 	for i := range slots {
@@ -640,10 +639,11 @@ func buildSessionTextsSQL() string {
 	}
 	return fmt.Sprintf(`
 SET LOCK_TIMEOUT 10;
-SELECT k.slot, t.encrypted, SUBSTRING(t.text COLLATE Latin1_General_100_BIN2, k.start, k.length)
+SELECT k.slot, t.encrypted, SUBSTRING(t.text COLLATE Latin1_General_100_BIN2, k.start,
+  CASE WHEN k.length > %d AND t.text LIKE N'(%%' THEN k.length + %d ELSE k.length END)
 FROM (VALUES %s) AS k(slot, handle, start, length)
 CROSS APPLY sys.dm_exec_sql_text(CONVERT(varbinary(64), NULLIF(k.handle, N''), 2)) AS t;
-`, strings.Join(slots, ", "))
+`, maxQueryTextLength, maxParameterListLength, strings.Join(slots, ", "))
 }
 
 // readTexts gives the rows their texts. The text of a module cannot be read while a transaction
@@ -717,7 +717,7 @@ func (r sessionReader) readTextBatch(
 		}
 		texts[batch[slot]] = sessionText{
 			// Cut first: without the spaces around it, a text that was cut could seem to fit.
-			sql:       strings.TrimSpace(strmutil.TruncateText(text.String, maxQueryTextLength)),
+			sql:       strings.TrimSpace(tableQueryText(text.String)),
 			encrypted: encrypted.Bool,
 		}
 		return nil

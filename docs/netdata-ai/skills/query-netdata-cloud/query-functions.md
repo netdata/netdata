@@ -276,6 +276,10 @@ provides wait statistics. Totals cover whole Query Store intervals, 1 hour by de
 ranking queries. Their `Query` names affected databases and explains the missing data. Treat `null` as unavailable.
 Wait totals can be partial, and turning off wait capture preserves earlier samples.
 
+When these numbers come from Query Store, `help` names the databases where it is off, because their queries are missing.
+`Query` leaves out the parameter list, such as `(@id int)`. Rows with the same `Query` and `Database` can differ in
+their parameter types. Their `statementId` differs, and `help` of `mssql:query-plan` has the text with the list.
+
 `mssql:query-plan` shows one Query Store plan. Use `function=mssql:query-plan%20info` to list jobs, then repeat
 with `{"selections":{"__job":["<job-id>"]}}` to list queries for `statement`. A `statementId` from
 `mssql:query-history`, `mssql:plan-history` or Query Store results in `mssql:top-queries` works even for an

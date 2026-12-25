@@ -402,10 +402,44 @@ EXEC sp_executesql N'SELECT COUNT(*) AS numeric_lookalikes FROM dbo.numbers WHER
 		lab.exec(t, "USE master; CREATE DATABASE "+off)
 		defer lab.exec(t, "USE master; DROP DATABASE "+off)
 		lab.exec(t, "USE master; ALTER DATABASE "+off+" SET QUERY_STORE = OFF")
-		for _, method := range []string{queryPlanMethodID, planHistoryMethodID} {
+		for _, method := range []string{
+			queryPlanMethodID, planHistoryMethodID, topQueriesMethodID, queryHistoryMethodID,
+		} {
 			response := lab.call(t, lab.admin, FunctionsConfig{}, method, nil)
 			require.Equal(t, 200, response.Status, response.Message)
-			assert.Contains(t, response.Help, off)
+			assert.Contains(t, response.Help, "Query Store is off: ", method)
+			assert.Contains(t, response.Help, off, method)
+		}
+	})
+
+	t.Run("a query has the same text in every table", func(t *testing.T) {
+		// The list of the parameters alone is longer than a cell.
+		names, args := make([]string, 500), make([]any, 500)
+		for i := range names {
+			names[i], args[i] = fmt.Sprintf("@id%d", i), sql.Named(fmt.Sprintf("id%d", i), i)
+		}
+		statement := "SELECT COUNT(*) AS same_text FROM dbo.orders WHERE id IN (" + strings.Join(names, ",") + ")"
+		session := lab.open(t, "same-text")
+		session.exec("USE " + strings.TrimSuffix(databasePrefix(lab.shop), "."))
+		session.exec("BEGIN TRANSACTION")
+		session.exec(statement, args...)
+
+		var row map[string]any
+		for _, method := range []string{runningQueriesMethodID, queryHistoryMethodID, topQueriesMethodID} {
+			row = lab.find(t, lab.admin, method, "same_text")
+			assert.Equal(t, statement, row["Query"], method)
+		}
+		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
+			paramStatement: row[statementIDColumn].(string),
+		})
+		require.Equal(t, 200, response.Status, response.Message)
+		assert.Contains(t, response.Help, "Query: (@id", "the page of the query has the full text")
+		_, selected := planOptionNames(response.RequiredParams[0])
+		assert.Equal(t, row[statementIDColumn], selected)
+		for _, option := range response.RequiredParams[0].Options {
+			if option.ID == selected {
+				assert.Contains(t, option.Name, "SELECT COUNT(*) AS same_text")
+			}
 		}
 	})
 
