@@ -8,7 +8,12 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
+	"math"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -21,8 +26,8 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 1,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
@@ -31,8 +36,7 @@ func New() *Collector {
 		Config: Config{
 			SensorsPath: "/sys/bus/w1/devices",
 		},
-		charts:      &collectorapi.Charts{},
-		seenSensors: make(map[string]bool),
+		store: metrix.NewCollectorStore(),
 	}
 }
 
@@ -45,9 +49,10 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
-	seenSensors map[string]bool
+	store        metrix.CollectorStore
+	sensors      map[string]metrix.SnapshotMeasureSetGauge
+	sensorCharts *charttpl.Spec
+	templates    *chartengine.TemplateSet
 }
 
 func (c *Collector) Configuration() any {
@@ -59,37 +64,48 @@ func (c *Collector) Init(context.Context) error {
 		return errors.New("config: no sensors path specified")
 	}
 
-	return nil
+	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
+	if err != nil {
+		return fmt.Errorf("decode sensor charts: %w", err)
+	}
+	c.sensors = make(map[string]metrix.SnapshotMeasureSetGauge)
+	c.sensorCharts = spec
+	c.templates, err = chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
+	return err
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) Check(ctx context.Context) error {
+	readings, err := c.readSensors(ctx)
 	if err != nil {
 		return err
 	}
+	return c.addSensors(readings)
+}
 
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+func (c *Collector) Collect(ctx context.Context) error {
+	readings, err := c.readSensors(ctx)
+	if err != nil {
+		return err
+	}
+	if err := c.addSensors(readings); err != nil {
+		return err
 	}
 
+	// V1 kept every detected sensor's chart, including those seen only during Check.
+	for id, sensor := range c.sensors {
+		temp, ok := readings[id]
+		if !ok {
+			temp = math.NaN()
+		}
+		sensor.ObservePoint(metrix.MeasureSetPoint{
+			Values: []metrix.SampleValue{temp},
+		})
+	}
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
-}
-
 func (c *Collector) Cleanup(context.Context) {}
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }

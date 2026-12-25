@@ -53,7 +53,7 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 1
               required: false
             - name: sensors_path
@@ -82,12 +82,14 @@ modules:
       availability: []
       scopes:
         - name: sensor
-          description: These metrics refer to the 1-Wire Sensor.
-          labels: []
+          description: Each chart shows the temperature of one 1-Wire sensor.
+          labels:
+            - name: sensor_id
+              description: Sensor directory name, such as `28-01204e9d2fa0`.
           metrics:
             - name: w1sensor.temperature
               description: 1-Wire Temperature Sensor
               unit: "Celsius"
               chart_type: line
               dimensions:
-                - name: temperature
+                - name: "`w1sensor_{sensor_id}_temperature`"

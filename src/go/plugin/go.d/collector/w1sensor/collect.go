@@ -6,6 +6,7 @@ package w1sensor
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,16 +18,20 @@ import (
 
 const precision = 10
 
-func (c *Collector) collect() (map[string]int64, error) {
-	des, err := os.ReadDir(c.SensorsPath)
+func (c *Collector) readSensors(ctx context.Context) (map[string]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(c.SensorsPath)
 	if err != nil {
 		return nil, err
 	}
 
-	mx := make(map[string]int64)
-	seen := make(map[string]bool)
-
-	for _, de := range des {
+	readings := make(map[string]float64)
+	for _, de := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !de.IsDir() {
 			continue
 		}
@@ -46,27 +51,16 @@ func (c *Collector) collect() (map[string]int64, error) {
 			return nil, fmt.Errorf("failed to read temperature from '%s': %w", filename, err)
 		}
 
-		seen[de.Name()] = true
-		if !c.seenSensors[de.Name()] {
-			c.addSensorChart(de.Name())
-
-		}
-
-		mx[fmt.Sprintf("w1sensor_%s_temperature", de.Name())] = temp
+		readings[de.Name()] = float64(temp)
 	}
 
-	for id := range c.seenSensors {
-		if !seen[id] {
-			delete(c.seenSensors, id)
-			c.removeSensorChart(id)
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	if len(mx) == 0 {
+	if len(readings) == 0 {
 		return nil, errors.New("no w1 sensors found")
 	}
-
-	return mx, nil
+	return readings, nil
 }
 
 func readW1sensorTemperature(filename string) (int64, error) {
