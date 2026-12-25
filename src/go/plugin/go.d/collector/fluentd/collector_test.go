@@ -267,7 +267,7 @@ func newTestCollector(t *testing.T, body, permit string) (*Collector, func(strin
 	respond(body)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/prefix/api/plugins.json?debug=0", r.URL.RequestURI())
+		assert.Equal(t, "/prefix/tenant/api/plugins.json?debug=0", r.RequestURI)
 		data := response.Load().(string)
 		if data == "" {
 			http.NotFound(w, r)
@@ -278,7 +278,7 @@ func newTestCollector(t *testing.T, body, permit string) (*Collector, func(strin
 	t.Cleanup(server.Close)
 
 	c := New()
-	c.URL = server.URL + "/prefix?debug=0"
+	c.URL = server.URL + "/prefix%2Ftenant?debug=0"
 	c.PermitPlugin = permit
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(t.Context()) })

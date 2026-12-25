@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -20,7 +21,16 @@ type pluginData struct {
 }
 
 func (c *Collector) fetchPlugins(ctx context.Context) ([]pluginData, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, pluginsPath)
+	cfg := c.RequestConfig.Copy()
+	u, err := web.ParseURL(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse Fluentd URL: %w", err)
+	}
+	// Keep joining the decoded base path so an escaped slash remains a path separator.
+	u.Path = path.Join(u.Path, pluginsPath)
+	cfg.URL = u.String()
+
+	req, err := web.NewHTTPRequest(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("create Fluentd plugins request: %w", err)
 	}
