@@ -1,78 +1,120 @@
 # Conversations
 
-Real-Time Conversations is a live, interactive interface for engaging in a back-and-forth dialogue with Netdata AI. Unlike Investigations and Insights reports that generate comprehensive async documents, Conversations are designed for the rapid-fire "what if" questions and quick exploration that happen in the heat of troubleshooting.
+Conversations let you ask Netdata AI questions about your infrastructure in a chat panel inside Netdata Cloud. It
+answers from the metrics, alerts, logs and live state of the nodes in your room, and you follow up until you have what
+you need. Every conversation is saved, so you can come back to it, download it or start a report from it.
 
-![Real-Time Conversations interface](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/conversations1.png)
+## Start a conversation
 
-## When to use it
+Click **Ask Netdata AI** in the top bar, or press Ctrl+I, or Cmd+I on a Mac. The same shortcut minimizes the panel when
+it is open. Esc inside the panel also minimizes it.
 
-- Initial, exploratory phase of an investigation
-- Quick questions and ad-hoc data pulls
-- Rapidly testing hypotheses during incidents
-- Interactive data exploration with instant visualizations
+Type your question and press **Enter** to send; **Shift+Enter** adds a new line. The suggested prompts fill the input
+box for you to edit and send.
 
-## Live Exhibits
+You can also start from a chart, an alert, a report or the Anomalies tab. Each of these opens the panel with that
+item already in the conversation:
 
-Netdata AI doesn't just respond with text—it generates **Live Exhibits**. These are rich, interactive data visualizations (charts, tables, and log snippets) embedded directly into your conversation.
+- Charts: **Add to conversation** in the chart header, or **Add to AI conversation** in the chart menu. The chart
+  goes in with its highlighted time range, if you set one.
+- Alerts: the row action **Add to conversation with AI** in the alerts table.
+- Reports: **Add to conversation** in the report toolbar. Select text in a report and choose
+  **Start a conversation** to ask about that passage.
+- [Anomalies tab](/docs/ml-ai/anomaly-advisor.md): **Ask AI** opens **New Chat** with a prepared message carrying the
+  anomaly evidence of the selected window.
+- A highlighted time range on a chart: **AI Analysis** opens **New Chat** with a prepared message carrying the anomaly
+  evidence of that time range.
 
-This eliminates context-switching: you don't need to open new dashboards or manually search for the data the AI references. The evidence appears inline, right in the flow of your conversation.
+The panel docks on the right side of the page and you can resize it. Use **Expand** for a large overlay and
+**Collapse** to dock it again. **Minimize** shrinks the panel to a thin rail labelled **Open Netdata AI**.
+**Close** closes the panel and resets the active conversation; your conversations stay in the **Chats** tab.
 
-![Live Exhibits in conversations](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/conversations2.png)
+The room badge, a pill with the room name, shows the room the chat takes its data from: the room you are in, or the
+Space's default room.
 
-## Example workflow
+<!-- SCREENSHOT: the Netdata AI panel docked on the right, with the New Chat tab, the room badge, an attached chart
+subject and the + menu open -->
 
-Imagine you're investigating a slow API endpoint:
+## Give it a subject
 
-**You:** "Show me the average latency for the `api-gateway` service over the last 3 hours."
+A subject points Netdata AI at exactly what you want to discuss. Click **+** next to the input box and pick one:
 
-**Netdata AI:** A real-time chart visualizing the P95 latency appears in the chat. You notice a clear spike an hour ago.
+- **Alert**: pick alerts of the room, with search, and click **Import alerts**.
+- **Report**: pick reports from the AI Insights list and click **Import reports**.
+- **Chart**: pick nodes with **Select Nodes**, then charts from the category tree, and click **Import charts**.
 
-**You:** "What was the CPU usage on the underlying Kubernetes pods during that spike?"
+A conversation holds up to 5 subjects in total, across alerts, reports and charts. Attached subjects show as badges
+above the input box. To remove one, use **Remove subject**, then **Delete Subject**.
 
-**Netdata AI:** A table appears listing the pods and their peak CPU usage during the incident window. One pod stands out.
+The **Context** badge holds what is on your screen: the page, selected nodes, filters, time range and page-specific
+data. It is sent with your message. Click it to inspect the data and **Copy JSON**.
 
-**You:** "Show me any error logs from that specific pod around that time."
+## What it reads
 
-**Netdata AI:** A snippet of relevant logs appears, showing "database connection timeout" errors.
+- The nodes of the room.
+- Metrics: search, metadata and time series, with the anomaly rate of every point.
+- Alerts and their transitions.
+- Logs: systemd journal and Windows event logs.
+- Live node state: mount points, block devices, network interfaces, containers and VMs, systemd services, sensors,
+  IPMI sensors and processes.
+- Your Space's [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md) and the Netdata documentation.
+- The subjects you attached, the screen context, the room and Space names, the current date and your timezone.
+- The tools of your [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md), read-only.
 
-In under a minute, you've gone from a vague symptom to a clear, evidence-backed root cause—all within a single, continuous conversation.
+Under the input box, **Connected tools:** opens your MCP connections; switch each one on or off for this
+conversation, up to 5 at a time.
 
-## Conversations vs Investigations
+Every tool it uses on your nodes is read-only. When you tell it something worth keeping about your
+infrastructure, it saves it to the Space's knowledge, and later conversations, investigations and reports use it.
 
-Use the right tool for the right job:
+## What it answers with
 
-| Feature | Conversations | Investigations & Insights |
-|---------|--------------|---------------------------|
-| **Best for** | Exploratory, real-time dialogue | Deep, comprehensive analysis |
-| **Output** | Interactive chat with live exhibits | Shareable PDF reports |
-| **Speed** | Instant responses | ~2 minutes to generate |
-| **Use case** | During incidents, testing hypotheses | Post-mortems, capacity planning, stakeholder updates |
+- Text, streamed as it works. If the connection drops, the answer keeps being generated in the background.
+- Charts drawn from the data it queried: time-series, bar and bubble charts.
+- Live Netdata charts, with **Open in metrics** to continue on the dashboard.
+- systemd journal and Windows event log views.
+- The tools it called, each with its **Input** and **Result**, and its reasoning in a collapsible **Thinking** block.
 
-**Typical workflow:** Start with a Conversation to explore and form a hypothesis, then trigger an Investigation to generate a thorough, shareable report.
+Each message has **Copy message**, **Edit message**, **Read aloud** and, on the last answer, **Regenerate response**.
+Editing a message asks "Edit message?"; **Edit and send** replaces its answer and removes the messages after it. Stop a
+running answer with **Stop conversation**. Rate an answer with **Good response** or **Bad response**.
 
-## How to start a conversation
+## From a conversation to a report
 
-Click the **"Conversations"** button above the space selectors in Netdata Cloud. Your conversation history is saved, allowing you to pick up an investigation where you left off.
+A conversation answers as it goes. A report takes about two minutes, is kept in
+[AI Insights](/docs/ml-ai/ai-insights.md) and is sent to you by email.
 
-## Teaching Netdata AI about your environment
+Turn on **Generate report** in the **+** menu. The panel shows **Report mode**. Ask for the report you want: Netdata AI
+asks clarifying questions first, then starts an [Investigation](/docs/netdata-ai/investigations/index.md) in the same
+Space and room, with your access. Report mode turns itself off once the report starts.
 
-Conversations are also where Netdata AI learns. Tell it what only your team knows — *"remember that this alert is expected on the batch nodes"*, *"db-3 is the replica, not the primary"* — and it keeps that for every future conversation, investigation, and report in your Space. See [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md).
+## Your conversations
 
-## AI credits consumption
+The **Chats** tab lists your conversations under **Your chats**, grouped by date. Search them by title with
+**Search conversations**. Netdata AI titles each conversation for you. **New Chat** starts a fresh one. Your
+conversations are visible only to you, and the list shows the ones in the chat's room.
 
-Usage is based on AI credits (10 monthly complimentary credits on Business plans, plus the ability to top up as needed).
+- **Rename conversation**: from the pencil in the list or the **Conversation actions** menu; up to 60
+  characters.
+- **Copy conversation**: copies the whole conversation to the clipboard.
+- **Download conversation**: saves it as a Markdown file named after its title.
+- **Reload conversation**: loads the conversation again from Netdata Cloud.
+- **Delete conversation**: asks "Delete item?"; **Yes, delete** removes it for good.
 
-The conversations window displays a live measure of credits consumed by the current conversation:
-- Short conversations use a small fraction of a single credit
-- Long, involved conversations may consume more than 1 credit
+## Who can use it
 
-## Availability
+Admins, managers, members and troubleshooters can start conversations, attach subjects, rename and delete. Observers
+see "You don't have permission to use Netdata AI".
 
-Real-Time Conversations are available for all users on a Business plan or free trial.
+## Cost
 
-## See also
+AI conversations are included in the Business plan for every user, subject to fair use. See
+[pricing](https://www.netdata.cloud/pricing/).
 
-- [Investigations](/docs/netdata-ai/investigations/index.md) – comprehensive async analysis
-- [Insights](/docs/ml-ai/ai-insights.md) – on-demand professional reports
-- [Troubleshooting](/docs/netdata-ai/troubleshooting/index.md) – alert analysis and anomaly exploration
-- [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md) – what Netdata AI knows about your environment, and how to teach it more
+## Related pages
+
+- [AI Insights](/docs/ml-ai/ai-insights.md)
+- [Investigations](/docs/netdata-ai/investigations/index.md)
+- [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md)
+- [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md)
+- [Anomalies tab](/docs/ml-ai/anomaly-advisor.md)

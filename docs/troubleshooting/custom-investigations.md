@@ -103,10 +103,10 @@ Click **"Ask AI"** next to any alert, or use the **"Alert Troubleshooting"** opt
 ### Access and Availability
 
 - Generally available in Netdata Cloud (Business and Free Trial)
-- Eligible Spaces receive 10 free AI runs per month; additional usage via AI Credits
+- Custom investigations are AI Investigations. AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 
 :::note
-Track AI credit usage from `Settings → Usage & Billing → AI Credits`.
+Track usage from `Settings → Usage & Billing`.
 :::
 
 ### Scheduling

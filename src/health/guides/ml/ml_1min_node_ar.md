@@ -12,7 +12,7 @@ This alert is a signal that a significant percentage of the node's metrics have 
 
 2. **Highlight the area of interest**: Highlight the timeframne of interest where you see an elevated anomaly rate.
 
-3. **Check the anomalies tab**: Check the [Anomaly Advisor tab](/docs/dashboards-and-charts/anomaly-advisor-tab.md) to see an ordered list of what metrics were most anomalous in the highlighted window.
+3. **Check the anomalies tab**: Check the [Anomaly Advisor tab](/docs/ml-ai/anomaly-advisor.md) to see an ordered list of what metrics were most anomalous in the highlighted window.
 
 4. **Press the AR% button on Overview**: You can also press the "[AR%](https://blog.netdata.cloud/anomaly-rates-in-the-menu/)" button on the Overview or single node dashboard to see what parts of the menu have the highest chart anomaly rates. Pressing the AR% button should add some "pills" to each menu item and if you hover over it you will see that chart within each menu section that was most anomalous during the highlighted timeframe. 
 
@@ -21,6 +21,6 @@ This alert is a signal that a significant percentage of the node's metrics have 
 ### Useful resources
 
 1. [Machine learning (ML) powered anomaly detection](/src/ml/README.md)
-2. [Anomaly Advisor tab](/docs/dashboards-and-charts/anomaly-advisor-tab.md)
+2. [Anomaly Advisor tab](/docs/ml-ai/anomaly-advisor.md)
 3. [Metric Correlations](/docs/metric-correlations.md)
 4. [Anomaly Rates in the Menu!](https://blog.netdata.cloud/anomaly-rates-in-the-menu/)

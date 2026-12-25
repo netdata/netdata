@@ -1,70 +1,99 @@
 # Investigations
 
-Ask Netdata anything about your systems and applications and get a deeply researched answer in minutes. Investigations turn your question and context into an analysis that correlates metrics, anomalies, and events across your systems.
+An Investigation answers a question about your infrastructure that you write in your own words. Netdata AI
+investigates it across your metrics, anomalies, alerts, logs and live data, and returns a report in **AI Insights**.
+On screen, the card is named **Automated Troubleshooting & RCA** and the button is **New Investigation**.
 
-## What Investigations are good for
+## When to use one
 
-- Troubleshooting live incidents without manual data wrangling
-- Analyzing the impact of deployments or config changes
-- Cost and efficiency reviews (identify underutilized resources)
-- Exploring longer‑term behavioral changes and trends
+Start an investigation when you have a question of your own about your infrastructure:
 
-## Starting an investigation
+- **Troubleshoot a problem.** Why pods keep crashing, where a rise in 5xx errors comes from, what causes high memory
+  usage on one node.
+- **Analyze a change.** How a deployment, an upgrade or a scaling step affected performance, compared before and
+  after.
+- **Optimize performance.** Which services need more resources, which nodes sit underused, how container limits
+  compare with actual usage.
 
-Two easy entry points:
+Use something else when your starting point is different:
 
-- `Troubleshoot with AI` button (top‑right): Captures the current chart, dashboard, or service context automatically, then you add your question
-- `Insights` → `New Investigation`: Blank canvas for any custom prompt
+| Your starting point | Use |
+|---|---|
+| An alert that fired | An Alert Investigation: a separate report type, with no description to write. Start it with **Ask AI** on the alert, or with the **Alert Investigation** card in **AI Insights**. The button in the alert email opens the alert in Netdata Cloud, where **Ask AI** starts it. See [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md). |
+| A question you want to explore in a chat | A [conversation](/docs/netdata-ai/conversations.md) |
+| A report on a period rather than a question of your own | The other report types in [AI Insights](/docs/ml-ai/ai-insights.md) |
 
-Reports complete in ~2 minutes and are saved in Insights; you’ll get an email when ready.
+## Start an investigation
 
-## Provide good context (get great results)
+From **AI Insights**:
 
-Think of it like briefing a teammate. Include timeframes, environments, related services, symptoms, and recent changes. Example formats:
+1. Open the **Troubleshoot** menu, then **AI Insights**.
+2. Click **New Investigation**, or click the **Automated Troubleshooting & RCA** card.
+3. In **Start a New Investigation**, describe what you want to know in your own words.
+4. Press Enter, or click the send button.
 
-### Example: Troubleshoot a problem
-Request: Why are my checkout‑service pods crashing repeatedly?
+When Netdata needs more detail, it asks up to four clarifying questions first. Answer them in the same box. The form,
+the description and the validation step are covered in
+[Custom Investigations](/docs/netdata-ai/investigations/custom-investigations.md).
 
-Context:
-```
-- Started after: deployment at 14:00 UTC of version 2.3.1
-- Impact: Customer checkout failures, lost revenue ~$X/hour
-- Recent changes: payment gateway integration update; workers 10→20
-- Logs: "connection refused to payment-service:8080", "Java heap space"
-- Environment: production / eks-prod-us-east-1
-- Related: payment-service, inventory-service, redis-session-store
-```
+<!-- SCREENSHOT: Start a New Investigation form in AI Insights, with the description box, the example templates and the MCP Connections selector -->
 
-### Example: Analyze a change
-Request: Compare metrics before/after the user‑authentication‑service deploy.
+From a conversation:
 
-Context:
-```
-- Service: user-authentication-service v2.2.0
-- Deployed: 2025‑01‑24 09:00 UTC
-- Changes: JWT→Redis sessions; Argon2 hashing added
-- Concern: intermittent logouts; rising redis_connected_clients
-- Windows: 24h before vs 24h after
-```
+1. Open the **+** menu and select **Generate report**. The conversation shows **Report mode**.
+2. Ask your question. Clarifying questions come back in the chat.
 
-### Example: Cost optimization
-Request: Identify underutilized nodes for cost savings.
+The report is saved in **AI Insights**.
 
-Context:
-```
-- Monthly compute: ~$12K
-- Mixed workloads (prod + staging)
-- Dev envs run 24/7; batch nodes idle 20h/day
-- Goal: save $2–3K/month without reliability impact
-```
+## What it reads
 
-## Availability and credits
+An investigation covers the whole room you start it in. Netdata AI plans the work, splits it across several AI
+agents, and brings their findings together in one report. Together they read:
 
-- Available to Business and Free Trial plans
-- Each run consumes 1 AI credit (10 free per month on eligible plans)
+- Metrics from your nodes.
+- Anomaly rates per node, context and metric. [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) explains how
+  Netdata ranks them.
+- Alerts and alert transitions.
+- Logs.
+- Live Functions on the nodes.
+- Topology.
+- Your Space's [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md).
+- The [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md) you select for this investigation, such as your
+  deployment or change history. Netdata uses them read-only.
 
-## Related documentation
+## What you get
 
-- [Custom Investigations](/docs/netdata-ai/investigations/custom-investigations.md)
-- [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md)
+- **A report in AI Insights.** Netdata gives it a short name and has it ready in about two minutes.
+- **An email.** When an investigation you started completes, Netdata emails you.
+- **Recommended actions.** The report recommends actions; you decide and apply them.
+- **Access for your team.** Admins, managers, members and troubleshooters can generate, share and delete
+  reports. Observers can read them.
+
+## Schedule it
+
+Use the **Schedule** control in the form to run the same investigation on a schedule, with a new report on each run.
+See [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md).
+
+With the [AI SRE](/docs/netdata-ai/ai-sre.md), investigations start automatically, without waiting for someone to
+start them.
+
+## Plans
+
+AI Investigations are bought per investigation or as an annual bundle.
+See [pricing](https://www.netdata.cloud/pricing/).
+
+## In this section
+
+- [Custom Investigations](/docs/netdata-ai/investigations/custom-investigations.md): the form, how to write the
+  description, validation, and worked examples.
+- [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md): run an investigation on
+  a schedule.
+
+## Related pages
+
+- [AI Insights](/docs/ml-ai/ai-insights.md)
 - [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md)
+- [Conversations](/docs/netdata-ai/conversations.md)
+- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md)
+- [Scheduled Reports](/docs/netdata-ai/insights/scheduled-reports.md)
+- [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md)
