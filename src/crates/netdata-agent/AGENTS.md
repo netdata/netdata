@@ -31,11 +31,11 @@ The crate gives Rust code inside the Agent safe types over the Agent's data. How
 - A type in `src/sys` MUST have a fixed size, `i64` for a time, or be `usize` where C has `size_t`. It MUST NOT be
   `c_long` or `time_t`.
 - An enum of the Agent MUST NOT be declared in Rust. C maps it with a `switch` to an enum or a `bool` made for Rust.
+- An enum that C returns or writes MUST be a `MaybeUninit` of it in `sys`, with a `given_by_c!` line. Read it with `known`,
+  and take `None` for a failure.
 
 ## The safe types
 
-- An enum that C returns or writes MUST be a `MaybeUninit` of it in `sys`, with a `given_by_c!` line. Read it with `known`,
-  and take `None` for a failure.
 - A handle is a struct with a `NonNull` that owns one reference. Its documentation has an `Invariant:`, and its `Drop`
   gives the reference back. A child owns its parent, and gives back itself first.
 - A handle is not `Send`. An exception needs an `unsafe impl` with the C code that allows it.
