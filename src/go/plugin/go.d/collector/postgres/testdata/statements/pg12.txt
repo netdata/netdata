@@ -1,7 +1,7 @@
 ## extension
- nspname | max  | block_size | extversion | server_version | started
----------+------+------------+------------+---------------+-------------------
- public  | 5000 | 8192 | 1.7 | 120022 | 2026-12-03T10:56:24.972872Z
+ max  | block_size | has_info | nspname | extversion | server_version | started
+------+------------+----------+---------+------------+----------------+-----------------------------
+ 5000 | 8192       | f        | public  | 1.7        | 120022         | 2026-12-03T10:56:24.972872Z
 
 ## columns
      column_name     
@@ -30,14 +30,10 @@
  blk_read_time
  blk_write_time
 
-## info_columns
- column_name 
--------------
-
 ## facts
- track | track_planning | now               | read_all_stats | dealloc | dealloc_reset | role_oid | extversion | server_version | started
--------+----------------+-------------------+----------------+---------+---------------+----------+------------+----------------+-----------------------------
- top   | off            | 1796298740.114665 | t              |         |               | 10       | 1.7        | 120022         | 2026-12-03T10:56:24.972872Z
+ track | track_planning | now               | read_all_stats | role_oid | nspname | extversion | server_version | started
+-------+----------------+-------------------+----------------+----------+---------+------------+----------------+-----------------------------
+ top   | off            | 1796298740.114665 | t              | 10       | public  | 1.7        | 120022         | 2026-12-03T10:56:24.972872Z
 
 ## statements
  userid | dbid  |       queryid        | toplevel | calls |      exec_time      | plans | plan_time | rows | shared_blks_hit | shared_blks_read | temp_blks_read | temp_blks_written | since 
