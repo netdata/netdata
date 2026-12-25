@@ -17,8 +17,9 @@ How the pipeline works, what is generated, and how changes are delivered is docu
   `markdown-it-py`. All five are needed for generation (the description validator imports `markdown-it-py`); the same
   list is pinned in `packaging/cmake/Modules/NetdataRenderDocs.cmake` and the two must change together. Distribution
   packages work too: `apt-get install python3-jsonschema python3-referencing python3-jinja2 python3-ruamel.yaml`
-  (Debian, Ubuntu), `apk add py3-jsonschema py3-referencing py3-jinja2 py3-ruamel.yaml` (Alpine), or `dnf install
-  python3-jsonschema python3-referencing python3-jinja2 python3-ruamel-yaml` (Fedora, RHEL with EPEL), plus
+  (Debian, Ubuntu), `apk add py3-jsonschema py3-referencing py3-jinja2 py3-ruamel.yaml` (Alpine), `dnf install
+  python3-jsonschema python3-referencing python3-jinja2 python3-ruamel-yaml` (Fedora, RHEL with EPEL), or `zypper install
+  python3-jsonschema python3-referencing python3-Jinja2 python3-ruamel.yaml` (openSUSE), plus
   `markdown-it-py` from pip.
 - Go (the version in `src/go/go.mod`) only when ibm.d module inputs changed, for `go generate`.
 
