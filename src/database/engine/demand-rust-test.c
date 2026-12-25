@@ -15,7 +15,7 @@
 #define CASES_COST_POINTS 256
 #define CASES_TIERS_POINTS 85
 
-static RRDDIM *add_metric(RRDSET *chart, const char *id, bool counter) {
+static RRDDIM *new_metric(RRDSET *chart, const char *id, bool counter) {
     return rrddim_add(chart, id, NULL, 1, 1, counter ? RRD_ALGORITHM_INCREMENTAL : RRD_ALGORITHM_ABSOLUTE);
 }
 
@@ -27,7 +27,7 @@ static void store(RRDDIM *metric, unsigned tier, unsigned second, double sum, do
 }
 
 static void add_small_pages(RRDSET *chart, const char *id, double value, unsigned last_old, bool restarts) {
-    RRDDIM *metric = add_metric(chart, id, true);
+    RRDDIM *metric = new_metric(chart, id, true);
     for(unsigned second = 1; second <= CASES_POINTS; second++) {
         bool empty = restarts && second == 73, reset = empty || (restarts && second == 69);
         double sum = empty ? NAN : value;
@@ -38,7 +38,7 @@ static void add_small_pages(RRDSET *chart, const char *id, double value, unsigne
 }
 
 static void add_coarse_slots(RRDSET *chart, const char *id, bool is_new) {
-    RRDDIM *metric = add_metric(chart, id, true);
+    RRDDIM *metric = new_metric(chart, id, true);
     storage_engine_store_change_collection_frequency(metric->tiers[1].sch, 10);
     for(unsigned second = 10; second <= 40; second += 10)
         store(metric, 1, second, 20, 2, second == 40 ? 0 : 10, is_new, SN_FLAG_NONE);
@@ -47,7 +47,7 @@ static void add_coarse_slots(RRDSET *chart, const char *id, bool is_new) {
 
 // Tier 0 goes on inside the last slot of tier 1, and has holes.
 static void add_seam(RRDSET *chart, const char *id) {
-    RRDDIM *metric = add_metric(chart, id, true);
+    RRDDIM *metric = new_metric(chart, id, true);
     storage_engine_store_change_collection_frequency(metric->tiers[1].sch, 10);
     for(unsigned second = 10; second <= 60; second += 10) store(metric, 1, second, 10, 1, 10, false, SN_FLAG_NONE);
     static const unsigned pages[][2] = {{52, 55}, {62, 63}, {70, 71}};
@@ -59,14 +59,14 @@ static void add_seam(RRDSET *chart, const char *id) {
 }
 
 static void add_one_page(RRDSET *chart, const char *id, bool counter, bool is_new) {
-    RRDDIM *metric = add_metric(chart, id, counter);
+    RRDDIM *metric = new_metric(chart, id, counter);
     for(unsigned second = 1; second <= CASES_COST_POINTS; second++) store(metric, 0, second, 2, 2, 1, is_new, SN_FLAG_NONE);
     rrddim_finalize_collection_and_check_retention(metric);
 }
 
 // Tier 1 begins after tier 0 and ends before it. With `changed`, its slots up to second 40 are shorter.
 static void add_two_tiers(RRDSET *chart, const char *id, bool counter, bool changed) {
-    RRDDIM *metric = add_metric(chart, id, counter);
+    RRDDIM *metric = new_metric(chart, id, counter);
     for(unsigned second = 1; second <= CASES_TIERS_POINTS; second++) store(metric, 0, second, 1, 1, 1, false, SN_FLAG_NONE);
     for(unsigned second = 30; second <= 60; second += changed && second < 40 ? 5 : 10) {
         unsigned cadence = changed && second <= 40 ? 5 : 10;
@@ -78,7 +78,7 @@ static void add_two_tiers(RRDSET *chart, const char *id, bool counter, bool chan
 
 // One page with empty slots, and with slots where the counter starts again. An empty slot in the old format cannot say that.
 static void add_empty_slots(RRDSET *chart, const char *id, bool counter, bool is_new) {
-    RRDDIM *metric = add_metric(chart, id, counter);
+    RRDDIM *metric = new_metric(chart, id, counter);
     for(unsigned second = 1; second <= CASES_COST_POINTS; second++) {
         bool empty = second % 37 == 0 || second == 41 || second == 120, reset = second == 90 || (is_new && (second == 41 || second == 120));
         double sum = empty ? NAN : 1 + second % 5;
@@ -89,7 +89,7 @@ static void add_empty_slots(RRDSET *chart, const char *id, bool counter, bool is
 
 // Tier 0 begins inside the last slot of tier 1, and has the end of that slot.
 static void add_boundary(RRDSET *chart, const char *id, bool is_new) {
-    RRDDIM *metric = add_metric(chart, id, true);
+    RRDDIM *metric = new_metric(chart, id, true);
     storage_engine_store_change_collection_frequency(metric->tiers[1].sch, 10);
     for(unsigned second = 10; second <= 60; second += 10) store(metric, 1, second, 20, 2, 10, is_new, SN_FLAG_NONE);
     for(unsigned second = 52; second <= 90; second++) {
@@ -101,7 +101,7 @@ static void add_boundary(RRDSET *chart, const char *id, bool is_new) {
 
 // Tier 1 begins with a slot of tier 2, and tier 0 begins inside a slot of tier 1.
 static void add_three_tiers(RRDSET *chart, const char *id) {
-    RRDDIM *metric = add_metric(chart, id, true);
+    RRDDIM *metric = new_metric(chart, id, true);
     storage_engine_store_change_collection_frequency(metric->tiers[2].sch, 30);
     for(unsigned second = 30; second <= 90; second += 30) store(metric, 2, second, 30, 1, 30, true, SN_FLAG_NONE);
     storage_engine_store_change_collection_frequency(metric->tiers[1].sch, 10);
@@ -111,7 +111,7 @@ static void add_three_tiers(RRDSET *chart, const char *id) {
 }
 
 static void add_means(RRDSET *chart, const char *id) {
-    RRDDIM *metric = add_metric(chart, id, false);
+    RRDDIM *metric = new_metric(chart, id, false);
     storage_engine_store_change_collection_frequency(metric->tiers[1].sch, 10);
     for(unsigned second = 10; second <= 400; second += 10) {
         bool empty = second % 110 == 0;
@@ -122,7 +122,7 @@ static void add_means(RRDSET *chart, const char *id) {
 }
 
 static void add_holes(RRDSET *chart, const char *id) {
-    RRDDIM *metric = add_metric(chart, id, false);
+    RRDDIM *metric = new_metric(chart, id, false);
     for(unsigned second = 1; second <= 200; second++) {
         if(second % 50 <= 40) store(metric, 0, second, second, second, 1, false, SN_FLAG_NONE);
         else if(second % 50 == 41) storage_engine_store_flush(metric->tiers[0].sch);
