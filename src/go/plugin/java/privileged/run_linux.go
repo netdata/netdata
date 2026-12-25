@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -35,10 +34,6 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 	}
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errors.New("nd-java-monitor requires ndsudo root execution")
-	}
-	policy, err := consent.Read()
-	if err != nil || !policy.Enabled {
-		return errors.New("Java activation disabled")
 	}
 	switch args[0] {
 	case "discover":
@@ -110,10 +105,6 @@ func allowed(ctx context.Context, req protocol.AttachRequest) error {
 	}
 	if !headroom(procRoot, "/sys/fs/cgroup", req.PID) {
 		return errors.New("Insufficient or unknown host or cgroup memory headroom")
-	}
-	policy, err := consent.Read()
-	if err != nil || !policy.Allows(req.UID) {
-		return errors.New("Activation policy no longer permits this load")
 	}
 	// Also check the pipe synchronously, including when the EOF watcher has
 	// not yet been scheduled following a parent crash.

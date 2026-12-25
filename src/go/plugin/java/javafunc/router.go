@@ -5,13 +5,10 @@ package javafunc
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
 )
 
 type Application struct {
@@ -22,36 +19,55 @@ type Application struct {
 
 type Source interface{ Applications() []Application }
 
-type Router struct {
-	Source Source
-	Output *netdataapi.API
+type handler struct {
+	source Source
 }
 
 const (
-	Name = "java:applications"
-	help = "Java applications, live instrumentation status and fresh HTTP and HikariCP coverage"
+	method = "applications"
+	help   = "Java applications, live instrumentation status and fresh HTTP and HikariCP coverage"
 	// SIGNED_ID | SAME_SPACE | SENSITIVE_DATA, as for the passive JVM table.
 	access = 0x13
 )
 
-func (r Router) Register() {
-	r.Output.FUNCTIONGLOBAL(netdataapi.FunctionGlobalOpts{Name: Name, Help: help, Tags: "top", Timeout: 5, Access: "0x" + strconv.FormatInt(access, 16), Priority: 100, Version: 1})
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{{
+		ID:           method,
+		Help:         help,
+		RequireCloud: true,
+		RawRequest:   true,
+		// Cloud switches to POST for v3. This snapshot only accepts GET requests.
+		Version:        1,
+		TimeoutSeconds: 5,
+	}}
 }
 
-func (r Router) HandleCall(ctx context.Context, call functions.Call) error {
-	mask, err := strconv.ParseUint(call.Access, 0, 32)
+func New(source Source) funcapi.RawMethodHandler {
+	return &handler{source: source}
+}
+
+func (*handler) Cleanup(context.Context) {}
+
+func (*handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+	return nil, nil
+}
+
+func (*handler) Handle(_ context.Context, id string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(id)
+}
+
+func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	mask, err := strconv.ParseUint(req.Permissions, 0, 32)
 	switch {
-	case call.Method != Name:
-		return r.HandleReject(ctx, call.UID, 404)
+	case req.Method != method:
+		return funcapi.NotFoundResponse(req.Method)
 	case err != nil || mask&access != access:
-		return r.HandleReject(ctx, call.UID, 403)
-	case call.HasPayload || !validArgs(call.Args):
-		return r.HandleReject(ctx, call.UID, 400)
+		return funcapi.ErrorResponse(403, "Java Function request rejected")
+	case req.HasPayload || len(req.Payload) != 0 || !validArgs(req.Args):
+		return funcapi.ErrorResponse(400, "Java Function request rejected")
+	case ctx.Err() != nil:
+		return funcapi.UnavailableResponse("Java Function request canceled")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Cloud switches to POST for v3. This snapshot only accepts GET requests.
 	payload := map[string]any{
 		"v":               1,
 		"type":            "table",
@@ -62,21 +78,16 @@ func (r Router) HandleCall(ctx context.Context, call functions.Call) error {
 		"accepted_params": []string{},
 		"required_params": []string{},
 	}
-	if len(call.Args) == 0 {
+	if len(req.Args) == 0 {
 		payload["columns"] = columns()
 		payload["default_sort_column"] = "Application"
 		rows := make([][]any, 0)
-		for _, app := range r.Source.Applications() {
+		for _, app := range h.source.Applications() {
 			rows = append(rows, []any{app.Name, app.Instance, app.PID, app.Status, app.HTTP, app.Pools, app.LastSample, app.Restart, app.Detail})
 		}
 		payload["data"] = rows
 	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return r.HandleReject(ctx, call.UID, 500)
-	}
-	r.reply(call.UID, 200, data)
-	return nil
+	return funcapi.RawResponse(payload)
 }
 
 func validArgs(args []string) bool {
@@ -119,15 +130,3 @@ func columns() map[string]any {
 	}
 	return funcapi.Columns(cols, func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c }).BuildColumns()
 }
-
-func (r Router) reply(uid string, code int, data []byte) {
-	r.Output.FUNCRESULT(netdataapi.FunctionResult{UID: uid, Code: strconv.Itoa(code), ContentType: "application/json", ExpireTimestamp: "0", Payload: string(data)})
-}
-func (r Router) HandleReject(_ context.Context, uid string, code int) error {
-	r.reply(uid, code, functions.BuildJSONPayload(code, "Java Function request rejected"))
-	return nil
-}
-
-// Calls read a bounded in-memory snapshot synchronously. There is no queued work.
-func (Router) HandleCancel(context.Context, string) error { return nil }
-func (Router) HandleQuit(context.Context) error           { return nil }

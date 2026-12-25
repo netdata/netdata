@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/stretchr/testify/require"
+)
+
+const jobID = "java:collector:java"
+
+type capture struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Write(p)
+}
+
+func (c *capture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.String()
+}
+
+type testDaemon struct {
+	in    io.WriteCloser
+	out   capture
+	state string
+}
+
+// Exercise the same pluginconfig, discovery, restore and Function paths as
+// the executable. Every successful restore here selects an inactive job.
+func startDaemon(t *testing.T, restore string, liveFile bool) *testDaemon {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc")
+	lib := filepath.Join(root, "lib")
+	stock := filepath.Join(root, "stock")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "java"), 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(stock, "java"), 0700))
+	require.NoError(t, os.Mkdir(lib, 0700))
+	data, err := os.ReadFile("../../plugin/java/config/java.conf")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(stock, "java/java.conf"), data, 0600))
+	if liveFile {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "java/java.conf"), []byte("jobs:\n  - name: java\n    live_instrumentation: true\n"), 0600))
+	}
+	// Send QUIT before canceling the child. Bare EOF is a protocol failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDaemonChild$")
+	cmd.Env = []string{"JAVA_TEST_DAEMON=1", "NETDATA_USER_CONFIG_DIR=" + dir, "NETDATA_STOCK_CONFIG_DIR=" + stock, "NETDATA_LIB_DIR=" + lib, "NETDATA_DYNCFG_RESTORE=" + restore}
+	cmd.Dir = root
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	d := &testDaemon{in: in, state: filepath.Join(lib, "java")}
+	var stderr bytes.Buffer
+	cmd.Stdout = &d.out
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		if restore == "1" {
+			_, _ = io.WriteString(in, "QUIT\n")
+		}
+		_ = in.Close()
+		err := cmd.Wait()
+		if t.Failed() || err != nil {
+			t.Logf("plugin output: %.4096s\nstderr: %.2048s", d.out.String(), stderr.String())
+		}
+		require.NoError(t, err)
+		require.NoFileExists(t, filepath.Join(d.state, "state.json"))
+	})
+	return d
+}
+
+func TestDaemonChild(t *testing.T) {
+	if os.Getenv("JAVA_TEST_DAEMON") == "" {
+		return
+	}
+	buildinfo.UserConfigDir = os.Getenv("NETDATA_USER_CONFIG_DIR")
+	os.Args = []string{"java.plugin", "1"}
+	main()
+}
+
+func (d *testDaemon) wait(t *testing.T, pattern string) []string {
+	t.Helper()
+	re := regexp.MustCompile(pattern)
+	var match []string
+	require.Eventually(t, func() bool {
+		match = re.FindStringSubmatch(d.out.String())
+		return match != nil
+	}, 5*time.Second, 10*time.Millisecond, "waiting for %s", pattern)
+	return match
+}
+
+func (d *testDaemon) request(t *testing.T, id, command string, status int, payload ...string) string {
+	t.Helper()
+	var err error
+	if len(payload) == 0 {
+		_, err = fmt.Fprintf(d.in, "FUNCTION %s 5 %q 0xFFFF \"user=test\"\n", id, command)
+	} else {
+		_, err = fmt.Fprintf(d.in, "FUNCTION_PAYLOAD %s 5 %q 0xFFFF \"user=test\" application/json\n%s\nFUNCTION_PAYLOAD_END\n", id, command, payload[0])
+	}
+	require.NoError(t, err)
+	res := d.wait(t, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
+	require.Equal(t, fmt.Sprint(status), res[1], res[2])
+	return strings.TrimSpace(res[2])
+}
+
+func TestDaemonRequiresRestore(t *testing.T) {
+	d := startDaemon(t, "", true)
+	d.wait(t, "DISABLE\n")
+	require.NotContains(t, d.out.String(), "CONFIG ")
+}
+
+func TestDaemonStockJob(t *testing.T) {
+	d := startDaemon(t, "1", false)
+	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	job := "config " + jobID + " "
+	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
+	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+	d.wait(t, `FUNCTION GLOBAL "java:applications" 5 [^\n]+ 0x0013 100 1`)
+	get := job + "get restore-v1 " + gen + " 2"
+	const off = `{"live_instrumentation":false,"exclude_uids":[]}`
+	require.JSONEq(t, off, d.request(t, "stock", get, 200))
+	const live = `{"live_instrumentation":true,"exclude_uids":[10001]}`
+	d.request(t, "check", job+"test java", 200, live)
+	preview := d.request(t, "preview", job+"userconfig java", 200, live)
+	require.Contains(t, preview, "live_instrumentation: true")
+	require.Contains(t, preview, "10001")
+	d.request(t, "invalid", job+"update restore-v1 "+gen+" 3", 400, `{"live_instrumentation":false,"live_instrumentation":true}`)
+	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
+	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
+	require.NotContains(t, info, `"data"`)
+	table := d.request(t, "data", "java:applications", 200)
+	require.Contains(t, table, `"columns"`)
+	require.Contains(t, table, `"data":[]`)
+	d.request(t, "post", "java:applications", 400, "")
+}
+
+func TestDaemonSavedOffSupersedesLiveFile(t *testing.T) {
+	d := startDaemon(t, "1", true)
+	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	job := "config " + jobID + " "
+	d.request(t, "pending", job+"enable restore-v1 "+gen+" 1", 503)
+	require.NoFileExists(t, filepath.Join(d.state, "state.json"))
+	const off = `{"live_instrumentation":false,"exclude_uids":[10001]}`
+	d.request(t, "restore", job+"restore "+gen+" 2 enabled saved", 202, off)
+	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+	require.JSONEq(t, off, d.request(t, "saved", job+"get restore-v1 "+gen+" 3", 200))
+}
+
+func TestDaemonBlocksInvalidSavedJob(t *testing.T) {
+	d := startDaemon(t, "1", true)
+	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	job := "config " + jobID + " "
+	d.request(t, "invalid", job+"restore "+gen+" 1 enabled saved", 422, `{"live_instrumentation":false,"live_instrumentation":true}`)
+	d.request(t, "restart", job+"restart restore-v1 "+gen+" 2", 503)
+	require.NotContains(t, d.out.String(), "status running")
+}

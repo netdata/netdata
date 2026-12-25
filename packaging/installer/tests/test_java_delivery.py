@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MODULES = ROOT / 'packaging/cmake/Modules'
 PLUGINS = Path('usr/libexec/netdata/plugins.d')
 DATA = Path('usr/share/netdata/java')
-STOCK = Path('usr/lib/netdata/conf.d/java-activation.conf')
+STOCK = Path('usr/lib/netdata/conf.d/java/java.conf')
 NATIVE = (platform.system() == 'Linux' and platform.machine() == 'x86_64'
           and platform.libc_ver()[0] == 'glibc')
 
@@ -119,8 +119,8 @@ endif()
         stage = build / 'stage'
         subprocess.run(['cmake', '--install', build, '--component', 'plugin-java', '--prefix', stage],
                        check=True, capture_output=True)
-        self.assertFalse((stage / 'etc/netdata/java-activation.conf').exists())
-        self.assertIn('activation: off', (stage / STOCK).read_text())
+        self.assertFalse((stage / 'etc/netdata/java/java.conf').exists())
+        self.assertIn('live_instrumentation: false', (stage / STOCK).read_text())
         for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
             self.assertTrue((stage / DATA / name).is_file(), name)
         for path in (PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', DATA / 'runtime/bin/java'):

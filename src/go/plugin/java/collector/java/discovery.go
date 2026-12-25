@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 )
 
@@ -28,7 +27,6 @@ type targetState struct {
 
 type admission struct {
 	instance, application string
-	uid                   uint32
 }
 
 // A missing row can mean a partial scan. Retire only on confirmed exit or reuse.
@@ -66,13 +64,13 @@ func (c *Collector) admit(a attempt) {
 }
 
 func (c *Collector) register(a attempt, admit func(instance, application string)) {
-	if a.Status == protocol.Blocked || a.Process.PriorLoad {
+	if a.Status == protocol.Blocked || a.Process.PriorLoad || !c.allows(a.Process.UID) {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.credentials[sha256.Sum256([]byte(a.Token))] = admission{
-		instance: a.Process.Instance(), application: a.Process.Application, uid: a.Process.UID,
+		instance: a.Process.Instance(), application: a.Process.Application,
 	}
 	admit(a.Process.Instance(), a.Process.Application)
 }
@@ -141,7 +139,7 @@ func (j *journal) recoverPriorLoad(p protocol.Process) (protocol.Process, bool) 
 	return p, false
 }
 
-func (c *Collector) reconcile(j *journal, found []protocol.Process, policy consent.Policy, active string) ([]protocol.Process, error) {
+func (c *Collector) reconcile(j *journal, found []protocol.Process, active string) ([]protocol.Process, error) {
 	live := make(map[string]bool, len(found))
 	// The helper may see a replacement JVM even when the plugin cannot read
 	// /proc/PID/stat. A marker alone is not a current process observation.
@@ -172,8 +170,8 @@ func (c *Collector) reconcile(j *journal, found []protocol.Process, policy conse
 		a, exists := j.state.Attempts[key]
 		t := targetState{Process: p, Residual: exists && a.Status != protocol.Blocked}
 		switch {
-		case !policy.Allows(p.UID):
-			t.Status, t.Detail = "Excluded", "Service account excluded by local policy"
+		case !c.allows(p.UID):
+			t.Status, t.Detail = "Excluded", "Service account excluded by job configuration"
 			c.revoke(key)
 		case markerOnly:
 			t.Status, t.Detail = "Unverified", "Process missing from discovery"
@@ -197,7 +195,7 @@ func (c *Collector) reconcile(j *journal, found []protocol.Process, policy conse
 		}
 		c.setTarget(t)
 	}
-	if c.retireMissing(j, live, observedStart, policy, active) {
+	if c.retireMissing(j, live, observedStart, active) {
 		changed = true
 	}
 	c.mu.Lock()
@@ -215,7 +213,7 @@ func (c *Collector) reconcile(j *journal, found []protocol.Process, policy conse
 
 // A missing JVM may still be running. Preserve its admission until exit or
 // PID reuse is confirmed, and never retire an in-flight attempt.
-func (c *Collector) retireMissing(j *journal, live map[string]bool, observedStart map[int]uint64, policy consent.Policy, active string) bool {
+func (c *Collector) retireMissing(j *journal, live map[string]bool, observedStart map[int]uint64, active string) bool {
 	changed := false
 	for key, a := range j.state.Attempts {
 		if live[key] {
@@ -232,7 +230,7 @@ func (c *Collector) retireMissing(j *journal, live map[string]bool, observedStar
 			Process: a.Process, Status: "Unverified", Detail: "Process missing from discovery",
 			Residual: a.Status != protocol.Blocked,
 		}
-		if !policy.Allows(a.Process.UID) {
+		if !c.allows(a.Process.UID) {
 			c.revoke(key)
 		}
 		c.setTarget(t)

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +97,6 @@ func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := fixtureCollector(runtime, h)
 	old := h.processes[0]
-	policy := consent.Policy{Enabled: true}
 	j, err := openJournal(runtime.StateDir, old.BootID)
 	require.NoError(t, err)
 	defer j.close()
@@ -113,7 +111,7 @@ func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
 	}
 	scan := func(p protocol.Process, active string) []protocol.Process {
 		t.Helper()
-		pending, err := c.reconcile(j, append(peers, p), policy, active)
+		pending, err := c.reconcile(j, append(peers, p), active)
 		require.NoError(t, err)
 		return pending
 	}
@@ -168,7 +166,7 @@ func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
 			} else {
 				other.StartTime--
 			}
-			_, err = c.reconcile(j, []protocol.Process{other}, consent.Policy{Enabled: true}, "")
+			_, err = c.reconcile(j, []protocol.Process{other}, "")
 			require.NoError(t, err)
 			require.Equal(t, protocol.Attached, j.state.Attempts[p.Instance()].Status)
 			require.Len(t, c.credentials, 1)
@@ -180,7 +178,7 @@ func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
 func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	j, err := openJournal(runtime.StateDir, "boot-one")
 	require.NoError(t, err)
 	defer j.close()
@@ -196,8 +194,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 		writeProcessStat(t, runtime, p, "S")
 		found = append(found, p)
 	}
-	policy := consent.Policy{Enabled: true}
-	pending, err := c.reconcile(j, found, policy, "")
+	pending, err := c.reconcile(j, found, "")
 	require.NoError(t, err)
 	req, err := c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
@@ -217,7 +214,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 		assert.Empty(t, a.Token)
 	}
 	// A later partial discovery must not free a slot or issue credentials.
-	pending, err = c.reconcile(j, h.processes, policy, "")
+	pending, err = c.reconcile(j, h.processes, "")
 	require.NoError(t, err)
 	req, err = c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
@@ -225,7 +222,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	assert.Zero(t, len(c.credentials))
 	// A confirmed exit permits exactly the unmarked candidate.
 	writeProcessStat(t, runtime, found[1], "Z")
-	pending, err = c.reconcile(j, h.processes, policy, "")
+	pending, err = c.reconcile(j, h.processes, "")
 	require.NoError(t, err)
 	req, err = c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
@@ -238,12 +235,11 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			runtime, h := runtimeFixture(t)
 			c := New(runtime)
-			c.readPolicy = enabledPolicy
+			c.LiveInstrumentation = true
 			j, err := openJournal(runtime.StateDir, "boot-one")
 			require.NoError(t, err)
 			defer j.close()
-			policy := consent.Policy{Enabled: true}
-			pending, err := c.reconcile(j, h.processes, policy, "")
+			pending, err := c.reconcile(j, h.processes, "")
 			require.NoError(t, err)
 			req, err := c.dispatch(t.Context(), j, pending)
 			require.NoError(t, err)
@@ -253,7 +249,7 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 			p.PriorLoad = true
 			marker := protocol.Process{PID: p.PID, StartTime: p.StartTime, BootID: p.BootID, PriorLoad: true}
 			for _, scan := range []protocol.Process{marker, p} {
-				pending, err = c.reconcile(j, []protocol.Process{scan}, policy, "")
+				pending, err = c.reconcile(j, []protocol.Process{scan}, "")
 				require.NoError(t, err)
 				assert.Empty(t, pending)
 				rows := c.Applications()
@@ -271,7 +267,7 @@ func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		runtime, h := runtimeFixture(t)
 		c := New(runtime)
-		c.readPolicy = enabledPolicy
+		c.LiveInstrumentation = true
 		j, err := openJournal(runtime.StateDir, "boot-one")
 		require.NoError(t, err)
 		t.Cleanup(j.close)
@@ -285,7 +281,7 @@ func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
 			p = protocol.Process{BootID: p.BootID, PID: p.PID, StartTime: p.StartTime}
 		}
 		p.PriorLoad = true
-		pending, err := c.reconcile(j, []protocol.Process{p}, consent.Policy{Enabled: true}, "")
+		pending, err := c.reconcile(j, []protocol.Process{p}, "")
 		require.NoError(t, err)
 		require.Empty(t, pending)
 		after, err := readJournal(runtime.StateDir)
@@ -306,7 +302,7 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runtime, h := runtimeFixture(t)
 			c := New(runtime)
-			c.readPolicy = enabledPolicy
+			c.LiveInstrumentation = true
 			p := h.processes[0]
 			j, err := openJournal(runtime.StateDir, p.BootID)
 			require.NoError(t, err)
@@ -317,7 +313,7 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 			outcome := protocol.AttachResult{Status: protocol.Blocked, Detail: detail}
 			require.NoError(t, c.acknowledge(j, p.Instance(), outcome))
 
-			pending, err := c.reconcile(j, h.processes, consent.Policy{Enabled: true}, "")
+			pending, err := c.reconcile(j, h.processes, "")
 			require.NoError(t, err)
 			require.Empty(t, pending)
 			// A stale queue must not turn a refusal into a second attempt.
@@ -337,7 +333,7 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	j, err := openJournal(runtime.StateDir, "boot-one")
 	require.NoError(t, err)
 	defer j.close()
@@ -354,7 +350,7 @@ func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
 	extra := h.processes[0]
 	extra.PID += maxAttempts
 	extra.PriorLoad = true
-	_, err = c.reconcile(j, append(found, extra), consent.Policy{Enabled: true}, "")
+	_, err = c.reconcile(j, append(found, extra), "")
 	require.NoError(t, err)
 	after, err := readJournal(runtime.StateDir)
 	require.NoError(t, err)

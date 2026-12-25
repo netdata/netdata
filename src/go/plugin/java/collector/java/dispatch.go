@@ -28,11 +28,7 @@ func (c *Collector) dispatch(ctx context.Context, j *journal, pending []protocol
 			c.setTarget(targetState{Process: p, Status: "Deferred", Detail: "Host monitoring limit reached"})
 			continue
 		}
-		policy, err := c.policy()
-		if err != nil {
-			return nil, err
-		}
-		if !policy.Allows(p.UID) {
+		if !c.allows(p.UID) {
 			continue
 		}
 		token, err := newToken()

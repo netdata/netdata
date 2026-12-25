@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The build flag installs the runtime and a stock example. Only a separate
-# operator-owned policy in CONFIG_DIR can authorize instrumentation.
+# Installing the runtime leaves live instrumentation off in the stock job.
 include_guard()
 
 if(ENABLE_PLUGIN_JAVA)
@@ -33,8 +32,8 @@ if(ENABLE_PLUGIN_JAVA)
 
     install(PROGRAMS "${CMAKE_BINARY_DIR}/java.plugin" "${CMAKE_BINARY_DIR}/nd-java-monitor"
             COMPONENT plugin-java DESTINATION ${PLUGINS_DEST})
-    install(FILES src/go/plugin/java/config/java-activation.conf
-            COMPONENT plugin-java DESTINATION ${LIBCONFIG_DEST})
+    install(FILES src/go/plugin/java/config/java.conf
+            COMPONENT plugin-java DESTINATION ${LIBCONFIG_DEST}/java)
     install(FILES src/collectors/java.plugin/opentelemetry-javaagent.properties
             COMPONENT plugin-java DESTINATION ${STOCK_DATA_DEST}/java)
     # Normalize permissions even under a permissive build umask. The target

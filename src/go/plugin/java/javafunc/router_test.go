@@ -3,8 +3,6 @@
 package javafunc
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -13,8 +11,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 type fixture struct{ reads int }
@@ -24,49 +21,59 @@ func (f *fixture) Applications() []Application {
 	return []Application{{Name: "checkout.jar", Instance: "instance", PID: 12, Status: "Collecting", HTTP: "Collecting", Pools: "1 observed", LastSample: "2026-01-03T00:00:00Z", Restart: true}}
 }
 
+func TestRegistration(t *testing.T) {
+	methods := Methods()
+	require.Len(t, methods, 1)
+	require.Equal(t, "java:applications", funcapi.FunctionName("java", methods[0]))
+	require.True(t, methods[0].RequireCloud)
+	require.True(t, methods[0].RawRequest)
+	require.Equal(t, 1, methods[0].Version)
+	require.Equal(t, 5, methods[0].TimeoutSeconds)
+}
+
 func TestReadOnlyProtocol(t *testing.T) {
 	schema := functionSchema(t)
 	for name, test := range map[string]struct {
-		command, access, status string
-		reads                   int
+		command, access string
+		status          int
+		reads           int
 	}{
-		"table":               {Name, "0x13", "200", 1},
-		"info":                {Name + " info", "0xffff", "200", 0},
-		"Cloud live info":     {Name + " info after:-900 before:0", "0x13", "200", 0},
-		"Cloud fixed period":  {Name + " info after:1750000000 before:1750000900", "0x13", "200", 0},
-		"info single bound":   {Name + " info before:0", "0x13", "200", 0},
-		"info no access":      {Name + " info after:-900 before:0", "0x3", "403", 0},
-		"history on data":     {Name + " after:-900 before:0", "0x13", "400", 0},
-		"info unknown option": {Name + " info query:checkout", "0x13", "400", 0},
-		"info extra command":  {Name + " info after:-900 before:0 restart", "0x13", "400", 0},
-		"info missing value":  {Name + " info before:", "0x13", "400", 0},
-		"info invalid time":   {Name + " info after:yesterday", "0x13", "400", 0},
-		"info duplicate time": {Name + " info after:-900 after:-5", "0x13", "400", 0},
-		"no sensitive access": {Name, "0x3", "403", 0},
-		"invalid access":      {Name, "invalid", "403", 0},
-		"start":               {"config java:collector:java:java enable", "0xffff", "404", 0},
-		"restart":             {"config java:collector:java:java restart", "0xffff", "404", 0},
-		"unknown argument":    {Name + " reload", "0xffff", "400", 0},
+		"table":               {"applications", "0x13", 200, 1},
+		"info":                {"applications info", "0xffff", 200, 0},
+		"Cloud live info":     {"applications info after:-900 before:0", "0x13", 200, 0},
+		"Cloud fixed period":  {"applications info after:1750000000 before:1750000900", "0x13", 200, 0},
+		"info single bound":   {"applications info before:0", "0x13", 200, 0},
+		"info no access":      {"applications info after:-900 before:0", "0x3", 403, 0},
+		"history on data":     {"applications after:-900 before:0", "0x13", 400, 0},
+		"info unknown option": {"applications info query:checkout", "0x13", 400, 0},
+		"info extra command":  {"applications info after:-900 before:0 restart", "0x13", 400, 0},
+		"info missing value":  {"applications info before:", "0x13", 400, 0},
+		"info invalid time":   {"applications info after:yesterday", "0x13", 400, 0},
+		"info duplicate time": {"applications info after:-900 after:-5", "0x13", 400, 0},
+		"no sensitive access": {"applications", "0x3", 403, 0},
+		"invalid access":      {"applications", "invalid", 403, 0},
+		"start":               {"start", "0xffff", 404, 0},
+		"restart":             {"restart", "0xffff", 404, 0},
+		"unknown argument":    {"applications reload", "0xffff", 400, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			source := &fixture{}
-			var out bytes.Buffer
-			r := Router{Source: source, Output: netdataapi.New(&out)}
-			r.Register()
-			require.Contains(t, out.String(), "0x13")
-			input := "FUNCTION sample 10 \"" + test.command + "\" " + test.access + " \"method=api\"\nQUIT\n"
-			in, err := functions.NewInputCapsule(strings.NewReader(input))
-			require.NoError(t, err)
-			require.NoError(t, in.Run(context.Background(), r))
+			args := strings.Fields(test.command)
+			response := New(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+				Method:      args[0],
+				Args:        args[1:],
+				Permissions: test.access,
+			})
 			require.Equal(t, test.reads, source.reads)
-			require.Contains(t, out.String(), "FUNCTION_RESULT_BEGIN sample "+test.status+" application/json 0")
-			if test.status != "200" {
+			if test.status != 200 {
+				require.Equal(t, test.status, response.Status)
+				require.Nil(t, response.RawResponse)
 				return
 			}
-			_, body, ok := strings.Cut(out.String(), "application/json 0\n")
-			require.True(t, ok)
+			body, err := json.Marshal(response.RawResponse)
+			require.NoError(t, err)
 			var result map[string]any
-			require.NoError(t, json.Unmarshal([]byte(strings.Split(body, "\n")[0]), &result))
+			require.NoError(t, json.Unmarshal(body, &result))
 			require.NoError(t, schema.Validate(result))
 			require.Equal(t, "table", result["type"])
 			require.Equal(t, float64(200), result["status"])
@@ -89,16 +96,16 @@ func TestReadOnlyProtocol(t *testing.T) {
 
 func TestRejectPayloadBeforeRefresh(t *testing.T) {
 	source := &fixture{}
-	var out bytes.Buffer
-	r := Router{Source: source, Output: netdataapi.New(&out)}
-	input := "FUNCTION_PAYLOAD post 10 \"java:applications\" 0x13 \"method=api\" application/json\n" +
-		"{\"last\":200}\nFUNCTION_PAYLOAD_END\n" +
-		"FUNCTION refresh 10 \"java:applications\" 0x13 \"method=api\"\nQUIT\n"
-	in, err := functions.NewInputCapsule(strings.NewReader(input))
-	require.NoError(t, err)
-	require.NoError(t, in.Run(context.Background(), r))
-	require.Contains(t, out.String(), "FUNCTION_RESULT_BEGIN post 400 ")
-	require.Contains(t, out.String(), "FUNCTION_RESULT_BEGIN refresh 200 ")
+	handler := New(source)
+	req := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013", HasPayload: true}
+	for _, body := range [][]byte{nil, []byte(`{"last":200}`)} {
+		req.Payload = body
+		require.Equal(t, 400, handler.HandleRaw(t.Context(), req).Status)
+	}
+	require.Zero(t, source.reads)
+
+	refresh := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013"}
+	require.Equal(t, 200, handler.HandleRaw(t.Context(), refresh).RawResponse["status"])
 	require.Equal(t, 1, source.reads)
 }
 

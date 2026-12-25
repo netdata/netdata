@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package java monitors local Java applications after explicit host consent.
+// Package java monitors local Java applications when the Java job opts in.
 package java
 
 import (
@@ -11,20 +11,46 @@ import (
 	"sync"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
 //go:embed charts.yaml
 var charts string
 
+//go:embed config_schema.json
+var schema string
+
+func Creator(runtime RuntimeConfig) collectorapi.Creator {
+	return collectorapi.Creator{
+		InstancePolicy:  collectorapi.InstancePolicySingle,
+		StoreFirst:      true,
+		UseTickTime:     true,
+		CreateV2:        func() collectorapi.CollectorV2 { return New(runtime) },
+		Config:          func() any { return defaultConfig() },
+		JobConfigSchema: schema,
+		InputValidator:  configInput{},
+		SharedFunctions: javafunc.Methods,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return javafunc.New(c)
+		},
+	}
+}
+
 const sourceMaxAge = 5 * time.Second
 
 type Collector struct {
 	collectorapi.Base
+	Config       `yaml:",inline" json:""`
+	excluded     map[uint32]bool
 	runtime      RuntimeConfig
 	store        metrix.CollectorStore
 	metrics      instruments
@@ -32,7 +58,6 @@ type Collector struct {
 	helper       helper
 	listen       func(network, address string) (net.Listener, error)
 	isTerminal   func() bool
-	readPolicy   func() (consent.Policy, error)
 	scanInterval time.Duration
 
 	// Admission, removal, new observations and the coverage view share one commit boundary.
@@ -56,19 +81,28 @@ func New(runtime RuntimeConfig) *Collector {
 		helper:       nativeHelper{},
 		listen:       net.Listen,
 		isTerminal:   terminal.IsTerminal,
-		readPolicy:   consent.Read,
+		Config:       *defaultConfig(),
 		scanInterval: time.Minute,
 		credentials:  make(map[[sha256.Size]byte]admission),
 		targets:      make(map[string]targetState),
 	}
 }
 
-func (c *Collector) Configuration() any         { return struct{}{} }
-func (c *Collector) Init(context.Context) error { return c.runtime.validate() }
+func (c *Collector) Init(context.Context) error {
+	excluded, err := c.validate()
+	if err != nil {
+		return err
+	}
+	c.excluded = excluded
+	return nil
+}
+
 func (c *Collector) Check(context.Context) error {
-	_, err := c.policy()
+	_, err := c.validate()
 	return err
 }
+
+func (c *Collector) Configuration() any                          { return c.Config }
 func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(ctx, ready) }
 func (c *Collector) Cleanup(context.Context)                     {}
 func (c *Collector) MetricStore() metrix.CollectorStore          { return c.store }

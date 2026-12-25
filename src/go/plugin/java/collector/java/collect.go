@@ -12,25 +12,17 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !c.LiveInstrumentation {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	policy, err := c.policy()
-	if err != nil {
-		return err
-	}
-	// Collect may be the only check to see a short exclusion. Discard
-	// admission and source baselines together, as the guard would.
-	for _, a := range c.credentials {
-		if !policy.Allows(a.uid) {
-			c.revokeLocked(a.instance)
-		}
-	}
 	var published []ingest.Application
 	for _, app := range c.ingress.Collect(c.now(), sourceMaxAge) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if target, ok := c.targets[app.Instance]; ok && policy.Allows(target.UID) {
+		if target, ok := c.targets[app.Instance]; ok && c.allows(target.UID) {
 			published = append(published, app)
 		}
 	}

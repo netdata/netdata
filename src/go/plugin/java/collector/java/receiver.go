@@ -77,12 +77,7 @@ func (c *Collector) receiver() http.HandlerFunc {
 		}
 		c.mu.Lock()
 		current, stillAdmitted := c.credentials[hash]
-		policy, err := c.policy()
-		if stillAdmitted && err == nil && !policy.Allows(current.uid) {
-			c.revokeLocked(current.instance)
-			stillAdmitted = false
-		}
-		if !stillAdmitted || current != admitted || err != nil || r.Context().Err() != nil {
+		if !stillAdmitted || current != admitted || r.Context().Err() != nil {
 			c.mu.Unlock()
 			http.Error(w, "Java credential retired", http.StatusUnauthorized)
 			return

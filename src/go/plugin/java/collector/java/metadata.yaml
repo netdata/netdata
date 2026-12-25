@@ -42,6 +42,8 @@ modules:
         description: |
           Keep the permissions set by the source installer on `ndsudo` and `nd-java-monitor`.
           Netdata uses `nd-java-monitor` to discover JVMs and run the Attach client as the application user.
+          Only grant these operations to trusted accounts. They can invoke the helper independently
+          of the Java job settings. Authorized Dynamic Configuration editors can opt in for this host.
           Netdata skips root-owned JVMs.
           The application must allow dynamic agent loading.
       default_behavior:
@@ -114,56 +116,54 @@ modules:
               sudo ./netdata-installer.sh --enable-plugin-java
               ```
 
-              This installs the plugin and its private Java runtime. On a fresh installation,
-              monitoring stays off until you enable it in `java-activation.conf`.
-              Pass the build option again when reinstalling from source. Omitting it or using
-              `--disable-plugin-java` skips the build. Neither removes an existing plugin nor
-              withdraws a previous grant. Set `activation: off` before reinstalling if you want
-              monitoring to stop.
+              This installs the plugin and its private Java runtime. Live instrumentation starts off on
+              a fresh installation. Use the Agent and plugin from the same build. The plugin needs an
+              Agent that restores saved job settings before collection starts.
+              Pass the build option again when reinstalling. Omitting it or using
+              `--disable-plugin-java` skips the build and leaves existing files and settings in place.
 
               Keep TCP port 19997 free on IPv4 loopback. If you have disabled new plugins globally,
               allow `java = yes` in the `[plugins]` section of `netdata.conf`.
-          - title: Check the activation policy
+          - title: Choose which applications to monitor
             description: |
-              Use a root-owned `java-activation.conf` readable by Netdata with mode `0644`. After editing,
-              restart Netdata to enable monitoring. Check Java applications in Live for the result.
-              Netdata skips JVMs that started less than ten seconds ago and checks them again on the next scan.
-              Enabling monitoring allows Netdata to contact candidate JVMs to verify the runtime and
-              telemetry settings before deciding whether to load the agent. Exclude service accounts
-              that must avoid this contact before enabling monitoring.
+              Set exclusions before enabling live instrumentation. Netdata can contact candidate JVMs
+              to verify the runtime and telemetry settings before deciding whether to load the agent.
+              JVMs younger than ten seconds wait for another scan.
+              Check **Java applications** in Live for the result.
       configuration:
         file:
-          name: java-activation.conf
-          description: |
-            Use a root-owned file readable by Netdata in the Agent configuration directory.
-            Only root should be able to write it.
+          name: java/java.conf
+          description: Use the Java job in the Agent configuration directory.
         options:
-          description: The local policy applies to this host. You cannot change it from the dashboard.
+          description: |
+            Edit the Java job in Dynamic Configuration or use `java/java.conf` in the Agent configuration
+            directory. Restart Netdata after file changes. A saved UI configuration takes precedence over
+            the entire file job, including exclusions. The earlier experimental activation file is ignored.
+
+            One job named `java` controls monitoring on this host. Test and preview check the configuration
+            without contacting JVMs. Enable and Restart use the current settings.
           folding:
-            title: Activation policy
+            title: Java job settings
             enabled: false
           list:
-            - name: activation
-              description: Set to `live` to authorize inspection and live injection for the combinations above. Set to `off` to stop collection.
+            - name: live_instrumentation
+              description: Set to `true` to inspect and instrument eligible running and future JVMs.
               detailed_description: |
-                One host setting covers eligible JVMs that are already running and those launched
-                later. Netdata checks the exact library versions in the table before loading the
-                agent. It records each attempt and does not retry a refused or uncertain load in
-                the same JVM. Re-enabling monitoring can resume collection from an instrumented
-                JVM without loading the agent again.
+                Netdata checks the exact library versions in the table before loading the agent.
+                It records each attempt and does not retry a refused or uncertain load in the same JVM.
+                Re-enabling monitoring can resume collection without loading the agent again.
 
-                To disable monitoring, set `activation: off` and wait for `java.plugin` to exit.
-                Removing the policy also stops collection and new loads. A load already handed to the
-                JVM may still finish.
+                Save `live_instrumentation: false` to stop collection and new loads. Disabling the job
+                pauses monitoring and keeps the current settings. A load already handed to a JVM may finish.
 
                 :::caution
-                Stopping Netdata leaves `activation: live` in effect. Set `activation: off` before
-                maintenance to prevent new loads into running JVMs when Netdata starts again.
+                Stopping Netdata preserves your settings. Withdraw the opt-in before maintenance to prevent
+                new loads when Netdata starts again. Restart affected applications to unload the agent.
                 :::
 
                 **Before replacing or removing the Java monitoring bundle**
 
-                1. Disable monitoring and wait for `java.plugin` to exit.
+                1. Turn off live instrumentation and verify the effective setting in Dynamic Configuration.
                 2. Run `sudo -u netdata /usr/libexec/netdata/plugins.d/java.plugin --status` to list
                    JVMs that may need a restart. Adjust the installation prefix if necessary. If you
                    customized the Agent's state directory, set `NETDATA_LIB_DIR` to that directory
@@ -173,11 +173,11 @@ modules:
 
                 Keep `var/lib/netdata/java/state.json` private and preserve it across Agent restarts
                 and upgrades. If Netdata loses this file, an empty list cannot rule out a previous
-                load. To resume monitoring after an upgrade, set `activation: live` and restart Netdata.
-              required: true
-              default_value: "off"
+                load. To resume monitoring after an upgrade, enable live instrumentation again.
+              required: false
+              default_value: "false"
             - name: exclude_uids
-              description: List the numeric user IDs of service accounts whose JVMs Netdata must leave alone.
+              description: Skip Linux service accounts by numeric UID. Use unique decimal integers from 1 to 4294967294.
               required: false
               default_value: "[]"
         examples:
@@ -188,20 +188,25 @@ modules:
             - name: Enable application monitoring
               description: Choose this only if every eligible JVM on this host can tolerate a temporary latency spike.
               config: |
-                activation: live
+                jobs:
+                  - name: java
+                    live_instrumentation: true
             - name: Exclude a service account
               description: Skip processes running as user ID 1001. Changing the list cannot unload an agent already in memory.
               config: |
-                activation: live
-                exclude_uids: [1001]
+                jobs:
+                  - name: java
+                    live_instrumentation: true
+                    exclude_uids: [1001]
     troubleshooting:
       errors:
         list:
           - error: No Java application charts appear
-            cause: The plugin is missing, the local policy is invalid or no JVM has exported measurements.
+            cause: The plugin is missing, the job is inactive or no JVM has exported measurements.
             fix: |
-              Verify that you built with `--enable-plugin-java`. Check file ownership and the exact
-              activation value. Restart Netdata and check Java applications in Live.
+              Verify that you built with `--enable-plugin-java`. Check that the job is enabled and
+              `live_instrumentation` is true in Dynamic Configuration. Saved UI settings take precedence
+              over file edits. Check Java applications in Live.
               Allow time for the first requests and two consecutive exports.
           - error: java.plugin removed or replaced, stopping Java monitoring
             when: You removed or replaced the running plugin during a source installation.
@@ -209,7 +214,7 @@ modules:
               Replacing the running plugin stops its receiver. Netdata can keep collecting passive
               JVM metrics while Java application charts stop updating.
             fix: |
-              If you reinstalled the same version and kept `activation: live`, restart Netdata.
+              If you reinstalled the same version and kept live instrumentation enabled, restart Netdata.
               With the original state file intact, collection can resume without restarting the JVM
               or loading the Java agent again. Check that the receiver is listening on `127.0.0.1:19997`
               and that **Last sample** advances for the JVM in **Java applications** in Live.

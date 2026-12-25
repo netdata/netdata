@@ -18,7 +18,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 	"github.com/stretchr/testify/require"
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -28,11 +27,11 @@ import (
 
 func TestExportThroughReceiverAndCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	c.ingress.Admit("fixture-instance", "fixture-service")
 	c.targets["fixture-instance"] = targetState{Process: protocol.Process{Application: "fixture-service", PID: 12, UID: 1001}, Status: protocol.Attached}
 	token := strings.Repeat("a", 64)
-	c.credentials[sha256.Sum256([]byte(token))] = admission{instance: "fixture-instance", application: "fixture-service", uid: 1001}
+	c.credentials[sha256.Sum256([]byte(token))] = admission{instance: "fixture-instance", application: "fixture-service"}
 	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	var req collectorv1.ExportMetricsServiceRequest
@@ -122,7 +121,7 @@ func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
 		h := &waitingHelper{fixtureHelper: &fixtureHelper{}}
 		c := New(RuntimeConfig{})
 		c.helper = h
-		c.readPolicy = enabledPolicy
+		c.LiveInstrumentation = true
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -150,8 +149,6 @@ func TestWithdrawalWhileAttaching(t *testing.T) {
 	c := fixtureCollector(runtime, h)
 	c.helper = helper
 	c.scanInterval = 20 * time.Millisecond
-	var withdrawn atomic.Bool
-	c.readPolicy = func() (consent.Policy, error) { return consent.Policy{Enabled: !withdrawn.Load()}, nil }
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
@@ -164,11 +161,11 @@ func TestWithdrawalWhileAttaching(t *testing.T) {
 	require.Eventually(t, func() bool { return helper.scans.Load() >= 3 }, time.Second, 10*time.Millisecond)
 	before := readState(t, runtime)
 	require.Equal(t, protocol.Unknown, before.Attempts[h.processes[0].Instance()].Status)
-	withdrawn.Store(true)
+	cancel()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, ErrDisabled)
-	case <-ctx.Done():
+		require.NoError(t, err)
+	case <-time.After(time.Second):
 		t.Fatal("withdrawal blocked")
 	}
 	require.Empty(t, c.credentials)
@@ -186,11 +183,15 @@ func TestDefaultOffNeverRunsHelper(t *testing.T) {
 	c := New(runtime)
 	c.helper = h
 	c.isTerminal = func() bool { return false }
-	for _, err := range []error{nil, errors.New("invalid policy")} {
-		c.readPolicy = func() (consent.Policy, error) { return consent.Policy{}, err }
-		require.Error(t, c.Check(t.Context()))
-		require.Error(t, c.Run(t.Context(), func() { t.Fatal("ready without grant") }))
-		require.NoDirExists(t, runtime.StateDir)
-		require.Zero(t, h.count())
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, c.Init(ctx))
+	require.NoError(t, c.Check(ctx))
+	require.NoError(t, c.Collect(ctx))
+	var ready bool
+	require.NoError(t, c.Run(ctx, func() { ready = true; cancel() }))
+	require.True(t, ready)
+	require.NoDirExists(t, runtime.StateDir)
+	require.Zero(t, h.count())
+	require.Empty(t, c.Applications())
 }

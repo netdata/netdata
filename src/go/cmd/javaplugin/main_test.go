@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 
@@ -23,8 +22,8 @@ func TestInformationalOptions(t *testing.T) {
 	}
 
 	for option, want := range map[string][]string{
-		"--help":    {"--status", "--version", "java-activation.conf"},
-		"-h":        {"--status", "--version", "java-activation.conf"},
+		"--help":    {"--status", "--version", "java/java.conf"},
+		"-h":        {"--status", "--version", "java/java.conf"},
 		"--version": {"java.plugin, version: v1.2.3"},
 		"-v":        {"java.plugin, version: v1.2.3"},
 	} {
@@ -38,31 +37,6 @@ func TestInformationalOptions(t *testing.T) {
 			}
 			require.NotContains(t, string(out), "DISABLE")
 		})
-	}
-}
-
-func TestIntervalTick(t *testing.T) {
-	at := func(ms int64) time.Time { return time.UnixMilli(ms) }
-	// Delivery of the first tick slips across the second boundary.
-	// A second tick arrives in the same wall second, then one is missed.
-	due := at(5980)
-	for _, step := range []struct{ wake, slot, next int64 }{
-		{6020, 5000, 6980},
-		{6980, 6000, 7980},
-		{8990, 8000, 9980},
-		{9979, 0, 9980},
-		{9980, 9000, 10980},
-		{6120, 0, 7120},
-		{7120, 7000, 8120},
-	} {
-		tick, next := intervalTick(due, at(step.wake))
-		if step.slot == 0 {
-			require.True(t, tick.IsZero())
-		} else {
-			require.Equal(t, at(step.slot), tick)
-		}
-		require.Equal(t, at(step.next), next)
-		due = next
 	}
 }
 

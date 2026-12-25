@@ -14,8 +14,7 @@ import (
 func (c *Collector) Applications() []javafunc.Application {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	policy, err := c.policy()
-	if err != nil {
+	if !c.LiveInstrumentation {
 		return nil
 	}
 	observed := make(map[string]ingest.Application)
@@ -26,8 +25,8 @@ func (c *Collector) Applications() []javafunc.Application {
 	for key, t := range c.targets {
 		row := javafunc.Application{Name: t.Application, PID: t.PID, Instance: key, Status: t.Status, Detail: t.Detail,
 			HTTP: "Not observed", Pools: "Not observed", LastSample: "Never", Restart: t.Residual}
-		if !policy.Allows(t.UID) {
-			row.Status, row.Detail = "Excluded", "Service account excluded by local policy"
+		if !c.allows(t.UID) {
+			row.Status, row.Detail = "Excluded", "Service account excluded by job configuration"
 		} else if app, ok := observed[key]; ok {
 			row.HTTP, row.Pools = app.HTTP, app.Pools
 			if !app.LastSeen.IsZero() {

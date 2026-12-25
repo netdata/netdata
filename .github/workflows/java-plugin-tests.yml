@@ -59,7 +59,7 @@ jobs:
             -DENABLE_PLUGIN_SCRIPTS=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
             -DENABLE_DBENGINE=OFF -DENABLE_BUNDLED_SQLITE=ON -DUSE_LTO=OFF -DENABLE_LOG2JOURNAL=OFF
           cmake --build build --parallel 4 --target ndsudo java-plugin
-      - name: Verify the staged source install and inactive policy
+      - name: Verify the staged source install and default-off Java job
         run: |
           DESTDIR="$PWD/stage" cmake --install build --component plugin-java
           prefix="$PWD/stage/opt/netdata"
@@ -74,8 +74,8 @@ jobs:
           test -s "$bundle/netdata-javaagent-extension.jar"
           test -s "$bundle/attach/NetdataAttach.class"
           "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
-          test ! -e "$prefix/etc/netdata/java-activation.conf"
-          grep -Fx 'activation: off' "$prefix/usr/lib/netdata/conf.d/java-activation.conf"
+          test ! -e "$prefix/etc/netdata/java/java.conf"
+          grep -Fx '    live_instrumentation: false' "$prefix/usr/lib/netdata/conf.d/java/java.conf"
       - name: Test the Attach client and HikariCP observer
         run: |
           bundle="$PWD/build/java-bundle"

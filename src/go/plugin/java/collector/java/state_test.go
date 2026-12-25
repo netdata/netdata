@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/consent"
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,14 +77,15 @@ func fixtureCollector(runtime RuntimeConfig, helper *fixtureHelper) *Collector {
 	c := New(runtime)
 	c.helper = helper
 	c.listen = helper.listen
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	c.isTerminal = func() bool { return false }
 	return c
 }
 
-func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper) (*Collector, func()) {
+func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, excluded ...uint32) (*Collector, func()) {
 	t.Helper()
 	c := fixtureCollector(runtime, helper)
+	c.ExcludeUIDs = excluded
 	require.NoError(t, c.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -188,17 +188,15 @@ func TestRunRefusesDamagedStateAndInteractiveMutation(t *testing.T) {
 	assert.Zero(t, h.count())
 }
 
-func enabledPolicy() (consent.Policy, error) { return consent.Policy{Enabled: true}, nil }
-
 func TestMissingScanAndRetirement(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	j, err := openJournal(runtime.StateDir, "boot-one")
 	require.NoError(t, err)
 	defer j.close()
 	p := h.processes[0]
-	pending, err := c.reconcile(j, h.processes, consent.Policy{Enabled: true}, "")
+	pending, err := c.reconcile(j, h.processes, "")
 	require.NoError(t, err)
 	req, err := c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
@@ -214,7 +212,7 @@ func TestMissingScanAndRetirement(t *testing.T) {
 		{"42 (java) Z " + strings.Repeat("0 ", 18) + "9876", true},
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"), []byte(tc.stat), 0600))
-		_, err = c.reconcile(j, nil, consent.Policy{Enabled: true}, "")
+		_, err = c.reconcile(j, nil, "")
 		require.NoError(t, err)
 		assert.Equal(t, tc.retire, len(c.credentials) == 0)
 		assert.Equal(t, tc.retire, len(j.state.Attempts) == 0)
@@ -224,7 +222,7 @@ func TestMissingScanAndRetirement(t *testing.T) {
 
 func TestReceiverAuthenticatesBeforeDecodeAndBindsIdentity(t *testing.T) {
 	c := New(RuntimeConfig{})
-	c.readPolicy = enabledPolicy
+	c.LiveInstrumentation = true
 	a := attempt{Process: protocol.Process{PID: 42, StartTime: 1, BootID: "test", Application: "fixture-service"}, Token: strings.Repeat("a", 64)}
 	c.admit(a)
 	send := func(token string, data []byte) int {

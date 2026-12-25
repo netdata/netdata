@@ -8,7 +8,7 @@ Static builds and native packages reject the option.
 The source build installs two executables in `plugins.d`. The long-running `java.plugin`
 receives metrics and publishes charts. It invokes `nd-java-monitor` through the fixed
 `ndsudo` commands `java-discover-v1` for process discovery and `java-attach-v1` for
-supervised attachment. Discovery runs on startup and one minute after each scan finishes.
+supervised attachment. When enabled, discovery runs on startup and one minute after each scan finishes.
 Metric collection runs every second.
 
 The private bundle lives under `usr/share/netdata/java`.
@@ -22,8 +22,10 @@ The private bundle lives under `usr/share/netdata/java`.
 The source installer must run as root to set up privileges. Use a root-owned
 installation prefix. The helper and every directory above it must be free of
 symlinks and group or other write access. Building or installing this plugin
-does not enable live instrumentation. Read the [stock example](../../src/go/plugin/java/config/java-activation.conf)
-before creating a policy.
+leaves live instrumentation off on a fresh install. The [stock job](../../src/go/plugin/java/config/java.conf)
+installs under `usr/lib/netdata/conf.d/java/java.conf`. Use the matching Agent build for saved
+configuration restore. Review [configuration and permissions](../../src/go/plugin/java/README.md)
+before opting in through the UI or the user configuration file.
 
 ## Rebuilding the private bundle
 
