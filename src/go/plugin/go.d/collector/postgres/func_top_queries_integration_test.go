@@ -187,7 +187,7 @@ func TestTopQueriesPeriodIgnoresForeignInfoViewPostgreSQL(t *testing.T) {
 	require.NoError(t, err)
 	db := openTestDB(t, dsn, "pgplans_foreigninfo")
 	for _, stmt := range []string{
-		`CREATE EXTENSION pg_stat_statements VERSION '1.8'`,
+		`CREATE EXTENSION pg_stat_statements VERSION '1.7'`,
 		`CREATE VIEW pg_stat_statements_info AS SELECT 0::bigint AS dealloc, '2001-02-03 04:05+00'::timestamptz AS stats_reset`,
 	} {
 		_, err := db.ExecContext(ctx, stmt)
