@@ -3,6 +3,7 @@
 package privileged
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
 )
@@ -154,7 +154,7 @@ func startupComplete(root string, start uint64) bool {
 	return err == nil && seconds >= float64(start)/100+10
 }
 
-func discover(root, history string) (protocol.Discovery, error) {
+func discover(ctx context.Context, root, history string) (protocol.Discovery, error) {
 	out := protocol.Discovery{Version: protocol.DiscoveryVersion, Processes: []protocol.Process{}}
 	boot, err := bootID(root)
 	if err != nil {
@@ -167,7 +167,6 @@ func discover(root, history string) (protocol.Discovery, error) {
 	defer dir.Close()
 	// Stream procfs in batches: only Java rows count towards the response,
 	// but unrelated processes can greatly outnumber those rows.
-	deadline := time.Now().Add(helperDeadline)
 	for {
 		entries, err := dir.ReadDir(256)
 		if err == io.EOF {
@@ -176,10 +175,10 @@ func discover(root, history string) (protocol.Discovery, error) {
 		if err != nil {
 			return out, err
 		}
-		if time.Now().After(deadline) {
-			return protocol.Discovery{}, errors.New("Java discovery timed out")
-		}
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return protocol.Discovery{}, err
+			}
 			pid, err := strconv.Atoi(entry.Name())
 			if err != nil || pid <= 0 {
 				continue
@@ -194,7 +193,7 @@ func discover(root, history string) (protocol.Discovery, error) {
 			out.Processes = append(out.Processes, *p)
 		}
 	}
-	markers, err := liveAttempts(root, history, boot)
+	markers, err := liveAttempts(ctx, root, history, boot)
 	if err != nil {
 		return protocol.Discovery{}, err
 	}

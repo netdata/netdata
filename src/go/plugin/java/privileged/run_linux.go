@@ -40,7 +40,10 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 		if _, err := os.Lstat(attemptsDir); !os.IsNotExist(err) && trusted(attemptsDir) != nil {
 			return errors.New("cannot verify Java load history")
 		}
-		found, err := discover(procRoot, attemptsDir)
+		ctx, cancel := context.WithTimeout(context.Background(), helperDeadline)
+		defer cancel()
+		go cancelOnEOF(bufio.NewReader(input), cancel)
+		found, err := discover(ctx, procRoot, attemptsDir)
 		if err != nil {
 			return errors.New("cannot discover Java processes")
 		}

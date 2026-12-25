@@ -3,6 +3,7 @@
 package privileged
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -48,7 +49,10 @@ func reserve(dir string, req protocol.AttachRequest) error {
 
 // An unreadable or partial scan is not evidence of exit. Include even those
 // markers whose JVM cannot be inspected, so they still consume a slot.
-func liveAttempts(proc, dir, boot string) (map[int]protocol.Process, error) {
+func liveAttempts(ctx context.Context, proc, dir, boot string) (map[int]protocol.Process, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -58,6 +62,9 @@ func liveAttempts(proc, dir, boot string) (map[int]protocol.Process, error) {
 	}
 	live := make(map[int]protocol.Process)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pid, ticks, ok := strings.Cut(entry.Name(), "-")
 		id, err := strconv.Atoi(pid)
 		if !ok || err != nil || id <= 0 || strconv.Itoa(id) != pid {

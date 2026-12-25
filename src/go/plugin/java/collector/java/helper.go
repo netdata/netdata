@@ -64,18 +64,14 @@ func callHelper(parent context.Context, command string, request, response any) e
 	}
 	_ = input.Close()
 	_ = outputWriter.Close()
-	written := make(chan error, 1)
-	go func() {
-		var err error
-		if request != nil {
-			err = json.NewEncoder(inputWriter).Encode(request)
-		}
-		// EOF signals cancellation. Keep the write end until completion or context withdrawal.
-		if request == nil || err != nil {
-			_ = inputWriter.Close()
-		}
-		written <- err
-	}()
+	// EOF withdraws either operation. Discovery has no request body but
+	// needs the same control pipe until the job stops or the helper exits.
+	var waits []<-chan error
+	if request != nil {
+		written := make(chan error, 1)
+		go func() { written <- json.NewEncoder(inputWriter).Encode(request) }()
+		waits = append(waits, written)
+	}
 	var data []byte
 	decoded := make(chan error, 1)
 	go func() {
@@ -85,7 +81,7 @@ func callHelper(parent context.Context, command string, request, response any) e
 	}()
 	waited := make(chan error, 1)
 	go func() { waited <- process.Wait() }()
-	for _, done := range []<-chan error{written, decoded, waited} {
+	for _, done := range append(waits, decoded, waited) {
 		select {
 		case err := <-done:
 			if err != nil {

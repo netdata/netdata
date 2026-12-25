@@ -22,6 +22,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestDiscoveryWithdrawnByPipeClosure(t *testing.T) {
+	proc, history := t.TempDir(), t.TempDir()
+	boot := filepath.Join(proc, "sys/kernel/random")
+	require.NoError(t, os.MkdirAll(boot, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(boot, "boot_id"), []byte("11111111-1111-1111-1111-111111111111\n"), 0600))
+	marker := filepath.Join(history, "42-100")
+	require.NoError(t, os.WriteFile(marker, nil, 0600))
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer r.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go cancelOnEOF(bufio.NewReader(r), cancel)
+	require.NoError(t, w.Close())
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("closed pipe did not withdraw discovery")
+	}
+	_, err = discover(ctx, proc, history)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = liveAttempts(ctx, proc, history, "boot")
+	require.ErrorIs(t, err, context.Canceled)
+	require.FileExists(t, marker, "withdrawn discovery must not retire markers")
+}
+
 func TestDiscoverNativeBoundary(t *testing.T) {
 	root := t.TempDir()
 	write := func(path, content string) {
@@ -48,7 +74,7 @@ func TestDiscoverNativeBoundary(t *testing.T) {
 	write("self/ns/mnt", "")
 	write("42/ns/mnt", "")
 	history := t.TempDir()
-	found, err := discover(root, history)
+	found, err := discover(t.Context(), root, history)
 	require.NoError(t, err)
 	require.Len(t, found.Processes, 1)
 	p := found.Processes[0]
@@ -56,7 +82,7 @@ func TestDiscoverNativeBoundary(t *testing.T) {
 	require.Equal(t, protocol.DiscoveryVersion, found.Version)
 	require.False(t, p.PriorLoad)
 	require.NoError(t, reserve(history, protocol.AttachRequest{PID: p.PID, StartTime: p.StartTime}))
-	prior, err := discover(root, history)
+	prior, err := discover(t.Context(), root, history)
 	require.NoError(t, err)
 	marked := p
 	marked.PriorLoad = true
@@ -265,7 +291,7 @@ func TestAttemptLifetime(t *testing.T) {
 				require.NoError(t, os.Mkdir(filepath.Join(proc, "42"), 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(proc, "42/stat"), []byte(tt.stat), 0600))
 			}
-			live, err := liveAttempts(proc, dir, req.BootID)
+			live, err := liveAttempts(t.Context(), proc, dir, req.BootID)
 			require.NoError(t, err)
 			require.Equal(t, !tt.retire, live[req.PID].PriorLoad)
 			require.Equal(t, tt.retire, reserve(dir, req) == nil)
