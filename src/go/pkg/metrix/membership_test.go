@@ -5,6 +5,7 @@ package metrix
 import (
 	"context"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -225,4 +226,63 @@ func TestCheckSnapshotInvalidLabels(t *testing.T) {
 	require.PanicsWithValue(t, errMeasureSetLabelKey, func() { checkMembership(t, st, func() { rows.Add("x", nil, reserved) }) })
 	require.PanicsWithValue(t, errDuplicateLabelKey, func() { checkMembership(t, st, func() { rows.Add("x", nil, Label{Key: "site", Value: "west"}) }) })
 	require.False(t, rows.Known("x"))
+}
+
+// A single surviving peer must not keep an entire burst's map alive.
+// Ranging such a map would also scan the empty buckets on every poll.
+func TestRowsReleaseLargeInventory(t *testing.T) {
+	for name, result := range map[string]struct {
+		partial bool
+		abort   bool
+	}{
+		"gradual retirement":        {},
+		"discard partial additions": {partial: true},
+		"abort new additions":       {abort: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := NewCollectorStore()
+			rows := NewRows[int](st.Write().SnapshotMeter("svc"), "peers", "count")
+			cy := cycleController(t, st)
+			add := func(n int) {
+				for i := range n {
+					rows.Add(i, nil, Label{Key: "id", Value: strconv.Itoa(i)})
+				}
+			}
+			cy.BeginCycle()
+			add(1)
+			rows.EndListing(true)
+			require.NoError(t, cy.CommitCycleSuccess())
+
+			cy.BeginCycle()
+			add(2048)
+			burst := rows.members
+			rows.EndListing(!result.partial)
+			if result.abort {
+				cy.AbortCycle()
+			} else {
+				require.NoError(t, cy.CommitCycleSuccess())
+			}
+			if !result.abort && !result.partial {
+				for n := 1024; n >= 1; n /= 2 {
+					cy.BeginCycle()
+					add(n)
+					rows.EndListing(true)
+					require.NoError(t, cy.CommitCycleSuccess())
+				}
+			}
+
+			require.True(t, rows.Known(0))
+			require.False(t, rows.Known(1))
+			cy.BeginCycle()
+			add(1)
+			rows.Add(-1, nil, Label{Key: "id", Value: "new"})
+			rows.EndListing(true)
+			require.NoError(t, cy.CommitCycleSuccess())
+			require.True(t, rows.Known(-1))
+			mustMeasureSet(t, st.Read(), "svc.peers", Labels{"id": "0"}, []float64{math.NaN()})
+			// A new admission should no longer write into the old backing map.
+			_, reused := burst[-1]
+			require.False(t, reused)
+		})
+	}
 }

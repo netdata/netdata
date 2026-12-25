@@ -218,13 +218,16 @@ type cycleFrame struct {
 }
 
 const (
-	// Go maps retain their capacity after clearing. Discard a frame when a cycle stages
-	// less than 1/frameShrinkRatio of its peak entry count.
-	frameShrinkRatio = 4
-	// frameShrinkMinPeak exempts small frames: at fewer than 1024 staged entries the retained
-	// capacity is a few hundred KB at most, cheaper to keep than to regrow.
+	// Below 1024 entries a small frame or inventory is cheaper to keep than to regrow.
 	frameShrinkMinPeak = 1024
+	frameShrinkRatio   = 4
 )
+
+// Deleting keys leaves the backing map sized for its peak. Release large
+// buffers after a substantial drop, including one spread over many cycles.
+func shouldShrink(peak, live int) bool {
+	return peak >= frameShrinkMinPeak && live*frameShrinkRatio < peak
+}
 
 func (f *cycleFrame) stagedCount() int {
 	return f.gaugeSlab.len() + f.counterSlab.len() + len(f.histograms) + len(f.summaries) + len(f.stateSet) +
@@ -242,7 +245,7 @@ func (f *cycleFrame) recycle() bool {
 	// Zero the slabs even when the frame is dropped: a boundSeries may still point into them.
 	f.gaugeSlab.reset()
 	f.counterSlab.reset()
-	if f.peakStaged >= frameShrinkMinPeak && staged*frameShrinkRatio < f.peakStaged {
+	if shouldShrink(f.peakStaged, staged) {
 		return false
 	}
 

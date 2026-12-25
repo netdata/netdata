@@ -4,6 +4,7 @@ package metrix
 
 import (
 	"fmt"
+	"maps"
 	"math"
 )
 
@@ -23,13 +24,14 @@ type memberState struct {
 // the whole Check or collection, as does leaving added rows unfinished.
 // One writer calls Add, then EndListing or EndPoll even for empty results.
 type Rows[K comparable] struct {
-	output   *snapshotMeasureSetGaugeInstrument
-	gap      MeasureSetPoint
-	members  map[K]*memberState
-	staged   bool // registered with this transaction
-	ready    bool // EndListing or EndPoll has run
-	checking bool
-	added    bool // a new key may collide with a retained row
+	output      *snapshotMeasureSetGaugeInstrument
+	gap         MeasureSetPoint
+	members     map[K]*memberState
+	peakMembers int
+	staged      bool // registered with this transaction
+	ready       bool // EndListing or EndPoll has run
+	checking    bool
+	added       bool // a new key may collide with a retained row
 }
 
 // NewRows declares one snapshot gauge measure set with a fixed field schema.
@@ -148,6 +150,7 @@ func (g *Rows[K]) finish(complete bool, retireAfter int) {
 }
 
 func (g *Rows[K]) endMembership(commit bool) {
+	g.peakMembers = max(g.peakMembers, len(g.members))
 	for key, row := range g.members {
 		if commit && g.ready {
 			row.known, row.misses = row.nextMisses >= 0, row.nextMisses
@@ -159,8 +162,15 @@ func (g *Rows[K]) endMembership(commit bool) {
 		row.present = false
 		row.values = row.values[:0]
 	}
-	if len(g.members) == 0 {
+	live := len(g.members)
+	if live == 0 {
 		g.members = nil
+		g.peakMembers = 0
+	} else if shouldShrink(g.peakMembers, live) {
+		survivors := make(map[K]*memberState, live)
+		maps.Copy(survivors, g.members)
+		g.members = survivors
+		g.peakMembers = live
 	}
 	g.staged, g.ready, g.checking, g.added = false, false, false, false
 }
