@@ -7,6 +7,8 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -175,6 +177,14 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 			wantChoice: "Number of Calls, since last reset",
 			wantHelp:   "cost the most, from performance_schema",
 		},
+		"start is slow": {
+			columns: withFirstSeen,
+			mockStart: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(startQuery).WillDelayFor(time.Hour).WillReturnRows(sqlmock.NewRows(nil))
+			},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "cost the most, from performance_schema",
+		},
 		"server without the column": {
 			columns:    []string{"DIGEST", "COUNT_STAR"},
 			mockStart:  func(sqlmock.Sqlmock) {},
@@ -184,28 +194,32 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
-			mock.ExpectQuery(regexp.QuoteMeta(querySelectPerformanceSchema)).
-				WillReturnRows(sqlmock.NewRows([]string{"@@performance_schema"}).AddRow("ON"))
-			names := sqlmock.NewRows([]string{"COLUMN_NAME"})
-			for _, column := range test.columns {
-				names.AddRow(column)
-			}
-			mock.ExpectQuery("FROM information_schema.COLUMNS").WillReturnRows(names)
-			mock.ExpectQuery("ORDER BY `calls` DESC").WillReturnRows(sqlmock.NewRows(nil))
-			test.mockStart(mock)
-			deps := newTestDeps()
-			deps.setDB(db)
+			synctest.Test(t, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer func() { _ = db.Close() }()
+				mock.ExpectQuery(regexp.QuoteMeta(querySelectPerformanceSchema)).
+					WillReturnRows(sqlmock.NewRows([]string{"@@performance_schema"}).AddRow("ON"))
+				names := sqlmock.NewRows([]string{"COLUMN_NAME"})
+				for _, column := range test.columns {
+					names.AddRow(column)
+				}
+				mock.ExpectQuery("FROM information_schema.COLUMNS").WillReturnRows(names)
+				mock.ExpectQuery("ORDER BY `calls` DESC").WillReturnRows(sqlmock.NewRows(nil))
+				test.mockStart(mock)
+				deps := newTestDeps()
+				deps.setDB(db)
 
-			resp := newTestTopQueriesHandler(deps).collectData(t.Context(), "calls")
+				start := time.Now()
+				resp := newTestTopQueriesHandler(deps).collectData(t.Context(), "calls")
 
-			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Contains(t, resp.Help, test.wantHelp)
-			require.Len(t, resp.RequiredParams, 1)
-			assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
-			assert.NoError(t, mock.ExpectationsWereMet())
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.LessOrEqual(t, time.Since(start), periodReadTimeout)
+				assert.Contains(t, resp.Help, test.wantHelp)
+				require.Len(t, resp.RequiredParams, 1)
+				assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
 		})
 	}
 }

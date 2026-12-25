@@ -4,9 +4,13 @@ package clickhousefunc
 
 import (
 	"context"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
+
+// periodReadTimeout bounds the read of the period. A response that has its rows does not wait longer for a date.
+const periodReadTimeout = 500 * time.Millisecond
 
 // oldestLoggedDay returns the first day in system.query_log, such as 2026-12-20, or "" when it cannot be read.
 func (f *funcTopQueries) oldestLoggedDay(ctx context.Context, logColumns map[string]bool) string {
@@ -15,6 +19,8 @@ func (f *funcTopQueries) oldestLoggedDay(ctx context.Context, logColumns map[str
 	if !logColumns["event_date"] {
 		return ""
 	}
+	ctx, cancel := context.WithTimeout(ctx, periodReadTimeout)
+	defer cancel()
 	var result queryResult
 	if err := f.router.deps.QueryJSON(ctx, query, &result); err != nil || len(result.Data) == 0 {
 		return ""

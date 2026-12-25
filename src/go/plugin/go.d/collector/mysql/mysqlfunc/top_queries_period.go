@@ -11,6 +11,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
+// periodReadTimeout bounds the read of the period. A response that has its rows does not wait longer for a date.
+const periodReadTimeout = 500 * time.Millisecond
+
 // readStatementsStart returns when the first statement of the digest table was counted, or the zero time when the
 // server does not tell. The table starts empty when the server starts and after a truncation.
 func (f *funcTopQueries) readStatementsStart(ctx context.Context, availableCols map[string]bool) time.Time {
@@ -26,6 +29,8 @@ FROM performance_schema.events_statements_summary_by_digest`
 	if err != nil {
 		return time.Time{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, periodReadTimeout)
+	defer cancel()
 	var seconds sql.NullFloat64
 	if err := db.QueryRowContext(ctx, query).Scan(&seconds); err != nil || seconds.Float64 <= 0 {
 		return time.Time{}

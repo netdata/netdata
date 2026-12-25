@@ -53,17 +53,22 @@ func (c *statsViewCache) forget() {
 
 // detectStatsView detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. It returns a zero statsView when neither is installed.
+//
+// A grant on the column with the time of the last reset is enough. The column is looked up in pg_attribute, because
+// has_column_privilege fails for the name of a column that another user's view does not have.
 func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	const query = `SELECT extname, nspname, untrusted_owner, EXISTS (
 	SELECT 1 FROM pg_catalog.pg_class c
 	JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) c.oid
+	JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
 	WHERE c.relnamespace OPERATOR(pg_catalog.=) provider.extnamespace
 	AND c.relname OPERATOR(pg_catalog.=) '` + statsInfoView + `'
 	AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
 	AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
 	AND d.refobjid OPERATOR(pg_catalog.=) provider.oid
 	AND d.deptype OPERATOR(pg_catalog.=) 'e'
-	AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+	AND a.attname OPERATOR(pg_catalog.=) 'stats_reset'
+	AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
 )
 FROM (` + preferredStatsProviderSQL + `) provider`
 
@@ -201,7 +206,7 @@ func (f *funcTopQueries) resolveColumns(
 	stats := detectedStats{
 		view:    src,
 		columns: viewCols,
-		period:  readStatsPeriod(ctx, db, src),
+		period:  undatedPeriod(src),
 	}
 	f.views.store(stats)
 	return stats, cols, nil
@@ -256,6 +261,10 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	if err := rows.Err(); err != nil {
 		return timeout.queryError(ctx, err, "rows iteration error")
 	}
+
+	// All rows are read, so the connection is free.
+	stats.period = readStatsPeriod(ctx, db, stats.view)
+	f.views.store(stats)
 
 	cs := topQueriesColumnSet(decorateTopQueriesColumns(cols))
 

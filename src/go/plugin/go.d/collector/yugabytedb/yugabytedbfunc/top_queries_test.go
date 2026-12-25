@@ -5,6 +5,7 @@ package yugabytedbfunc
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -69,13 +70,16 @@ func TestTopQueries_NamesThePeriod(t *testing.T) {
 	const resetQuery = `SELECT stats_reset FROM pg_catalog\.pg_stat_statements_info`
 
 	for name, test := range map[string]struct {
+		timeColumn string
+		hasInfo    bool
 		mock       func(mock sqlmock.Sqlmock)
 		wantChoice string
 		wantHelp   string
 	}{
 		"last reset": {
+			timeColumn: "total_exec_time",
+			hasInfo:    true,
 			mock: func(mock sqlmock.Sqlmock) {
-				expectStatementsView(mock, "total_exec_time", true)
 				reset := time.Date(2026, 12, 21, 1, 5, 9, 0, time.FixedZone("", 11*60*60))
 				mock.ExpectQuery(resetQuery).WillReturnRows(sqlmock.NewRows([]string{"stats_reset"}).AddRow(reset))
 			},
@@ -83,33 +87,48 @@ func TestTopQueries_NamesThePeriod(t *testing.T) {
 			wantHelp:   "on this node since 2026-12-20 14:05 UTC, when the statistics were last reset",
 		},
 		"server without the time of the last reset": {
-			mock: func(mock sqlmock.Sqlmock) {
-				expectStatementsView(mock, "total_time", false)
-			},
+			timeColumn: "total_time",
+			mock:       func(sqlmock.Sqlmock) {},
 			wantChoice: "Calls, since last reset",
 			wantHelp:   "on this node since the statistics were last reset",
 		},
 		"time of the last reset cannot be read": {
+			timeColumn: "total_exec_time",
+			hasInfo:    true,
 			mock: func(mock sqlmock.Sqlmock) {
-				expectStatementsView(mock, "total_exec_time", true)
 				mock.ExpectQuery(resetQuery).WillReturnError(errors.New("permission denied"))
+			},
+			wantChoice: "Calls, since last reset",
+			wantHelp:   "on this node since the statistics were last reset",
+		},
+		"time of the last reset is slow": {
+			timeColumn: "total_exec_time",
+			hasInfo:    true,
+			mock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(resetQuery).WillDelayFor(time.Hour).WillReturnRows(sqlmock.NewRows(nil))
 			},
 			wantChoice: "Calls, since last reset",
 			wantHelp:   "on this node since the statistics were last reset",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			router, mock, _ := newTestRouter(t, FunctionsConfig{})
-			test.mock(mock)
-			mock.ExpectQuery("FROM pg_stat_statements s").WillReturnRows(sqlmock.NewRows(nil))
+			synctest.Test(t, func(t *testing.T) {
+				router, mock, _ := newTestRouter(t, FunctionsConfig{})
+				expectStatementsView(mock, test.timeColumn, test.hasInfo)
+				// The time is optional, so its read follows the rows and cannot take their time.
+				mock.ExpectQuery("FROM pg_stat_statements s").WillReturnRows(sqlmock.NewRows(nil))
+				test.mock(mock)
 
-			resp := router.Handle(t.Context(), topQueriesMethodID, nil)
+				start := time.Now()
+				resp := router.Handle(t.Context(), topQueriesMethodID, nil)
 
-			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Contains(t, resp.Help, test.wantHelp)
-			require.Len(t, resp.RequiredParams, 1)
-			assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
-			assert.NoError(t, mock.ExpectationsWereMet())
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.LessOrEqual(t, time.Since(start), describeTimeout)
+				assert.Contains(t, resp.Help, test.wantHelp)
+				require.Len(t, resp.RequiredParams, 1)
+				assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
 		})
 	}
 }

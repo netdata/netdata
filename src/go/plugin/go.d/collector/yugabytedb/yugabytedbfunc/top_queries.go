@@ -102,14 +102,20 @@ func adaptTopQueries(ctx context.Context, db *sql.DB, view tableView) (tableView
 		view.query = strings.ReplaceAll(view.query, "_exec_time", "_time")
 	}
 	if hasInfo {
-		// Without the time, the declared texts still say what the numbers cover.
-		var lastReset time.Time
-		if err := db.QueryRowContext(ctx, lastResetSQL).Scan(&lastReset); err == nil {
-			view.help = topQueriesHelp(lastReset)
-			view.params = []funcapi.ParamConfig{topQueriesSortParam(lastReset)}
-		}
+		view.describe = describeLastReset
 	}
 	return view, nil
+}
+
+// describeLastReset names the time of the last reset. Without it, the declared texts still say what the numbers cover.
+func describeLastReset(ctx context.Context, db *sql.DB, view tableView) tableView {
+	var lastReset time.Time
+	if err := db.QueryRowContext(ctx, lastResetSQL).Scan(&lastReset); err != nil {
+		return view
+	}
+	view.help = topQueriesHelp(lastReset)
+	view.params = []funcapi.ParamConfig{topQueriesSortParam(lastReset)}
+	return view
 }
 
 var topQueriesColumns = []queryColumn{

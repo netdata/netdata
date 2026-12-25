@@ -92,7 +92,7 @@ func expectViewColumns(mock sqlmock.Sqlmock, src statsView, view map[string]bool
 	mock.ExpectQuery(`information_schema`).WithArgs(src.schema, string(src.name)).WillReturnRows(rows)
 }
 
-// expectRetainedBuckets answers the read of the pg_stat_monitor settings that follows the read of its columns.
+// expectRetainedBuckets answers the read of the pg_stat_monitor settings that follows the read of the rows.
 func expectRetainedBuckets(mock sqlmock.Sqlmock, seconds int64) {
 	mock.ExpectQuery(`pg_stat_monitor\.pgsm_max_buckets`).WillReturnRows(sqlmock.NewRows([]string{"seconds"}).AddRow(seconds))
 }

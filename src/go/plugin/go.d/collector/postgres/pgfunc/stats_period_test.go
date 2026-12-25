@@ -5,6 +5,7 @@ package pgfunc
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -51,6 +52,15 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 			wantChoice: "Number of Calls, since last reset",
 			wantHelp:   "since the statistics were last reset",
 		},
+		"time of the last reset is slow": {
+			view: pgssWithInfo,
+			cols: pgssColumns111,
+			mock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(resetQuery).WillDelayFor(time.Hour).WillReturnRows(sqlmock.NewRows(nil))
+			},
+			wantChoice: "Number of Calls, since last reset",
+			wantHelp:   "since the statistics were last reset",
+		},
 		"pg_stat_monitor": {
 			view:       pgsmSource,
 			cols:       pgsmColumns24,
@@ -70,24 +80,46 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			r, mock := newMockRouter(t)
-			expectStatsSource(mock, test.view)
-			expectViewColumns(mock, test.view, test.cols)
-			test.mock(mock)
-			mock.ExpectQuery("GROUP BY").WillReturnRows(sqlmock.NewRows(nil))
+			synctest.Test(t, func(t *testing.T) {
+				r, mock := newMockRouter(t)
+				expectStatsSource(mock, test.view)
+				expectViewColumns(mock, test.view, test.cols)
+				// The period is optional, so its read follows the rows and cannot take their time.
+				mock.ExpectQuery("GROUP BY").WillReturnRows(sqlmock.NewRows(nil))
+				test.mock(mock)
 
-			resp := r.Handle(t.Context(), topQueriesMethodID, nil)
-			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Contains(t, resp.Help, test.wantHelp)
-			assert.Equal(t, test.wantChoice, sortChoice(t, resp.RequiredParams, "calls"))
+				start := time.Now()
+				resp := r.Handle(t.Context(), topQueriesMethodID, nil)
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.LessOrEqual(t, time.Since(start), periodReadTimeout)
+				assert.Contains(t, resp.Help, test.wantHelp)
+				assert.Equal(t, test.wantChoice, sortChoice(t, resp.RequiredParams, "calls"))
 
-			// The next info request lists the same choices without a query.
-			params, err := r.MethodParams(t.Context(), topQueriesMethodID)
-			require.NoError(t, err)
-			assert.Equal(t, resp.RequiredParams, params)
-			assert.NoError(t, mock.ExpectationsWereMet())
+				// The next info request lists the same choices without a query.
+				params, err := r.MethodParams(t.Context(), topQueriesMethodID)
+				require.NoError(t, err)
+				assert.Equal(t, resp.RequiredParams, params)
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
 		})
 	}
+}
+
+// A first info request shares its deadline with the data request that follows, so it does not read the period.
+func TestFuncTopQueries_FirstInfoRequestDoesNotReadThePeriod(t *testing.T) {
+	view := pgssSource
+	view.hasInfo = true
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock, view)
+	expectViewColumns(mock, view, pgssColumns111)
+	// Top Queries ignores a failed read of this view, so an unexpected one would not fail the request.
+	mock.ExpectQuery(statsInfoView)
+
+	params, err := r.MethodParams(t.Context(), topQueriesMethodID)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Number of Calls, since last reset", sortChoice(t, params, "calls"))
+	require.ErrorContains(t, mock.ExpectationsWereMet(), statsInfoView, "only the read of this view is left")
 }
 
 func TestWholeUnits(t *testing.T) {

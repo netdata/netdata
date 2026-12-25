@@ -168,6 +168,91 @@ func TestTopQueriesPeriodPostgreSQL(t *testing.T) {
 	assert.Equal(t, "Number of Calls, "+want, sortChoiceName(t, callTopQueries(t, newTestCollector(t, cluster.dsn), "calls"), "calls"))
 }
 
+// Only the date comes from pg_stat_statements_info, so a transaction that locks this view alone must not cost the rows.
+func TestTopQueriesPeriodLockedInfoViewPostgreSQL(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
+	if cluster.version < 140000 {
+		t.Skip("needs pg_stat_statements_info (PostgreSQL 14+)")
+	}
+	const undated = "Number of Calls, since last reset"
+	c := newTestCollector(t, cluster.dsn)
+	dated := sortChoiceName(t, callTopQueries(t, c, "calls"), "calls")
+	require.NotEqual(t, undated, dated)
+
+	tx, err := cluster.admin.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(t.Context(), `ALTER VIEW pg_stat_statements_info OWNER TO CURRENT_USER`)
+	require.NoError(t, err)
+
+	for name, c := range map[string]*Collector{
+		"job with an earlier request": c,
+		"new job":                     newTestCollector(t, cluster.dsn),
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := callTopQueries(t, c, "calls")
+			assert.NotEmpty(t, functionRows(t, resp))
+			assert.Equal(t, undated, sortChoiceName(t, resp, "calls"))
+		})
+	}
+
+	require.NoError(t, tx.Rollback())
+	assert.Equal(t, dated, sortChoiceName(t, callTopQueries(t, c, "calls"), "calls"))
+}
+
+func TestTopQueriesPeriodPrivilegesPostgreSQL(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
+	if cluster.version < 140000 {
+		t.Skip("needs pg_stat_statements_info (PostgreSQL 14+)")
+	}
+	ctx := t.Context()
+	password := rand.Text()
+	role := cluster.createLogin(t, "pgplans_infogrants", password)
+	cluster.createDatabase(t, "pgplans_infogrants")
+	db := openTestDB(t, cluster.dsn, "pgplans_infogrants")
+	for _, stmt := range []string{
+		`CREATE EXTENSION pg_stat_statements`,
+		`REVOKE SELECT ON pg_stat_statements_info FROM PUBLIC`,
+		`SELECT pg_stat_statements_reset()`,
+	} {
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	var reset time.Time
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT stats_reset FROM pg_stat_statements_info`).Scan(&reset))
+	dated := "since " + reset.UTC().Format(time.DateOnly)
+
+	for name, test := range map[string]struct {
+		grant      string
+		wantChoice string
+		wantHelp   string
+	}{
+		"the view":            {grant: "SELECT", wantChoice: dated, wantHelp: dated},
+		"the date":            {grant: "SELECT (stats_reset)", wantChoice: dated, wantHelp: dated},
+		"all columns by name": {grant: "SELECT (dealloc, stats_reset)", wantChoice: dated, wantHelp: dated},
+		"another column": {
+			grant:      "SELECT (dealloc)",
+			wantChoice: "since last reset",
+			wantHelp:   "since the statistics were last reset",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := db.ExecContext(ctx, `GRANT `+test.grant+` ON pg_stat_statements_info TO `+role)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, err := db.ExecContext(context.WithoutCancel(ctx), `REVOKE SELECT ON pg_stat_statements_info FROM `+role)
+				assert.NoError(t, err)
+			})
+			c := newTestCollector(t, testRoleDSN(t, cluster.dsn, "pgplans_infogrants", "pgplans_infogrants", password))
+
+			resp := callTopQueries(t, c, "calls")
+
+			assert.Equal(t, "Number of Calls, "+test.wantChoice, sortChoiceName(t, resp, "calls"))
+			assert.Contains(t, resp.Help, test.wantHelp)
+		})
+	}
+}
+
 // An extension older than 1.9 has no pg_stat_statements_info. A view with that name can come from any user who may create
 // objects in the schema, and reading it would run that user's functions as the monitoring user.
 func TestTopQueriesPeriodIgnoresForeignInfoViewPostgreSQL(t *testing.T) {
@@ -178,17 +263,27 @@ func TestTopQueriesPeriodIgnoresForeignInfoViewPostgreSQL(t *testing.T) {
 	_, err := admin.ExecContext(ctx, `CREATE DATABASE pgplans_foreigninfo`)
 	require.NoError(t, err)
 	db := openTestDB(t, dsn, "pgplans_foreigninfo")
-	for _, stmt := range []string{
-		`CREATE EXTENSION pg_stat_statements VERSION '1.7'`,
-		`CREATE VIEW pg_stat_statements_info AS SELECT 0::bigint AS dealloc, '2001-02-03 04:05+00'::timestamptz AS stats_reset`,
+	_, err = db.ExecContext(ctx, `CREATE EXTENSION pg_stat_statements VERSION '1.7'`)
+	require.NoError(t, err)
+
+	for name, columns := range map[string]string{
+		"with the columns of the extension's view": `0::bigint AS dealloc, '2001-02-03 04:05+00'::timestamptz AS stats_reset`,
+		"with other columns":                       `1 AS other`,
 	} {
-		_, err := db.ExecContext(ctx, stmt)
-		require.NoError(t, err, stmt)
+		t.Run(name, func(t *testing.T) {
+			for _, stmt := range []string{
+				`DROP VIEW IF EXISTS pg_stat_statements_info`,
+				`CREATE VIEW pg_stat_statements_info AS SELECT ` + columns,
+			} {
+				_, err := db.ExecContext(ctx, stmt)
+				require.NoError(t, err, stmt)
+			}
+
+			resp := callTopQueries(t, newTestCollector(t, testDatabaseDSN(t, dsn, "pgplans_foreigninfo")), "calls")
+
+			assert.Equal(t, "Number of Calls, since last reset", sortChoiceName(t, resp, "calls"))
+		})
 	}
-
-	resp := callTopQueries(t, newTestCollector(t, testDatabaseDSN(t, dsn, "pgplans_foreigninfo")), "calls")
-
-	assert.Equal(t, "Number of Calls, since last reset", sortChoiceName(t, resp, "calls"))
 }
 
 func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
@@ -263,10 +358,14 @@ func TestTopQueriesPgStatMonitorAggregation(t *testing.T) {
 	}
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
-	var bucketSeconds int
-	require.NoError(t, admin.QueryRowContext(ctx,
-		`SELECT setting::int FROM pg_settings WHERE name = 'pg_stat_monitor.pgsm_bucket_time'`).Scan(&bucketSeconds))
+	var bucketSeconds, maxBuckets int
+	for name, value := range map[string]*int{"pgsm_bucket_time": &bucketSeconds, "pgsm_max_buckets": &maxBuckets} {
+		require.NoError(t, admin.QueryRowContext(ctx,
+			`SELECT setting::int FROM pg_settings WHERE name = 'pg_stat_monitor.' || $1`, name).Scan(value))
+	}
 	require.LessOrEqual(t, bucketSeconds, 2, "the test needs short buckets (pg_stat_monitor.pgsm_bucket_time)")
+	retainedSeconds := maxBuckets * bucketSeconds
+	require.Less(t, retainedSeconds, 60, "the test needs less than a minute of buckets (pg_stat_monitor.pgsm_max_buckets)")
 	_, err := admin.ExecContext(ctx, `SELECT pg_stat_monitor_reset()`)
 	require.NoError(t, err)
 
@@ -318,10 +417,7 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 		assert.InDelta(t, wantStddev, v, 1e-6)
 	}
 
-	var maxBuckets int
-	require.NoError(t, admin.QueryRowContext(ctx,
-		`SELECT setting::int FROM pg_settings WHERE name = 'pg_stat_monitor.pgsm_max_buckets'`).Scan(&maxBuckets))
-	assert.Equal(t, fmt.Sprintf("Number of Calls, last %d seconds", maxBuckets*bucketSeconds), sortChoiceName(t, resp, "calls"))
+	assert.Equal(t, fmt.Sprintf("Number of Calls, last %d seconds", retainedSeconds), sortChoiceName(t, resp, "calls"))
 
 	var oldestBucket time.Time
 	require.NoError(t, admin.QueryRowContext(ctx, `

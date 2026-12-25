@@ -19,9 +19,23 @@ type statsPeriod struct {
 	help   string
 }
 
-// readStatsPeriod reads the period from the database. When the database does not know it or the read fails, the texts
-// describe the period without a date: Top Queries does not fail because of them.
+// periodReadTimeout bounds the read of the period. A response that has its rows does not wait longer for a date.
+const periodReadTimeout = 500 * time.Millisecond
+
+// undatedPeriod describes the period of the view without a read from the database.
+func undatedPeriod(view statsView) statsPeriod {
+	if view.name == extPgStatMonitor {
+		return retainedBucketsPeriod(0)
+	}
+	return sinceResetPeriod(time.Time{})
+}
+
+// readStatsPeriod reads the period from the database. When the database does not know it or the read fails, it returns
+// the undated period: Top Queries does not fail because of these texts. Call it after the rows are read, because the
+// read can wait for a lock that does not stop the statistics view, such as that of ALTER VIEW pg_stat_statements_info.
 func readStatsPeriod(ctx context.Context, db queryer, view statsView) statsPeriod {
+	ctx, cancel := context.WithTimeout(ctx, periodReadTimeout)
+	defer cancel()
 	if view.name == extPgStatMonitor {
 		return retainedBucketsPeriod(readRetainedBuckets(ctx, db))
 	}

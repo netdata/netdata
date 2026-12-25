@@ -15,6 +15,9 @@ import (
 
 const paramSort = "__sort"
 
+// describeTimeout bounds tableView.describe. A response that has its rows does not wait longer for its texts.
+const describeTimeout = 500 * time.Millisecond
+
 // queryTable is the handler of a Function that shows the rows of one SQL query.
 type queryTable struct {
 	db *lazyDB
@@ -36,6 +39,9 @@ type tableView struct {
 	query  string
 	help   string
 	params []funcapi.ParamConfig
+	// describe reads from the server what the help and the parameters say. It runs after the rows are read and returns
+	// the view as it is when the read fails. It is optional.
+	describe func(ctx context.Context, db *sql.DB, view tableView) tableView
 }
 
 // Compile-time interface check.
@@ -110,7 +116,16 @@ func (t *queryTable) queryRows(ctx context.Context, db *sql.DB, sortColumn strin
 	defer func() { _ = rows.Close() }()
 
 	data, err := scanRows(rows, t.columns)
-	return view, data, err
+	if err != nil {
+		return tableView{}, nil, err
+	}
+	if view.describe != nil {
+		// All rows are read, so the connection is free.
+		ctx, cancel := context.WithTimeout(ctx, describeTimeout)
+		defer cancel()
+		view = view.describe(ctx, db, view)
+	}
+	return view, data, nil
 }
 
 func selectList(columns []queryColumn) string {

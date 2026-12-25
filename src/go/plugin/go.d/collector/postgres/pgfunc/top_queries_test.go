@@ -183,10 +183,10 @@ func TestFuncTopQueries_RowIDFollowsTheView(t *testing.T) {
 				}
 				expectStatsSource(mock, d.src)
 				expectViewColumns(mock, d.src, d.cols)
+				mock.ExpectQuery(d.rowID).WillReturnRows(sqlmock.NewRows(names))
 				if d.src == pgsmSource {
 					expectRetainedBuckets(mock, 600)
 				}
-				mock.ExpectQuery(d.rowID).WillReturnRows(sqlmock.NewRows(names))
 			}
 
 			for range 2 {
@@ -231,7 +231,6 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 			first: func(mock sqlmock.Sqlmock) {
 				expectStatsSource(mock, pgsmSource)
 				expectViewColumns(mock, pgsmSource, pgsmColumns24)
-				expectRetainedBuckets(mock, 600)
 				mock.ExpectQuery(`GROUP BY`).WillReturnError(&pgconn.PgError{Code: "42P01", Message: `relation "public.pg_stat_monitor" does not exist`})
 			},
 			second: func(mock sqlmock.Sqlmock) {

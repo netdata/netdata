@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -281,6 +282,14 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 			wantChoice: "Number of Calls, whole query log",
 			wantHelp:   "in the whole system.query_log",
 		},
+		"oldest day is slow": {
+			deps: &fakeDeps{
+				columns:  []string{"query", "event_date"},
+				blockDay: true,
+			},
+			wantChoice: "Number of Calls, whole query log",
+			wantHelp:   "in the whole system.query_log",
+		},
 		"user cannot read the date": {
 			deps: &fakeDeps{
 				columns:   []string{"query"},
@@ -292,14 +301,18 @@ func TestFuncTopQueries_NamesThePeriod(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			resp := NewRouter(test.deps, FunctionsConfig{
-				Timeout: confopt.Duration(time.Minute),
-			}).Handle(t.Context(), topQueriesMethodID, nil)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				resp := NewRouter(test.deps, FunctionsConfig{
+					Timeout: confopt.Duration(time.Minute),
+				}).Handle(t.Context(), topQueriesMethodID, nil)
 
-			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Contains(t, resp.Help, test.wantHelp)
-			require.Len(t, resp.RequiredParams, 1)
-			assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.LessOrEqual(t, time.Since(start), periodReadTimeout)
+				assert.Contains(t, resp.Help, test.wantHelp)
+				require.Len(t, resp.RequiredParams, 1)
+				assert.Equal(t, test.wantChoice, resp.RequiredParams[0].Options[0].Name)
+			})
 		})
 	}
 }
@@ -309,6 +322,7 @@ type fakeDeps struct {
 	columns   []string
 	rows      string
 	oldestDay string // the result row of the query for it, which fails without one
+	blockDay  bool   // that query runs until its context ends
 	err       error  // of the query of system.query_log
 	block     bool   // that query runs until its context ends
 
@@ -331,6 +345,10 @@ func (d *fakeDeps) QueryJSON(ctx context.Context, query string, dest any) error 
 	}
 
 	if strings.Contains(query, "min(event_date)") {
+		if d.blockDay {
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		if d.oldestDay == "" {
 			return errors.New("HTTP status code 500")
 		}
