@@ -107,7 +107,9 @@ BEGIN INSERT INTO public.calls VALUES (current_user); RETURN 0; END $$`)
 				`SELECT count(*) FROM public.calls WHERE role = $1`, monitor).Scan(&calls))
 			assert.Zero(t, calls, "calls of the other user's function as the monitoring user")
 			series := statementSeriesOf(c)
-			assert.Contains(t, series, entriesSeries("used"), "the extension is still read")
+			// A failed snapshot keeps the series with an empty value (NaN), which is not above zero.
+			used := series[entriesSeries("used")]
+			assert.True(t, used > 0, "the last snapshot must read the extension, used entries: %v", used)
 			_, evictions := series[evictionsSeries]
 			assert.Equal(t, test.wantEvictions, evictions, "evictions come only from the extension's own view")
 		})
