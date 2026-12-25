@@ -7,9 +7,9 @@ import (
 	"fmt"
 )
 
-// collect reads every metric area. A failure in the instance, database, lock or wait views
-// fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance. Load, tempdb and backup history are also optional.
+// collect reads every metric area. A failure in the performance counters or in the instance, database
+// or wait views fails the cycle. Jobs, replication and availability groups need their own grants and may
+// not exist on the instance. Load, tempdb, backup history and current locks are also optional.
 // After a successful reading, failures in these queries can produce empty chart updates.
 func (c *Collector) collect(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
@@ -19,16 +19,28 @@ func (c *Collector) collect(ctx context.Context) error {
 		return err
 	}
 
-	if err := runInOrder(ctx, c.collectInstance, c.collectDatabases); err != nil {
+	if err := c.collectInstance(ctx); err != nil {
+		return err
+	}
+	counters, err := c.readPerformanceCounters(ctx)
+	if err != nil {
+		return err
+	}
+	if err := c.collectDatabaseSize(ctx); err != nil {
+		return err
+	}
+	userDatabases, err := c.collectDatabaseStatus(ctx)
+	if err != nil {
 		return err
 	}
 	io, err := c.readDatabaseIO(ctx)
 	if err != nil {
 		return err
 	}
-	if err := runInOrder(ctx, c.collectLocks, c.collectWaits); err != nil {
+	if err := c.collectWaits(ctx); err != nil {
 		return err
 	}
+	c.writePerformanceCounters(counters, userDatabases)
 	c.collectLoad(ctx)
 	c.collectTempdb(ctx)
 	c.collectBackups(ctx)
@@ -37,6 +49,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	if c.hadrEnabled {
 		c.collectAvailabilityGroups(ctx)
 	}
+	c.collectCurrentLocks(ctx) // last, because it can take the longest
 
 	// Advance baselines and inventory only for the snapshot that will be published.
 	if err := ctx.Err(); err != nil {
@@ -48,18 +61,12 @@ func (c *Collector) collect(ctx context.Context) error {
 	return nil
 }
 
-// checkRequiredViews fails detection when a later collection would fail: a performance
-// counter that is read on its own has no row, or an instance-level view is not readable.
+// checkRequiredViews fails detection when a later collection would fail: a required performance
+// counter is missing, or an instance-level view is not readable.
 // Optional data, such as SQL Server Agent jobs, is not checked.
 func (c *Collector) checkRequiredViews(ctx context.Context) error {
-	for _, counter := range []struct{ query, name string }{
-		{queryBatchRequests, "batch requests"},
-		{querySQLErrors, "sql errors"},
-		{queryPageSplits, "page splits"},
-	} {
-		if _, err := c.queryCounter(ctx, counter.query, counter.name); err != nil {
-			return err
-		}
+	if _, err := c.readPerformanceCounters(ctx); err != nil {
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())

@@ -4,7 +4,6 @@ package mssql
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"testing"
@@ -105,56 +104,57 @@ func useDefaultAzureAD(cfg *Config) {
 }
 
 func TestCollector_Check(t *testing.T) {
-	counter := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"value"}) }
 	errDenied := errors.New("access denied")
+	counters := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"object", "counter", "instance", "value"}) }
 
 	tests := map[string]struct {
 		prepare func(sqlmock.Sqlmock)
-		wantErr error
+		wantErr string
 	}{
 		"ready": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(querySQLErrors).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(queryPageSplits).WillReturnRows(counter().AddRow(1))
+				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(requiredCounterRows())
 				m.ExpectExec(queryCheckInstanceViews).WillReturnResult(sqlmock.NewResult(0, 0))
 			},
 		},
 		"performance counters denied": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnError(errDenied)
+				m.ExpectQuery(queryPerformanceCounters).WillReturnError(errDenied)
 			},
-			wantErr: errDenied,
+			wantErr: "performance counters query failed: access denied",
 		},
 		"no batch requests counter": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnRows(counter())
+				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "_Total", 1).
+					AddRow("SQLServer:Access Methods", "Page Splits/sec", "", 1))
 			},
-			wantErr: sql.ErrNoRows,
+			wantErr: "performance counter 'SQL Statistics:Batch Requests/sec' not found",
 		},
-		"no SQL errors counter": {
+		"no total of the SQL errors": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(querySQLErrors).WillReturnRows(counter())
+				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
+					AddRow("SQLServer:SQL Statistics", "Batch Requests/sec", "", 1).
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "User Errors", 1).
+					AddRow("SQLServer:Access Methods", "Page Splits/sec", "", 1))
 			},
-			wantErr: sql.ErrNoRows,
+			wantErr: "performance counter 'SQL Errors:Errors/sec' not found",
 		},
-		"no page splits counter": {
+		"page splits only in another object": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(querySQLErrors).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(queryPageSplits).WillReturnRows(counter())
+				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
+					AddRow("SQLServer:SQL Statistics", "Batch Requests/sec", "", 1).
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "_Total", 1).
+					AddRow("SQLServer:Other Access Methods", "Page Splits/sec", "", 1))
 			},
-			wantErr: sql.ErrNoRows,
+			wantErr: "performance counter 'Access Methods:Page Splits/sec' not found",
 		},
 		"instance view denied": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(queryBatchRequests).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(querySQLErrors).WillReturnRows(counter().AddRow(1))
-				m.ExpectQuery(queryPageSplits).WillReturnRows(counter().AddRow(1))
+				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(requiredCounterRows())
 				m.ExpectExec(queryCheckInstanceViews).WillReturnError(errDenied)
 			},
-			wantErr: errDenied,
+			wantErr: "instance views check failed: access denied",
 		},
 	}
 
@@ -167,8 +167,8 @@ func TestCollector_Check(t *testing.T) {
 
 			err := c.Check(t.Context())
 
-			if test.wantErr != nil {
-				require.ErrorIs(t, err, test.wantErr)
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
 				return
 			}
 			require.NoError(t, err)

@@ -105,7 +105,7 @@ type lockMetrics struct {
 	waits     metrix.SnapshotCounter
 	timeouts  metrix.SnapshotCounter
 	requests  metrix.SnapshotCounter
-	current   metrix.SnapshotGauge
+	current   *metrix.Rows[string]
 }
 
 type waitMetrics struct {
@@ -297,7 +297,7 @@ func newLockMetrics(meter metrix.SnapshotMeter) lockMetrics {
 		waits:     meter.Counter("lock_stats_waits"),
 		timeouts:  meter.Counter("lock_stats_timeouts"),
 		requests:  meter.Counter("lock_stats_requests"),
-		current:   meter.Gauge("locks_count"),
+		current:   metrix.NewRows[string](meter, "locks", "count"),
 	}
 }
 

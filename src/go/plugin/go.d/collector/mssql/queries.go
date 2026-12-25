@@ -11,7 +11,7 @@ const serverInfoColumns = `
 const queryServerInfo = "SELECT" + serverInfoColumns + ";"
 
 // queryCheckInstanceViews fails when an instance-level view that collection needs is not
-// readable. It returns no rows.
+// readable. It returns no rows. sys.dm_tran_locks is left out, because collection continues without it.
 const queryCheckInstanceViews = `
 SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
@@ -22,7 +22,6 @@ SELECT TOP (0) 1 FROM sys.dm_os_workers;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_info;
 SELECT TOP (0) 1 FROM sys.dm_tran_session_transactions;
 SELECT TOP (0) 1 FROM sys.dm_tran_active_transactions;
-SELECT TOP (0) 1 FROM sys.dm_tran_locks;
 SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
 SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
 SELECT TOP (0) 1 FROM sys.databases;
@@ -76,67 +75,30 @@ CROSS JOIN (
 ) AS s;
 `
 
-const queryBatchRequests = `
-SELECT cntr_value
+// queryPerformanceCounters reads the counters of all charts at once. A filter on object_name would be slow: it
+// compares the text of thousands of rows, more with each database. The caller picks the objects instead.
+// Exclude reserved instances under the server collation. Only Errors/sec needs its total.
+const queryPerformanceCounters = `
+SELECT
+  RTRIM(object_name) AS object_name,
+  RTRIM(counter_name) AS counter_name,
+  ISNULL(RTRIM(instance_name), '') AS instance_name,
+  cntr_value
 FROM sys.dm_os_performance_counters
-WHERE counter_name = 'Batch Requests/sec'
-  AND object_name LIKE '%SQL Statistics%';
-`
-
-const queryCompilations = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%SQL Statistics%'
-  AND counter_name IN (
-    'SQL Compilations/sec',
-    'SQL Re-Compilations/sec',
-    'Auto-Param Attempts/sec',
-    'Safe Auto-Params/sec',
-    'Failed Auto-Params/sec'
-  );
-`
-
-const querySQLErrors = `
-SELECT cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%SQL Errors%'
-  AND instance_name = '_Total'
-  AND counter_name = 'Errors/sec';
-`
-
-const queryBufferManager = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Buffer Manager%'
-  AND counter_name IN (
-    'Page reads/sec',
-    'Page writes/sec',
-    'Buffer cache hit ratio',
-    'Buffer cache hit ratio base',
-    'Checkpoint pages/sec',
-    'Page life expectancy',
-    'Lazy writes/sec',
-    'Page lookups/sec'
-  );
-`
-
-const queryMemoryManager = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Memory Manager%'
-  AND counter_name IN (
-    'Total Server Memory (KB)',
-    'Connection Memory (KB)',
-    'Memory Grants Pending',
-    'External benefit of memory'
-  );
-`
-
-const queryPageSplits = `
-SELECT cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Access Methods%'
-  AND counter_name = 'Page Splits/sec';
+WHERE counter_name IN (
+  'Batch Requests/sec', 'SQL Compilations/sec', 'SQL Re-Compilations/sec',
+  'Auto-Param Attempts/sec', 'Safe Auto-Params/sec', 'Failed Auto-Params/sec',
+  'Errors/sec',
+  'Page reads/sec', 'Page writes/sec', 'Buffer cache hit ratio', 'Buffer cache hit ratio base',
+  'Checkpoint pages/sec', 'Page life expectancy', 'Lazy writes/sec', 'Page lookups/sec',
+  'Total Server Memory (KB)', 'Connection Memory (KB)', 'Memory Grants Pending', 'External benefit of memory',
+  'Page Splits/sec',
+  'Active Transactions', 'Transactions/sec', 'Write Transactions/sec', 'Backup/Restore Throughput/sec',
+  'Log Bytes Flushed/sec', 'Log Flushes/sec', 'Log Growths', 'Log Truncations', 'Log Shrinks',
+  'Log File(s) Size (KB)', 'Log File(s) Used Size (KB)',
+  'Number of Deadlocks/sec', 'Lock Waits/sec', 'Lock Timeouts/sec', 'Lock Requests/sec'
+)
+AND (instance_name IS NULL OR instance_name NOT IN ('_Total', 'mssqlsystemresource') OR counter_name = 'Errors/sec');
 `
 
 const queryProcessMemory = `
@@ -168,24 +130,6 @@ SELECT
 FROM tempdb.sys.dm_db_file_space_usage;
 `
 
-const queryDatabaseCounters = `
-SELECT
-  RTRIM(instance_name) AS database_name,
-  counter_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Databases%'
-  AND instance_name NOT IN ('_Total', 'mssqlsystemresource')
-  AND counter_name IN (
-    'Active Transactions',
-    'Transactions/sec',
-    'Write Transactions/sec',
-    'Backup/Restore Throughput/sec',
-    'Log Bytes Flushed/sec',
-    'Log Flushes/sec'
-  );
-`
-
 const queryDatabaseSize = `
 SELECT
   DB_NAME(database_id) AS database_name,
@@ -200,7 +144,7 @@ GROUP BY database_id;
 // until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
 // A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
-SELECT name, state, is_read_only
+SELECT database_id, name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
@@ -223,53 +167,6 @@ SELECT
 FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
 INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
 WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
-`
-
-const queryDatabaseLogGrowths = `
-SELECT
-  RTRIM(instance_name) AS database_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Databases%'
-  AND counter_name = 'Log Growths'
-  AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
-`
-
-// queryDatabaseLogCounters uses READPAST for the reason given at queryDatabaseStatus.
-const queryDatabaseLogCounters = `
-SELECT
-  RTRIM(pc.instance_name) AS database_name,
-  RTRIM(pc.counter_name) AS counter_name,
-  pc.cntr_value
-FROM sys.dm_os_performance_counters AS pc
-INNER JOIN sys.databases AS d WITH (READPAST)
-  ON d.database_id = DB_ID(RTRIM(pc.instance_name))
-WHERE pc.object_name LIKE '%Databases%'
-  AND pc.instance_name NOT IN ('_Total', 'mssqlsystemresource')
-  AND d.database_id > 4
-  AND pc.counter_name IN (
-    'Log File(s) Size (KB)',
-    'Log File(s) Used Size (KB)',
-    'Log Truncations',
-    'Log Shrinks'
-  );
-`
-
-// queryLockStats reads counters whose instance is a lock resource type, not a database.
-const queryLockStats = `
-SELECT
-  RTRIM(instance_name) AS resource_type,
-  counter_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Locks%'
-  AND instance_name NOT IN ('_Total')
-  AND counter_name IN (
-    'Number of Deadlocks/sec',
-    'Lock Waits/sec',
-    'Lock Timeouts/sec',
-    'Lock Requests/sec'
-  );
 `
 
 const queryLocksByResource = `

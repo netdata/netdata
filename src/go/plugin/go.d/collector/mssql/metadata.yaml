@@ -119,6 +119,10 @@ modules:
             - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
               the collector sends empty values when that query fails and other queries still succeed. When readings
               resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
+            - Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
+              or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
+              After a timeout, the collector skips this query for one minute and retries on the next poll.
+              A failed or skipped count leaves a gap in `mssql.locks_by_resource`. Other charts keep updating.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -206,7 +210,7 @@ modules:
               are missing and returns at most 500 blockers.
         performance_impact:
           description: |
-            Negligible on the Agent host. On the monitored instance, each collection runs about 25 to 40 lightweight
+            Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
             queries on one connection against in-memory counters and system views; the per-database and Always On
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.

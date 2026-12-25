@@ -189,6 +189,7 @@ func TestCollector_JobInventory(t *testing.T) {
 			m.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows())
 		}
 		expectReplication(m)
+		expectLocks(m)
 		return collecttest.CollectPlan(t, c, engine)
 	}
 	disabled := map[string]string{"job_enabled": "0", "job_disabled": "1"}

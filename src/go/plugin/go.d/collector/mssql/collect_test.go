@@ -20,8 +20,9 @@ import (
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 1)
-	expectIOCycle(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10))
+	expectIOCycleStarted(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10), serverStart)
 	expectAvailabilityGroup(m)
+	expectLocks(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
@@ -53,6 +54,9 @@ func TestCollector_Collect(t *testing.T) {
 	full, ok := reader.MeasureSet("database_time_without_backup", metrix.Labels{"database": "AppDB"})
 	require.True(t, ok)
 	assert.Equal(t, []float64{70}, full.Values)
+	locks, ok := reader.MeasureSet("locks", metrix.Labels{"resource": "OBJECT"})
+	require.True(t, ok)
+	assert.Equal(t, []float64{32}, locks.Values)
 	for name, want := range map[string][]float64{
 		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 		"tasks_waiting":   {6, 11, 4},
@@ -139,7 +143,6 @@ func TestCollector_Collect(t *testing.T) {
 				"lock_stats_waits":     20,
 				"lock_stats_timeouts":  8,
 				"lock_stats_requests":  301,
-				"locks_count":          32,
 			},
 		},
 		{
@@ -190,6 +193,7 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		expectOptional(m)
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
+		expectLocks(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
 		assert.Equal(t, mssqlfunc.ServerInfo{
@@ -220,6 +224,11 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
 	require.True(t, ok)
 	assert.Equal(t, 62.5, value)
+
+	expectInstanceViews(m, "16.0", serverStart)
+	m.ExpectQuery(queryPerformanceCounters).
+		WillReturnRows(sqlmock.NewRows([]string{"object", "counter", "instance", "value"}))
+	require.ErrorContains(t, collectCycle(t, c, t.Context()), "'SQL Statistics:Batch Requests/sec' not found")
 
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -316,6 +325,7 @@ func TestCollector_Replication(t *testing.T) {
 			expectOptional(m)
 			expectJobInventory(m).WillReturnRows(jobRows())
 			test.prepare(m)
+			expectLocks(m)
 
 			// Replication is optional, so the cycle succeeds in every case.
 			require.NoError(t, collectCycle(t, c, t.Context()))

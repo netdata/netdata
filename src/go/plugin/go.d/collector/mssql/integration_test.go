@@ -33,6 +33,29 @@ func getDSN(t *testing.T) string {
 	return dsn
 }
 
+// Reserved performance instances are never databases, even if a database with that name exists.
+func TestIntegration_ReservedCounterInstances(t *testing.T) {
+	rows, err := openAdmin(t).QueryContext(t.Context(), queryPerformanceCounters)
+	require.NoError(t, err)
+	defer rows.Close()
+	var databases, errorsTotal bool
+	for rows.Next() {
+		var object, counter, instance string
+		var value int64
+		require.NoError(t, rows.Scan(&object, &counter, &instance, &value))
+		switch {
+		case strings.HasSuffix(object, ":Databases"):
+			databases = true
+			assert.NotContains(t, []string{"_Total", "mssqlsystemresource"}, instance, counter)
+		case strings.HasSuffix(object, ":SQL Errors") && counter == "Errors/sec" && instance == "_Total":
+			errorsTotal = true
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.True(t, databases)
+	assert.True(t, errorsTotal)
+}
+
 func TestIntegration_FullCollection(t *testing.T) {
 	c := New()
 	c.DSN = getDSN(t)
