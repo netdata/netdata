@@ -33,6 +33,10 @@ LANGUAGE plpgsql AS $$ BEGIN PERFORM public.record_call(); END $$`
 			extVersion: "1.7",
 			before:     foreignView,
 		},
+		"a view without the columns of the extension's view": {
+			extVersion: "1.7",
+			before:     "CREATE VIEW public.pg_stat_statements_info AS SELECT public.record_call() AS calls",
+		},
 		"a function in the schema the extension leaves": {
 			extVersion: "1.7",
 			before:     foreignFunction,

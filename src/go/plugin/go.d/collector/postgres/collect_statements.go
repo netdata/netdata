@@ -62,7 +62,10 @@ const statementSourceColumns = `n.nspname,
 //
 // Any user who may create objects in the extension's schema can take the name of a view that the installed version
 // does not have, and PostgreSQL runs the functions of a view with the rights of the user who reads it. So has_info
-// requires that the extension owns the view. Every version with the view has the columns the collector reads.
+// requires that the extension owns the view.
+//
+// A grant on the two columns the collector reads is enough. They are looked up in pg_attribute, because
+// has_column_privilege fails for the name of a column that another user's view does not have.
 func queryStatementExtension() string {
 	return `
 SELECT coalesce(pg_catalog.current_setting('pg_stat_statements.max', true), '') AS max,
@@ -77,7 +80,13 @@ SELECT coalesce(pg_catalog.current_setting('pg_stat_statements.max', true), '') 
            AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
            AND d.refobjid OPERATOR(pg_catalog.=) e.oid
            AND d.deptype OPERATOR(pg_catalog.=) 'e'
-           AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+           AND (
+             SELECT pg_catalog.count(*)
+             FROM pg_catalog.pg_attribute a
+             WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+               AND a.attname OPERATOR(pg_catalog.=) ANY (ARRAY['dealloc', 'stats_reset']::pg_catalog.name[])
+               AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+           ) OPERATOR(pg_catalog.=) 2
        ) AS has_info,
        ` + statementSourceColumns + `
 FROM pg_catalog.pg_extension e
