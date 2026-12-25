@@ -2554,11 +2554,15 @@ static size_t dictionary_unittest_acquired_item_next(void) {
     errors += dictionary_unittest_next_step(dict, &item, NULL);
     errors += unittest_check_dictionary("next at the end", dict, 5, 5, 0, 0, 0);
 
+#ifdef DICT_WITH_STATS
     size_t traversals = stats.ops.traversals;
+#endif
     for(size_t i = 0; i < _countof(names); i++)
         errors += dictionary_unittest_next_step(dict, &item, names[i]);
     errors += dictionary_unittest_next_step(dict, &item, NULL);
+#ifdef DICT_WITH_STATS
     NEXT_EXPECT(stats.ops.traversals == traversals + 1, "a walk is one traversal in the statistics");
+#endif
     NEXT_EXPECT(dictionary_inflight(dict) == 0, "every step leaves the API of the dictionary");
 
     // deleted: the first item, the one that the walk stands on, and the one after it
