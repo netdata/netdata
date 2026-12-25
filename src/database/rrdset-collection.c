@@ -447,8 +447,7 @@ static inline size_t rrdset_done_interpolate(
                     if(iterations == 1)
                         break;
 
-                    if(unlikely(rd->algorithm == RRD_ALGORITHM_ABSOLUTE &&
-                                rrddim_option_check(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING))) {
+                    if(unlikely(rrddim_option_check(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING))) {
                         // No reading at last_collect_ut to interpolate from. Keep only the last due point.
                         // At an exact boundary iterations includes an extra count for the gap threshold.
                         missing_point = loop_iterations > 1;
