@@ -272,6 +272,7 @@ func TestCollector_BackupChartsGapForOnlineDatabases(t *testing.T) {
 		}
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
+		expectLocks(m)
 		plan := collecttest.CollectPlan(t, c, engine)
 		var got []int64
 		var gaps []string

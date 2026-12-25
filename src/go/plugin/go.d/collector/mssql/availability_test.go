@@ -60,6 +60,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 		}
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
+		expectLocks(m)
 		frames := chartSamples(t, collecttest.CollectPlan(t, c, engine), sec)
 		require.NotEmpty(t, frames["user_connections"])
 		require.Equal(t, available, frames["cpu_usage"] != "")

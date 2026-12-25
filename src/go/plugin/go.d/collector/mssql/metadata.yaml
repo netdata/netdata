@@ -119,6 +119,9 @@ modules:
             - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
               the collector sends empty values when that query fails and other queries still succeed. A measured zero
               remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
+            - `mssql.locks_by_resource` has a gap when its query fails or takes longer than 1 second, which can happen from
+              about 400,000 locks on. After a query that took too long, the collector tries again a minute later. All
+              other charts continue.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as

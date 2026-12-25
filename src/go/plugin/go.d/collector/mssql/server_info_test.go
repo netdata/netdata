@@ -34,6 +34,7 @@ func TestCollector_DelayedFunctionProbe(t *testing.T) {
 	expectOptional(metrics)
 	expectJobInventory(metrics).WillReturnRows(jobRows())
 	expectReplication(metrics)
+	expectLocks(metrics)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	require.NoError(t, busy.Close())
 	require.NoError(t, <-done)

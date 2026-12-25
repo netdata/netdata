@@ -20,8 +20,9 @@ import (
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
 	expectHadrEnabled(m, 1)
-	expectIOCycle(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10))
+	expectIOCycleStarted(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10), serverStart)
 	expectAvailabilityGroup(m)
+	expectLocks(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
@@ -190,6 +191,7 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 		expectOptional(m)
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
+		expectLocks(m)
 
 		require.NoError(t, collectCycle(t, c, t.Context()), version)
 		assert.Equal(t, mssqlfunc.ServerInfo{
@@ -321,6 +323,7 @@ func TestCollector_Replication(t *testing.T) {
 			expectOptional(m)
 			expectJobInventory(m).WillReturnRows(jobRows())
 			test.prepare(m)
+			expectLocks(m)
 
 			// Replication is optional, so the cycle succeeds in every case.
 			require.NoError(t, collectCycle(t, c, t.Context()))

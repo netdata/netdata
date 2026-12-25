@@ -7,9 +7,9 @@ import (
 	"fmt"
 )
 
-// collect reads every metric area. A failure in the instance, database, lock or wait views
-// fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance. Load, tempdb and backup history are also optional.
+// collect reads every metric area. A failure in the performance counters or in the instance, database
+// or wait views fails the cycle. Jobs, replication and availability groups need their own grants and may
+// not exist on the instance. Load, tempdb, backup history and current locks are also optional.
 // After a successful reading, failures in these queries can produce empty chart updates.
 func (c *Collector) collect(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
@@ -33,7 +33,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := runInOrder(ctx, c.collectCurrentLocks, c.collectWaits); err != nil {
+	if err := c.collectWaits(ctx); err != nil {
 		return err
 	}
 	c.writeInstanceCounters(counters)
@@ -48,6 +48,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	if c.hadrEnabled {
 		c.collectAvailabilityGroups(ctx)
 	}
+	c.collectCurrentLocks(ctx) // last, because it can take the longest
 
 	// Advance baselines and inventory only for the snapshot that will be published.
 	if err := ctx.Err(); err != nil {

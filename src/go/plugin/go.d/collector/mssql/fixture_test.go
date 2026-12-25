@@ -77,6 +77,9 @@ func (m *strictMock) QueryContext(
 	if !m.matched {
 		m.t.Errorf("unexpected query: %v", err)
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // as the driver does. The mock has an error of its own.
+	}
 	return rows, err
 }
 
@@ -117,6 +120,7 @@ func expectAllMetrics(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 25))
 	expectReplication(mock)
 	expectAvailabilityGroup(mock)
+	expectLocks(mock)
 }
 
 // expectRequired covers the areas that fail the cycle when they are unavailable.
@@ -126,7 +130,6 @@ func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
 	expectInstance(mock, version)
 	expectDatabases(mock)
 	mock.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12))
-	expectLocks(mock)
 	expectWaits(mock)
 }
 
@@ -228,6 +231,7 @@ func appIORows(ms, dr, drMS, dw, dwMS, lr, lrMS, lw, lwMS int64) *sqlmock.Rows {
 		AddRow(5, "AppDB", ms, 2, "log", "b", 1, lr, lrMS, lw, lwMS)
 }
 
+// expectLocks covers the last query of a cycle.
 func expectLocks(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryLocksByResource).
 		WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 32))

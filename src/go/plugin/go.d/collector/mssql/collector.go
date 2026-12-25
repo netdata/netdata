@@ -84,6 +84,9 @@ type Collector struct {
 	backups     backupHistory
 	cpuBase     cpuBaseline
 
+	// currentLocksRetryAt ends the pause after a count of the current locks that took too long.
+	currentLocksRetryAt time.Time
+
 	// onlineDatabases are the user databases that the current cycle found online.
 	onlineDatabases []string
 	// userDatabases are the names in sys.databases with an ID above 4, as the current cycle found them.

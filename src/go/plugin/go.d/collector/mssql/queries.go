@@ -22,7 +22,6 @@ SELECT TOP (0) 1 FROM sys.dm_os_workers;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_info;
 SELECT TOP (0) 1 FROM sys.dm_tran_session_transactions;
 SELECT TOP (0) 1 FROM sys.dm_tran_active_transactions;
-SELECT TOP (0) 1 FROM sys.dm_tran_locks;
 SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
 SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
 SELECT TOP (0) 1 FROM sys.databases;
