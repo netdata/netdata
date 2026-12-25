@@ -123,31 +123,62 @@ func (c *Collector) newPodState(pod *corev1.Pod, prev *podState) *podState {
 	return s
 }
 
+// isFinished reports whether all containers have stopped for good. Such a pod stays in the API until it is deleted,
+// but Kubernetes no longer reserves anything for it.
+func (p *podState) isFinished() bool {
+	return p.phase == corev1.PodSucceeded || p.phase == corev1.PodFailed
+}
+
 func isIgnored(pod *corev1.Pod) bool {
 	v := pod.Annotations["netdata.cloud/ignore"]
 	return strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 }
 
-// newPodResources returns the larger of the totals of the containers and of the init containers, which run before them.
+// newPodResources returns what Kubernetes reserves for a pod. Init containers run one after the other before the
+// containers start, so the pod needs the larger of the two phases. Sidecars are init containers that keep running:
+// they add to every container that starts after them.
 func newPodResources(spec corev1.PodSpec) podResources {
-	containers, initContainers := sumResources(spec.Containers), sumResources(spec.InitContainers)
+	var sidecars, initPhase podResources
+	for _, cntr := range spec.InitContainers {
+		running := sidecars.plus(containerResources(cntr))
+		if cntr.RestartPolicy != nil && *cntr.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sidecars = running
+		}
+		initPhase = initPhase.max(running)
+	}
+
+	total := sidecars
+	for _, cntr := range spec.Containers {
+		total = total.plus(containerResources(cntr))
+	}
+	return total.max(initPhase)
+}
+
+func containerResources(cntr corev1.Container) podResources {
 	return podResources{
-		cpuRequests: max(containers.cpuRequests, initContainers.cpuRequests),
-		cpuLimits:   max(containers.cpuLimits, initContainers.cpuLimits),
-		memRequests: max(containers.memRequests, initContainers.memRequests),
-		memLimits:   max(containers.memLimits, initContainers.memLimits),
+		cpuRequests: cntr.Resources.Requests.Cpu().MilliValue(),
+		cpuLimits:   cntr.Resources.Limits.Cpu().MilliValue(),
+		memRequests: cntr.Resources.Requests.Memory().Value(),
+		memLimits:   cntr.Resources.Limits.Memory().Value(),
 	}
 }
 
-func sumResources(containers []corev1.Container) podResources {
-	var sum podResources
-	for _, cntr := range containers {
-		sum.cpuRequests += cntr.Resources.Requests.Cpu().MilliValue()
-		sum.cpuLimits += cntr.Resources.Limits.Cpu().MilliValue()
-		sum.memRequests += cntr.Resources.Requests.Memory().Value()
-		sum.memLimits += cntr.Resources.Limits.Memory().Value()
+func (r podResources) plus(other podResources) podResources {
+	return podResources{
+		cpuRequests: r.cpuRequests + other.cpuRequests,
+		cpuLimits:   r.cpuLimits + other.cpuLimits,
+		memRequests: r.memRequests + other.memRequests,
+		memLimits:   r.memLimits + other.memLimits,
 	}
-	return sum
+}
+
+func (r podResources) max(other podResources) podResources {
+	return podResources{
+		cpuRequests: max(r.cpuRequests, other.cpuRequests),
+		cpuLimits:   max(r.cpuLimits, other.cpuLimits),
+		memRequests: max(r.memRequests, other.memRequests),
+		memLimits:   max(r.memLimits, other.memLimits),
+	}
 }
 
 func newContainerState(status corev1.ContainerStatus) containerState {

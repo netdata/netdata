@@ -20,7 +20,7 @@ type deploymentState struct {
 	progressing    bool
 	replicaFailure bool
 
-	replicas          int64
+	desiredReplicas   int64
 	availableReplicas int64
 	readyReplicas     int64
 }
@@ -38,9 +38,12 @@ func (c *Collector) newDeploymentState(deploy *appsv1.Deployment, _ *deploymentS
 			},
 		),
 		createdAt:         deploy.CreationTimestamp.Time,
-		replicas:          int64(deploy.Status.Replicas),
+		desiredReplicas:   1, // the default of the API
 		availableReplicas: int64(deploy.Status.AvailableReplicas),
 		readyReplicas:     int64(deploy.Status.ReadyReplicas),
+	}
+	if n := deploy.Spec.Replicas; n != nil {
+		s.desiredReplicas = int64(*n)
 	}
 	for _, cond := range deploy.Status.Conditions {
 		isTrue := cond.Status == corev1.ConditionTrue
