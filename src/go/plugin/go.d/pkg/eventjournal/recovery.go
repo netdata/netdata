@@ -268,7 +268,8 @@ func (h journalHeader) empty() bool {
 
 // endsBefore reports whether every entry of the file has a journal time before usec, in a stream whose journal times
 // only increase. Only an archived file can prove that: its writer stored the time of the last entry before it counted
-// that entry, and nothing is added later. Other files, and times that cannot be right, have to be read.
+// that entry, and nothing is added later. Other files, and times that cannot be right, have to be read. A wrong time that
+// looks right is not detected: only damage to the disk leaves one, and Logs queries select files by the same time.
 func (h journalHeader) endsBefore(usec uint64) bool {
 	return h.state == stateArchived && 0 < h.headRealtime && h.headRealtime <= h.tailRealtime && h.tailRealtime < usec
 }
