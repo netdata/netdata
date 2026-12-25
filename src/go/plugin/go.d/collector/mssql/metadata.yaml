@@ -3126,8 +3126,9 @@ modules:
             table by Error, Application, Login or Database to see which one has the most.
 
             It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
-            Until then it falls back to the built-in `system_health` session, which records only errors of severity 20 and
-            higher and a few others, and the first row says so.
+            If that session is unavailable, Netdata tries the built-in `system_health` session. It records only errors of
+            severity 20 and higher and a few others. The first row warns about this limit whenever Netdata reads
+            `system_health`, even if you selected it directly and the session returned no errors.
 
             - It lists severity 11 and higher, and two warnings about slow or failing disks (825 and 833). Messages such as
               `PRINT` texts are left out.
@@ -3161,6 +3162,10 @@ modules:
             description: |
               One row per error, up to the newest 1,000 of the timeframe. Rows without an error number are notices about the
               list, such as `Not recorded` for the time before the oldest event.
+
+              To see older errors, end the next timeframe at the time in the `More errors` row. Timeframes use whole
+              seconds, so the lists can overlap by one second. If more than 1,000 errors occur in one second, the list
+              can show only the newest 1,000 from that second. The notice then points to the start of that second.
             columns:
               - name: Time
                 type: timestamp

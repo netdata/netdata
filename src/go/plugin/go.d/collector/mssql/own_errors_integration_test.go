@@ -49,11 +49,66 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName)
 	defer c.Cleanup(context.WithoutCancel(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
 
-	// Without msdb, then with a right that covers only the jobs.
+	// No grant, then a grant missing one required column. Neither should trigger a refused read.
 	require.NoError(t, collectCycle(t, c, t.Context()))
-	mustExec(t, admin, fmt.Sprintf(
-		"USE msdb; CREATE USER [%[1]s] FOR LOGIN [%[1]s]; GRANT SELECT ON dbo.sysjobs TO [%[1]s]; USE master", login))
+	mustExec(t, admin, fmt.Sprintf(`USE msdb;
+CREATE USER [%[1]s] FOR LOGIN [%[1]s];
+GRANT SELECT ON dbo.sysjobs (job_id, name) TO [%[1]s];
+GRANT SELECT ON dbo.sysjobhistory (job_id, instance_id, run_date, run_time, run_duration, step_id) TO [%[1]s];
+GRANT SELECT ON dbo.sysjobactivity (job_id, session_id, start_execution_date) TO [%[1]s];
+USE master`, login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
+	_, err = c.queryJobAccess(t.Context())
+	assert.Error(t, err)
+
+	// Grant just the columns the queries use. History and activity are independent.
+	for _, step := range []struct {
+		grant string
+		want  jobAccess
+	}{
+		{"dbo.sysjobs (enabled)", jobAccess{}},
+		{"dbo.sysjobhistory (run_status)", jobAccess{history: true}},
+		{"dbo.sysjobactivity (stop_execution_date)", jobAccess{history: true, activity: true}},
+	} {
+		mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON %s TO [%s]; USE master", step.grant, login))
+		got, err := c.queryJobAccess(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, step.want, got)
+		require.NoError(t, collectCycle(t, c, t.Context()))
+	}
+	mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON dbo.sysjobs TO [%s]; USE master", login))
+	require.NoError(t, collectCycle(t, c, t.Context()))
+
+	// Test the distributor's access checks without requiring replication on the test server.
+	distribution := createTestDatabase(t, admin, "distribution")
+	mustExec(t, admin, fmt.Sprintf(`USE [%[1]s];
+CREATE USER [%[2]s] FOR LOGIN [%[2]s];
+CREATE TABLE dbo.MSreplication_monitordata (publisher_db int, publication int, status int, warning int,
+  worst_latency int, best_latency int, avg_latency int, isagentrunningnow int);
+CREATE TABLE dbo.MSpublications (publication_id int, publisher_db int, publication int);
+CREATE TABLE dbo.MSsubscriptions (publication_id int, subscription_type int);
+GRANT SELECT ON dbo.MSreplication_monitordata (publication) TO [%[2]s];
+GRANT SELECT ON dbo.MSpublications (publication_id) TO [%[2]s];
+GRANT SELECT ON dbo.MSsubscriptions (publication_id) TO [%[2]s];
+USE master`, distribution, login))
+	query := strings.ReplaceAll(queryReplicationAccess, "distribution.dbo.", distribution+".dbo.")
+	for _, step := range []struct {
+		grant                       string
+		publications, subscriptions bool
+	}{
+		{"", false, false},
+		{"MSreplication_monitordata", true, false},
+		{"MSsubscriptions (subscription_type)", true, false},
+		{"MSpublications (publisher_db, publication)", true, true},
+	} {
+		if step.grant != "" {
+			mustExec(t, admin, fmt.Sprintf("USE [%s]; GRANT SELECT ON dbo.%s TO [%s]; USE master", distribution, step.grant, login))
+		}
+		var publications, subscriptions bool
+		require.NoError(t, c.db.QueryRowContext(t.Context(), query).Scan(&publications, &subscriptions))
+		assert.Equal(t, step.publications, publications, step.grant)
+		assert.Equal(t, step.subscriptions, subscriptions, step.grant)
+	}
 
 	_, err = c.db.ExecContext(t.Context(), "RAISERROR('last error of the test', 16, 1)")
 	require.Error(t, err)

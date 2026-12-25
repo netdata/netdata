@@ -3,7 +3,6 @@
 package mssqlfunc
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/xml"
@@ -69,7 +68,8 @@ type errorHistory struct {
 	gaps       []recordingGap
 
 	missing  []string // what the event session does not record with an error
-	fallback string   // why the errors come from system_health
+	health   bool     // system_health supplied the result, directly or as a fallback
+	fallback string   // why the configured session could not be used
 }
 
 func (r *errorReader) read(ctx context.Context) (*errorHistory, error) {
@@ -129,7 +129,8 @@ func (r *errorReader) readSession(ctx context.Context, name string) (*errorHisto
 	if err != nil || history == nil {
 		return nil, reason, err
 	}
-	if name != healthSessionName {
+	history.health = name == healthSessionName
+	if !history.health {
 		history.missing, err = r.missingFields(ctx, name)
 	}
 	return history, "", err
@@ -146,7 +147,7 @@ CROSS APPLY (SELECT CONVERT(nvarchar(400), f.event_data) COLLATE Latin1_General_
 CROSS APPLY (SELECT SUBSTRING(h.head, CHARINDEX(N'timestamp="', h.head) + 11, 24) AS at) AS t
 WHERE f.object_name = N'error_reported'
   AND t.at >= @from AND t.at < @to
-  AND N'/' + REPLACE(f.file_name, N'\', N'/') LIKE @files
+  AND ` + eventFileMatches + `
   AND (h.head LIKE N'%<data name="severity"><value>[12][1-9]</value>%'
     OR h.head LIKE N'%<data name="severity"><value>20</value>%'
     OR h.head LIKE N'%<data name="error_number"><value>825</value>%'
@@ -369,8 +370,8 @@ func hexQueryHash(text string) string {
 
 // finish puts the newest errors first, leaves out the copies of failed logins, and cuts the list.
 func (h *errorHistory) finish() {
-	h.dropLoginCopies()
 	slices.SortStableFunc(h.errors, func(a, b *reportedError) int { return b.at.Compare(a.at) })
+	h.dropLoginCopies()
 	if len(h.errors) > errorListLimit {
 		h.more = true
 		h.errors = h.errors[:errorListLimit]
@@ -380,23 +381,31 @@ func (h *errorHistory) finish() {
 // dropLoginCopies keeps one row for each failed login. SQL Server reports it twice: with the message for the client, and
 // with the same message and the reason after it for the error log.
 func (h *errorHistory) dropLoginCopies() {
-	var logins []*reportedError
+	// Match in time order. Client addresses can change the length of the reason, even for the same login.
+	var pending []*reportedError
+	copies := make(map[*reportedError]bool)
+next:
 	for _, e := range h.errors {
-		if e.number == errorNumberLoginFailed {
-			logins = append(logins, e)
+		if e.number != errorNumberLoginFailed {
+			continue
 		}
-	}
-	// Each message with a reason stands for one without it, so that one without a partner stays.
-	slices.SortStableFunc(logins, func(a, b *reportedError) int { return cmp.Compare(len(b.message), len(a.message)) })
-	matched, copies := make(map[*reportedError]bool), make(map[*reportedError]bool)
-	for i, short := range logins {
-		for _, long := range logins[:i] {
-			if !matched[long] && len(long.message) > len(short.message) && strings.HasPrefix(long.message, short.message) &&
-				short.at.Sub(long.at).Abs() <= time.Second {
-				matched[long], matched[short], copies[short] = true, true, true
-				break
+		for len(pending) > 0 && pending[0].at.Sub(e.at) > time.Second {
+			pending = pending[1:]
+		}
+		for i, other := range pending {
+			short, long := e, other
+			if len(short.message) > len(long.message) {
+				short, long = long, short
+			}
+			if short.message != "" && len(short.message) < len(long.message) && strings.HasPrefix(long.message, short.message) {
+				copies[short] = true
+				pending = slices.Delete(pending, i, i+1)
+				continue next
 			}
 		}
+		pending = append(pending, e)
 	}
-	h.errors = slices.DeleteFunc(h.errors, func(e *reportedError) bool { return copies[e] })
+	if len(copies) > 0 {
+		h.errors = slices.DeleteFunc(h.errors, func(e *reportedError) bool { return copies[e] })
+	}
 }

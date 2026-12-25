@@ -185,10 +185,10 @@ func (h *errorHistory) rows() []*errorInfoRow {
 // notices are what the reader of the list must know. They come first.
 func (h *errorHistory) notices() []historyNotice {
 	var notices []historyNotice
-	if h.fallback != "" {
+	if h.health {
 		notices = append(notices, historyNotice{
-			text: h.fallback + " These rows come from system_health, which records only errors of severity 20 and higher " +
-				"and a few others.",
+			text: strings.TrimSpace(h.fallback + " This result comes from system_health, which records only errors of " +
+				"severity 20 and higher and a few others."),
 		})
 	}
 	if len(h.missing) > 0 {
@@ -206,13 +206,20 @@ func (h *errorHistory) notices() []historyNotice {
 		})
 	}
 	if h.more && len(h.errors) > 0 {
+		// The exclusive upper bound accepts whole seconds. Include the last second again unless that
+		// would repeat the entire list.
+		last := h.errors[len(h.errors)-1].at.Truncate(time.Second)
+		before := last.Add(time.Second)
+		hint := "End the next timeframe at this time to include older errors. The lists may overlap by one second."
+		if h.errors[0].at.Before(before) {
+			before = last
+			hint = "These errors fill the list in one second. Other errors in that second cannot be shown. " +
+				"End the next timeframe at this time to see earlier seconds."
+		}
 		notices = append(notices, historyNotice{
 			name: "More errors",
-			at:   h.errors[len(h.errors)-1].at,
-			text: fmt.Sprintf(
-				"The list shows the newest %s. Select a timeframe that ends at this time to see older ones.",
-				counted(len(h.errors), "error"),
-			),
+			at:   before,
+			text: fmt.Sprintf("The list shows the newest %s. %s", counted(len(h.errors), "error"), hint),
 		})
 	}
 	return notices

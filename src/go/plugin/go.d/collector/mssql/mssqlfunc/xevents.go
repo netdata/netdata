@@ -204,9 +204,12 @@ func (a *eventFileAge) add(file string) bool {
 	return true
 }
 
+// Filter before TOP. The wildcard can read other targets, including on case-sensitive file systems.
+const eventFileMatches = `N'/' + REPLACE(f.file_name, N'\', N'/') COLLATE Latin1_General_BIN2 LIKE @files`
+
 const queryOldestEventFile = `
-SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL);
-`
+SELECT TOP (1) file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL) AS f
+WHERE ` + eventFileMatches + `;`
 
 // readOldest reads the oldest file name. SQL Server can delete a file during a scan, so call it after that.
 func (a *eventFileAge) readOldest(ctx context.Context, reader sessionReader) error {
@@ -217,7 +220,7 @@ func (a *eventFileAge) readOldest(ctx context.Context, reader sessionReader) err
 		}
 		a.add(file)
 		return nil
-	}, queryOldestEventFile, sql.Named("filePath", a.target.filePath))
+	}, queryOldestEventFile, sql.Named("filePath", a.target.filePath), sql.Named("files", a.target.likePattern()))
 }
 
 // ringBuffer is what an event session keeps in memory. That is far less than in files.

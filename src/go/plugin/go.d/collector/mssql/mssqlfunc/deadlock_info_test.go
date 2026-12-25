@@ -173,7 +173,7 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 	if len(files) > 0 {
 		rows.AddRow(deadlockFileName(name, files[0]))
 	}
-	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg())
 	if s.oldestErr != nil {
 		oldest.WillReturnError(s.oldestErr)
 		return true

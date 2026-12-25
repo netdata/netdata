@@ -2,6 +2,8 @@
 
 package mssql
 
+import "strings"
+
 const serverInfoColumns = `
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
   CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition`
@@ -391,24 +393,33 @@ WHERE d.database_id > 4
 OPTION (HASH GROUP);
 `
 
-// The access queries tell which optional tables the login can read. A refused read would be an error on the server, and
-// SQL Server would record it again in every cycle. They check a column, which also covers a grant on single columns.
-// The answer is 0 or NULL when the database, the table or the permission is missing.
-const queryJobAccess = `
+// A refused read would leave an error in SQL Server every cycle. Check all referenced columns, including
+// joins and filters, because SQL Server can grant or deny access per column. Build the two queries once
+// from the fixed identifiers below. A missing database, table or column can give NULL.
+func canSelectColumns(table string, columns ...string) string {
+	checks := make([]string, len(columns))
+	for i, column := range columns {
+		checks[i] = "HAS_PERMS_BY_NAME(N'" + table + "', N'OBJECT', N'SELECT', N'" + column + "', N'COLUMN')"
+	}
+	return "ISNULL(" + strings.Join(checks, " & ") + ", 0)"
+}
+
+var queryJobAccess = `
 SELECT
-  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobs', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS jobs,
-  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobhistory', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS history,
-  ISNULL(HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobactivity', N'OBJECT', N'SELECT', N'job_id', N'COLUMN'), 0) AS activity;
+  ` + canSelectColumns("msdb.dbo.sysjobs", "job_id", "name", "enabled") + ` AS jobs,
+  ` + canSelectColumns("msdb.dbo.sysjobhistory",
+	"job_id", "instance_id", "run_status", "run_date", "run_time", "run_duration", "step_id") + ` AS history,
+  ` + canSelectColumns("msdb.dbo.sysjobactivity",
+	"job_id", "session_id", "start_execution_date", "stop_execution_date") + ` AS activity;
 `
 
-const queryReplicationAccess = `
+var queryReplicationAccess = `
 SELECT
-  ISNULL(HAS_PERMS_BY_NAME(
-    N'distribution.dbo.MSreplication_monitordata', N'OBJECT', N'SELECT', N'publication', N'COLUMN'), 0) AS publications,
-  ISNULL(HAS_PERMS_BY_NAME(
-    N'distribution.dbo.MSpublications', N'OBJECT', N'SELECT', N'publication_id', N'COLUMN'), 0)
-    & ISNULL(HAS_PERMS_BY_NAME(
-    N'distribution.dbo.MSsubscriptions', N'OBJECT', N'SELECT', N'publication_id', N'COLUMN'), 0) AS subscriptions;
+  ` + canSelectColumns("distribution.dbo.MSreplication_monitordata",
+	"publisher_db", "publication", "status", "warning", "worst_latency", "best_latency", "avg_latency",
+	"isagentrunningnow") + ` AS publications,
+  ` + canSelectColumns("distribution.dbo.MSpublications", "publication_id", "publisher_db", "publication") + `
+  & ` + canSelectColumns("distribution.dbo.MSsubscriptions", "publication_id", "subscription_type") + ` AS subscriptions;
 `
 
 const queryJobs = `

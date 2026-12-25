@@ -62,6 +62,23 @@ func TestIntegration_XEventFileIsolation(t *testing.T) {
 			assert.Equal(t, "expected", got.message)
 			assert.False(t, rows.Next())
 			require.NoError(t, rows.Err())
+
+			// A wildcard can find another session before the oldest retained file of this one.
+			oldest := strings.Replace(queryOldestEventFile,
+				"sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL)", "@retained", 1)
+			const retained = `
+DECLARE @retained TABLE (file_name nvarchar(2048));
+INSERT INTO @retained VALUES (@other), (@owned), (@current);
+`
+			want := prefix + "_0_134000000000000001.xel"
+			var gotFile string
+			err = db.QueryRowContext(ctx, retained+oldest,
+				sql.Named("other", prefix+"_0_0_134000000000000000.xel"),
+				sql.Named("owned", want),
+				sql.Named("current", prefix+"_0_134000000000000002.xel"),
+				sql.Named("files", target.likePattern())).Scan(&gotFile)
+			require.NoError(t, err)
+			assert.Equal(t, want, gotFile)
 		})
 	}
 }

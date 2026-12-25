@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 // errorServer is what SQL Server answers. Times are relative to the request.
 type errorServer struct {
+	directHealth                   bool
 	configured, health             eventSessionState
 	configuredEvents, healthEvents []string // in the files, in the order of the answer
 	configuredRing, healthRing     string   // empty when the event session has no ring buffer
@@ -47,6 +49,10 @@ func errorEvent(at time.Duration, number, severity int, message string, actions 
 }
 
 func (s errorServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
+	if s.directHealth {
+		s.expectSource(mock, healthSessionName, s.health, s.healthEvents, s.healthRing, useRingBuffer)
+		return
+	}
 	if s.expectSource(mock, "netdata_errors", s.configured, s.configuredEvents, s.configuredRing, useRingBuffer) {
 		actions := s.actions
 		if actions == nil {
@@ -86,7 +92,7 @@ func (s errorServer) expectSource(
 				rows.AddRow(deadlockFileName(name, session.files[len(session.files)-1]), event)
 			}
 			query.WillReturnRows(rows)
-			oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/" + name + "_0_*.xel")
+			oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg())
 			if session.oldestErr != nil {
 				oldest.WillReturnError(session.oldestErr)
 				return !errors.Is(session.oldestErr, context.DeadlineExceeded)
@@ -122,6 +128,9 @@ func (s errorServer) request(
 		MajorVersion: 16,
 	}
 	router.cfg.ErrorInfo.UseRingBuffer = useRingBuffer
+	if s.directHealth {
+		router.cfg.ErrorInfo.SessionName = "SYSTEM_HEALTH"
+	}
 	s.expect(mock, useRingBuffer)
 	req := deadlockRequest("", timeframe...)
 	req.Method = errorInfoMethodID
@@ -197,6 +206,19 @@ func TestErrorInfo_ListsErrors(t *testing.T) {
 	}
 }
 
+func TestErrorInfo_DiskWarnings(t *testing.T) {
+	server := errorServer{
+		configured: runningSession(time.Hour),
+		configuredRing: `<RingBufferTarget truncated="0" totalEventsProcessed="3" eventCount="3">` +
+			errorEvent(-3*time.Minute, 825, 10, "read retried") +
+			errorEvent(-2*time.Minute, 50000, 10, "information") +
+			errorEvent(-time.Minute, 833, 10, "slow disk") +
+			"</RingBufferTarget>",
+	}
+	rows := tableRows(t, server.request(t, true, -time.Hour), "Error", "Severity")
+	assert.Equal(t, [][]any{{833, 10}, {825, 10}}, rows)
+}
+
 func TestErrorInfo_FailedLogins(t *testing.T) {
 	const client = "Login failed for user 'shop'."
 	const reason = client + " Reason: Password did not match that for the login provided. [CLIENT: 192.0.2.1]"
@@ -246,6 +268,30 @@ func TestErrorInfo_FailedLogins(t *testing.T) {
 	}
 }
 
+func TestErrorInfo_InterleavedFailedLogins(t *testing.T) {
+	const client = "Login failed for user 'shop'."
+	var events []string
+	var want [][]any
+	for i, ip := range []string{"192.0.2.1", "192.0.2.10", "192.0.2.100"} {
+		at := -time.Minute - time.Duration(i)*700*time.Millisecond
+		reason := client + " Reason: Password did not match. [CLIENT: " + ip + "]"
+		events = append(events,
+			errorEvent(at, 18456, 14, reason),
+			errorEvent(at-time.Millisecond, 18456, 14, client))
+		want = append(want, []any{deadlockTime(at).UnixMilli(), reason})
+	}
+	server := errorServer{
+		configured:       runningSession(time.Hour),
+		configuredEvents: events,
+	}
+	assert.Equal(t, want, tableRows(t, server.request(t, false, -time.Hour), "Time", "Message"))
+
+	slices.Reverse(events)
+	server.configuredRing = `<RingBufferTarget truncated="0" totalEventsProcessed="6" eventCount="6">` +
+		strings.Join(events, "") + "</RingBufferTarget>"
+	assert.Equal(t, want, tableRows(t, server.request(t, true, -time.Hour), "Time", "Message"))
+}
+
 func TestErrorInfo_MoreErrorsThanTheListHolds(t *testing.T) {
 	server := errorServer{
 		configured: runningSession(10 * time.Hour),
@@ -262,8 +308,46 @@ func TestErrorInfo_MoreErrorsThanTheListHolds(t *testing.T) {
 	require.Len(t, rows, 1+errorListLimit)
 	oldest := rows[errorListLimit]
 	assert.Equal(t, fmt.Sprintf("error %d", errorListLimit-1), oldest[1])
-	assert.Equal(t, oldest[0], rows[0][0])
+	assert.Equal(t, oldest[0].(int64)+1000, rows[0][0])
 	assert.Contains(t, rows[0][1], "More errors. The list shows the newest 1000 errors.")
+}
+
+func TestErrorInfo_ContinueAtWholeSecond(t *testing.T) {
+	const second = -time.Minute
+	for name, tc := range map[string]struct {
+		newer  time.Duration
+		before time.Duration
+		want   string
+	}{
+		"overlap recovers the omitted error": {-time.Second, second + time.Second, "overlap"},
+		"one second fills the list":          {second + 900*time.Millisecond, second, "one second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := make([]string, 0, errorListLimit+1)
+			for range errorListLimit - 1 {
+				events = append(events, errorEvent(tc.newer, 208, 16, "newer"))
+			}
+			events = append(events,
+				errorEvent(second+200*time.Millisecond, 208, 16, "last shown"),
+				errorEvent(second+100*time.Millisecond, 208, 16, "omitted"))
+			const ring = `<RingBufferTarget truncated="0" totalEventsProcessed="%d" eventCount="%d">%s</RingBufferTarget>`
+			server := errorServer{
+				configured:     runningSession(10 * time.Hour),
+				configuredRing: fmt.Sprintf(ring, len(events), len(events), strings.Join(events, "")),
+			}
+			rows := tableRows(t, server.request(t, true, -time.Hour), "Time", "Message")
+			require.Len(t, rows, errorListLimit+1)
+			assert.Equal(t, deadlockTime(tc.before).UnixMilli(), rows[0][0])
+			assert.Contains(t, rows[0][1], tc.want)
+			before := time.UnixMilli(rows[0][0].(int64)).Sub(deadlockTestNow)
+			next := tableRows(t, server.request(t, true, -time.Hour, before), "Message")
+			if tc.before == second {
+				assert.Empty(t, next)
+			} else {
+				assert.Equal(t, [][]any{{"last shown"}, {"omitted"}}, next)
+			}
+		})
+	}
 }
 
 // SQL Server records each failed login twice. The list must not get shorter for that.
@@ -312,7 +396,7 @@ func TestErrorInfo_FailedLoginsLeaveRoomForOtherErrors(t *testing.T) {
 }
 
 func TestErrorInfo_Notices(t *testing.T) {
-	const health = " These rows come from system_health, which records only errors of severity 20 and higher and a few others."
+	const health = " This result comes from system_health, which records only errors of severity 20 and higher and a few others."
 	const day = 24 * time.Hour
 	ring := func(attributes string, events ...string) string {
 		return "<RingBufferTarget " + attributes + ">" + strings.Join(events, "") + "</RingBufferTarget>"
@@ -360,6 +444,24 @@ func TestErrorInfo_Notices(t *testing.T) {
 			},
 			after: -time.Hour,
 			want:  []any{"This event session does not record query. Run the upgrade command on the integration page."},
+		},
+		"system_health selected directly and no records": {
+			server: errorServer{
+				directHealth: true,
+				health:       runningSession(day),
+			},
+			after: -time.Hour,
+			want:  []any{strings.TrimSpace(health)},
+		},
+		"system_health ring selected directly": {
+			server: errorServer{
+				directHealth: true,
+				health:       runningSession(day),
+				healthRing:   ring(`truncated="0" totalEventsProcessed="1" eventCount="1"`, newError),
+			},
+			useRingBuffer: true,
+			after:         -time.Hour,
+			want:          []any{strings.TrimSpace(health), "new"},
 		},
 		"there is no event session for errors": {
 			server: errorServer{

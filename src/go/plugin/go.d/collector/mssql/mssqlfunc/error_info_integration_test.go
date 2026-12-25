@@ -149,6 +149,17 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 		}, "after:-86400", "before:-82800")
 		assert.NotContains(t, messages(t, response), mark(1))
 	})
+	t.Run("system_health selected directly", func(t *testing.T) {
+		for _, ring := range []bool{false, true} {
+			response := call(t, ErrorInfoConfig{
+				SessionName:   healthSessionName,
+				UseRingBuffer: ring,
+			})
+			text := messages(t, response)
+			assert.Contains(t, text, "system_health, which records only")
+			assert.NotContains(t, text, mark(2))
+		}
+	})
 	t.Run("without the event session", func(t *testing.T) {
 		for _, ring := range []bool{false, true} {
 			response := call(t, ErrorInfoConfig{
@@ -156,7 +167,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 				UseRingBuffer: ring,
 			})
 			text := messages(t, response)
-			assert.True(t, strings.HasPrefix(text, "The event session nd_missing was not found. These rows come from system_health"), text)
+			assert.True(t, strings.HasPrefix(text, "The event session nd_missing was not found. This result comes from system_health"), text)
 			assert.NotContains(t, text, mark(2))
 		}
 	})

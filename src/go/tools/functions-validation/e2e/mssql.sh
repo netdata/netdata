@@ -369,7 +369,7 @@ if mode == "fallback":
 if any("does not record" in text or "was not found" in text for text in notices):
     raise SystemExit("unexpected notices: %r" % notices)
 errors = [row for row in rows if value(row, "Error") is not None]
-if any(value(row, "Severity") < 11 for row in errors):
+if any(value(row, "Severity") < 11 and value(row, "Error") not in (825, 833) for row in errors):
     raise SystemExit("error-info lists messages that are no errors")
 expected = {
     208: "invalid object name",

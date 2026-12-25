@@ -309,12 +309,14 @@ Narrow the timeframe to see rows omitted under `More deadlocks`.
 `Not recorded` marks unavailable time. Read `May be incomplete` for source errors,
 unreadable reports or uncertain periods such as earlier session runs.
 `Latest report` gives context only. An empty result with warnings cannot rule out deadlocks.
-`mssql:error-info` lists the newest 1,000 errors from `after` to `before`,
-newest first. Without `after` it starts at the oldest event. Rows without
-`Error` are notices: read them before you conclude that something did not
-happen. `Application`, `Login`, `Host` and `Database` stay empty when the event
-session does not record them. A failed login (18456) has its login and reason
-in `Message`. A timeout of the client causes no error.
+`mssql:error-info` lists up to 1,000 errors, newest first, from `after`
+(default oldest event) to `before` (exclusive). For older errors, use the
+`More errors` time in Unix seconds as `before`. Lists may overlap by one
+second. Only the newest 1,000 errors in any one second are accessible.
+Check notices (empty `Error`) before ruling out failures. `system_health`
+omits most ordinary errors. `Application`, `Login`, `Host` and `Database` are
+empty when unrecorded. For failed logins (18456), read `Message` for the login
+and reason. A client timeout raises no SQL Server error.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are
