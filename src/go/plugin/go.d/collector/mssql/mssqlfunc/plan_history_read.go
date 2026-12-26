@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -103,14 +104,15 @@ func (r *planHistoryReader) statementText(
 	db queryStoreDatabase,
 ) (planQueryText, error) {
 	id := r.query.statement.queryID
-	var found planChange
-	err := r.readQueryTexts(ctx, conn, db, []int64{id}, map[int64][]*planChange{
-		id: {&found},
-	})
-	if err == nil && found.hash == "" {
-		err = errStatementGone
+	texts, err := r.readQueryTexts(ctx, conn, db, []int64{id}, false)
+	if err != nil {
+		return "", err
 	}
-	return found.query, err
+	text, ok := texts[id]
+	if !ok {
+		return "", errStatementGone
+	}
+	return text.query, nil
 }
 
 // addDatabase returns the best changes of a database and those from the databases before it. It leaves the latter as
@@ -232,57 +234,65 @@ WHERE rs.count_executions > 0
 ORDER BY p.query_id;`, db.prefix, queryStoreShapesSQL(db, changedQueries))
 }
 
-// addQueryTexts fills the shortlisted changes and all their other pairs in the reserve.
-// It removes all pairs of missing queries and keeps the remaining candidates in order.
+// addQueryTexts reads the queries of the changes within the limit, and fills all changes of these queries. It removes
+// the changes of queries that Query Store no longer has, and keeps the order of the others.
 func (r *planHistoryReader) addQueryTexts(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
 	changes []planChange,
 ) ([]planChange, error) {
-	byQuery := make(map[int64][]*planChange)
 	var ids []int64
+	wanted := make(map[int64]bool)
 	needText := false
-	for i := range changes {
-		c := &changes[i]
-		if c.database != db.name {
+	for _, c := range changes[:min(len(changes), r.query.limit)] {
+		if c.database != db.name || wanted[c.queryID] {
 			continue
 		}
-		if byQuery[c.queryID] == nil {
-			if i >= r.query.limit {
-				continue
-			}
-			ids = append(ids, c.queryID)
-			needText = needText || c.hash == ""
-		}
-		byQuery[c.queryID] = append(byQuery[c.queryID], c)
+		wanted[c.queryID] = true
+		ids = append(ids, c.queryID)
+		needText = needText || c.hash == ""
 	}
 	// If cleanup exposed a replacement, group it with the surviving choices.
 	if !needText {
 		return changes, nil
 	}
+
+	texts := make(map[int64]changedQuery, len(ids))
 	for batch := range slices.Chunk(ids, queryStoreIDBatch) {
-		if err := r.readQueryTexts(ctx, conn, db, batch, byQuery); err != nil {
+		found, err := r.readQueryTexts(ctx, conn, db, batch, len(ids) > len(batch))
+		if err != nil {
 			return nil, err
 		}
+		maps.Copy(texts, found)
 	}
-	return slices.DeleteFunc(changes, func(c planChange) bool {
-		return c.database == db.name && byQuery[c.queryID] != nil
-	}), nil
+	kept := changes[:0]
+	for _, c := range changes {
+		if c.database == db.name && wanted[c.queryID] {
+			text, ok := texts[c.queryID]
+			if !ok {
+				continue
+			}
+			c.changedQuery = text
+		}
+		kept = append(kept, c)
+	}
+	return kept, nil
 }
 
+// readQueryTexts returns the queries that Query Store still has, by ID. The batch can be one of several.
 func (r *planHistoryReader) readQueryTexts(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
 	batch []int64,
-	changes map[int64][]*planChange,
-) error {
+	several bool,
+) (map[int64]changedQuery, error) {
 	params, args := queryStoreIDParams(batch)
 	// Compare only the shortlisted texts. When they span multiple batches,
 	// include hash peers to give equal statements the same ID in every batch.
 	scope := "q.query_id IN (" + params + ")"
-	if len(changes) > len(batch) && r.query.statement == nil {
+	if several && r.query.statement == nil {
 		scope = "q.query_hash IN (SELECT query_hash FROM " + db.prefix + "sys.query_store_query WHERE query_id IN (" + params + "))"
 	}
 	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`
@@ -302,24 +312,18 @@ WHERE q.query_id IN (%[4]s);`,
 		params, scope,
 	), args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
+	texts := make(map[int64]changedQuery, len(batch))
 	for rows.Next() {
-		var id, statementID int64
-		var hash, procedure string
-		var text planQueryText
-		if err := rows.Scan(&id, &hash, &text, &procedure, &statementID); err != nil {
-			return err
+		var id int64
+		var text changedQuery
+		if err := rows.Scan(&id, &text.hash, &text.query, &text.procedure, &text.statementID); err != nil {
+			return nil, err
 		}
-		for _, c := range changes[id] {
-			c.hash, c.query, c.procedure = hash, text, procedure
-			c.statementID = statementID
-		}
-		// Only the latest lookup proves the query still exists. Keep the key
-		// so the comparison scope stays the same for subsequent batches.
-		changes[id] = nil
+		texts[id] = text
 	}
-	return rows.Err()
+	return texts, rows.Err()
 }
