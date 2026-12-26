@@ -41,8 +41,15 @@ impl LogLifecycleObserver for FacetLifecycleObserver {
                     tracing::warn!("facet runtime rotation update failed: {}", err);
                 }
             }
-            // Root retention is disabled here, so finalization never emits this.
-            LogLifecycleEvent::Archived { .. } => {}
+            // Rotation could not create the next file. Created follows once it can.
+            LogLifecycleEvent::Archived { archived, .. } => {
+                if let Err(err) = self.runtime.observe_archived(Path::new(archived.path())) {
+                    self.metrics
+                        .facet_lifecycle_errors
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!("facet runtime archived-file update failed: {}", err);
+                }
+            }
             LogLifecycleEvent::RetainedDeleted { files } => {
                 let paths: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(f.path())).collect();
                 if let Err(err) = self.runtime.observe_deleted_paths(&paths) {

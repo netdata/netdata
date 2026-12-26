@@ -662,4 +662,56 @@ mod tests {
             archived_path.display()
         );
     }
+
+    #[test]
+    fn failed_rotation_archives_the_outgoing_file_in_the_facet_runtime() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let facet_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(tmp.path()));
+        let metrics = Arc::new(IngestMetrics::default());
+        let observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver> =
+            Arc::new(FacetLifecycleObserver {
+                runtime: Arc::clone(&facet_runtime),
+                metrics: Arc::clone(&metrics),
+            });
+        let mut journal = Log::new_with_hooks(
+            tmp.path(),
+            writer_config(
+                uuid::Uuid::from_bytes([5; 16]),
+                uuid::Uuid::from_bytes([6; 16]),
+                None,
+                false,
+            ),
+            Some(observer),
+            None,
+        )
+        .expect("create writer");
+        let write = |journal: &mut Log, step: u64| {
+            journal.write_entry_with_timestamps(
+                &[b"MESSAGE=entry"],
+                EntryTimestamps::default()
+                    .with_entry_realtime_usec(step * 1_000_000)
+                    .with_entry_monotonic_usec(step),
+            )
+        };
+
+        write(&mut journal, 1).expect("write first entry");
+        let first = PathBuf::from(journal.active_file().expect("first active journal").path());
+        facet_runtime
+            .observe_active_record(
+                &first,
+                &crate::flow::FlowRecord {
+                    src_as_name: "example-as".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("record active facet contribution");
+
+        // With a plain file in place of its directory, the rotation cannot
+        // create the next file.
+        let directory = first.parent().expect("journal directory").to_path_buf();
+        std::fs::rename(&directory, tmp.path().join("moved")).expect("move journal directory away");
+        std::fs::write(&directory, b"").expect("block the journal directory");
+        write(&mut journal, 2).expect_err("rotation without a directory must fail");
+        assert_eq!(facet_runtime.tracked_paths(), (vec![], vec![first]));
+    }
 }
