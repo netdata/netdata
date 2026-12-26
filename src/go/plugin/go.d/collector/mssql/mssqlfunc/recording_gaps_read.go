@@ -32,16 +32,16 @@ type reportReader struct {
 	maxBytes     int
 }
 
-func (f *reportReader) readServer(ctx context.Context) (sampledServer, error) {
+func (r *reportReader) readServer(ctx context.Context) (sampledServer, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	return readSampledServer(ctx, f.db)
+	return readSampledServer(ctx, r.db)
 }
 
-func (f *reportReader) readDatabaseNames(ctx context.Context) (map[int]string, error) {
+func (r *reportReader) readDatabaseNames(ctx context.Context) (map[int]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	return readDatabaseNames(ctx, f.db)
+	return readDatabaseNames(ctx, r.db)
 }
 
 // reportSource is the event session and the evidence available about its coverage.
@@ -51,7 +51,7 @@ type reportSource struct {
 }
 
 // readSource returns the event session, or the reason why there are no reports to read.
-func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*reportSource, string, error) {
+func (r *reportReader) readSource(ctx context.Context, server sampledServer) (*reportSource, string, error) {
 	switch {
 	case server.info.AzureSQLDatabase:
 		return nil, "this is not supported on Azure SQL Database", nil
@@ -60,16 +60,16 @@ func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*r
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	session, err := readEventSession(ctx, f.db, server.info, f.eventSession, "blocked_process_report")
+	session, err := readEventSession(ctx, r.db, server.info, r.eventSession, "blocked_process_report")
 	switch {
 	case err != nil:
 		return nil, "", err
 	case session == nil:
-		return nil, fmt.Sprintf("there is no event session %q", f.eventSession), nil
+		return nil, fmt.Sprintf("there is no event session %q", r.eventSession), nil
 	case !session.hasEvent:
-		return nil, fmt.Sprintf("the event session %q has no event blocked_process_report", f.eventSession), nil
+		return nil, fmt.Sprintf("the event session %q has no event blocked_process_report", r.eventSession), nil
 	case session.target.filePath == "":
-		return nil, fmt.Sprintf("the event session %q writes no event file", f.eventSession), nil
+		return nil, fmt.Sprintf("the event session %q writes no event file", r.eventSession), nil
 	}
 	return &reportSource{
 		server:       server,
@@ -82,7 +82,7 @@ SELECT DISTINCT file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, 
 `
 
 // readCoverage finds the oldest file of the event session. SQL Server deletes the oldest file first.
-func (f *reportReader) readCoverage(
+func (r *reportReader) readCoverage(
 	ctx context.Context,
 	target eventFileTarget,
 	currentFileFrom time.Time,
@@ -90,7 +90,7 @@ func (f *reportReader) readCoverage(
 	oldest := currentFileFrom
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := forEachRow(ctx, f.db, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return err
@@ -135,7 +135,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 	return query.String(), args
 }
 
-func (f *reportReader) readReports(
+func (r *reportReader) readReports(
 	ctx context.Context,
 	target eventFileTarget,
 	gaps []ReportGap,
@@ -151,13 +151,13 @@ func (f *reportReader) readReports(
 	errFull := errors.New("enough")
 	readCtx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := forEachRow(readCtx, f.db, func(rows *sql.Rows) error {
+	err := forEachRow(readCtx, r.db, func(rows *sql.Rows) error {
 		var file, event string
 		var at time.Time
 		if err := rows.Scan(&file, &at, &event); err != nil {
 			return err
 		}
-		if len(event) > f.maxBytes-readBytes {
+		if len(event) > r.maxBytes-readBytes {
 			return errFull
 		}
 		readBytes += len(event)

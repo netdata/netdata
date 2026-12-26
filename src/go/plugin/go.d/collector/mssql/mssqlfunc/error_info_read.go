@@ -63,8 +63,8 @@ type errorHistory struct {
 	errors     []*reportedError // the newest first
 	more       bool             // the list has no room for older ones
 	unreadable int
-	source     *recordingSource
-	gaps       []recordingGap
+	coverage   *eventCoverage
+	gaps       []coverageGap
 
 	missing  []string // what the event session does not record with an error
 	health   bool     // system_health supplied the result, directly or as a fallback
@@ -95,7 +95,7 @@ func (r *errorReader) read(ctx context.Context) (*errorHistory, error) {
 		return nil, eventsUnavailable("error-info not enabled: " + reason)
 	}
 	history.finish()
-	history.gaps = recordingGaps(r.after, r.before, recordedErrors, history.source)
+	history.gaps = coverageGaps(r.after, r.before, errorEvents, history.coverage)
 	return history, nil
 }
 
@@ -122,7 +122,9 @@ func (r *errorReader) readSession(ctx context.Context, name string) (*errorHisto
 		var ringReason string
 		history, ringReason, err = r.readRingBuffer(ctx, session)
 		if history != nil {
-			history.source.noOlder = strings.TrimSpace(reason + " The ring buffer of SQL Server has no older records.")
+			history.coverage.noOlder = strings.TrimSpace(
+				reason + " The ring buffer of SQL Server has no older records.",
+			)
 		}
 		reason = strings.TrimSpace(reason + " " + ringReason)
 	}
@@ -199,7 +201,7 @@ func (r *errorReader) readFiles(ctx context.Context, session *eventSession) (*er
 		files.oldest = time.Time{}
 	}
 	history.more = events > errorEventLimit
-	history.source = newRecordingSource(name, session, files.oldest, recordedErrors)
+	history.coverage = newEventCoverage(name, session, files.oldest, errorEvents)
 	return history, "", nil
 }
 
@@ -217,7 +219,7 @@ func (r *errorReader) readRingBuffer(ctx context.Context, session *eventSession)
 	}
 
 	history := &errorHistory{
-		source: ring.source(name, session, recordedErrors),
+		coverage: ring.coverage(name, session, errorEvents),
 	}
 	for _, event := range ring.events {
 		inRange := !event.at.Before(r.after) && (r.before.IsZero() || event.at.Before(r.before))

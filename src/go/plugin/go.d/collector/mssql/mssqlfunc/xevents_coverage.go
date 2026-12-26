@@ -9,69 +9,69 @@ import (
 	"time"
 )
 
-// recordedEvents are the events of an event session that a Function shows.
-type recordedEvents struct {
+// eventKind is the kind of event that a Function shows.
+type eventKind struct {
 	name        string
 	filterHides bool // a filter of the event session can leave out some that the Function would show
 }
 
 var (
-	recordedDeadlocks = recordedEvents{
+	deadlockEvents = eventKind{
 		name:        "deadlock",
 		filterHides: true,
 	}
 	// The page has a filter for this event, and it leaves out only what the Function does not show.
-	recordedErrors = recordedEvents{
+	errorEvents = eventKind{
 		name: "error",
 	}
 )
 
-// recordingSource tells what one event session can prove. A session with no detected loss covers one continuous
+// eventCoverage tells what one event session can prove. A session with no detected loss covers one continuous
 // interval from the later of its start and its oldest retained file through now.
-type recordingSource struct {
+type eventCoverage struct {
 	oldest      time.Time
 	coveredFrom time.Time
 	doubt       string
 	noOlder     string
 }
 
-func newRecordingSource(
+func newEventCoverage(
 	name string,
 	session *eventSession,
 	oldest time.Time,
-	events recordedEvents,
-) *recordingSource {
-	s := &recordingSource{
+	events eventKind,
+) *eventCoverage {
+	c := &eventCoverage{
 		oldest: oldest,
 	}
 	switch {
 	case session.started.IsZero():
-		s.doubt = fmt.Sprintf("The event session %q is stopped. Its earlier coverage is unknown.", name)
+		c.doubt = fmt.Sprintf("The event session %q is stopped. Its earlier coverage is unknown.", name)
 	case !session.hasEvent:
-		s.doubt = fmt.Sprintf("The event session %q does not record %ss.", name, events.name)
+		c.doubt = fmt.Sprintf("The event session %q does not record %ss.", name, events.name)
 	case session.filtered && events.filterHides:
-		s.doubt = fmt.Sprintf("The event session %q has a filter for %ss.", name, events.name)
+		c.doubt = fmt.Sprintf("The event session %q has a filter for %ss.", name, events.name)
 	case session.dropped > 0:
-		s.doubt = fmt.Sprintf("SQL Server dropped events or buffers from %q. %s%ss may be missing.",
+		c.doubt = fmt.Sprintf("SQL Server dropped events or buffers from %q. %s%ss may be missing.",
 			name, strings.ToUpper(events.name[:1]), events.name[1:])
 	case oldest.IsZero():
-		s.doubt = fmt.Sprintf("The start of the retained history of %q is unknown.", name)
+		c.doubt = fmt.Sprintf("The start of the retained history of %q is unknown.", name)
 	default:
-		s.coveredFrom = later(session.started, oldest)
+		c.coveredFrom = later(session.started, oldest)
 	}
-	return s
+	return c
 }
 
-type recordingGap struct {
+type coverageGap struct {
 	from, to  time.Time
 	uncertain bool
 	text      string
 }
 
-// recordingGaps returns what the sources cannot prove about a timeframe. Coverage from one of them suffices. Before that
+// coverageGaps returns what the sources cannot prove about a timeframe. Coverage from one of them suffices. Before that
 // there are at most two intervals: no retained data, then data from runs we cannot verify. A zero after or before means
 // no limit, and a source can be nil.
-func recordingGaps(after, before time.Time, events recordedEvents, sources ...*recordingSource) []recordingGap {
+func coverageGaps(after, before time.Time, events eventKind, sources ...*eventCoverage) []coverageGap {
 	var oldest time.Time
 	to := cmp.Or(before, time.Now())
 	var doubt, noOlder string
@@ -93,12 +93,12 @@ func recordingGaps(after, before time.Time, events recordedEvents, sources ...*r
 	if after.IsZero() && !before.IsZero() && !before.After(oldest) {
 		// No lower bound was requested and nothing survives up to the
 		// exclusive upper bound. The duration of this gap is unknown.
-		return []recordingGap{{to: before, text: noOlder}}
+		return []coverageGap{{to: before, text: noOlder}}
 	}
 	from := cmp.Or(after, oldest)
-	var gaps []recordingGap
+	var gaps []coverageGap
 	if !from.IsZero() && from.Before(oldest) && from.Before(to) {
-		gaps = append(gaps, recordingGap{
+		gaps = append(gaps, coverageGap{
 			from: from,
 			to:   earlier(to, oldest),
 			text: noOlder,
@@ -106,7 +106,7 @@ func recordingGaps(after, before time.Time, events recordedEvents, sources ...*r
 		from = oldest
 	}
 	if from.Before(to) {
-		gaps = append(gaps, recordingGap{
+		gaps = append(gaps, coverageGap{
 			from:      from,
 			to:        to,
 			uncertain: true,
@@ -117,8 +117,8 @@ func recordingGaps(after, before time.Time, events recordedEvents, sources ...*r
 	return gaps
 }
 
-// historyNotice is a row that tells something about the list.
-type historyNotice struct {
+// listNotice is a row that tells something about the list.
+type listNotice struct {
 	name string
 	at   time.Time
 	text string
@@ -128,24 +128,24 @@ type historyNotice struct {
 // noticeIncomplete is the name of a notice when something can be missing, and nobody knows whether it is.
 const noticeIncomplete = "May be incomplete"
 
-func (n *historyNotice) severity() string {
+func (n *listNotice) severity() string {
 	if n.info {
 		return severityNormal
 	}
 	return severityWarning
 }
 
-func (n *historyNotice) String() string {
+func (n *listNotice) String() string {
 	if n.name == "" {
 		return n.text
 	}
 	return n.name + ". " + n.text
 }
 
-func gapNotices(gaps []recordingGap) []historyNotice {
-	notices := make([]historyNotice, 0, len(gaps))
+func gapNotices(gaps []coverageGap) []listNotice {
+	notices := make([]listNotice, 0, len(gaps))
 	for _, gap := range gaps {
-		notice := historyNotice{
+		notice := listNotice{
 			name: "Not recorded",
 			at:   gap.from,
 			text: gap.text,

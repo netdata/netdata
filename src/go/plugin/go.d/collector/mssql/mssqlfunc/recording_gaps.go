@@ -158,7 +158,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 
 // checkCoverage marks fills as incomplete when the event files do not go back to the start of their gap. The name of the
 // current file is known, so only a gap that began before it needs another read.
-func (f *reportReader) checkCoverage(ctx context.Context, source *reportSource, fills []GapFill) error {
+func (r *reportReader) checkCoverage(ctx context.Context, source *reportSource, fills []GapFill) error {
 	currentFileFrom := eventFileCreated(source.currentFile)
 	needsCoverage := func(fill GapFill) bool {
 		return fill.Result == sessionhistory.GapComplete && currentFileFrom.After(fill.ServerFrom)
@@ -166,7 +166,7 @@ func (f *reportReader) checkCoverage(ctx context.Context, source *reportSource, 
 	if !slices.ContainsFunc(fills, needsCoverage) {
 		return nil
 	}
-	filesFrom, err := f.readCoverage(ctx, source.target, currentFileFrom)
+	filesFrom, err := r.readCoverage(ctx, source.target, currentFileFrom)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

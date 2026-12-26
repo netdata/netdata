@@ -323,7 +323,7 @@ func attributeValue(text, name string) string {
 	return value
 }
 
-func (b *ringBuffer) source(name string, session *eventSession, events recordedEvents) *recordingSource {
+func (b *ringBuffer) coverage(name string, session *eventSession, events eventKind) *eventCoverage {
 	var oldest time.Time
 	for _, event := range b.events {
 		if !event.at.IsZero() && (oldest.IsZero() || event.at.Before(oldest)) {
@@ -333,12 +333,12 @@ func (b *ringBuffer) source(name string, session *eventSession, events recordedE
 	if b.wholeRun || oldest.IsZero() {
 		oldest = session.started
 	}
-	source := newRecordingSource(name, session, oldest, events)
+	coverage := newEventCoverage(name, session, oldest, events)
 	if b.truncated {
-		source.coveredFrom = time.Time{}
-		source.doubt = "SQL Server returned only a part of the ring buffer of its event session."
+		coverage.coveredFrom = time.Time{}
+		coverage.doubt = "SQL Server returned only a part of the ring buffer of its event session."
 	}
-	return source
+	return coverage
 }
 
 // eventSessionSQL returns a query of event sessions for this server. Azure SQL Database has them per database, in views

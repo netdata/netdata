@@ -217,22 +217,22 @@ type deadlockRow struct {
 }
 
 // notices are what the reader of the list must know. They come first.
-func (h *deadlockHistory) notices() []historyNotice {
+func (h *deadlockHistory) notices() []listNotice {
 	notices := gapNotices(h.gaps)
 	for _, problem := range h.problems {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			name: noticeIncomplete,
 			text: problem,
 		})
 	}
 	if h.unreadable > 0 {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			name: noticeIncomplete,
 			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "deadlock record")),
 		})
 	}
 	if h.total == 0 && !h.latest.IsZero() && h.unreadable == 0 {
-		latest := historyNotice{
+		latest := listNotice{
 			name: "Latest report",
 			at:   h.latest,
 			text: "This is the latest deadlock report available from the sources Netdata could read.",
@@ -249,7 +249,7 @@ func (h *deadlockHistory) notices() []historyNotice {
 
 func (h *deadlockHistory) deadlockRows() []*deadlockRow {
 	var rows []*deadlockRow
-	addNotice := func(notice historyNotice) {
+	addNotice := func(notice listNotice) {
 		rows = append(rows, &deadlockRow{
 			id:       fmt.Sprintf("notice %d", len(rows)+1),
 			name:     notice.name,
@@ -262,7 +262,7 @@ func (h *deadlockHistory) deadlockRows() []*deadlockRow {
 		addNotice(notice)
 	}
 	if omitted := h.total - len(h.deadlocks); omitted > 0 {
-		addNotice(historyNotice{
+		addNotice(listNotice{
 			name: "More deadlocks",
 			at:   h.deadlocks[len(h.deadlocks)-1].at,
 			text: fmt.Sprintf(
@@ -309,7 +309,7 @@ type deadlockPatternRow struct {
 // patternRows returns what happened most often first.
 func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 	var rows []*deadlockPatternRow
-	addNotice := func(notice historyNotice) {
+	addNotice := func(notice listNotice) {
 		rows = append(rows, &deadlockPatternRow{
 			id:       fmt.Sprintf("notice %d", len(rows)+1),
 			at:       notice.at,
@@ -321,7 +321,7 @@ func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 		addNotice(notice)
 	}
 	if h.unidentified > 0 {
-		addNotice(historyNotice{
+		addNotice(listNotice{
 			name: "Unidentified statements",
 			text: fmt.Sprintf("Excluded %s from the ranking because at least one waiting statement was unknown. "+
 				"Select Each deadlock to inspect the available details.", counted(h.unidentified, "deadlock")),
@@ -341,7 +341,7 @@ func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
 	})
 	if omitted := len(patterns) - deadlockPatternLimit; omitted > 0 {
 		patterns = patterns[:deadlockPatternLimit]
-		addNotice(historyNotice{
+		addNotice(listNotice{
 			name: "More deadlocks",
 			text: fmt.Sprintf("%s omitted after ranking by count and most recent deadlock.", counted(omitted, "row")),
 		})
