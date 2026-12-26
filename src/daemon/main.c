@@ -535,6 +535,7 @@ int netdata_main(int argc, char **argv) {
 
                             // first: its drain joins every exited thread, so run it before other tests start threads
                             if (threads_unittest()) return 1;
+                            if (judy_malloc_unittest()) return 1;
                             if (os_system_memory_unittest()) return 1;
                             if (mallocz_out_of_memory_unittest()) return 1;
                             if (pluginsd_parser_unittest()) return 1;
@@ -705,6 +706,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "threadstest") == 0) {
                             unittest_running = true;
                             return threads_unittest();
+                        }
+                        else if(strcmp(optarg, "judymalloctest") == 0) {
+                            unittest_running = true;
+                            return judy_malloc_unittest();
                         }
                         else if(strcmp(optarg, "lockstest") == 0) {
                             unittest_running = true;
