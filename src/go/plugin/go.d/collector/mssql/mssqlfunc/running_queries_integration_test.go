@@ -7,10 +7,8 @@ package mssqlfunc
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -230,7 +228,7 @@ WHERE session_id = @id AND blocking_session_id = 0 AND wait_type LIKE 'CX%'`, re
 	})
 
 	t.Run("chain through a system session", func(t *testing.T) {
-		lab.exec(t, `CREATE PROCEDURE dbo.activated AS BEGIN
+		lab.run(t, `CREATE PROCEDURE dbo.activated AS BEGIN
   DECLARE @h uniqueidentifier;
   BEGIN TRAN;
   RECEIVE TOP (1) @h = conversation_handle FROM dbo.q;
@@ -238,12 +236,12 @@ WHERE session_id = @id AND blocking_session_id = 0 AND wait_type LIKE 'CX%'`, re
   UPDATE dbo.t SET v = 5 WHERE id = 10;
   COMMIT;
 END`)
-		lab.exec(t, `CREATE QUEUE dbo.q WITH STATUS = ON,
+		lab.run(t, `CREATE QUEUE dbo.q WITH STATUS = ON,
   ACTIVATION (STATUS = ON, PROCEDURE_NAME = dbo.activated, MAX_QUEUE_READERS = 1, EXECUTE AS OWNER);
 CREATE SERVICE svc ON QUEUE dbo.q ([DEFAULT]);`)
 		holder, waiter := lab.open(t, "broker-holder"), lab.open(t, "broker-waiter")
 		holder.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 10")
-		lab.exec(t, `DECLARE @h uniqueidentifier;
+		lab.run(t, `DECLARE @h uniqueidentifier;
 BEGIN DIALOG @h FROM SERVICE svc TO SERVICE 'svc' WITH ENCRYPTION = OFF;
 SEND ON CONVERSATION @h ('x');`)
 		lab.eventually(t, `SELECT COUNT(*) FROM sys.dm_exec_requests AS r
@@ -281,7 +279,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("last text of an idle blocker", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.take_lock @id int AS UPDATE dbo.t SET v = 7 WHERE id = @id")
+		lab.run(t, "CREATE PROCEDURE dbo.take_lock @id int AS UPDATE dbo.t SET v = 7 WHERE id = @id")
 		for name, tc := range map[string]struct {
 			statement string
 			args      []any
@@ -314,8 +312,8 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("statement of a module", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.plain AS BEGIN SELECT 1 AS a; WAITFOR DELAY '00:00:20'; SELECT 2 AS b; END")
-		lab.exec(t, "CREATE PROCEDURE dbo.secret WITH ENCRYPTION AS BEGIN WAITFOR DELAY '00:00:20'; END")
+		lab.run(t, "CREATE PROCEDURE dbo.plain AS BEGIN SELECT 1 AS a; WAITFOR DELAY '00:00:20'; SELECT 2 AS b; END")
+		lab.run(t, "CREATE PROCEDURE dbo.secret WITH ENCRYPTION AS BEGIN WAITFOR DELAY '00:00:20'; END")
 		plain, secret := lab.open(t, "plain"), lab.open(t, "secret")
 		plain.start("EXEC dbo.plain")
 		secret.start("EXEC dbo.secret")
@@ -343,7 +341,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("text of a module that is being changed", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.changed AS SELECT 1 AS x")
+		lab.run(t, "CREATE PROCEDURE dbo.changed AS SELECT 1 AS x")
 		idle, deploy, caller := lab.open(t, "idle"), lab.open(t, "deploy"), lab.open(t, "caller")
 		idle.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
 		idle.exec("dbo.changed")
@@ -424,7 +422,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, 30)
 		for i := range runningQueriesLimit + 5 {
-			session := lab.newSession(t, "crowd")
+			session := newLabSession(t, "crowd", lab.database)
 			wg.Go(func() {
 				slots <- struct{}{}
 				defer func() { <-slots }()
@@ -467,201 +465,6 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 }
 
-// sessionLab is a database with sessions that a test controls.
-type sessionLab struct {
-	dsn      *url.URL
-	admin    *sql.DB
-	database string
-	login    string
-	info     ServerInfo
-}
-
-func newSessionLab(t *testing.T) *sessionLab {
-	t.Helper()
-	dsn, err := url.Parse(getDSN(t))
-	require.NoError(t, err)
-	lab := &sessionLab{
-		dsn:      dsn,
-		database: fmt.Sprintf("nd_sessions_%d", time.Now().UnixNano()),
-	}
-	lab.admin, err = sql.Open("sqlserver", lab.sessionDSN("nd-lab-admin", "master"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lab.admin.Close() })
-
-	require.NoError(t, lab.admin.QueryRowContext(t.Context(), `
-SELECT SUSER_SNAME(), CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS varchar(32)), 4) AS int)`,
-	).Scan(&lab.login, &lab.info.MajorVersion))
-	lab.exec(t, "USE master; CREATE DATABASE "+lab.database)
-	t.Cleanup(func() {
-		_, err := lab.admin.ExecContext(context.Background(), fmt.Sprintf(
-			"USE master; ALTER DATABASE %[1]s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %[1]s",
-			lab.database,
-		))
-		assert.NoError(t, err)
-	})
-	lab.exec(t, `
-CREATE TABLE dbo.t (id int PRIMARY KEY, v int);
-INSERT dbo.t SELECT TOP 1000 ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 0 FROM sys.all_objects;
-CREATE TABLE dbo.big (id int IDENTITY PRIMARY KEY, v int, pad char(200) DEFAULT 'x');
-INSERT dbo.big (v) SELECT TOP 300000 1 FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`)
-	return lab
-}
-
-func (l *sessionLab) sessionDSN(app, database string) string {
-	dsn := *l.dsn
-	query := dsn.Query()
-	query.Set("app name", app)
-	query.Set("database", database)
-	dsn.RawQuery = query.Encode()
-	return dsn.String()
-}
-
-// exec runs a batch in the lab database.
-func (l *sessionLab) exec(t *testing.T, batch string) {
-	t.Helper()
-	if !strings.HasPrefix(batch, "USE ") {
-		batch = fmt.Sprintf("EXEC %s.sys.sp_executesql N'%s'", l.database, strings.ReplaceAll(batch, "'", "''"))
-	}
-	_, err := l.admin.ExecContext(t.Context(), batch)
-	require.NoError(t, err)
-}
-
-// newEventSession creates an event session, which does not run yet. It is dropped at the end of the test. The definition
-// has %[1]s where the name of its file belongs.
-func (l *sessionLab) newEventSession(t *testing.T, definition string) string {
-	t.Helper()
-	name := "nd_it_" + strings.TrimPrefix(l.database, "nd_sessions_")
-	l.exec(t, fmt.Sprintf("USE master; CREATE EVENT SESSION [%[1]s] ON SERVER\n"+definition, name))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := l.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", name))
-		assert.NoError(t, err)
-	})
-	return name
-}
-
-func (l *sessionLab) now(t *testing.T) time.Time {
-	t.Helper()
-	var now time.Time
-	require.NoError(t, l.admin.QueryRowContext(t.Context(), "SELECT SYSDATETIMEOFFSET()").Scan(&now))
-	return now
-}
-
-// eventually waits until a query about a session counts something.
-func (l *sessionLab) eventually(t *testing.T, query string, session *labSession) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		var n int
-		err := l.admin.QueryRowContext(t.Context(), query, sql.Named("id", session.id)).Scan(&n)
-		return err == nil && n > 0
-	}, 15*time.Second, 50*time.Millisecond, "%s never got to the state the test needs", session.app)
-}
-
-func (l *sessionLab) waitBlocked(t *testing.T, session *labSession) {
-	t.Helper()
-	l.eventually(t, `SELECT COUNT(*) FROM sys.dm_os_waiting_tasks
-WHERE session_id = @id AND blocking_session_id <> session_id AND wait_type LIKE 'LCK%'`, session)
-}
-
-func (l *sessionLab) waitForDelay(t *testing.T, session *labSession) {
-	t.Helper()
-	l.eventually(t, `SELECT COUNT(*) FROM sys.dm_exec_requests
-WHERE session_id = @id AND wait_type = 'WAITFOR'`, session)
-}
-
-type labSession struct {
-	t    *testing.T
-	ctx  context.Context
-	app  string
-	db   *sql.DB
-	conn *sql.Conn
-	id   int
-}
-
-// newSession prepares a session that ends, with its transaction, when the test does.
-func (l *sessionLab) newSession(t *testing.T, app string) *labSession {
-	t.Helper()
-	db, err := sql.Open("sqlserver", l.sessionDSN(app, l.database))
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(func() {
-		cancel()
-		_ = db.Close()
-	})
-	return &labSession{
-		t:   t,
-		ctx: ctx,
-		app: app,
-		db:  db,
-	}
-}
-
-func (l *sessionLab) open(t *testing.T, app string) *labSession {
-	t.Helper()
-	session := l.newSession(t, app)
-	require.NoError(t, session.connect())
-	return session
-}
-
-func (s *labSession) connect() error {
-	conn, err := s.db.Conn(s.ctx)
-	if err != nil {
-		return err
-	}
-	s.conn = conn
-	s.t.Cleanup(func() { _ = conn.Close() })
-	return conn.QueryRowContext(s.ctx, "SELECT @@SPID").Scan(&s.id)
-}
-
-func (s *labSession) spid() string { return fmt.Sprint(s.id) }
-
-func (s *labSession) exec(statement string, args ...any) {
-	s.t.Helper()
-	_, err := s.conn.ExecContext(s.ctx, statement, args...)
-	require.NoError(s.t, err)
-}
-
-// start runs a statement that does not end before the test does.
-func (s *labSession) start(statement string) {
-	done := make(chan struct{})
-	ctx, cancel := context.WithCancel(s.ctx)
-	go func() {
-		defer close(done)
-		_, _ = s.conn.ExecContext(ctx, statement)
-	}()
-	s.t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-}
-
-type labLogin struct {
-	name string
-	db   *sql.DB
-}
-
-func (l *sessionLab) newLogin(t *testing.T) labLogin {
-	t.Helper()
-	password := "Aa1_" + rand.Text()
-	name := "nd_" + strings.ToLower(rand.Text())
-	l.exec(t, fmt.Sprintf("USE master; CREATE LOGIN [%s] WITH PASSWORD = '%s'", name, password))
-	dsn, err := url.Parse(l.sessionDSN("nd-restricted", "master"))
-	require.NoError(t, err)
-	dsn.User = url.UserPassword(name, password)
-	db, err := sql.Open("sqlserver", dsn.String())
-	require.NoError(t, err)
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		_ = db.Close()
-		_, _ = l.admin.ExecContext(context.Background(), fmt.Sprintf("DROP LOGIN [%s]", name))
-	})
-	return labLogin{
-		name: name,
-		db:   db,
-	}
-}
-
 func (l *sessionLab) callAs(t *testing.T, db Queryer, sort string) *funcapi.FunctionResponse {
 	t.Helper()
 	params := funcapi.ResolvedParams{}
@@ -678,9 +481,7 @@ func (l *sessionLab) callAs(t *testing.T, db Queryer, sort string) *funcapi.Func
 
 func (l *sessionLab) call(t *testing.T, sort string) *labRows {
 	t.Helper()
-	response := l.callAs(t, l.admin, sort)
-	require.Equal(t, 200, response.Status, response.Message)
-	return newLabRows(t, response)
+	return newLabRows(t, l.callAs(t, l.admin, sort))
 }
 
 // Keep real queries, sessions and lock state. Supply deterministic local clock
@@ -745,11 +546,7 @@ func newLabRows(t *testing.T, response *funcapi.FunctionResponse) *labRows {
 		byID:  make(map[any]map[string]any),
 		order: make(map[string]int),
 	}
-	for i, values := range rows.data {
-		row := make(map[string]any)
-		for name, column := range response.Columns {
-			row[name] = values[column.(map[string]any)["index"].(int)]
-		}
+	for i, row := range rowsByColumn(t, response) {
 		require.NotContains(t, rows.byID, row["Row ID"], "a row key is used twice")
 		rows.byID[row["Row ID"]] = row
 		if app, ok := row["Application"].(string); ok {

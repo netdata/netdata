@@ -16,7 +16,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -305,63 +304,6 @@ func TestCollector_BackupHistoryFailureOmitsMeasurements(t *testing.T) {
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
 }
 
-func TestCollector_BackupChartsGapForOnlineDatabases(t *testing.T) {
-	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
-	engine := collecttest.NewChartEngine(t, c)
-	for i, mode := range []string{"locked", "open", "closed", "closed", "open", "locked", "open"} {
-		expectRequired(m)
-		expectLoad(m)
-		expectTempdb(m)
-		var want []int64
-		if mode == "locked" {
-			expectBackupAccess(m, 1)
-			m.ExpectQuery(queryBackups).WillReturnError(errors.New("history locked"))
-		} else {
-			now := backupNowUTC.Add(time.Duration(i) * time.Second)
-			rows := backupRows().AddRow(6, "other", "B", appCreated, false, backupNowLocal, now, 7,
-				backupNowUTC.Add(-time.Minute), nil, nil)
-			want = append(want, 60+int64(i))
-			if mode == "open" {
-				rows.AddRow(5, "AppDB", "A", appCreated, false, backupNowLocal, now, 7,
-					backupNowUTC.Add(-time.Hour), nil, nil)
-				want = append(want, 3600+int64(i))
-			}
-			expectBackups(m, 0, rows)
-		}
-		expectJobInventory(m).WillReturnRows(jobRows())
-		expectReplication(m)
-		expectLocks(m)
-		plan := collecttest.CollectPlan(t, c, engine)
-		var got []int64
-		var gaps []string
-		for _, action := range plan.Actions {
-			update, ok := action.(chartengine.UpdateChartAction)
-			if !ok || !strings.Contains(update.ChartID, "database_time_without_backup") {
-				continue
-			}
-			require.Len(t, update.Values, 1)
-			full := update.Values[0]
-			assert.Equal(t, "full", full.Name)
-			if full.IsEmpty {
-				gaps = append(gaps, update.ChartID)
-				continue
-			}
-			got = append(got, full.Int64)
-		}
-		if i > 0 && mode != "open" {
-			want := []string{"mssql_database_time_without_backup_AppDB"}
-			if mode == "locked" { // "other" has no status row, so this is its first miss.
-				want = append(want, "mssql_database_time_without_backup_other")
-			}
-			require.ElementsMatch(t, want, gaps)
-		} else {
-			require.Empty(t, gaps)
-		}
-		assert.ElementsMatch(t, want, got, "backup updates at sample %d (%s)", i, mode)
-	}
-}
-
 func TestCollector_BackupSupport(t *testing.T) {
 	c, m := mockCollector(t)
 	expectBackups(m, 0, appHistory(900, backupNowUTC.Add(-time.Hour)))
@@ -371,4 +313,196 @@ func TestCollector_BackupSupport(t *testing.T) {
 	assert.Empty(t, timesWithoutBackup(t, c))
 	c.refreshServerInfo("11.0", 3)
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])
+}
+
+const (
+	fullAge = "SET 'full' = 3600\n"
+	fullGap = "SET 'full' = \n"
+)
+
+type backupPoll struct {
+	online                                          []string
+	offline                                         []string
+	measured                                        []string
+	failure                                         error
+	slow                                            bool // the query takes longer than the timeout
+	backoff, restart, reject, allAges, statusFailed bool
+}
+
+// Exercise the session, database status and backup reads, including their separate
+// lifetimes across restarts. A rejected plan still follows a successful store commit.
+func backupSamples(t *testing.T) func(backupPoll) map[string]string {
+	t.Helper()
+	c, m := mockCollector(t)
+	engine := collecttest.NewChartEngine(t, c)
+	start := serverStart
+	return func(p backupPoll) map[string]string {
+		t.Helper()
+		if p.restart {
+			start = start.Add(time.Hour)
+		}
+		m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(start, 15, 26, "16.0", 3))
+		if p.statusFailed {
+			m.ExpectQuery(queryDatabaseStatus).WillReturnError(errors.New("status unavailable"))
+		} else {
+			status := databaseStatusRows()
+			for i, name := range p.online {
+				status.AddRow(5+i, name, 0, false)
+			}
+			for i, name := range p.offline {
+				status.AddRow(5+len(p.online)+i, name, 6, false)
+			}
+			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(status)
+			switch {
+			case p.backoff: // No backup query during the retry delay.
+			case p.failure != nil:
+				expectBackupAccess(m, 1)
+				m.ExpectQuery(queryBackups).WillReturnError(p.failure)
+			case p.slow:
+				expectBackupAccess(m, 1)
+				m.ExpectQuery(queryBackups).WillDelayFor(time.Minute).WillReturnRows(backupRows())
+			default:
+				c.backups.retryAt = time.Time{}
+				rows := backupRows()
+				for _, name := range p.measured {
+					id := 5
+					if name == "peer" {
+						id = 6
+					}
+					var diff any
+					if p.allAges {
+						diff = backupNowUTC.Add(-time.Minute)
+					}
+					rows.AddRow(id, name, name, appCreated, p.allAges, backupNowLocal, backupNowUTC, 7, backupNowUTC.Add(-time.Hour), diff, nil)
+				}
+				expectBackups(m, 0, rows)
+			}
+		}
+		err := runCycle(t, c, t.Context(), func(ctx context.Context) error {
+			if err := c.collectSessions(ctx); err != nil {
+				return err
+			}
+			if _, err := c.collectDatabaseStatus(ctx); err != nil {
+				return err
+			}
+			c.collectBackups(ctx)
+			return nil
+		})
+		require.NoError(t, m.ExpectationsWereMet())
+		if p.statusFailed {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		if p.slow {
+			require.True(t, c.backups.retryAt.After(time.Now().Add(59*time.Minute)))
+		}
+		reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+		plan, err := engine.PreparePlan(reader)
+		require.NoError(t, err)
+		defer plan.Abort()
+		frames := chartSamples(t, plan.Plan(), 1700000000+10*int64(reader.CollectMeta().LastSuccessSeq))
+		if !p.reject {
+			require.NoError(t, plan.Commit())
+		}
+		if p.statusFailed {
+			require.Empty(t, frames)
+		}
+		got := map[string]string{}
+		for id, body := range frames {
+			if name, ok := strings.CutPrefix(id, "database_time_without_backup_"); ok {
+				got[name] = body
+			}
+		}
+		return got
+	}
+}
+
+func TestCollector_BackupExclusions(t *testing.T) {
+	poll := backupSamples(t)
+	both := []string{"app", "peer"}
+	available := backupPoll{online: both, measured: both}
+	excluded := backupPoll{online: both, measured: []string{"peer"}}
+	failed := backupPoll{online: both, failure: errors.New("locked")}
+	require.Empty(t, poll(failed))
+	require.Equal(t, map[string]string{"app": fullAge, "peer": fullAge}, poll(available))
+	// A database joining an availability group remains online but leaves the backup query.
+	for i := range 100 {
+		want := map[string]string{"peer": fullAge}
+		if i < 2 {
+			want["app"] = fullGap
+		}
+		require.Equal(t, want, poll(excluded), "miss %d", i+1)
+	}
+	require.Equal(t, map[string]string{"peer": fullGap}, poll(failed))
+	require.Equal(t, fullAge, poll(available)["app"])
+	require.Equal(t, fullGap, poll(excluded)["app"])
+	require.Equal(t, fullAge, poll(available)["app"])
+	// An online row during a query outage resets consecutive absences.
+	for _, p := range []backupPoll{excluded, excluded, failed, excluded, excluded} {
+		require.Equal(t, fullGap, poll(p)["app"])
+	}
+	require.Empty(t, poll(backupPoll{statusFailed: true}))
+	require.NotContains(t, poll(excluded), "app")
+}
+
+func TestCollector_BackupAbsence(t *testing.T) {
+	app := []string{"app"}
+	failed := errors.New("locked")
+	for name, p := range map[string]backupPoll{
+		"hidden from both reads": {},
+		"hidden during outage":   {failure: failed},
+		"offline during outage":  {offline: app, failure: failed},
+		"offline":                {offline: app},
+	} {
+		t.Run(name, func(t *testing.T) {
+			poll := backupSamples(t)
+			available := backupPoll{online: app, measured: app}
+			require.Equal(t, fullAge, poll(available)["app"])
+			require.Equal(t, fullGap, poll(p)["app"])
+			require.Empty(t, poll(backupPoll{statusFailed: true}))
+			require.Equal(t, fullGap, poll(p)["app"])
+			require.Empty(t, poll(p))
+			require.Equal(t, fullAge, poll(available)["app"])
+		})
+	}
+}
+
+func TestCollector_BackupBackoffAndRejectedPlan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		poll := backupSamples(t)
+		both := []string{"app", "peer"}
+		require.Equal(t, fullAge, poll(backupPoll{online: both, measured: both, reject: true})["app"])
+		require.Equal(t, map[string]string{"app": fullGap, "peer": fullGap}, poll(backupPoll{online: both, slow: true}))
+		app := []string{"app"}
+		for i := range 359 {
+			want := map[string]string{"app": fullGap}
+			if i < 2 {
+				want["peer"] = fullGap
+			}
+			require.Equal(t, want, poll(backupPoll{online: app, backoff: true}), "retry poll %d", i+1)
+		}
+		require.Equal(t, map[string]string{"app": fullAge}, poll(backupPoll{online: app, measured: app}))
+	})
+}
+
+func TestCollector_BackupDimensionsAcrossRestart(t *testing.T) {
+	poll := backupSamples(t)
+	app := []string{"app"}
+	unavailable := "SET 'differential' = \nSET 'log' = \n"
+	failed := errors.New("locked")
+	require.Equal(t, fullAge+"SET 'differential' = 60\nSET 'log' = 864000\n", poll(backupPoll{online: app, measured: app, allAges: true})["app"])
+	require.Equal(t, fullGap+unavailable, poll(backupPoll{online: app, restart: true, failure: failed})["app"])
+	require.Equal(t, fullAge+unavailable, poll(backupPoll{online: app, measured: app})["app"])
+	require.Equal(t, fullGap+unavailable, poll(backupPoll{online: app, failure: failed})["app"])
+}
+
+func TestCollector_BackupLabelIdentity(t *testing.T) {
+	poll := backupSamples(t)
+	require.Equal(t, fullAge, poll(backupPoll{online: []string{"app"}, measured: []string{" app "}})["app"])
+	for _, name := range []string{"app", "app", "app", " app ", " app ", " app "} {
+		require.Equal(t, map[string]string{"app": fullGap}, poll(backupPoll{online: []string{name}, failure: errors.New("locked")}))
+	}
+	renamed := []string{"renamed"}
+	require.Equal(t, map[string]string{"app": fullGap, "renamed": fullAge}, poll(backupPoll{online: renamed, measured: renamed}))
 }

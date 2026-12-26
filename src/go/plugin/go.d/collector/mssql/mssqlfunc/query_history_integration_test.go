@@ -6,11 +6,7 @@ package mssqlfunc
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
 	"fmt"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,85 +17,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Query Store may report ON before it captures the first execution. Wait
-// for a separate marker so measured statements run exactly the requested times.
-func waitForQueryCapture(t *testing.T, db *sql.DB, database string) {
-	t.Helper()
-	const marker = "SELECT COUNT(*) AS netdata_capture_probe FROM sys.objects"
-	prefix := databasePrefix(database)
-	waitFor(t, func() bool {
-		_, err := db.ExecContext(t.Context(), "EXEC "+prefix+"sys.sp_executesql @batch", sql.Named("batch", marker))
-		require.NoError(t, err)
-		var count int
-		err = db.QueryRowContext(t.Context(), fmt.Sprintf(`
-SELECT COUNT(*)
-FROM %[1]ssys.query_store_query_text t
-JOIN %[1]ssys.query_store_query q ON q.query_text_id = t.query_text_id
-JOIN %[1]ssys.query_store_plan p ON p.query_id = q.query_id
-JOIN %[1]ssys.query_store_runtime_stats s ON s.plan_id = p.plan_id
-WHERE t.query_sql_text = @marker`, prefix), sql.Named("marker", marker)).Scan(&count)
-		require.NoError(t, err)
-		return count > 0
-	}, "Query Store did not capture the probe in %s", database)
-}
-
 // Creates its own databases and drops them. Run with MSSQL_DSN of a login that may create databases and
 // go test -tags=integration -run TestIntegration_QueryHistory.
 func TestIntegration_QueryHistory(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	// Registered first, so it runs after the databases are dropped.
-	t.Cleanup(func() { _ = db.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	exec := func(query string) {
-		t.Helper()
-		_, err := db.ExecContext(ctx, query)
-		require.NoError(t, err)
-	}
-	serverNow := func() int64 {
-		t.Helper()
-		var now time.Time
-		require.NoError(t, db.QueryRowContext(ctx, "SELECT SYSDATETIMEOFFSET()").Scan(&now))
-		return now.Unix()
-	}
-
-	suffix := time.Now().UnixNano()
-	online, offline := fmt.Sprintf("nd_історія ]'%d", suffix), fmt.Sprintf("nd_offline_%d", suffix)
-	for _, name := range []string{online, offline} {
-		quoted := "[" + strings.ReplaceAll(name, "]", "]]") + "]"
-		exec("CREATE DATABASE " + quoted)
-		t.Cleanup(func() {
-			// Dropping an offline database leaves its files behind.
-			_, err := db.ExecContext(
-				context.Background(),
-				"ALTER DATABASE "+quoted+" SET ONLINE; DROP DATABASE "+quoted,
-			)
-			assert.NoError(t, err)
-		})
-		exec("ALTER DATABASE " + quoted + " SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
-	}
-	exec("ALTER DATABASE [" + offline + "] SET OFFLINE WITH ROLLBACK IMMEDIATE")
-
+	lab := newServerLab(t)
+	online, offline := lab.createDatabase(t, "історія ]'"), lab.createDatabase(t, "offline")
+	lab.recordQueries(t, online)
+	lab.recordQueries(t, offline)
+	lab.exec(t, "ALTER DATABASE "+quotedDatabase(offline)+" SET OFFLINE WITH ROLLBACK IMMEDIATE")
+	t.Cleanup(func() {
+		// Dropping an offline database leaves its files behind.
+		_, err := lab.admin.ExecContext(context.Background(), "ALTER DATABASE "+quotedDatabase(offline)+" SET ONLINE")
+		assert.NoError(t, err)
+	})
 	run := func(query string) {
 		t.Helper()
-		exec("EXEC [" + strings.ReplaceAll(online, "]", "]]") + "].sys.sp_executesql N'" + query + "'")
+		lab.execIn(t, online, query)
 	}
 	// Whole seconds, with a second to spare on each side of a boundary.
 	pause := func() { time.Sleep(2 * time.Second) }
 
-	waitForQueryCapture(t, db, online)
-	beforeFirst := serverNow()
+	lab.waitForQueryCapture(t, online)
+	beforeFirst := lab.now(t).Unix()
 	pause()
 	run("SELECT COUNT(*) AS first_query FROM sys.objects")
 	pause()
-	between := serverNow()
+	between := lab.now(t).Unix()
 	pause()
 	run("SELECT COUNT(*) AS second_query FROM sys.objects")
 	pause()
 	run("SELECT COUNT(*) AS second_query FROM sys.objects")
 	pause()
-	afterSecond := serverNow()
+	afterSecond := lab.now(t).Unix()
 
 	for name, tc := range map[string]struct {
 		after, before int64
@@ -111,24 +60,19 @@ func TestIntegration_QueryHistory(t *testing.T) {
 		"earlier":           {beforeFirst - 600, beforeFirst, map[string]int64{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			response := callQueryHistory(ctx, db, QueryHistoryConfig{}, funcapi.RawMethodRequest{
+			response := callQueryHistory(t.Context(), lab.admin, QueryHistoryConfig{}, funcapi.RawMethodRequest{
 				Args: []string{fmt.Sprintf("after:%d", tc.after), fmt.Sprintf("before:%d", tc.before)},
 			})
-			require.Equal(t, 200, response.Status, response.Message)
 
-			index := make(map[string]int)
-			for name, column := range response.Columns {
-				index[name] = column.(map[string]any)["index"].(int)
-			}
 			got := make(map[string]int64)
-			for _, row := range response.Data.([][]any) {
-				if row[index["Database"]] != online {
+			for _, row := range rowsByColumn(t, response) {
+				if row["Database"] != online {
 					continue
 				}
 				for _, marker := range []string{"first_query", "second_query"} {
-					if strings.Contains(row[index["Query"]].(string), marker) {
-						got[marker] = row[index["Calls"]].(int64)
-						first, last := row[index["First Execution"]].(int64), row[index["Last Execution"]].(int64)
+					if strings.Contains(row["Query"].(string), marker) {
+						got[marker] = row["Calls"].(int64)
+						first, last := row["First Execution"].(int64), row["Last Execution"].(int64)
 						assert.GreaterOrEqual(t, first, tc.after*1000)
 						assert.LessOrEqual(t, last, tc.before*1000)
 						assert.Equal(t, marker == "second_query", last-first >= 1000, "time between the executions")
@@ -143,58 +87,23 @@ func TestIntegration_QueryHistory(t *testing.T) {
 // Read as a login with the documented grants. Cover both a missing database user
 // and an existing user denied access to Query Store.
 func TestIntegration_QueryHistory_RestrictedLogin(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	lab := newServerLab(t)
+	db := lab.admin
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	exec := func(query string) {
-		t.Helper()
-		_, err := db.ExecContext(ctx, query)
-		require.NoError(t, err)
-	}
-	serverNow := func() time.Time {
-		t.Helper()
-		var now time.Time
-		require.NoError(t, db.QueryRowContext(ctx, "SELECT SYSDATETIMEOFFSET()").Scan(&now))
-		return now
-	}
-	var majorVersion int
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		"SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))",
-	).Scan(&majorVersion))
+	login := lab.newLogin(t)
+	lab.exec(t, "GRANT "+lab.info.serverStatePermission()+" TO ["+login.name+"]")
+	lab.exec(t, "GRANT VIEW ANY DEFINITION TO ["+login.name+"]")
 
-	suffix := time.Now().UnixNano()
-	login, password := fmt.Sprintf("nd_login_%d", suffix), "Nd1!"+rand.Text()
-	exec("CREATE LOGIN [" + login + "] WITH PASSWORD = '" + password + "'")
-	t.Cleanup(func() {
-		_, err := db.ExecContext(context.Background(), "DROP LOGIN ["+login+"]")
-		assert.NoError(t, err)
-	})
-	server := ServerInfo{
-		MajorVersion: majorVersion,
-	}
-	exec("GRANT " + server.serverStatePermission() + " TO [" + login + "]")
-	exec("GRANT VIEW ANY DEFINITION TO [" + login + "]")
-
-	name := func(role string) string { return fmt.Sprintf("nd_%s_%d", role, suffix) }
-	shop, noWaits, hidden, denied := name("shop"), name("nowaits"), name("hidden"), name("denied")
+	shop, noWaits := lab.createDatabase(t, "shop"), lab.createDatabase(t, "nowaits")
+	hidden, denied := lab.createDatabase(t, "hidden"), lab.createDatabase(t, "denied")
 	run := func(database, query string) {
 		t.Helper()
-		exec("EXEC [" + database + "].sys.sp_executesql N'" + strings.ReplaceAll(query, "'", "''") + "'")
+		lab.execIn(t, database, query)
 	}
 	for _, database := range []string{shop, noWaits, hidden, denied} {
-		exec("CREATE DATABASE [" + database + "]")
-		t.Cleanup(func() {
-			_, err := db.ExecContext(
-				context.Background(),
-				"ALTER DATABASE ["+database+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+database+"]",
-			)
-			assert.NoError(t, err)
-		})
 		if database != hidden {
-			run(database, "CREATE USER ["+login+"] FOR LOGIN ["+login+"]")
+			run(database, "CREATE USER ["+login.name+"] FOR LOGIN ["+login.name+"]")
 		}
 		run(database, `
 CREATE TABLE dbo.items (
@@ -206,17 +115,17 @@ CREATE TABLE dbo.items (
 INSERT dbo.items
 SELECT TOP 2000 n, CONCAT('c', n), CONCAT('l', n), 1
 FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_columns) AS numbers;`)
-		exec("ALTER DATABASE [" + database + "] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
+		lab.recordQueries(t, database)
 	}
-	run(denied, "DENY VIEW DATABASE STATE TO ["+login+"]")
-	hasWaits := majorVersion >= 14
+	run(denied, "DENY VIEW DATABASE STATE TO ["+login.name+"]")
+	hasWaits := lab.info.MajorVersion >= majorVersion2017
 	if hasWaits {
-		exec("ALTER DATABASE [" + noWaits + "] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
+		lab.exec(t, "ALTER DATABASE ["+noWaits+"] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
 	}
 
-	waitForQueryCapture(t, db, shop)
-	waitForQueryCapture(t, db, noWaits)
-	start := serverNow().Add(-time.Second)
+	lab.waitForQueryCapture(t, shop)
+	lab.waitForQueryCapture(t, noWaits)
+	start := lab.now(t).Add(-time.Second)
 	for range 3 {
 		run(
 			shop,
@@ -247,26 +156,17 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 		}()
 	}
 	time.Sleep(3 * time.Second)
-	middle := serverNow()
+	middle := lab.now(t)
 	time.Sleep(2 * time.Second)
 	require.NoError(t, blocker.Rollback())
 	require.NoError(t, <-done)
 	require.NoError(t, <-done)
 	run(shop, "SELECT COUNT(*) AS later_query FROM dbo.items")
-	end := serverNow().Add(time.Second)
-
-	dsn, err := url.Parse(getDSN(t))
-	require.NoError(t, err)
-	dsn.User = url.UserPassword(login, password)
-	restricted, err := sql.Open("sqlserver", dsn.String())
-	require.NoError(t, err)
-	// Closed before the login is dropped.
-	defer restricted.Close()
-	restricted.SetMaxOpenConns(1)
+	end := lab.now(t).Add(time.Second)
 
 	handler := newRouter(&testDeps{
-		db:   restricted,
-		info: server,
+		db:   login.db,
+		info: lab.info,
 	}, logger.New(), FunctionsConfig{})
 	type result map[string]map[string]any // values by column, by query
 	read := func(sort string, after, before time.Time) (map[string]result, []string) {
@@ -281,18 +181,12 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 		})
 		require.Equal(t, 200, response.Status, response.Message)
 		assertQueryRowKeys(t, response)
-		index := make(map[string]int)
-		for name, column := range response.Columns {
-			index[name] = column.(map[string]any)["index"].(int)
-		}
-		_, hasTotalWait := index["Total Wait"]
-		_, hasLockWait := index["Lock Wait"]
-		require.Equal(t, hasWaits, hasTotalWait)
-		require.Equal(t, hasWaits, hasLockWait)
+		assert.Equal(t, hasWaits, response.Columns["Total Wait"] != nil)
+		assert.Equal(t, hasWaits, response.Columns["Lock Wait"] != nil)
 		results, notices := make(map[string]result), []string(nil)
-		for _, row := range response.Data.([][]any) {
-			text, _ := row[index["Query"]].(string)
-			database, ok := row[index["Database"]].(string)
+		for _, row := range rowsByColumn(t, response) {
+			text, _ := row["Query"].(string)
+			database, ok := row["Database"].(string)
 			if !ok {
 				notices = append(notices, text)
 				continue
@@ -304,11 +198,7 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 				"repeated_query", "seek_query", "column_query", "plain_query", "blocked_query", "later_query",
 			} {
 				if strings.Contains(text, marker) {
-					values := make(map[string]any)
-					for name, i := range index {
-						values[name] = row[i]
-					}
-					results[database][marker] = values
+					results[database][marker] = row
 				}
 			}
 		}
@@ -376,12 +266,19 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	require.Contains(t, early[noWaits], "blocked_query")
 	assert.NotContains(t, early, hidden)
 	assert.NotContains(t, early, denied)
-	assert.True(t, hasNotice(notices, missingDatabaseAccess(login, queryHistoryName), hidden), "%v", notices)
-	assert.True(t, hasNotice(notices, deniedInDatabase(login, login, "VIEW DATABASE STATE"), denied), "%v", notices)
+	assert.True(t, hasNotice(notices, missingDatabaseAccess(login.name, queryHistoryName), hidden), "%v", notices)
+	assert.True(
+		t,
+		hasNotice(notices, deniedInDatabase(login.name, login.name, "VIEW DATABASE STATE"), denied),
+		"%v",
+		notices,
+	)
 	// Top Queries reads the same databases.
 	databases := make(map[any]bool)
 	var topNotices []string
-	for _, row := range planHistoryRows(t, handler.HandleRaw(ctx, funcapi.RawMethodRequest{Method: topQueriesMethodID})) {
+	for _, row := range rowsByColumn(t, handler.HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method: topQueriesMethodID,
+	})) {
 		if row["Database"] == nil {
 			topNotices = append(topNotices, row["Query"].(string))
 		}
@@ -389,13 +286,18 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	}
 	assert.True(t, databases[shop])
 	assert.False(t, databases[hidden])
-	assert.True(t, hasNotice(topNotices, missingDatabaseAccess(login, topQueriesName), hidden), "%v", topNotices)
-	assert.True(t, hasNotice(topNotices, deniedInDatabase(login, login, "VIEW DATABASE STATE"), denied), "%v", topNotices)
+	assert.True(t, hasNotice(topNotices, missingDatabaseAccess(login.name, topQueriesName), hidden), "%v", topNotices)
+	assert.True(
+		t,
+		hasNotice(topNotices, deniedInDatabase(login.name, login.name, "VIEW DATABASE STATE"), denied),
+		"%v",
+		topNotices,
+	)
 	if hasWaits {
 		assert.Nil(t, early[noWaits]["blocked_query"]["Total Wait"])
 		assert.Nil(t, early[noWaits]["blocked_query"]["Lock Wait"])
 		assert.True(t, hasNotice(notices, missingWaits, noWaits), "%v", notices)
-		exec("ALTER DATABASE [" + shop + "] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
+		lab.exec(t, "ALTER DATABASE ["+shop+"] SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = OFF)")
 		historical, notices := read(sort, start, middle)
 		assert.Equal(
 			t,
@@ -409,10 +311,10 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	// second execution must not change the first execution's contribution.
 	run(shop, "EXEC sys.sp_query_store_flush_db")
 	time.Sleep(2 * time.Second)
-	after := serverNow()
+	after := lab.now(t)
 	time.Sleep(time.Second)
 	run(shop, "SELECT SUM(amount) AS blocked_query FROM dbo.items")
-	before := serverNow().Add(time.Second)
+	before := lab.now(t).Add(time.Second)
 	split, _ := read("totalTime", after, before)
 	run(shop, "EXEC sys.sp_query_store_flush_db")
 	flushed, _ := read("totalTime", after, before)
@@ -424,13 +326,4 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	for _, col := range []string{"Total Time", "Total CPU"} {
 		assert.InDelta(t, flushed[shop]["blocked_query"][col], split[shop]["blocked_query"][col], 0.001, col)
 	}
-}
-
-// hasNotice reports whether a notice names the database for this reason. The server can have more databases, which are
-// then in the same notice.
-func hasNotice(notices []string, reason missingReason, database string) bool {
-	beginning, _, _ := strings.Cut(reason.text, "\x00")
-	return slices.ContainsFunc(notices, func(notice string) bool {
-		return strings.HasPrefix(notice, beginning) && strings.Contains(notice, database)
-	})
 }

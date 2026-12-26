@@ -38,7 +38,6 @@ func TestCollector_DelayedFunctionProbe(t *testing.T) {
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	require.NoError(t, busy.Close())
 	require.NoError(t, <-done)
-	require.NoError(t, functions.ExpectationsWereMet())
 	assert.Equal(t, 15, deps.ServerInfo().MajorVersion)
 }
 

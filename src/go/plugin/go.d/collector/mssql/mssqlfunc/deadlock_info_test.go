@@ -32,47 +32,12 @@ type deadlockServer struct {
 	ring              any // XML, a query error, or nil when nobody asks for it
 }
 
-// eventSessionState is an event session. The zero value is a server without it.
-type eventSessionState struct {
-	exists            bool
-	noFile            bool
-	noEvent           bool
-	filtered          bool
-	stopped           bool
-	started           time.Duration
-	dropped           int
-	files             []time.Duration // when each was created, the oldest first
-	deadlocks         []deadlockEvent // in the last file, or in the first one with firstDeleted
-	firstDeleted      bool            // SQL Server deletes the first file after the read of the deadlocks
-	err, filesErr     error
-	oldestErr, rowErr error
-}
-
-type deadlockEvent struct {
-	at     time.Duration
-	text   string // empty for one outside of the timeframe
-	digest []byte
-}
-
-func runningSession(age time.Duration, deadlocks ...deadlockEvent) eventSessionState {
-	return eventSessionState{
-		exists:    true,
-		started:   -age,
-		files:     []time.Duration{-age},
-		deadlocks: deadlocks,
-	}
-}
-
-var deadlockTestNow = time.Now().Truncate(time.Second)
-
-func deadlockTime(at time.Duration) time.Time { return deadlockTestNow.Add(at) }
-
 func eventText(t *testing.T, at time.Duration, graph string) string {
 	t.Helper()
 	text, err := os.ReadFile("internal/deadlock/testdata/" + graph + ".xml")
 	require.NoError(t, err)
 	return `<event name="xml_deadlock_report" package="sqlserver" timestamp="` +
-		deadlockTime(at).UTC().Format(eventTimeLayout) + `"><data name="xml_report"><value>` + string(text) +
+		eventTime(at).UTC().Format(eventTimeLayout) + `"><data name="xml_report"><value>` + string(text) +
 		`</value></data></event>`
 }
 
@@ -103,33 +68,6 @@ func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 	s.extra.expectFiles(mock, "netdata_deadlocks", false)
 }
 
-func deadlockFileName(name string, created time.Duration) string {
-	return fmt.Sprintf("/log/%s_0_%d.xel", name, deadlockTime(created).UnixNano()/100+116_444_736_000_000_000)
-}
-
-func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event string) {
-	query := mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs(name, event)
-	if s.err != nil {
-		query.WillReturnError(s.err)
-		return
-	}
-	rows := sqlmock.NewRows(make([]string, 9))
-	if s.exists {
-		file, started, target := any("/log/"+name+".xel"), any(nil), any(nil)
-		if s.noFile {
-			file = nil
-		}
-		if !s.stopped {
-			started = deadlockTime(s.started)
-			if len(s.files) > 0 {
-				target = `<EventFileTarget><File name="` + deadlockFileName(name, s.files[len(s.files)-1]) + `"/></EventFileTarget>`
-			}
-		}
-		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
-	}
-	query.WillReturnRows(rows)
-}
-
 // expectFiles reports whether the reader needs to try the ring buffer.
 func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRingBuffer bool) bool {
 	if !s.exists || s.err != nil {
@@ -158,7 +96,7 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 		if s.firstDeleted {
 			file = s.files[0]
 		}
-		rows.AddRow(deadlockFileName(name, file), deadlockTime(event.at).UTC().Format(eventTimeLayout), text, event.digest)
+		rows.AddRow(eventFileAt(name, file), eventTime(event.at).UTC().Format(eventTimeLayout), text, event.digest)
 	}
 	query := mock.ExpectQuery("WHERE f.object_name = N'xml_deadlock_report'").
 		WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg(), sqlmock.AnyArg(), match)
@@ -175,7 +113,7 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 
 	rows = sqlmock.NewRows([]string{"file_name"})
 	if len(files) > 0 {
-		rows.AddRow(deadlockFileName(name, files[0]))
+		rows.AddRow(eventFileAt(name, files[0]))
 	}
 	oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg())
 	if s.oldestErr != nil {
@@ -187,12 +125,9 @@ func (s eventSessionState) expectFiles(mock sqlmock.Sqlmock, name string, useRin
 }
 
 func deadlockRequest(view string, timeframe ...time.Duration) funcapi.RawMethodRequest {
-	args := []string{}
+	args := timeframeArgs(timeframe...)
 	if view != "" {
 		args = append(args, "view:"+view)
-	}
-	for i, name := range []string{"after", "before"}[:len(timeframe)] {
-		args = append(args, fmt.Sprintf("%s:%d", name, deadlockTime(timeframe[i]).Unix()))
 	}
 	return funcapi.RawMethodRequest{
 		Method: deadlockInfoMethodID,
@@ -215,24 +150,7 @@ func (s deadlockServer) request(
 		change(router)
 	}
 	s.expect(mock, router.cfg.DeadlockInfo.UseRingBuffer)
-	response := router.HandleRaw(t.Context(), req)
-	assert.NoError(t, mock.ExpectationsWereMet())
-	return response
-}
-
-// tableRows returns the visible values of each row by column name.
-func tableRows(t *testing.T, response *funcapi.FunctionResponse, columns ...string) [][]any {
-	t.Helper()
-	require.Equal(t, 200, response.Status, response.Message)
-	data := response.Data.([][]any)
-	rows := make([][]any, len(data))
-	for i := range data {
-		for _, name := range columns {
-			require.Contains(t, response.Columns, name)
-			rows[i] = append(rows[i], data[i][response.Columns[name].(map[string]any)["index"].(int)])
-		}
-	}
-	return rows
+	return router.HandleRaw(t.Context(), req)
 }
 
 func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {
@@ -247,7 +165,7 @@ func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {
 
 	response := server.request(t, deadlockRequest("", -time.Hour), nil)
 
-	at := func(minutes time.Duration) int64 { return deadlockTime(-minutes * time.Minute).UnixMilli() }
+	at := func(minutes time.Duration) int64 { return eventTime(-minutes * time.Minute).UnixMilli() }
 	assert.Equal(
 		t,
 		[][]any{
@@ -261,16 +179,6 @@ func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {
 		},
 		tableRows(t, response, "Deadlock", "Time", "Role", "Application", "Held", "Waited For", "Blocked By", "Same Pattern"),
 	)
-}
-
-func TestDeadlockInfo_LongTextWraps(t *testing.T) {
-	columns := make(map[string]bool)
-	for _, column := range deadlockColumns {
-		columns[column.Name] = column.Wrap
-	}
-	for _, name := range []string{"Query", "Held", "Waited For", "Batch"} {
-		assert.True(t, columns[name], name)
-	}
 }
 
 func TestDeadlockInfo_SessionsBelongToTheirDeadlock(t *testing.T) {
@@ -364,7 +272,7 @@ func TestDeadlockInfo_CountsRepeatedDeadlocks(t *testing.T) {
 
 	response := server.request(t, deadlockRequest("patterns", -time.Hour), nil)
 
-	at := func(minutes time.Duration) int64 { return deadlockTime(-minutes * time.Minute).UnixMilli() }
+	at := func(minutes time.Duration) int64 { return eventTime(-minutes * time.Minute).UnixMilli() }
 	assert.Equal(
 		t,
 		[][]any{
@@ -661,7 +569,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 					started: -10 * day,
 				},
 				ring: `<RingBufferTarget truncated="0" eventCount="1"><event name="wait_info" timestamp="` +
-					deadlockTime(-4*time.Hour).UTC().Format(eventTimeLayout) + `"></event></RingBufferTarget>`,
+					eventTime(-4*time.Hour).UTC().Format(eventTimeLayout) + `"></event></RingBufferTarget>`,
 			},
 			change: func(r *router) { r.cfg.DeadlockInfo.UseRingBuffer = true },
 			after:  -5 * time.Hour,
@@ -677,7 +585,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 					filesErr: mssqlDriver.Error{Number: 25718},
 				},
 				ring: `<RingBufferTarget truncated="0" eventCount="1"><event name="wait_info" timestamp="` +
-					deadlockTime(-4*time.Hour).UTC().Format(eventTimeLayout) + `"></event></RingBufferTarget>`,
+					eventTime(-4*time.Hour).UTC().Format(eventTimeLayout) + `"></event></RingBufferTarget>`,
 			},
 			after: -5 * time.Hour,
 			want: []notice{
@@ -704,7 +612,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 					started: -10 * day,
 				},
 				ring: `<RingBufferTarget truncated="1" eventCount="1"><event name="wait_info" timestamp="` +
-					deadlockTime(-10*time.Hour).UTC().Format(eventTimeLayout) + `"></event><event name="xml_dea`,
+					eventTime(-10*time.Hour).UTC().Format(eventTimeLayout) + `"></event><event name="xml_dea`,
 			},
 			change: func(r *router) { r.cfg.DeadlockInfo.UseRingBuffer = true },
 			after:  -5 * time.Hour,
@@ -740,7 +648,7 @@ func TestDeadlockInfo_Notices(t *testing.T) {
 			for _, n := range test.want {
 				var at any
 				if n.at != nil {
-					at = deadlockTime(n.at.(time.Duration)).UnixMilli()
+					at = eventTime(n.at.(time.Duration)).UnixMilli()
 				}
 				want = append(want, []any{n.name, at, n.text})
 			}
@@ -774,7 +682,7 @@ func TestDeadlockInfo_PastRunsCannotEstablishCoverage(t *testing.T) {
 func TestDeadlockInfo_RingBuffer(t *testing.T) {
 	event := eventText(t, -20*time.Minute, "procedures")
 	ring := `<RingBufferTarget truncated="0" eventCount="2"><event name="wait_info" timestamp="` +
-		deadlockTime(-9*time.Hour).UTC().Format(eventTimeLayout) + `"><data name="x"></data></event>` + event +
+		eventTime(-9*time.Hour).UTC().Format(eventTimeLayout) + `"><data name="x"></data></event>` + event +
 		eventText(t, -3*time.Hour, "three_sessions") + `</RingBufferTarget>`
 	tests := map[string]struct {
 		health eventSessionState
@@ -839,7 +747,7 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	for minute := range 20 {
 		at := time.Duration(-60+minute) * time.Minute
 		text := strings.ReplaceAll(eventText(t, at, "procedures"), "7891", fmt.Sprint(8000+minute))
-		stamp := deadlockTime(at).UTC().Format(eventTimeLayout)
+		stamp := eventTime(at).UTC().Format(eventTimeLayout)
 		history.add(stamp, text, nil, time.Time{}, time.Time{})
 		summary.add(stamp, text, nil, time.Time{}, time.Time{})
 	}
@@ -849,8 +757,8 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	require.Len(t, rows, 1+3*3)
 	assert.Equal(t, "More deadlocks", rows[0].name)
 	assert.Contains(t, rows[0].notice, "17 deadlocks at or before this time")
-	assert.True(t, rows[0].at.Equal(deadlockTime(-43*time.Minute)))
-	assert.True(t, rows[1].at.Equal(deadlockTime(-41*time.Minute)))
+	assert.True(t, rows[0].at.Equal(eventTime(-43*time.Minute)))
+	assert.True(t, rows[1].at.Equal(eventTime(-41*time.Minute)))
 	assert.Equal(t, 20, rows[1].repeats)
 	assert.Nil(t, history.patterns)
 	assert.Nil(t, summary.repeats)
@@ -867,7 +775,7 @@ func TestDeadlockInfo_LimitsTheList(t *testing.T) {
 	rows = history.deadlockRows()
 	require.Len(t, rows, 1+3)
 	assert.Contains(t, rows[0].notice, "19 deadlocks at or before this time")
-	assert.True(t, rows[1].at.Equal(deadlockTime(-41*time.Minute)))
+	assert.True(t, rows[1].at.Equal(eventTime(-41*time.Minute)))
 	assert.Equal(t, "Session 93", rows[2].name)
 	assert.Equal(t, "Session 70", rows[3].name)
 }
@@ -877,7 +785,7 @@ func TestDeadlockInfo_ListKeepsNewestGroupsInOrder(t *testing.T) {
 	h.limit = 7
 	add := func(at time.Duration, graph string) {
 		text := strings.Replace(eventText(t, at, graph), "<deadlock>", fmt.Sprintf("<deadlock><!-- %d -->", at), 1)
-		h.add(deadlockTime(at).UTC().Format(eventTimeLayout), text, nil, time.Time{}, time.Time{})
+		h.add(eventTime(at).UTC().Format(eventTimeLayout), text, nil, time.Time{}, time.Time{})
 	}
 	// The first source fills four rows and the next group cannot fit. Force an intermediate trim.
 	for minute := 1; minute <= 4; minute++ {
@@ -889,7 +797,7 @@ func TestDeadlockInfo_ListKeepsNewestGroupsInOrder(t *testing.T) {
 	rows := h.deadlockRows()
 	require.Len(t, rows, 1+4)
 	assert.Contains(t, rows[0].notice, "4 deadlocks at or before this time")
-	assert.True(t, rows[0].at.Equal(deadlockTime(-time.Minute)))
+	assert.True(t, rows[0].at.Equal(eventTime(-time.Minute)))
 	assert.Equal(t, 4, rows[1].repeats)
 
 	// A later arrival ahead of the cutoff can still fit. Count its omitted repeat too.
@@ -897,7 +805,7 @@ func TestDeadlockInfo_ListKeepsNewestGroupsInOrder(t *testing.T) {
 	h.trim()
 	rows = h.deadlockRows()
 	require.Len(t, rows, 1+4+3)
-	assert.True(t, rows[0].at.Equal(deadlockTime(-90*time.Second)))
+	assert.True(t, rows[0].at.Equal(eventTime(-90*time.Second)))
 	assert.Equal(t, 2, rows[5].repeats)
 }
 
@@ -909,7 +817,7 @@ func TestDeadlockInfo_ResponseLimits(t *testing.T) {
 	health := runningSession(time.Hour, unidentifiedDeadlock(oldest-time.Minute, "SELECT earlier"), deadlockEvent{at: oldest, text: base})
 	for i := 1; i <= 501; i++ {
 		at := oldest + time.Duration(i)*time.Second
-		text := strings.Replace(base, deadlockTime(oldest).UTC().Format(eventTimeLayout), deadlockTime(at).UTC().Format(eventTimeLayout), 1)
+		text := strings.Replace(base, eventTime(oldest).UTC().Format(eventTimeLayout), eventTime(at).UTC().Format(eventTimeLayout), 1)
 		if i == 1 {
 			text = strings.ReplaceAll(text, "7891", "7001")
 		} else {
@@ -930,7 +838,7 @@ func TestDeadlockInfo_ResponseLimits(t *testing.T) {
 	assert.Contains(t, patterns[0][0], "1 deadlock ")
 	assert.Contains(t, patterns[1][0], "More deadlocks. 1 row omitted")
 	assert.Equal(t, 2, patterns[2][1])
-	assert.Equal(t, deadlockTime(oldest).UnixMilli(), patterns[2][2])
+	assert.Equal(t, eventTime(oldest).UnixMilli(), patterns[2][2])
 }
 
 // Each of the reads can fail. These errors end the request, whatever the other reads returned.
@@ -1299,7 +1207,7 @@ func TestDeadlockInfo_WithoutQueries(t *testing.T) {
 }
 
 func TestDeadlockInfo_TimeframeFilter(t *testing.T) {
-	text := func(at time.Duration) string { return deadlockTime(at).UTC().Format(eventTimeLayout) }
+	text := func(at time.Duration) string { return eventTime(at).UTC().Format(eventTimeLayout) }
 	tests := map[string]struct {
 		timeframe   []time.Duration
 		from, to    string
@@ -1403,7 +1311,7 @@ func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 					extra:  runningSession(time.Hour, event(tc.extraAt)),
 				}
 				if tc.ring {
-					server.ring = "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" + deadlockTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event>" + eventText(t, tc.healthAt, "procedures") + "</RingBufferTarget>"
+					server.ring = "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" + eventTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event>" + eventText(t, tc.healthAt, "procedures") + "</RingBufferTarget>"
 				}
 				resp := server.request(t, deadlockRequest("patterns", from, to), func(r *router) {
 					r.cfg.DeadlockInfo.UseRingBuffer = tc.ring
@@ -1413,7 +1321,7 @@ func TestDeadlockInfo_GraphTimeAcrossWindows(t *testing.T) {
 				})
 				return tableRows(t, resp, "Deadlocks", "First")
 			}
-			when := deadlockTime(tc.healthAt).UnixMilli()
+			when := eventTime(tc.healthAt).UnixMilli()
 			counted := [][]any{{1, when}}
 			empty := [][]any{{nil, when}}
 			before, after := counted, empty
@@ -1447,7 +1355,7 @@ func TestDeadlockInfo_FallbackBeforeRetainedRecords(t *testing.T) {
 	server := deadlockServer{
 		health: health,
 		ring: "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" +
-			deadlockTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event></RingBufferTarget>",
+			eventTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event></RingBufferTarget>",
 	}
 	for view, column := range map[string]string{"deadlocks": "Query", "patterns": "Queries"} {
 		beforeOnly := deadlockRequest(view)
@@ -1477,13 +1385,13 @@ func TestDeadlockInfo_RingAndFilesShareIdentity(t *testing.T) {
 	const at = -20 * time.Minute
 	text := eventText(t, at, "procedures")
 	digest := fileGraphDigest(t, text)
-	ring := "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" + deadlockTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event>" + text + "</RingBufferTarget>"
+	ring := "<RingBufferTarget truncated=\"0\"><event name=\"other\" timestamp=\"" + eventTime(-time.Hour).UTC().Format(eventTimeLayout) + "\"></event>" + text + "</RingBufferTarget>"
 	t.Run("file fails after returning the report", func(t *testing.T) {
 		health := runningSession(time.Hour, deadlockEvent{at: at, text: text, digest: digest})
 		health.oldestErr = mssqlDriver.Error{Number: 25718}
 		server := deadlockServer{health: health, ring: ring, extra: runningSession(time.Hour)}
 		rows := tableRows(t, server.request(t, deadlockRequest("patterns", -time.Hour), nil), "Deadlocks", "First")
-		assert.Equal(t, [][]any{{1, deadlockTime(at).UnixMilli()}}, rows)
+		assert.Equal(t, [][]any{{1, eventTime(at).UnixMilli()}}, rows)
 	})
 	t.Run("file rows survive an unavailable ring", func(t *testing.T) {
 		health := runningSession(time.Hour, deadlockEvent{at: at, text: text})

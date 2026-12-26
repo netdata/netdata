@@ -26,8 +26,7 @@ import (
 
 func TestIntegration_CreateDatabase(t *testing.T) {
 	db := openAdmin(t)
-	existing := createTestDatabase(t, db, "existing")
-	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
+	existing := createQueryStoreDatabase(t, db)
 	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL' WITH DIFFERENTIAL")
 	created, running := holdCreateDatabase(t, db)
@@ -85,10 +84,7 @@ func TestIntegration_BackupHistory(t *testing.T) {
 	name := createTestDatabase(t, db, "history")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, c.ensureConnection(t.Context()))
 
 	// Model cleanup holding a lock, without modifying any backup history.
@@ -142,10 +138,7 @@ func TestIntegration_ClosedDatabase(t *testing.T) {
 		return count
 	}
 	require.Eventually(t, closed, 15*time.Second, 100*time.Millisecond)
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, c.ensureConnection(t.Context()))
 	before := starts()
 	require.Positive(t, before)
@@ -167,38 +160,10 @@ func TestIntegration_RestoringDatabase(t *testing.T) {
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP LOG "+name+" TO DISK = 'NUL' WITH NORECOVERY")
 
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
 	assert.Equal(t, "restoring", activeDatabaseState(c, name))
-}
-
-func openAdmin(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
-func mustExec(t *testing.T, db *sql.DB, query string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), query)
-	require.NoError(t, err, query)
-}
-
-func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
-	t.Helper()
-	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
-	mustExec(t, db, "CREATE DATABASE "+name)
-	t.Cleanup(func() {
-		_, err := db.Exec("DROP DATABASE " + name)
-		assert.NoError(t, err)
-	})
-	return name
 }
 
 // holdCreateDatabase starts a CREATE DATABASE that waits, for up to 20 seconds, until the session that uses the model

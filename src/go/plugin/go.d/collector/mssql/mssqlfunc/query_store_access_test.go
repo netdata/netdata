@@ -161,34 +161,3 @@ func TestSelectedStatement_DatabaseStatus(t *testing.T) {
 		})
 	}
 }
-
-// databaseRow is a database in the answer to queryStoreDatabaseStates. By default Netdata can read it.
-type databaseRow struct {
-	name                 string
-	offline, off, closed bool
-	reserved             bool   // in single-user or restricted-user mode
-	onReplica            bool   // in an availability group
-	lacks                string // a permission
-	noServerPermission   bool
-	connectsToAny        bool // the login may connect to every database
-}
-
-func databaseRows(databases ...databaseRow) *sqlmock.Rows {
-	rows := sqlmock.NewRows(
-		[]string{
-			"name", "online", "is_reserved", "on_replica", "is_on", "is_closed", "lacks", "login", "has_server_permission",
-			"connects_to_any",
-		},
-	)
-	for _, d := range databases {
-		var lacks any
-		if d.lacks != "" {
-			lacks = d.lacks
-		}
-		rows.AddRow(
-			d.name, !d.offline, d.reserved, d.onReplica, !d.off, d.closed, lacks, "monitoring", !d.noServerPermission,
-			d.connectsToAny,
-		)
-	}
-	return rows
-}

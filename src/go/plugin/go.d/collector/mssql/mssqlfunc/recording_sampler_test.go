@@ -165,7 +165,6 @@ func TestSessionSampler_Read(t *testing.T) {
 
 			sample, got, err := NewSessionSampler(db).Read(t.Context())
 			require.NoError(t, err)
-			require.NoError(t, mock.ExpectationsWereMet())
 			var lines []string
 			for _, s := range got {
 				if s.ID == 70 {
@@ -239,7 +238,6 @@ func TestSessionSampler_ReadLimit(t *testing.T) {
 
 	sample, got, err := NewSessionSampler(db).Read(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, waiters+1, sample.Sessions)
 	assert.Equal(t, waiters, sample.BlockedSessions)
 	assert.Equal(t, 1, sample.Heads)
@@ -285,7 +283,7 @@ func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, workers int) {
 	}))
 }
 
-// newCountedPool returns a mock pool that connects again for every use, and the number of its connections.
+// newCountedPool is newMockDB with a pool that connects again for every use, and the number of its connections.
 func newCountedPool(t *testing.T) (*sql.DB, sqlmock.Sqlmock, *int) {
 	t.Helper()
 	dsn := rand.Text()
@@ -298,6 +296,7 @@ func newCountedPool(t *testing.T) (*sql.DB, sqlmock.Sqlmock, *int) {
 	db := sql.OpenDB(connector)
 	db.SetMaxIdleConns(0)
 	t.Cleanup(func() {
+		assert.NoError(t, mock.ExpectationsWereMet())
 		_ = db.Close()
 		_ = first.Close()
 	})

@@ -154,26 +154,38 @@ func TestLockWaitType(t *testing.T) {
 // reportServer answers the statements of a gap filler. Times are seconds since the start of the test, on the clock of
 // the server, which is three hours behind.
 type reportServer struct {
-	version      string
-	name         string
-	noSession    bool
-	threshold    int
-	latencyMs    int
-	noEvent      bool
-	filter       bool
-	file         any
-	started      any // nil when the event session does not run
-	dropped      int
-	files        []float64 // when each one was created, the current one last
-	reports      []serverReport
-	readDelay    time.Duration
-	retry        []serverReport // the expected single-gap read after truncation
-	coverageErr  error
-	skipCoverage bool
-	restarted    float64
+	version     string
+	name        string
+	noSession   bool
+	threshold   int
+	latencyMs   int
+	noEvent     bool
+	filter      bool
+	file        any
+	started     any // nil when the event session does not run
+	dropped     int
+	files       []float64 // when each one was created, the current one last
+	reports     []serverReport
+	readDelay   time.Duration
+	retry       []serverReport // the expected single-gap read after truncation
+	coverageErr error
+	restarted   float64
+	lastRead    reportRead // the last statement that is sent
 	// afterRead changes the server when the reports were read.
 	afterRead func(*reportServer)
 }
+
+// reportRead is one of the reads of a fill, which can end after any of them.
+type reportRead int
+
+const (
+	readsAll reportRead = iota
+	readsServer
+	readsSession
+	readsReports
+	readsSessionAgain
+	readsDatabases
+)
 
 type serverReport struct {
 	at  float64
@@ -204,11 +216,13 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	fileName := func(created float64) string {
 		return fmt.Sprintf("%s_0_%d.xel", reportFile, clock(created).UnixNano()/100+116_444_736_000_000_000)
 	}
-	mock.ExpectQuery("FROM sys.dm_os_sys_info AS i").WillReturnRows(
-		sqlmock.NewRows(make([]string, 8)).
-			AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0),
-	)
-	expectSource := func() {
+	expectServer := func() {
+		mock.ExpectQuery("FROM sys.dm_os_sys_info AS i").WillReturnRows(
+			sqlmock.NewRows(make([]string, 8)).
+				AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0),
+		)
+	}
+	expectSession := func() {
 		rows := sqlmock.NewRows(make([]string, 9))
 		if !s.noSession {
 			started, target := s.started, any(nil)
@@ -232,8 +246,7 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 			WithArgs("blocked", "blocked_process_report").
 			WillReturnRows(rows)
 	}
-	expectSource()
-	expectReports := func(gaps []ReportGap, reports []serverReport, delay time.Duration) {
+	expectReportsOf := func(gaps []ReportGap, reports []serverReport, delay time.Duration) {
 		rows := sqlmock.NewRows(make([]string, 3)).AddRow(reportFile+"_other_0_134000000000000000.xel", clock(5), "")
 		for _, report := range reports {
 			rows.AddRow(fileName(s.files[len(s.files)-1]), clock(report.at), report.xml)
@@ -247,17 +260,23 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 		mock.ExpectQuery("WHERE object_name = N'blocked_process_report'").WithArgs(args...).
 			WillDelayFor(delay).WillReturnRows(rows)
 	}
-	expectReports(gaps, s.reports, s.readDelay)
-	if s.retry != nil {
-		expectReports(gaps[:1], s.retry, 0)
+	expectReports := func() {
+		expectReportsOf(gaps, s.reports, s.readDelay)
+		if s.retry != nil {
+			expectReportsOf(gaps[:1], s.retry, 0)
+		}
+		if s.afterRead != nil {
+			s.afterRead(&s)
+		}
 	}
-	if s.afterRead != nil {
-		s.afterRead(&s)
+	expectDatabases := func() {
+		mock.ExpectQuery("FROM sys.databases").
+			WillReturnRows(sqlmock.NewRows(make([]string, 2)).AddRow(5, "orders").AddRow(6, "stock"))
 	}
-	expectSource()
-	mock.ExpectQuery("FROM sys.databases").
-		WillReturnRows(sqlmock.NewRows(make([]string, 2)).AddRow(5, "orders").AddRow(6, "stock"))
-	if s.started != nil && clock(s.files[len(s.files)-1]).After(gaps[0].ServerFrom) {
+	expectFiles := func() {
+		if s.started == nil || !clock(s.files[len(s.files)-1]).After(gaps[0].ServerFrom) {
+			return
+		}
 		names := sqlmock.NewRows(make([]string, 1)).AddRow(reportFile + "_other_0_134000000000000000.xel")
 		for _, created := range s.files {
 			names.AddRow(fileName(created))
@@ -269,19 +288,18 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 			query.WillReturnRows(names)
 		}
 	}
+	reads := []func(){expectServer, expectSession, expectReports, expectSession, expectDatabases, expectFiles}
+	if s.lastRead != readsAll {
+		reads = reads[:s.lastRead]
+	}
+	for _, expect := range reads {
+		expect()
+	}
 
 	filler := NewGapFiller(db, "blocked")
 	filler.maxBytes = maxBytes
 	fills, err := filler.Fill(t.Context(), gaps)
 	assert.Equal(t, 1, *connections, "another connection can reach another server")
-	if s.skipCoverage {
-		assert.ErrorContains(
-			t,
-			mock.ExpectationsWereMet(),
-			"SELECT DISTINCT file_name",
-			"the file listing must stay unused",
-		)
-	}
 	return fills, time.Since(start), err
 }
 
@@ -508,6 +526,7 @@ func TestGapFiller_Coverage(t *testing.T) {
 	tests := map[string]struct {
 		change     func(*reportServer)
 		changeGap  func(*sessionhistory.Gap)
+		lastRead   reportRead
 		wantResult string
 		wantReason string
 	}{
@@ -565,6 +584,7 @@ func TestGapFiller_Coverage(t *testing.T) {
 			change: func(s *reportServer) {
 				s.afterRead = func(s *reportServer) { s.noSession = true }
 			},
+			lastRead:   readsSessionAgain,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: `there is no event session "blocked"`,
 		},
@@ -572,14 +592,15 @@ func TestGapFiller_Coverage(t *testing.T) {
 			change: func(s *reportServer) {
 				s.afterRead = func(s *reportServer) { s.file = "other.xel" }
 			},
+			lastRead:   readsSessionAgain,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: "the event file target changed",
 		},
 		"the threshold is not the same before and after the gap": {
 			change: func(s *reportServer) {
 				s.files = []float64{-4000, -500}
-				s.skipCoverage = true
 			},
+			lastRead:   readsDatabases,
 			changeGap:  func(g *sessionhistory.Gap) { g.Threshold = sessionhistory.Threshold{} },
 			wantResult: sessionhistory.GapIncomplete,
 			wantReason: "the blocked process threshold was changed",
@@ -622,26 +643,31 @@ func TestGapFiller_Coverage(t *testing.T) {
 		},
 		"no event session": {
 			change:     func(s *reportServer) { s.noSession = true },
+			lastRead:   readsSession,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: `there is no event session "blocked"`,
 		},
 		"an event session for something else": {
 			change:     func(s *reportServer) { s.noEvent = true },
+			lastRead:   readsSession,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: "has no event blocked_process_report",
 		},
 		"no event file": {
 			change:     func(s *reportServer) { s.file = nil },
+			lastRead:   readsSession,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: "writes no event file",
 		},
 		"SQL Server 2016": {
 			change:     func(s *reportServer) { s.version = "13.0.1.1" },
+			lastRead:   readsServer,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: "it needs SQL Server 2017 or later",
 		},
 		"another server": {
 			change:     func(s *reportServer) { s.name = "sql2" },
+			lastRead:   readsServer,
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: "the job reaches another server now",
 		},
@@ -651,6 +677,7 @@ func TestGapFiller_Coverage(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := defaultReportServer()
 				server.reports = block
+				server.lastRead = test.lastRead
 				if test.change != nil {
 					test.change(&server)
 				}
@@ -923,7 +950,8 @@ func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
 		}, nil))
 		logs := NewHistoryHandler(store).(funcapi.RawMethodHandler)
 		page := logs.HandleRaw(t.Context(), funcapi.RawMethodRequest{
-			Method: sessionHistoryMethodID, Payload: []byte(`{"after":-1000}`),
+			Method:  sessionHistoryMethodID,
+			Payload: []byte(`{"after":-1000}`),
 		})
 		require.NotNil(t, page.RawResponse, page.Message)
 		cursor, ok := page.RawResponse["last_modified"].(uint64)

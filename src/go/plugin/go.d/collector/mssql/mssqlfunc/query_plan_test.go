@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,7 +139,6 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 		name:   "shop",
 		prefix: "[shop].",
 	}, &stmt))
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, []int64{70, 71, 72}, stmt.queryIDs)
 	require.Len(t, stmt.plans, 4)
 	shape := stmt.plans[0]
@@ -187,7 +185,6 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 	response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, "", "")
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	statements, selected := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70), statementID("sales", 5), statementID("shop", 6)}, statements)
 	assert.Equal(t, statementID("shop", 70), selected)
@@ -264,7 +261,6 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 			response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 71), "4")
 
 			require.Equal(t, 200, response.Status, response.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
 			statements, selected := planOptionNames(response.RequiredParams[0])
 			assert.Equal(t, tc.wantStatements, statements)
 			assert.Equal(t, statementID("shop", 71), selected)
@@ -289,7 +285,6 @@ func TestQueryPlan_KeepsThePlanWithoutTheList(t *testing.T) {
 	response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 70), "5")
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Len(t, response.Data, 4)
 	assert.Len(t, response.RequiredParams[0].Options, 1)
 	assert.Contains(t, response.Help, "It failed to do so 1 time, last because of NO_INDEX, and used another plan.")
@@ -342,8 +337,7 @@ func TestQueryPlan_MasksStoredConstants(t *testing.T) {
 		response := callQueryPlan(t.Context(), db, QueryPlanConfig{
 			ShowValues: show,
 		}, statementID("shop", 70), "")
-		rows := planHistoryRows(t, response)
-		require.NoError(t, mock.ExpectationsWereMet())
+		rows := rowsByColumn(t, response)
 		require.Len(t, rows, 2)
 		assert.Equal(t, want, rows[1]["Conditions"])
 	}
@@ -386,7 +380,6 @@ func TestQueryPlan_Info(t *testing.T) {
 	})
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	statements, _ := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70)}, statements)
 	plans, _ := planOptionNames(response.RequiredParams[1])
@@ -501,39 +494,6 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-		})
-	}
-}
-
-func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
-	var many []string
-	for i := range 23 {
-		many = append(many, fmt.Sprintf("db%02d", i))
-	}
-	for name, tc := range map[string]struct {
-		off  []string
-		want string
-	}{
-		"none": {},
-		"some": {
-			off:  []string{"archive", "sales"},
-			want: "No data from databases where Query Store is off: archive, sales.",
-		},
-		"many": {
-			off:  many,
-			want: "No data from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock := newMockDB(t)
-			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
-			expectPlanRuns(mock, "shop")
-
-			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
-
-			require.Equal(t, 200, response.Status, response.Message)
-			assert.Equal(t, strings.TrimSpace(planHistoryHelp+"\n\n"+tc.want), response.Help)
-			assert.Empty(t, response.Data)
 		})
 	}
 }
