@@ -3,24 +3,33 @@
 package java
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// maxAttempts bounds the attachments recorded in one boot.
-const maxAttempts = 256
+const (
+	stateFileName = "state.json"
+	maxStateSize  = 1 << 20
 
-// attempt is a JVM that an attachment or a boot marker shows may be loaded. An
-// attachment is saved before the helper contacts the JVM, so it is never repeated.
+	// maxAttempts bounds the attachments recorded in one boot.
+	maxAttempts = 256
+)
+
+// attempt records a JVM that the helper was asked to attach to, or that a boot
+// marker proves was attached to earlier. It is saved before the helper contacts
+// the JVM, so an attachment is never repeated.
 type attempt struct {
 	Process protocol.Process `json:"process"`
 	Token   string           `json:"token"`
@@ -40,6 +49,7 @@ type persistentState struct {
 	Attempts map[string]attempt `json:"attempts"`
 }
 
+// journal is the state of this boot, owned by one running job.
 type journal struct {
 	dir   string
 	lock  *filelock.Locker
@@ -47,15 +57,7 @@ type journal struct {
 }
 
 func openJournal(dir, bootID string) (*journal, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("private Java state directory required")
-	}
-	// Sync the parent even when another candidate created this directory.
-	if err := syncDirectory(filepath.Dir(dir)); err != nil {
+	if err := ensureStateDir(dir); err != nil {
 		return nil, err
 	}
 	j := &journal{
@@ -67,92 +69,133 @@ func openJournal(dir, bootID string) (*journal, error) {
 		return nil, err
 	}
 	if !locked {
-		return nil, fmt.Errorf("another java.plugin owns the attachment state")
+		return nil, errors.New("another java.plugin owns the attachment state")
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			j.close()
-		}
-	}()
-	previous, err := readJournal(dir)
-	if err != nil {
+	if err := j.load(bootID); err != nil {
+		j.close()
 		return nil, err
 	}
-	j.state = previous
-	if j.state.BootID != bootID {
-		identity, err := newIdentity(time.Now())
-		if err != nil {
-			return nil, err
-		}
-		j.state = persistentState{
-			Version:  protocol.Version,
-			BootID:   bootID,
-			Port:     protocol.ReceiverPort,
-			Receiver: identity,
-			Attempts: make(map[string]attempt),
-		}
-		if err := j.save(); err != nil {
-			return nil, err
-		}
-	}
-	ok = true
 	return j, nil
 }
 
+// load continues the state of this boot or starts a new one. No JVM outlives a
+// reboot, so earlier attempts and credentials are obsolete.
+func (j *journal) load(bootID string) error {
+	previous, err := readJournal(j.dir)
+	if err != nil {
+		return err
+	}
+	if previous.BootID == bootID {
+		j.state = previous
+		return nil
+	}
+	identity, err := newIdentity(time.Now())
+	if err != nil {
+		return err
+	}
+	j.state = persistentState{
+		Version:  protocol.Version,
+		BootID:   bootID,
+		Port:     protocol.ReceiverPort,
+		Receiver: identity,
+		Attempts: make(map[string]attempt),
+	}
+	return j.save()
+}
+
+// ensureStateDir creates a private directory. The state holds credentials, so an
+// existing directory that others can access is refused, not repaired.
+func ensureStateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || !isPrivate(info) {
+		return errors.New("private Java state directory required")
+	}
+	// Sync the parent even when another candidate created this directory. The
+	// Agent's state directory may be a symlink, which SyncDir does not follow.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	return safefile.SyncDir(parent)
+}
+
+func isPrivate(info os.FileInfo) bool { return info.Mode().Perm()&0077 == 0 }
+
+// readJournal returns an empty state when none was saved.
 func readJournal(dir string) (persistentState, error) {
 	var s persistentState
-	f, err := os.Open(filepath.Join(dir, "state.json"))
-	if os.IsNotExist(err) {
+	path := filepath.Join(dir, stateFileName)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
 		return s, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
-		return s, fmt.Errorf("invalid Java attachment state file")
+	if !info.Mode().IsRegular() || !isPrivate(info) {
+		return s, errors.New("invalid Java attachment state file")
 	}
-	decoder := json.NewDecoder(f)
+	data, err := safefile.ReadNoFollow(path, maxStateSize)
+	if err != nil {
+		return s, fmt.Errorf("invalid Java attachment state file: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&s) != nil || decoder.Decode(new(any)) != io.EOF {
-		return s, fmt.Errorf("cannot decode Java attachment state")
+		return s, errors.New("cannot decode Java attachment state")
 	}
 	return s, s.validate()
 }
 
 func (s persistentState) validate() error {
 	if s.Version != protocol.Version || s.BootID == "" || s.Port != protocol.ReceiverPort || s.Attempts == nil {
-		return fmt.Errorf("invalid Java attachment state")
+		return errors.New("invalid Java attachment state")
 	}
 	if _, err := s.Receiver.keyPair(); err != nil {
 		return err
 	}
 	// Import boot-local evidence even when dispatch has exhausted its
 	// budget. Such records never carry credentials.
-	var markers int
+	priorLoads := 0
 	tokens := make(map[string]bool)
-	for key, a := range s.Attempts {
-		p := a.Process
-		if key != p.Instance() || p.BootID != s.BootID || p.Application == "" || p.PID <= 0 || p.StartTime == 0 {
-			return fmt.Errorf("invalid Java attachment identity")
+	for instance, a := range s.Attempts {
+		if instance != a.Process.Instance() || a.Process.BootID != s.BootID {
+			return errors.New("invalid Java attachment identity")
 		}
-		if p.PriorLoad {
-			markers++
-			if markers > protocol.MaxProcesses || a.Token != "" || a.Status != protocol.Unknown {
-				return fmt.Errorf("invalid Java load history")
-			}
+		if err := a.validate(); err != nil {
+			return err
+		}
+		if a.Process.PriorLoad {
+			priorLoads++
 			continue
 		}
-		if len(tokens) >= maxAttempts || !protocol.ValidToken(a.Token) || tokens[a.Token] || p.UID == 0 || p.GID == 0 ||
-			!p.Eligible {
-			return fmt.Errorf("invalid Java attachment identity or credential")
-		}
-		if !protocol.ValidOutcome(a.Status) {
-			return fmt.Errorf("invalid Java attachment outcome")
+		if tokens[a.Token] || len(tokens) >= maxAttempts {
+			return errors.New("invalid Java attachment identity or credential")
 		}
 		tokens[a.Token] = true
+	}
+	if priorLoads > protocol.MaxProcesses {
+		return errors.New("invalid Java load history")
+	}
+	return nil
+}
+
+func (a attempt) validate() error {
+	p := a.Process
+	switch {
+	case p.Application == "" || p.PID <= 0 || p.StartTime == 0:
+		return errors.New("invalid Java attachment identity")
+	case p.PriorLoad:
+		if a.Token != "" || a.Status != protocol.Unknown {
+			return errors.New("invalid Java load history")
+		}
+	case !protocol.ValidToken(a.Token) || p.UID == 0 || p.GID == 0 || !p.Eligible:
+		return errors.New("invalid Java attachment identity or credential")
+	case !protocol.ValidOutcome(a.Status):
+		return errors.New("invalid Java attachment outcome")
 	}
 	return nil
 }
@@ -165,40 +208,18 @@ func (j *journal) save() error {
 	if err != nil {
 		return err
 	}
-	if len(data) >= 1<<20 {
-		return fmt.Errorf("Java attachment state exceeds 1 MiB")
+	if len(data) >= maxStateSize {
+		return errors.New("Java attachment state exceeds 1 MiB")
 	}
-	f, err := os.CreateTemp(j.dir, ".state-*")
-	if err != nil {
+	if err := safefile.Replace(filepath.Join(j.dir, stateFileName), data, safefile.Mode{
+		Perm: 0600,
+	}); err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(f.Name(), filepath.Join(j.dir, "state.json")); err != nil {
-		return err
-	}
-	return syncDirectory(j.dir)
+	return safefile.SyncDir(j.dir)
 }
 
 func (j *journal) close() { j.lock.UnlockAll() }
-
-func syncDirectory(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
 
 func newToken() (string, error) {
 	b := make([]byte, protocol.TokenSize)
