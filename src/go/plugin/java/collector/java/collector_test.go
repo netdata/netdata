@@ -74,7 +74,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		return created
 	}
 	send()
-	require.Equal(t, "Collecting", c.Applications()[0].Status)
+	require.Equal(t, "Collecting", applications(c)[0].Status)
 	require.Len(t, collect(), 3, "pool gauges available before first HTTP interval")
 	now = now.Add(time.Second)
 	for _, s := range req.ResourceMetrics[0].ScopeMetrics {
@@ -93,7 +93,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	send()
 	require.Len(t, collect(), 4)
 	now = now.Add(6 * time.Second)
-	require.Equal(t, "No fresh data", c.Applications()[0].Status)
+	require.Equal(t, "No fresh data", applications(c)[0].Status)
 }
 
 type waitingHelper struct {
@@ -169,7 +169,7 @@ func TestWithdrawalWhileAttaching(t *testing.T) {
 		t.Fatal("withdrawal blocked")
 	}
 	require.Empty(t, c.credentials)
-	require.Empty(t, c.Applications())
+	require.Empty(t, applications(c))
 	select {
 	case <-helper.stopped:
 	default:
@@ -193,5 +193,5 @@ func TestDefaultOffNeverRunsHelper(t *testing.T) {
 	require.True(t, ready)
 	require.NoDirExists(t, runtime.StateDir)
 	require.Zero(t, h.count())
-	require.Empty(t, c.Applications())
+	require.Empty(t, applications(c))
 }

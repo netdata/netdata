@@ -35,13 +35,7 @@ func Creator(runtime RuntimeConfig) collectorapi.Creator {
 		JobConfigSchema: schema,
 		InputValidator:  configInput{},
 		SharedFunctions: javafunc.Methods,
-		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-			c, ok := job.Collector().(*Collector)
-			if !ok {
-				return nil
-			}
-			return javafunc.New(c)
-		},
+		MethodHandler:   javaFunctionHandler,
 	}
 }
 
@@ -53,6 +47,7 @@ type Collector struct {
 	excluded     map[uint32]bool
 	runtime      RuntimeConfig
 	store        metrix.CollectorStore
+	funcRouter   funcapi.MethodHandler
 	metrics      instruments
 	now          func() time.Time
 	helper       helper
@@ -72,7 +67,7 @@ func New(runtime RuntimeConfig) *Collector {
 		runtime.ProcDir = "/proc"
 	}
 	store := metrix.NewCollectorStore()
-	return &Collector{
+	c := &Collector{
 		runtime:      runtime,
 		store:        store,
 		metrics:      newInstruments(store),
@@ -86,6 +81,10 @@ func New(runtime RuntimeConfig) *Collector {
 		credentials:  make(map[[sha256.Size]byte]admission),
 		targets:      make(map[string]targetState),
 	}
+	c.funcRouter = javafunc.NewRouter(functionDeps{
+		collector: c,
+	})
+	return c
 }
 
 func (c *Collector) Init(context.Context) error {
@@ -104,6 +103,6 @@ func (c *Collector) Check(context.Context) error {
 
 func (c *Collector) Configuration() any                          { return c.Config }
 func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(ctx, ready) }
-func (c *Collector) Cleanup(context.Context)                     {}
+func (c *Collector) Cleanup(ctx context.Context)                 { c.funcRouter.Cleanup(ctx) }
 func (c *Collector) MetricStore() metrix.CollectorStore          { return c.store }
 func (c *Collector) ChartTemplateYAML() string                   { return charts }

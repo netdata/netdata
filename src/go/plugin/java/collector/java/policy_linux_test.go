@@ -18,7 +18,7 @@ func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	writeProcessStat(t, runtime, p, "S")
 	first, stop := startFixture(t, runtime, h)
 	require.Eventually(t, func() bool {
-		rows := first.Applications()
+		rows := applications(first)
 		return len(rows) == 1 && rows[0].Status == "Waiting for data"
 	}, time.Second, time.Millisecond)
 	token := readState(t, runtime).Attempts[p.Instance()].Token
@@ -34,7 +34,7 @@ func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	excluded, stop := startFixture(t, runtime, h, p.UID)
 	require.Equal(t, http.StatusUnauthorized, export(excluded))
 	require.Eventually(t, func() bool {
-		rows := excluded.Applications()
+		rows := applications(excluded)
 		return len(rows) == 1 && rows[0].Status == "Excluded" && rows[0].Restart
 	}, time.Second, time.Millisecond)
 	stop()

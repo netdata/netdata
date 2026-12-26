@@ -61,7 +61,7 @@ func TestRestartAcceptsRetainedExportBeforeDiscovery(t *testing.T) {
 	writeProcessStat(t, runtime, p, "S")
 	first, stop := startFixture(t, runtime, h)
 	require.Eventually(t, func() bool {
-		rows := first.Applications()
+		rows := applications(first)
 		return len(rows) == 1 && rows[0].Status == "Waiting for data"
 	}, 5*time.Second, 10*time.Millisecond)
 	stop()
@@ -83,7 +83,7 @@ func TestRestartAcceptsRetainedExportBeforeDiscovery(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
-		rows := c.Applications()
+		rows := applications(c)
 		require.Len(t, rows, 1)
 		assert.Equal(t, "Unverified", rows[0].Status)
 		assert.True(t, rows[0].Restart)
@@ -200,7 +200,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, req == nil, "all producer slots are occupied by possible loads")
 	assert.Zero(t, len(c.credentials))
-	rows := c.Applications()
+	rows := applications(c)
 	require.Len(t, rows, maxProducers+1)
 	assert.Equal(t, "Deferred", rows[0].Status)
 	assert.False(t, rows[0].Restart)
@@ -252,7 +252,7 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 				pending, err = c.reconcile(j, []protocol.Process{scan}, "")
 				require.NoError(t, err)
 				assert.Empty(t, pending)
-				rows := c.Applications()
+				rows := applications(c)
 				require.Len(t, rows, 1)
 				assert.Equal(t, p.Application, rows[0].Name)
 				assert.Equal(t, outcome != protocol.Blocked, rows[0].Restart)
@@ -289,7 +289,7 @@ func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
 		a := after.Attempts[p.Instance()]
 		assert.Empty(t, a.Token)
 		assert.Equal(t, protocol.Unknown, a.Status)
-		assert.True(t, c.Applications()[0].Restart)
+		assert.True(t, applications(c)[0].Restart)
 		assert.Empty(t, c.credentials)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,6 +116,12 @@ func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, ex
 	t.Cleanup(stop)
 	return c, stop
 }
+
+// applications returns the rows that the Function shows.
+func applications(c *Collector) []javafunc.Application {
+	return functionDeps{collector: c}.Applications()
+}
+
 func readState(t *testing.T, runtime RuntimeConfig) persistentState {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(runtime.StateDir, "state.json"))
@@ -131,7 +138,7 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 			h.outcome = outcome
 			c, stop := startFixture(t, runtime, h)
 			require.Eventually(t, func() bool {
-				rows := c.Applications()
+				rows := applications(c)
 				return len(rows) == 1 && rows[0].Status != "Attaching" && rows[0].Status != "Queued"
 			}, 5*time.Second, 10*time.Millisecond)
 			stop()
@@ -147,7 +154,7 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 			require.Equal(t, before, readState(t, runtime), "Init must not mutate or load active ownership")
 			second, stopSecond := startFixture(t, runtime, h)
 			require.Eventually(t, func() bool {
-				rows := second.Applications()
+				rows := applications(second)
 				return len(rows) == 1 && rows[0].Status != "Unverified"
 			}, 5*time.Second, 10*time.Millisecond)
 			assert.Equal(t, 1, h.count(), "process identity must never be reinjected after restart")
@@ -218,7 +225,7 @@ func TestMissingScanAndRetirement(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.retire, len(c.credentials) == 0)
 		assert.Equal(t, tc.retire, len(j.state.Attempts) == 0)
-		assert.Equal(t, tc.retire, len(c.Applications()) == 0)
+		assert.Equal(t, tc.retire, len(applications(c)) == 0)
 	}
 }
 

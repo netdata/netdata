@@ -6,12 +6,19 @@ import (
 	"sort"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-func (c *Collector) Applications() []javafunc.Application {
+type functionDeps struct {
+	collector *Collector
+}
+
+func (d functionDeps) Applications() []javafunc.Application {
+	c := d.collector
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.LiveInstrumentation {
@@ -47,4 +54,12 @@ func (c *Collector) Applications() []javafunc.Application {
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].PID < rows[j].PID })
 	return rows
+}
+
+func javaFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+	c, ok := job.Collector().(*Collector)
+	if !ok {
+		return nil
+	}
+	return c.funcRouter
 }
