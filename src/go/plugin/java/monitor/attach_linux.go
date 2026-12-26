@@ -84,18 +84,18 @@ func restrictThread() error {
 	return nil
 }
 
-// grantStage records the load marker before the final admission check. An
-// interruption after that point can only prevent a load, never repeat one.
 func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) error {
 	if err := checkBundle(); err != nil {
 		return err
 	}
-	if stage == loadStage {
-		if err := recordMarker(req); err != nil {
-			return err
-		}
+	admit := func() error { return checkAdmission(ctx, req) }
+	if stage != loadStage {
+		return admit()
 	}
-	return checkAdmission(ctx, req)
+	if err := checkUnmarked(req); err != nil {
+		return err
+	}
+	return reserveLoad(markersDir, req.PID, req.StartTime, admit)
 }
 
 func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {
