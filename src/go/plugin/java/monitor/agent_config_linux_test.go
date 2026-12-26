@@ -12,13 +12,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestPrivateFiles(t *testing.T) {
+func TestRenderAgentConfig(t *testing.T) {
 	req := testRequest(t)
-	data := renderAgentConfig(req, "otel.traces.exporter=none", "/proc/42/fd/8")
-	require.Contains(t, data, "otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:19997/v1/metrics\n")
-	require.Contains(t, data, "otel.exporter.otlp.metrics.headers=x-netdata-java-token="+req.Token+"\n")
-	require.Contains(t, data, "otel.exporter.otlp.metrics.certificate=/proc/42/fd/8\n")
-	require.Contains(t, data, "otel.resource.attributes=service.instance.id="+req.BootID+"-42:1\n")
+	want := `otel.traces.exporter=none
+otel.service.name=orders.jar
+otel.resource.attributes=service.instance.id=` + testBootID + `-42:1
+otel.javaagent.extensions=` + bundlePath("netdata-javaagent-extension.jar") + `
+otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:19997/v1/metrics
+otel.exporter.otlp.metrics.headers=x-netdata-java-token=` + req.Token + `
+otel.exporter.otlp.metrics.certificate=/proc/42/fd/8
+`
+	require.Equal(t, want, renderAgentConfig(req, "otel.traces.exporter=none", "/proc/42/fd/8"))
+}
+
+func TestWriteSealed(t *testing.T) {
+	const data = "private data"
 	path, err := writeSealed(data)
 	require.NoError(t, err)
 	descriptor, err := strconv.Atoi(filepath.Base(path))

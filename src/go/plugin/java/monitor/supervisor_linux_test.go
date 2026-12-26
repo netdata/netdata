@@ -15,7 +15,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestSupervisorDeadlineReaps(t *testing.T) {
+// probeEnv makes a test act as the separate process that it starts through probeCommand.
+const probeEnv = "NETDATA_JAVA_TEST_PROBE"
+
+func probeCommand(ctx context.Context, test, probe string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^"+test+"$")
+	cmd.Env = []string{probeEnv + "=" + probe}
+	return cmd
+}
+
+func nobody() *syscall.Credential {
+	return &syscall.Credential{Uid: 65534, Gid: 65534, Groups: []uint32{}}
+}
+
+func TestSuperviseReapsAtDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	cmd := exec.Command("/bin/sh", "-c", "sleep 30 & wait")
@@ -23,37 +36,47 @@ func TestSupervisorDeadlineReaps(t *testing.T) {
 	require.ErrorIs(t, supervise(ctx, cmd, nil, nil), context.DeadlineExceeded)
 	require.Less(t, time.Since(started), 3*time.Second)
 	require.NotNil(t, cmd.ProcessState)
-	require.ErrorIs(t, syscall.Kill(cmd.Process.Pid, 0), syscall.ESRCH)
+	require.ErrorIs(t, syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH, "the process group must be gone")
 }
 
-func TestSupervisorWithoutKillCapability(t *testing.T) {
-	if os.Getenv("NETDATA_JAVA_KILL_PROBE") == "1" {
+func TestSuperviseWithoutKillCapability(t *testing.T) {
+	const (
+		test           = "TestSuperviseWithoutKillCapability"
+		dropCapability = "drop-capability"
+		supervisor     = "supervisor"
+	)
+	switch os.Getenv(probeEnv) {
+	case dropCapability:
+		// Capabilities belong to a thread. Only a new program lacks them on all of its threads.
 		runtime.LockOSThread()
-		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-		var caps [2]unix.CapUserData
-		if unix.Capget(&header, &caps[0]) != nil {
-			os.Exit(21)
+		if unix.Prctl(unix.PR_CAPBSET_DROP, unix.CAP_KILL, 0, 0, 0) == nil {
+			cmd := probeCommand(context.Background(), test, supervisor)
+			_ = syscall.Exec(cmd.Path, cmd.Args, cmd.Env)
 		}
-		caps[0].Effective &^= 1 << unix.CAP_KILL
-		caps[0].Permitted &^= 1 << unix.CAP_KILL
-		if unix.Capset(&header, &caps[0]) != nil {
-			os.Exit(22)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		cmd := exec.Command("/bin/sleep", "30")
-		credentials := &syscall.Credential{Uid: 65534, Gid: 65534, Groups: []uint32{}}
-		if supervise(ctx, cmd, credentials, nil) != context.DeadlineExceeded || cmd.ProcessState == nil || os.Geteuid() != 0 {
-			os.Exit(23)
-		}
-		os.Exit(0)
+		os.Exit(21)
+	case supervisor:
+		os.Exit(superviseWithoutKillCapability())
 	}
 	if os.Getuid() != 0 {
 		t.Skip("real supervisor capability test requires root")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestSupervisorWithoutKillCapability$")
-	cmd.Env = []string{"NETDATA_JAVA_KILL_PROBE=1"}
-	require.NoError(t, cmd.Run())
+	require.NoError(t, probeCommand(ctx, test, dropCapability).Run())
+}
+
+// superviseWithoutKillCapability returns a distinct exit code for each failure.
+func superviseWithoutKillCapability() int {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if unix.Capget(&header, &caps[0]) != nil || caps[0].Effective&(1<<unix.CAP_KILL) != 0 {
+		return 22
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	cmd := exec.Command("/bin/sleep", "30")
+	if supervise(ctx, cmd, nobody(), nil) != context.DeadlineExceeded || cmd.ProcessState == nil || os.Geteuid() != 0 {
+		return 23
+	}
+	return 0
 }

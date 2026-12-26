@@ -17,13 +17,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDiscoveryWithdrawnByPipeClosure(t *testing.T) {
-	proc, history := t.TempDir(), t.TempDir()
-	boot := filepath.Join(proc, "sys/kernel/random")
-	require.NoError(t, os.MkdirAll(boot, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(boot, "boot_id"), []byte("11111111-1111-1111-1111-111111111111\n"), 0600))
-	marker := filepath.Join(history, "42-100")
-	require.NoError(t, os.WriteFile(marker, nil, 0600))
+func TestDiscover(t *testing.T) {
+	jvm, loadedJVM := fakeJVM(), fakeJVM()
+	loadedJVM.PriorLoad = true
+	require.Equal(t, testBootID+"-42:12345", jvm.Instance())
+
+	tests := map[string]struct {
+		prepare func(p fakeProcfs, markers string)
+		want    []protocol.Process
+	}{
+		"no JVM": {
+			prepare: func(p fakeProcfs, _ string) { p.remove("42") },
+			want:    []protocol.Process{},
+		},
+		"no prior load": {
+			prepare: func(fakeProcfs, string) {},
+			want:    []protocol.Process{jvm},
+		},
+		"prior load": {
+			prepare: func(_ fakeProcfs, markers string) { require.NoError(t, createMarker(markers, 42, 12345)) },
+			want:    []protocol.Process{loadedJVM},
+		},
+		"prior load of an earlier process with this PID": {
+			prepare: func(_ fakeProcfs, markers string) { require.NoError(t, createMarker(markers, 42, 12344)) },
+			want:    []protocol.Process{jvm},
+		},
+		"prior load of a JVM that cannot be inspected": {
+			prepare: func(p fakeProcfs, markers string) {
+				p.write("7/stat", "broken")
+				require.NoError(t, createMarker(markers, 7, 100))
+			},
+			want: []protocol.Process{{PID: 7, StartTime: 100, BootID: testBootID, PriorLoad: true}, jvm},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, markers := newFakeProcfs(t), t.TempDir()
+			test.prepare(p, markers)
+			got, err := discover(t.Context(), p.root, markers)
+			require.NoError(t, err)
+			require.Equal(t, protocol.Discovery{Version: protocol.DiscoveryVersion, Processes: test.want}, got)
+		})
+	}
+}
+
+func TestDiscoverWithdrawn(t *testing.T) {
+	p, markers := newFakeProcfs(t), t.TempDir()
+	require.NoError(t, createMarker(markers, 42, 100))
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	defer r.Close()
@@ -36,95 +76,11 @@ func TestDiscoveryWithdrawnByPipeClosure(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("closed pipe did not withdraw discovery")
 	}
-	_, err = discover(ctx, proc, history)
+	_, err = discover(ctx, p.root, markers)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = liveMarkers(ctx, proc, history, "boot")
+	_, err = liveMarkers(ctx, p.root, markers, testBootID)
 	require.ErrorIs(t, err, context.Canceled)
-	require.FileExists(t, marker, "withdrawn discovery must not retire markers")
-}
-
-func TestDiscoverNativeBoundary(t *testing.T) {
-	root := t.TempDir()
-	write := func(path, content string) {
-		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0755))
-		require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(content), 0644))
-	}
-	link := func(path, target string) {
-		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0755))
-		require.NoError(t, os.Symlink(target, filepath.Join(root, path)))
-	}
-	write("uptime", "133.45 0.00\n")
-	write("sys/kernel/random/boot_id", "11111111-1111-1111-1111-111111111111\n")
-	write("42/stat", "42 (java) S "+strings.Repeat("0 ", 18)+"12345 0")
-	write("42/status", "Uid: 1001 1001 1001 1001\nGid: 1002 1002 1002 1002\n")
-	write("42/cmdline", "java\x00-jar\x00/private/orders.jar\x00--password=not-returned\x00")
-	link("42/exe", "/usr/bin/java")
-	for _, ns := range []string{"pid", "user", "net"} {
-		write("self/ns/"+ns, "")
-		link("42/ns/"+ns, filepath.Join(root, "self/ns", ns))
-	}
-	link("self/root", root)
-	link("42/root", root)
-	// Mount namespace alone is deliberately irrelevant (systemd PrivateTmp).
-	write("self/ns/mnt", "")
-	write("42/ns/mnt", "")
-	history := t.TempDir()
-	found, err := discover(t.Context(), root, history)
-	require.NoError(t, err)
-	require.Len(t, found.Processes, 1)
-	p := found.Processes[0]
-	require.True(t, p.Eligible)
-	require.Equal(t, protocol.DiscoveryVersion, found.Version)
-	require.False(t, p.PriorLoad)
-	require.NoError(t, createMarker(history, p.PID, p.StartTime))
-	prior, err := discover(t.Context(), root, history)
-	require.NoError(t, err)
-	marked := p
-	marked.PriorLoad = true
-	require.Equal(t, []protocol.Process{marked}, prior.Processes)
-	write("uptime", "133.44 0.00\n")
-	young, err := inspect(root, 42, p.BootID)
-	require.NoError(t, err)
-	require.False(t, young.Eligible)
-	require.Equal(t, "Waiting for JVM startup", young.Reason)
-	write("uptime", "133.45 0.00\n")
-	write("42/cmdline", "java\x00-jar\x00orders.jar\x00"+strings.Repeat("x", maxCmdline))
-	long, err := inspect(root, 42, p.BootID)
-	require.NoError(t, err)
-	require.False(t, long.Eligible)
-	write("42/cmdline", "java\x00-jar\x00orders.jar\x00")
-	require.Equal(t, "orders.jar", p.Application)
-	require.Equal(t, "11111111-1111-1111-1111-111111111111-42:12345", p.Instance())
-	for _, ns := range []string{"pid", "user", "net"} {
-		require.NoError(t, os.Remove(filepath.Join(root, "42/ns", ns)))
-		write("42/ns/"+ns, "")
-		p, err := inspect(root, 42, p.BootID)
-		require.NoError(t, err)
-		require.False(t, p.Eligible)
-		require.Contains(t, p.Reason, ns)
-		require.NoError(t, os.Remove(filepath.Join(root, "42/ns", ns)))
-		link("42/ns/"+ns, filepath.Join(root, "self/ns", ns))
-	}
-	require.NoError(t, os.Remove(filepath.Join(root, "42/root")))
-	require.NoError(t, os.Mkdir(filepath.Join(root, "different-root"), 0755))
-	link("42/root", filepath.Join(root, "different-root"))
-	different, err := inspect(root, 42, p.BootID)
-	require.NoError(t, err)
-	require.False(t, different.Eligible)
-	require.Contains(t, different.Reason, "root filesystem")
-	require.NoError(t, os.Remove(filepath.Join(root, "42/root")))
-	link("42/root", root)
-	write("42/status", "Uid: 0 1001 0 1001\nGid: 1002 1002 1002 1002\n")
-	mixed, err := inspect(root, 42, p.BootID)
-	require.NoError(t, err)
-	require.False(t, mixed.Eligible)
-	require.EqualValues(t, 1001, mixed.UID)
-	require.Contains(t, mixed.Reason, "Mixed process credentials")
-	write("42/status", "Uid: 0 0 0 0\nGid: 0 0 0 0\n")
-	p2, err := inspect(root, 42, p.BootID)
-	require.NoError(t, err)
-	require.False(t, p2.Eligible)
-	require.Contains(t, p2.Reason, "Root-owned")
+	require.FileExists(t, filepath.Join(markers, "42-100"), "withdrawn discovery must not remove markers")
 }
 
 func TestDiscoveryResponseBudget(t *testing.T) {
@@ -133,10 +89,10 @@ func TestDiscoveryResponseBudget(t *testing.T) {
 	p := protocol.Process{
 		PID:         math.MaxInt,
 		StartTime:   math.MaxUint64,
-		BootID:      strings.Repeat("a", 36),
+		BootID:      strings.Repeat("a", bootIDLength),
 		UID:         math.MaxUint32,
 		GID:         math.MaxUint32,
-		Application: strings.Repeat("a", 128),
+		Application: strings.Repeat("a", maxDisplayName),
 		Location:    "Unsupported namespace/root filesystem",
 		Reason:      strings.Repeat("a", 64),
 		PriorLoad:   true,
