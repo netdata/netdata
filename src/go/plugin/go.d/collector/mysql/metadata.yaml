@@ -265,6 +265,13 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Sort By
               description: Select the primary sort column. The available options depend on your MySQL/MariaDB version and include metrics like total execution time, number of calls, lock time, errors, rows examined, and more. With the results, they name the day of the first counted statement, such as `Total Execution Time, since 2026-12-20`. Defaults to total execution time.
@@ -322,23 +329,6 @@ modules:
                 type: integer
                 unit: ""
                 description: "Total number of times this query pattern generated warnings. Warnings may indicate data type conversions, NULL handling issues, or other non-critical problems."
-              - name: Error Attribution
-                type: string
-                unit: ""
-                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable)."
-              - name: Error Number
-                type: integer
-                unit: ""
-                description: "Most recent error number observed for this query digest (when error attribution is enabled)."
-              - name: SQL State
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "SQLSTATE code for the most recent error (when error attribution is enabled)."
-              - name: Error Message
-                type: string
-                unit: ""
-                description: "Most recent error message for this query digest (when error attribution is enabled)."
               - name: Rows Affected
                 type: integer
                 unit: ""
@@ -460,6 +450,23 @@ modules:
                 type: integer
                 unit: ""
                 description: "Maximum total memory used by this query pattern including both controlled and uncontrolled allocations. Available in MySQL 8.0.31+."
+              - name: Error Attribution
+                type: string
+                unit: ""
+                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable)."
+              - name: Error Number
+                type: integer
+                unit: ""
+                description: "Most recent error number observed for this query digest (when error attribution is enabled)."
+              - name: SQL State
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "SQLSTATE code for the most recent error (when error attribution is enabled)."
+              - name: Error Message
+                type: string
+                unit: ""
+                description: "Most recent error message for this query digest (when error attribution is enabled)."
           performance: |
             Queries the `events_statements_summary_by_digest` table:<br/>• On busy servers with high query throughput, the digest table can grow large<br/>• Default limit of 500 rows balances usefulness with performance
           security: |
@@ -547,7 +554,14 @@ modules:
             - Correlate deadlocks with application changes or deployment events
 
             Query text is truncated at 4096 characters for display purposes.
-          parameters: []
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
           returns:
             description: Parsed deadlock participants from the latest detected deadlock. Each row represents one transaction involved in the deadlock.
             columns:
@@ -556,27 +570,10 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Unique row identifier composed of deadlock ID and process ID."
-              - name: Deadlock ID
-                type: string
-                unit: ""
-                description: "Identifier for the deadlock event, used to group participating transactions."
               - name: Timestamp
                 type: timestamp
                 unit: ""
                 description: "Timestamp of the deadlock event. Parsed from the deadlock section when available; otherwise the function execution time."
-              - name: Process ID
-                type: string
-                unit: ""
-                description: "MySQL thread id of the transaction involved in the deadlock."
-              - name: Connection ID
-                type: integer
-                unit: ""
-                description: "Numeric connection identifier when the process id is numeric."
-              - name: ECID
-                type: integer
-                unit: ""
-                visibility: hidden
-                description: "Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency."
               - name: Victim
                 type: string
                 unit: ""
@@ -585,6 +582,10 @@ modules:
                 type: string
                 unit: ""
                 description: "SQL query text for the transaction involved in the deadlock. Truncated to 4096 characters."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database name when it can be inferred. This may be empty or null depending on the deadlock output."
               - name: Lock Mode
                 type: string
                 unit: ""
@@ -597,10 +598,23 @@ modules:
                 type: string
                 unit: ""
                 description: "Lock resource line from InnoDB status showing what the transaction was waiting on."
-              - name: Database
+              - name: Connection ID
+                type: integer
+                unit: ""
+                description: "Numeric connection identifier when the process id is numeric."
+              - name: Process ID
                 type: string
                 unit: ""
-                description: "Database name when it can be inferred. This may be empty or null depending on the deadlock output."
+                description: "MySQL thread id of the transaction involved in the deadlock."
+              - name: Deadlock ID
+                type: string
+                unit: ""
+                description: "Identifier for the deadlock event, used to group participating transactions."
+              - name: ECID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency."
           performance: |
             Executes `SHOW ENGINE INNODB STATUS` on demand:<br/>• Not part of regular collection<br/>• Query cost depends on server load and the size of the InnoDB status output
           security: |
@@ -628,7 +642,14 @@ modules:
             - Validate error rates seen in top-queries
 
             Error messages are truncated by Performance Schema (usually 128 characters).
-          parameters: []
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
           returns:
             description: Most recent error per query digest from Performance Schema history tables.
             columns:
