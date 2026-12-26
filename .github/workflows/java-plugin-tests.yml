@@ -74,8 +74,11 @@ jobs:
           test -s "$bundle/netdata-javaagent-extension.jar"
           test -s "$bundle/attach/NetdataAttach.class"
           "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
+          stock="$prefix/usr/lib/netdata/conf.d"
+          test ! -e "$prefix/etc/netdata/java.conf"
           test ! -e "$prefix/etc/netdata/java/java.conf"
-          grep -Fx '    live_instrumentation: false' "$prefix/usr/lib/netdata/conf.d/java/java.conf"
+          cmp src/go/plugin/java/config/java.conf "$stock/java.conf"
+          grep -Fx '    live_instrumentation: false' "$stock/java/java.conf"
       - name: Test the Attach client and HikariCP observer
         run: |
           bundle="$PWD/build/java-bundle"

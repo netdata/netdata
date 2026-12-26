@@ -1,5 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Installing the runtime leaves live instrumentation off in the stock job.
+# java.plugin: the experimental Java monitoring plugin, its privileged helper,
+# its config tree and its private Java bundle.
+#
+# include()d from the root file, so paths resolve against the repository and
+# build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
+#
+# The option's guard in NetdataOptions.cmake limits the plugin to native x86-64
+# Linux source builds. The stock job leaves live instrumentation off.
+
 include_guard()
 
 if(ENABLE_PLUGIN_JAVA)
@@ -31,15 +39,27 @@ if(ENABLE_PLUGIN_JAVA)
     add_dependencies(java-plugin java-monitor-go java-bundle)
 
     install(PROGRAMS "${CMAKE_BINARY_DIR}/java.plugin" "${CMAKE_BINARY_DIR}/nd-java-monitor"
-            COMPONENT plugin-java DESTINATION ${PLUGINS_DEST})
-    install(FILES src/go/plugin/java/config/java/java.conf
-            COMPONENT plugin-java DESTINATION ${LIBCONFIG_DEST}/java)
+            COMPONENT plugin-java
+            DESTINATION ${PLUGINS_DEST})
+
+    install(FILES src/go/plugin/java/config/java.conf
+            COMPONENT plugin-java
+            DESTINATION ${LIBCONFIG_DEST})
+
+    install(DIRECTORY src/go/plugin/java/config/java
+            COMPONENT plugin-java
+            DESTINATION ${LIBCONFIG_DEST}
+            FILES_MATCHING PATTERN "*.conf")
+
     install(FILES src/collectors/java.plugin/opentelemetry-javaagent.properties
-            COMPONENT plugin-java DESTINATION ${STOCK_DATA_DEST}/java)
+            COMPONENT plugin-java
+            DESTINATION ${STOCK_DATA_DEST}/java)
+
     # Normalize permissions even under a permissive build umask. The target
     # user needs to run java and read the complete bundle, including legal/.
     install(DIRECTORY "${JAVA_BUNDLE_DIR}/install/"
-            COMPONENT plugin-java DESTINATION ${STOCK_DATA_DEST}/java
+            COMPONENT plugin-java
+            DESTINATION ${STOCK_DATA_DEST}/java
             FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
             DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
             REGEX "/runtime/(bin/[^/]+|lib/jspawnhelper|lib/jexec)$"

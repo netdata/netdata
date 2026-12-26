@@ -21,11 +21,17 @@ The private bundle lives under `usr/share/netdata/java`.
 
 The source installer must run as root to set up privileges. Use a root-owned
 installation prefix. The helper and every directory above it must be free of
-symlinks and group or other write access. Building or installing this plugin
-leaves live instrumentation off on a fresh install. The [stock job](../../src/go/plugin/java/config/java/java.conf)
-installs under `usr/lib/netdata/conf.d/java/java.conf`. Use the matching Agent build for saved
-configuration restore. Review [configuration and permissions](../../src/go/plugin/java/README.md)
-before opting in through the UI or the user configuration file.
+symlinks and group or other write access.
+
+Two stock configuration files install under `usr/lib/netdata/conf.d`.
+
+- [`java.conf`](../../src/go/plugin/java/config/java.conf) enables the plugin and its module.
+- [`java/java.conf`](../../src/go/plugin/java/config/java/java.conf) holds the Java job.
+
+The stock job leaves live instrumentation off, so building or installing this plugin does not instrument
+applications on a fresh install. Use the matching Agent build for saved configuration restore. Review
+[configuration and permissions](../../src/go/plugin/java/README.md) before opting in through the UI or the user
+configuration file.
 
 ## Rebuilding the private bundle
 
