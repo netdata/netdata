@@ -1,0 +1,159 @@
+---
+name: FreeBSD packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/freebsd.yml
+      - packaging/freebsd/**
+      - packaging/cmake/Modules/NetdataSQLite.cmake
+      - packaging/release_info.py
+  # Build publishes both channels to versioned artifact paths. Use the default
+  # branch recipe even when the release was built from a maintenance tag.
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published Agent version (vX.Y.Z or vX.Y.Z-N-nightly)
+        required: true
+        type: string
+      source_sha:
+        description: Full Agent commit in the release archive
+        required: true
+        type: string
+      revision:
+        description: Package revision (0 for the original build)
+        default: '0'
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      revision:
+        default: '0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (vars.FREEBSD_AUTO_BUILD == 'true' &&
+       github.repository == 'netdata/netdata' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      source: ${{ steps.release.outputs.source }}
+      revision: ${{ steps.release.outputs.revision }}
+      package_version: ${{ steps.release.outputs.package_version }}
+      dist_artifact: ${{ steps.select.outputs.artifact }}
+      build_sha256: ${{ steps.release.outputs.build_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release selection, port generation and package export
+        run: |
+          python3 -m unittest discover -s packaging/freebsd/tests
+          bash -n packaging/freebsd/build.sh
+          sh -n packaging/freebsd/check-dependencies.sh
+          sh -n packaging/freebsd/guest.sh
+          sh -n packaging/freebsd/overlay/files/netdata.in
+          sh -n packaging/freebsd/overlay/files/pkg-upgrade.in
+          sh -n packaging/freebsd/overlay/pkg-pre-deinstall
+          sh -n packaging/freebsd/user-data
+
+      - name: Select the published Build attempt and its distribution artifact
+        id: select
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FREEBSD_AUTO_BUILD: ${{ vars.FREEBSD_AUTO_BUILD }}
+        run: python3 packaging/freebsd/release.py --select-build >> "$GITHUB_OUTPUT"
+      - name: Read the triggering build's source identity
+        if: steps.select.outputs.artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.select.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/agent-dist
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - name: Resolve the release and frozen source commit
+        id: release
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || steps.select.outputs.artifact != '')
+        env:
+          CHANNEL: ${{ steps.select.outputs.channel }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision || '0' }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            python3 packaging/freebsd/release.py --channel "$CHANNEL" --dist "$RUNNER_TEMP/agent-dist" >> "$GITHUB_OUTPUT"
+          else
+            python3 packaging/freebsd/release.py --version "$VERSION" --source "$SOURCE_SHA" --revision "$REVISION" >> "$GITHUB_OUTPUT"
+          fi
+
+  package:
+    needs: checks
+    if: github.event_name != 'pull_request' && needs.checks.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check hardware acceleration and install QEMU
+        run: |
+          nproc
+          free -h
+          df -h .
+          test -c /dev/kvm || { echo "::error::This runner lacks KVM. Retry on a fresh runner."; exit 1; }
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends qemu-system-x86 qemu-utils genisoimage zstd
+          # Installing QEMU can reset the device's group and permissions.
+          sudo udevadm settle
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build and verify ${{ needs.checks.outputs.version }} in FreeBSD 15.1
+        env:
+          SOURCE_SHA: ${{ needs.checks.outputs.source }}
+          VERSION: ${{ needs.checks.outputs.version }}
+          REVISION: ${{ needs.checks.outputs.revision }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DIST_ARTIFACT: ${{ needs.checks.outputs.dist_artifact }}
+          BUILD_SHA256: ${{ needs.checks.outputs.build_sha256 }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            test -n "$BUILD_SHA256"
+          fi
+          bash packaging/freebsd/build.sh
+      - name: Retain the tested package and build evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netdata-${{ needs.checks.outputs.package_version }}-freebsd15-amd64-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
