@@ -359,11 +359,10 @@ func TestQueryHistory_ReportsAllMissingDatabases(t *testing.T) {
 	})
 	require.Equal(t, 200, response.Status, response.Message)
 	assertQueryRowKeys(t, response)
-	options := response.Columns["rowOptions"].(map[string]any)["index"].(int)
 	var got []string
-	for _, row := range response.Data.([][]any) {
-		assert.Equal(t, map[string]any{"severity": "warning"}, row[options])
-		text := row[1].(string)
+	for _, row := range rowsByColumn(t, response) {
+		assert.Equal(t, map[string]any{"severity": "warning"}, row["rowOptions"])
+		text := row["Query"].(string)
 		assert.LessOrEqual(t, len(text), maxQueryTextLength)
 		list, ok := strings.CutPrefix(text, missingNotOnline.of(""))
 		require.True(t, ok)
@@ -424,13 +423,12 @@ func TestQueryHistory_ConversionFailureKeepsCompletedBatches(t *testing.T) {
 		Args: []string{"__sort:calls"},
 	})
 	require.Equal(t, 200, response.Status, response.Message)
-	rows := response.Data.([][]any)
+	rows := rowsByColumn(t, response)
 	require.Len(t, rows, limit)
-	index := response.Columns["Implicit Conversion"].(map[string]any)["index"].(int)
 	for _, row := range rows[:limit-1] {
-		assert.Equal(t, "None", row[index])
+		assert.Equal(t, "None", row["Implicit Conversion"])
 	}
-	assert.Nil(t, rows[limit-1][index])
+	assert.Nil(t, rows[limit-1]["Implicit Conversion"])
 }
 
 func TestImplicitConversion(t *testing.T) {

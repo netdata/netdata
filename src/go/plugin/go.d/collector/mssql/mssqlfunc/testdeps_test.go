@@ -45,23 +45,8 @@ func statementID(database string, queryID int64) string {
 	}.optionID()
 }
 
-// tableRows returns the visible values of each row by column name.
-func tableRows(t *testing.T, response *funcapi.FunctionResponse, columns ...string) [][]any {
-	t.Helper()
-	require.Equal(t, 200, response.Status, response.Message)
-	data := response.Data.([][]any)
-	rows := make([][]any, len(data))
-	for i := range data {
-		for _, name := range columns {
-			require.Contains(t, response.Columns, name)
-			rows[i] = append(rows[i], data[i][response.Columns[name].(map[string]any)["index"].(int)])
-		}
-	}
-	return rows
-}
-
-// planHistoryRows returns the rows by column name.
-func planHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
+// rowsByColumn returns the rows of a successful response, with the values by column name.
+func rowsByColumn(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
 	t.Helper()
 	require.Equal(t, 200, response.Status, response.Message)
 	require.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
@@ -73,6 +58,21 @@ func planHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[str
 			row[name] = values[column.(map[string]any)["index"].(int)]
 		}
 		rows = append(rows, row)
+	}
+	return rows
+}
+
+// tableRows is rowsByColumn for some columns, in their order.
+func tableRows(t *testing.T, response *funcapi.FunctionResponse, columns ...string) [][]any {
+	t.Helper()
+	rows := make([][]any, 0)
+	for _, row := range rowsByColumn(t, response) {
+		var values []any
+		for _, name := range columns {
+			require.Contains(t, row, name)
+			values = append(values, row[name])
+		}
+		rows = append(rows, values)
 	}
 	return rows
 }

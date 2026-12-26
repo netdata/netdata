@@ -40,7 +40,7 @@ func errorEvent(at time.Duration, number, severity int, message string, actions 
 	fmt.Fprintf(&b, `<event name="error_reported" package="sqlserver" timestamp="%s">`+
 		`<data name="error_number"><value>%d</value></data><data name="severity"><value>%d</value></data>`+
 		`<data name="state"><value>7</value></data><data name="category"><value>2</value><text>SERVER</text></data>`+
-		`<data name="message"><value>`, deadlockTime(at).UTC().Format(eventTimeLayout), number, severity)
+		`<data name="message"><value>`, eventTime(at).UTC().Format(eventTimeLayout), number, severity)
 	_ = xml.EscapeText(&b, []byte(message))
 	b.WriteString(`</value></data>`)
 	for i := 0; i < len(actions); i += 2 {
@@ -94,7 +94,7 @@ func (s errorServer) expectSource(
 		if session.filesErr == nil {
 			rows := sqlmock.NewRows([]string{"file_name", "event_data"})
 			for _, event := range events {
-				rows.AddRow(deadlockFileName(name, session.files[len(session.files)-1]), event)
+				rows.AddRow(eventFileAt(name, session.files[len(session.files)-1]), event)
 			}
 			query.WillReturnRows(rows)
 			oldest := mock.ExpectQuery("SELECT TOP \\(1\\) file_name").WithArgs("/log/"+name+"_0_*.xel", sqlmock.AnyArg())
@@ -103,7 +103,7 @@ func (s errorServer) expectSource(
 				return !errors.Is(session.oldestErr, context.DeadlineExceeded)
 			}
 			oldest.WillReturnRows(
-				sqlmock.NewRows([]string{"file_name"}).AddRow(deadlockFileName(name, session.files[0])))
+				sqlmock.NewRows([]string{"file_name"}).AddRow(eventFileAt(name, session.files[0])))
 			return true
 		}
 		query.WillReturnError(session.filesErr)
@@ -135,11 +135,10 @@ func (s errorServer) request(
 		router.cfg.ErrorInfo.SessionName = "SYSTEM_HEALTH"
 	}
 	s.expect(mock, useRingBuffer)
-	req := deadlockRequest("", timeframe...)
-	req.Method = errorInfoMethodID
-	response := router.HandleRaw(t.Context(), req)
-	assert.NoError(t, mock.ExpectationsWereMet())
-	return response
+	return router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method: errorInfoMethodID,
+		Args:   timeframeArgs(timeframe...),
+	})
 }
 
 func TestErrorInfo_ListsErrors(t *testing.T) {
@@ -175,11 +174,11 @@ func TestErrorInfo_ListsErrors(t *testing.T) {
 		t,
 		[][]any{
 			{
-				deadlockTime(-10 * time.Minute).UnixMilli(), 547, 16, "The INSERT statement conflicted",
+				eventTime(-10 * time.Minute).UnixMilli(), 547, 16, "The INSERT statement conflicted",
 				"shop-web", "shop", "web01", "shop", "INSERT dbo.orders  VALUES (@id)", 7, "0xB59E99AEAA4AC9E6",
 			},
 			{
-				deadlockTime(
+				eventTime(
 					-20 * time.Minute,
 				).UnixMilli(),
 				833, 10, "SQL Server has encountered 1 occurrence(s) of I/O requests",
@@ -288,7 +287,7 @@ func TestErrorInfo_InterleavedFailedLogins(t *testing.T) {
 		events = append(events,
 			errorEvent(at, 18456, 14, reason),
 			errorEvent(at-time.Millisecond, 18456, 14, client))
-		want = append(want, []any{deadlockTime(at).UnixMilli(), reason})
+		want = append(want, []any{eventTime(at).UnixMilli(), reason})
 	}
 	server := errorServer{
 		configured:       runningSession(time.Hour),
@@ -331,8 +330,8 @@ func TestErrorInfo_FailedLoginSplitByTimeframe(t *testing.T) {
 			for _, ring := range []bool{false, true} {
 				rows := tableRows(t, server.request(t, ring, -time.Hour, before), "Time", "Message")
 				assert.Equal(t, [][]any{
-					{deadlockTime(at).UnixMilli(), client},
-					{deadlockTime(earlier + time.Millisecond).UnixMilli(), reason},
+					{eventTime(at).UnixMilli(), client},
+					{eventTime(earlier + time.Millisecond).UnixMilli(), reason},
 				}, rows)
 			}
 		})
@@ -384,9 +383,9 @@ func TestErrorInfo_ContinueAtWholeSecond(t *testing.T) {
 			}
 			rows := tableRows(t, server.request(t, true, -time.Hour), "Time", "Message")
 			require.Len(t, rows, errorListLimit+1)
-			assert.Equal(t, deadlockTime(tc.before).UnixMilli(), rows[0][0])
+			assert.Equal(t, eventTime(tc.before).UnixMilli(), rows[0][0])
 			assert.Contains(t, rows[0][1], tc.want)
-			before := time.UnixMilli(rows[0][0].(int64)).Sub(deadlockTestNow)
+			before := time.UnixMilli(rows[0][0].(int64)).Sub(eventTestNow)
 			next := tableRows(t, server.request(t, true, -time.Hour, before), "Message")
 			if tc.before == second {
 				assert.Empty(t, next)
@@ -798,7 +797,6 @@ func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
 
 	assert.Equal(t, 503, response.Status, "Azure SQL Database has no system_health")
 	assert.Equal(t, "error-info not enabled: The event session netdata_errors was not found.", response.Message)
-	assert.NoError(t, mock.ExpectationsWereMet())
 
 	for _, query := range []string{queryErrorEventActions, queryRingBuffer, ServerInfo{
 		AzureSQLDatabase: true,

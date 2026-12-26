@@ -40,12 +40,12 @@ func runningSession(age time.Duration, deadlocks ...deadlockEvent) eventSessionS
 	}
 }
 
-var deadlockTestNow = time.Now().Truncate(time.Second)
+var eventTestNow = time.Now().Truncate(time.Second)
 
-func deadlockTime(at time.Duration) time.Time { return deadlockTestNow.Add(at) }
+func eventTime(at time.Duration) time.Time { return eventTestNow.Add(at) }
 
-func deadlockFileName(name string, created time.Duration) string {
-	return fmt.Sprintf("/log/%s_0_%d.xel", name, deadlockTime(created).UnixNano()/100+116_444_736_000_000_000)
+func eventFileAt(name string, created time.Duration) string {
+	return fmt.Sprintf("/log/%s_0_%d.xel", name, eventTime(created).UnixNano()/100+116_444_736_000_000_000)
 }
 
 func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event string) {
@@ -61,12 +61,24 @@ func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event strin
 			file = nil
 		}
 		if !s.stopped {
-			started = deadlockTime(s.started)
+			started = eventTime(s.started)
 			if len(s.files) > 0 {
-				target = `<EventFileTarget><File name="` + deadlockFileName(name, s.files[len(s.files)-1]) + `"/></EventFileTarget>`
+				target = `<EventFileTarget><File name="` + eventFileAt(
+					name,
+					s.files[len(s.files)-1],
+				) + `"/></EventFileTarget>`
 			}
 		}
-		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
+		rows.AddRow(eventTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
 	}
 	query.WillReturnRows(rows)
+}
+
+// timeframeArgs returns the arguments of a request for a timeframe, which can have no end.
+func timeframeArgs(timeframe ...time.Duration) []string {
+	args := []string{}
+	for i, name := range []string{"after", "before"}[:len(timeframe)] {
+		args = append(args, fmt.Sprintf("%s:%d", name, eventTime(timeframe[i]).Unix()))
+	}
+	return args
 }

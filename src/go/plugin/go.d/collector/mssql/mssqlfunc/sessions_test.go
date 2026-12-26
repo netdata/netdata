@@ -226,7 +226,6 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 		db: db,
 	}.readSessions(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 
 	session := func(app string, user bool, status string, tx int) *sessionInfo {
 		return &sessionInfo{
@@ -493,7 +492,6 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 	require.NoError(t, sessionReader{
 		db: db,
 	}.readTexts(t.Context(), rows))
-	require.NoError(t, mock.ExpectationsWereMet())
 
 	assert.Equal(t, map[string]sessionText{
 		"encrypted": {
@@ -558,7 +556,6 @@ func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
 	require.NoError(t, sessionReader{
 		db: db,
 	}.readTexts(t.Context(), []*sessionRow{first, locked, sameModule, last}))
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, map[string]sessionText{
 		"first": {
 			sql: "SELECT 1",
@@ -617,7 +614,6 @@ func TestSessionReader_ReassignedBlocker(t *testing.T) {
 
 	rows, err := (sessionReader{db: db}).readSessions(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, 1)
 	assert.Equal(t, 57, rows[0].sessionID)
 	assert.Empty(t, rows[0].blockers)
@@ -633,6 +629,5 @@ func TestSessionReader_ConnectionReassignedBeforeLookup(t *testing.T) {
 		60: {loginLocal: localAgo(time.Hour)},
 	})
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Empty(t, got)
 }

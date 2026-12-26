@@ -228,7 +228,7 @@ WHERE session_id = @id AND blocking_session_id = 0 AND wait_type LIKE 'CX%'`, re
 	})
 
 	t.Run("chain through a system session", func(t *testing.T) {
-		lab.exec(t, `CREATE PROCEDURE dbo.activated AS BEGIN
+		lab.run(t, `CREATE PROCEDURE dbo.activated AS BEGIN
   DECLARE @h uniqueidentifier;
   BEGIN TRAN;
   RECEIVE TOP (1) @h = conversation_handle FROM dbo.q;
@@ -236,12 +236,12 @@ WHERE session_id = @id AND blocking_session_id = 0 AND wait_type LIKE 'CX%'`, re
   UPDATE dbo.t SET v = 5 WHERE id = 10;
   COMMIT;
 END`)
-		lab.exec(t, `CREATE QUEUE dbo.q WITH STATUS = ON,
+		lab.run(t, `CREATE QUEUE dbo.q WITH STATUS = ON,
   ACTIVATION (STATUS = ON, PROCEDURE_NAME = dbo.activated, MAX_QUEUE_READERS = 1, EXECUTE AS OWNER);
 CREATE SERVICE svc ON QUEUE dbo.q ([DEFAULT]);`)
 		holder, waiter := lab.open(t, "broker-holder"), lab.open(t, "broker-waiter")
 		holder.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 10")
-		lab.exec(t, `DECLARE @h uniqueidentifier;
+		lab.run(t, `DECLARE @h uniqueidentifier;
 BEGIN DIALOG @h FROM SERVICE svc TO SERVICE 'svc' WITH ENCRYPTION = OFF;
 SEND ON CONVERSATION @h ('x');`)
 		lab.eventually(t, `SELECT COUNT(*) FROM sys.dm_exec_requests AS r
@@ -279,7 +279,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("last text of an idle blocker", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.take_lock @id int AS UPDATE dbo.t SET v = 7 WHERE id = @id")
+		lab.run(t, "CREATE PROCEDURE dbo.take_lock @id int AS UPDATE dbo.t SET v = 7 WHERE id = @id")
 		for name, tc := range map[string]struct {
 			statement string
 			args      []any
@@ -312,8 +312,8 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("statement of a module", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.plain AS BEGIN SELECT 1 AS a; WAITFOR DELAY '00:00:20'; SELECT 2 AS b; END")
-		lab.exec(t, "CREATE PROCEDURE dbo.secret WITH ENCRYPTION AS BEGIN WAITFOR DELAY '00:00:20'; END")
+		lab.run(t, "CREATE PROCEDURE dbo.plain AS BEGIN SELECT 1 AS a; WAITFOR DELAY '00:00:20'; SELECT 2 AS b; END")
+		lab.run(t, "CREATE PROCEDURE dbo.secret WITH ENCRYPTION AS BEGIN WAITFOR DELAY '00:00:20'; END")
 		plain, secret := lab.open(t, "plain"), lab.open(t, "secret")
 		plain.start("EXEC dbo.plain")
 		secret.start("EXEC dbo.secret")
@@ -341,7 +341,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 	})
 
 	t.Run("text of a module that is being changed", func(t *testing.T) {
-		lab.exec(t, "CREATE PROCEDURE dbo.changed AS SELECT 1 AS x")
+		lab.run(t, "CREATE PROCEDURE dbo.changed AS SELECT 1 AS x")
 		idle, deploy, caller := lab.open(t, "idle"), lab.open(t, "deploy"), lab.open(t, "caller")
 		idle.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
 		idle.exec("dbo.changed")
@@ -422,7 +422,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, 30)
 		for i := range runningQueriesLimit + 5 {
-			session := lab.newSession(t, "crowd")
+			session := newLabSession(t, "crowd", lab.database)
 			wg.Go(func() {
 				slots <- struct{}{}
 				defer func() { <-slots }()
@@ -481,9 +481,7 @@ func (l *sessionLab) callAs(t *testing.T, db Queryer, sort string) *funcapi.Func
 
 func (l *sessionLab) call(t *testing.T, sort string) *labRows {
 	t.Helper()
-	response := l.callAs(t, l.admin, sort)
-	require.Equal(t, 200, response.Status, response.Message)
-	return newLabRows(t, response)
+	return newLabRows(t, l.callAs(t, l.admin, sort))
 }
 
 // Keep real queries, sessions and lock state. Supply deterministic local clock
@@ -548,11 +546,7 @@ func newLabRows(t *testing.T, response *funcapi.FunctionResponse) *labRows {
 		byID:  make(map[any]map[string]any),
 		order: make(map[string]int),
 	}
-	for i, values := range rows.data {
-		row := make(map[string]any)
-		for name, column := range response.Columns {
-			row[name] = values[column.(map[string]any)["index"].(int)]
-		}
+	for i, row := range rowsByColumn(t, response) {
 		require.NotContains(t, rows.byID, row["Row ID"], "a row key is used twice")
 		rows.byID[row["Row ID"]] = row
 		if app, ok := row["Application"].(string); ok {

@@ -111,7 +111,7 @@ func TestPlanHistory_UnchangedQueryUsesSameConnection(t *testing.T) {
 	response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
 		Method: planHistoryMethodID, Args: []string{"statement:" + statementID("shop", 7)},
 	})
-	assert.Equal(t, planHistoryUnchanged, planHistoryRows(t, response)[0]["Query"])
+	assert.Equal(t, planHistoryUnchanged, rowsByColumn(t, response)[0]["Query"])
 }
 
 func TestPlanHistory(t *testing.T) {
@@ -154,8 +154,7 @@ func TestPlanHistory(t *testing.T) {
 		},
 	}, "after:1749990000", "before:1749993600")
 
-	rows := planHistoryRows(t, response)
-	require.NoError(t, mock.ExpectationsWereMet())
+	rows := rowsByColumn(t, response)
 	assert.Equal(t, 7, counted.reads, "support, database list, runs of each database, texts for the two with changes")
 	require.Len(t, rows, 3)
 	assert.Equal(t, missingDatabaseAccess("monitoring", planHistoryName).of("secret"), rows[0]["Query"])
@@ -238,9 +237,8 @@ func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
 	expectPlanRuns(mock, "shop", changedPlan(1, 4000, 5, 0))
 	expectChangedQueries(mock, "shop", []driver.Value{1, "0xAA", "faster", ""})
 
-	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:2", "before:6"))
+	rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:2", "before:6"))
 
-	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, 2)
 	assert.Equal(t, []any{"faster", "came back"}, []any{rows[0]["Query"], rows[1]["Query"]})
 	assert.Nil(t, rows[0]["Note"])
@@ -291,8 +289,7 @@ func TestPlanFunctions_TruncatedQuery(t *testing.T) {
 			expectQueryHistoryDatabases(mock, "shop")
 			expectPlanRuns(mock, "shop", changedPlan(70, 4000, 5, 2))
 			expectChangedQueries(mock, "shop", []driver.Value{70, "0xAA", query, ""})
-			rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:2", "before:6"))
-			require.NoError(t, mock.ExpectationsWereMet())
+			rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:2", "before:6"))
 			require.Len(t, rows, 1)
 			assert.Equal(t, visible, rows[0]["Query"])
 		})
@@ -336,7 +333,7 @@ func TestPlanHistory_Sort(t *testing.T) {
 			}, append(tc.args, "after:2", "before:6")...)
 
 			var got []any
-			for _, row := range planHistoryRows(t, response) {
+			for _, row := range rowsByColumn(t, response) {
 				got = append(got, row["Query"])
 			}
 			assert.Equal(t, tc.want, got)
@@ -423,14 +420,13 @@ func TestPlanHistory_OneQuery(t *testing.T) {
 				"before:6",
 			)
 
-			require.NoError(t, mock.ExpectationsWereMet())
 			if tc.wantStatus != 0 {
 				assert.Equal(t, tc.wantStatus, response.Status)
 				assert.Contains(t, response.Message, tc.wantMessage)
 				return
 			}
 			var got []any
-			for _, row := range planHistoryRows(t, response) {
+			for _, row := range rowsByColumn(t, response) {
 				got = append(got, row["Query"])
 			}
 			assert.Equal(t, tc.want, got, "without the databases that do not matter")
@@ -469,9 +465,8 @@ func TestPlanHistory_StartOfRuns(t *testing.T) {
 	})
 	expectChangedQueries(mock, "shop", []driver.Value{1, "0xAA", "SELECT 1", ""})
 
-	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:1", "before:100"))
+	rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{}, "after:1", "before:100"))
 
-	require.NoError(t, mock.ExpectationsWereMet())
 	type change struct{ plan, last, times, runs any }
 	var got []change
 	for _, row := range rows {
@@ -493,13 +488,12 @@ func TestPlanHistory_MissingQueryTexts(t *testing.T) {
 	expectPlanRuns(mock, "secret", changedPlan(1, 4000, 5, 9), changedPlan(2, 4000, 5, 9))
 	mock.ExpectQuery(`FROM \[secret\].+query_store_query_text`).WillReturnError(errNoUser)
 
-	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{
+	rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{
 		PlanHistory: PlanHistoryConfig{
 			Limit: 2,
 		},
 	}, "after:2", "before:6"))
 
-	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, 2)
 	assert.Equal(
 		t,
@@ -617,11 +611,10 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 				expectChangedQueries(mock, "sales", []driver.Value{1, "0xAA", "earlier database", ""})
 				tc.shop(mock)
 
-				rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{
+				rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{
 					PlanHistory: PlanHistoryConfig{Limit: tc.limit},
 				}, "__sort:"+order, "after:2", "before:6"))
 
-				require.NoError(t, mock.ExpectationsWereMet())
 				require.Len(t, rows, len(tc.want))
 				for i, want := range tc.want {
 					assert.Equal(t, want, rows[i]["Query"])
@@ -654,13 +647,12 @@ func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
 		mock.ExpectQuery("query_store_query_text").WithArgs(ids...).WillReturnRows(texts)
 	}
 
-	rows := planHistoryRows(t, callPlanHistory(t.Context(), db, FunctionsConfig{
+	rows := rowsByColumn(t, callPlanHistory(t.Context(), db, FunctionsConfig{
 		PlanHistory: PlanHistoryConfig{
 			Limit: limit,
 		},
 	}, "after:2", "before:6"))
 
-	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, limit)
 	for i, row := range rows {
 		assert.Equal(t, float64(count-1-i), row["Duration After"])
@@ -704,7 +696,6 @@ func TestPlanHistory_RequestEndsAfterSQL(t *testing.T) {
 					Args:   []string{"after:4", "before:6"},
 				})
 
-				require.NoError(t, mock.ExpectationsWereMet())
 				assert.Equal(t, status, response.Status, response.Message)
 			})
 		})

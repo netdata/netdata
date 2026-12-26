@@ -20,7 +20,7 @@ import (
 )
 
 func TestMSSQLFunctions_CanceledBeforeFirstConnection(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = "sqlserver://127.0.0.1:0"
@@ -70,7 +70,7 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 	for name, db := range pools {
 		assert.ErrorContains(t, db.PingContext(context.Background()), "database is closed", name)
 	}
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		response := callFunction(context.Background(), c.funcRouter, method)
 		assert.Equal(t, 500, response.Status, response.Message)
 		assert.Contains(t, response.Message, "database is closed")
@@ -206,7 +206,7 @@ func TestMSSQLFunctions_BeforeInit(t *testing.T) {
 	r := mssqlfunc.NewRouter(functionDeps{
 		collector: c,
 	}, c.Logger, c.Functions)
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		response := callFunction(context.Background(), r, method)
 		assert.Equal(t, 503, response.Status)
 	}

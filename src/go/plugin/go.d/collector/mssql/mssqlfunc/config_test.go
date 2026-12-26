@@ -12,18 +12,25 @@ import (
 
 func TestConfig_FunctionTimeouts(t *testing.T) {
 	cfg := FunctionsConfig{}
-	assert.Equal(t, 30*time.Second, cfg.topQueriesTimeout().value)
-	assert.Equal(t, 30*time.Second, cfg.deadlockInfoTimeout().value)
-	assert.Equal(t, 30*time.Second, cfg.errorInfoTimeout().value)
-	assert.Equal(t, 30*time.Second, cfg.runningQueriesTimeout().value)
-	cfg.TopQueries.Timeout = confopt.Duration(11 * time.Second)
-	cfg.DeadlockInfo.Timeout = confopt.Duration(12 * time.Second)
-	cfg.ErrorInfo.Timeout = confopt.Duration(13 * time.Second)
-	cfg.RunningQueries.Timeout = confopt.Duration(14 * time.Second)
-	assert.Equal(t, 11*time.Second, cfg.topQueriesTimeout().value)
-	assert.Equal(t, 12*time.Second, cfg.deadlockInfoTimeout().value)
-	assert.Equal(t, 13*time.Second, cfg.errorInfoTimeout().value)
-	assert.Equal(t, 14*time.Second, cfg.runningQueriesTimeout().value)
+	tests := map[string]struct {
+		option *confopt.Duration
+		get    func(FunctionsConfig) functionTimeout
+	}{
+		"top_queries":     {&cfg.TopQueries.Timeout, FunctionsConfig.topQueriesTimeout},
+		"query_history":   {&cfg.QueryHistory.Timeout, FunctionsConfig.queryHistoryTimeout},
+		"query_plan":      {&cfg.QueryPlan.Timeout, FunctionsConfig.queryPlanTimeout},
+		"plan_history":    {&cfg.PlanHistory.Timeout, FunctionsConfig.planHistoryTimeout},
+		"running_queries": {&cfg.RunningQueries.Timeout, FunctionsConfig.runningQueriesTimeout},
+		"deadlock_info":   {&cfg.DeadlockInfo.Timeout, FunctionsConfig.deadlockInfoTimeout},
+		"error_info":      {&cfg.ErrorInfo.Timeout, FunctionsConfig.errorInfoTimeout},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, 30*time.Second, tc.get(cfg).value)
+			*tc.option = confopt.Duration(11 * time.Second)
+			assert.Equal(t, 11*time.Second, tc.get(cfg).value)
+		})
+	}
 }
 
 func TestConfig_FunctionsDisabledDefaults(t *testing.T) {

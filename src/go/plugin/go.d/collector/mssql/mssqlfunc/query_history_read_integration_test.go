@@ -21,9 +21,7 @@ import (
 //
 // The timeframe is from 09:05 to 11:00. Every interval is an hour, and no wait was captured in the one of 09:00.
 func TestIntegration_QueryHistorySQL(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	defer db.Close()
+	db := openAdmin(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

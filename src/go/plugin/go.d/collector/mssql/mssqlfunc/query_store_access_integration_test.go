@@ -69,7 +69,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		login := lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT CONNECT ANY DATABASE TO [%s]", login.name))
 		lab.run(t, fmt.Sprintf("CREATE USER [%[1]s] FOR LOGIN [%[1]s]; GRANT VIEW DATABASE STATE TO [%[1]s]", login.name))
-		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
+		for _, row := range rowsByColumn(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
 			if text, _ := row["Query"].(string); row["Database"] == nil && strings.Contains(text, "GRANT "+serverState) {
 				assert.Contains(t, text, lab.hidden)
 				assert.NotContains(t, text, lab.shop)
@@ -105,7 +105,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		login := lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]; GRANT CONNECT ANY DATABASE TO [%s]", serverState, login.name, login.name))
 		lab.run(t, fmt.Sprintf("CREATE USER [%[1]s] FOR LOGIN [%[1]s]; DENY CONNECT TO [%[1]s]", login.name))
-		for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
+		for _, row := range rowsByColumn(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
 			if text, _ := row["Query"].(string); row["Database"] == nil && strings.Contains(text, lab.shop) {
 				assert.Contains(t, text, "DENY CONNECT")
 				assert.NotContains(t, text, "GRANT CONNECT ANY DATABASE")
@@ -128,7 +128,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 			login.name,
 		))
 		deniedNotice := func() string {
-			for _, row := range planHistoryRows(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
+			for _, row := range rowsByColumn(t, lab.call(t, login.db, FunctionsConfig{}, queryHistoryMethodID, nil)) {
 				if text, _ := row["Query"].(string); row["Database"] == nil && strings.Contains(text, "is denied") {
 					return text
 				}
@@ -142,7 +142,7 @@ func TestIntegration_PermissionCommands(t *testing.T) {
 		require.Contains(t, grant, "TO [metrics]]reader{names}]")
 		lab.run(t, grant)
 		assert.Empty(t, deniedNotice())
-		waitForQueryCapture(t, lab.admin, lab.shop)
+		lab.waitForQueryCapture(t, lab.shop)
 		lab.run(t, "SELECT COUNT(*) AS grant_verified FROM dbo.orders")
 		assert.Equal(t, lab.shop, lab.find(t, login.db, queryHistoryMethodID, "grant_verified")["Database"])
 	})

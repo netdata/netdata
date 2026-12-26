@@ -311,7 +311,7 @@ func TestTopQueries_SavedSort(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, "Total Time", response.DefaultSortColumn)
 	assert.NotContains(t, response.Columns, "Lock Wait")
-	assert.Contains(t, planHistoryRows(t, response)[0]["Query"], "plan cache")
+	assert.Contains(t, rowsByColumn(t, response)[0]["Query"], "plan cache")
 	for _, arg := range []string{"__sort:notASort", "__sort:query"} {
 		invalid := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Args: []string{arg}})
 		assert.Equal(t, 400, invalid.Status)
@@ -380,7 +380,7 @@ func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
 	response = f.HandleRaw(t.Context(), req)
 	require.Equal(t, 200, response.Status, response.Message)
 	var texts []any
-	for _, row := range planHistoryRows(t, response) {
+	for _, row := range rowsByColumn(t, response) {
 		texts = append(texts, row["Query"])
 	}
 	assert.Equal(t, []any{

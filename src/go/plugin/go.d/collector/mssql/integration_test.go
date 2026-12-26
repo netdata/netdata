@@ -5,6 +5,7 @@
 package mssql
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
@@ -145,6 +146,16 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 	assert.Error(t, c.Check(t.Context()))
 }
 
+// newServerCollector returns a collector for the server of the tests. It has not connected yet.
+func newServerCollector(t *testing.T) *Collector {
+	t.Helper()
+	c := New()
+	c.DSN = getDSN(t)
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
 func openAdmin(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlserver", getDSN(t))
@@ -167,5 +178,24 @@ func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
 		_, err := db.Exec("DROP DATABASE " + name)
 		assert.NoError(t, err)
 	})
+	return name
+}
+
+// createQueryStoreDatabase returns a database whose Query Store has recorded a query. The Functions about queries and
+// plans need one, and a new server has none.
+func createQueryStoreDatabase(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	name := createTestDatabase(t, db, "querystore")
+	mustExec(t, db, "ALTER DATABASE "+name+" SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
+	recorded := fmt.Sprintf(`
+SELECT COUNT(*)
+FROM %[1]s.sys.query_store_runtime_stats AS s
+JOIN %[1]s.sys.query_store_plan AS p ON p.plan_id = s.plan_id`, name)
+	// The first queries after the change are not recorded yet.
+	require.Eventually(t, func() bool {
+		var count int
+		_, err := db.ExecContext(t.Context(), "EXEC "+name+".sys.sp_executesql N'SELECT COUNT(*) FROM sys.objects'")
+		return err == nil && db.QueryRowContext(t.Context(), recorded).Scan(&count) == nil && count > 0
+	}, 15*time.Second, 200*time.Millisecond, "Query Store recorded no query")
 	return name
 }

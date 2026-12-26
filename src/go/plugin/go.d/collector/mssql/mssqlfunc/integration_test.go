@@ -35,70 +35,101 @@ func getDSN(t *testing.T) string {
 	return dsn
 }
 
-// sessionLab is a database with sessions that a test controls.
-type sessionLab struct {
-	dsn      *url.URL
-	admin    *sql.DB
-	database string
-	login    string
-	info     ServerInfo
+// openAdmin connects to the server of the tests with the login of MSSQL_DSN.
+func openAdmin(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlserver", getDSN(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
-func newSessionLab(t *testing.T) *sessionLab {
-	t.Helper()
-	dsn, err := url.Parse(getDSN(t))
-	require.NoError(t, err)
-	lab := &sessionLab{
-		dsn:      dsn,
-		database: fmt.Sprintf("nd_sessions_%d", time.Now().UnixNano()),
-	}
-	lab.admin, err = sql.Open("sqlserver", lab.sessionDSN("nd-lab-admin", "master"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lab.admin.Close() })
+// serverLab creates databases, logins and event sessions, and drops them at the end of the test.
+type serverLab struct {
+	admin *sql.DB
+	login string // of admin
+	info  ServerInfo
+}
 
+func newServerLab(t *testing.T) *serverLab {
+	t.Helper()
+	lab := &serverLab{
+		admin: openAdmin(t),
+	}
+	var version string
+	var edition int
 	require.NoError(t, lab.admin.QueryRowContext(t.Context(), `
-SELECT SUSER_SNAME(), CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS varchar(32)), 4) AS int)`,
-	).Scan(&lab.login, &lab.info.MajorVersion))
-	lab.exec(t, "USE master; CREATE DATABASE "+lab.database)
-	t.Cleanup(func() {
-		_, err := lab.admin.ExecContext(context.Background(), fmt.Sprintf(
-			"USE master; ALTER DATABASE %[1]s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %[1]s",
-			lab.database,
-		))
-		assert.NoError(t, err)
-	})
-	lab.exec(t, `
-CREATE TABLE dbo.t (id int PRIMARY KEY, v int);
-INSERT dbo.t SELECT TOP 1000 ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 0 FROM sys.all_objects;
-CREATE TABLE dbo.big (id int IDENTITY PRIMARY KEY, v int, pad char(200) DEFAULT 'x');
-INSERT dbo.big (v) SELECT TOP 300000 1 FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`)
+SELECT SUSER_SNAME(), CAST(SERVERPROPERTY('ProductVersion') AS varchar(32)), CAST(SERVERPROPERTY('EngineEdition') AS int)`,
+	).Scan(&lab.login, &version, &edition))
+	lab.info = NewServerInfo(version, edition)
 	return lab
 }
 
-func (l *sessionLab) sessionDSN(app, database string) string {
-	dsn := *l.dsn
-	query := dsn.Query()
-	query.Set("app name", app)
-	query.Set("database", database)
-	dsn.RawQuery = query.Encode()
-	return dsn.String()
-}
-
-// exec runs a batch in the lab database.
-func (l *sessionLab) exec(t *testing.T, batch string) {
+func (l *serverLab) exec(t *testing.T, statement string) {
 	t.Helper()
-	if !strings.HasPrefix(batch, "USE ") {
-		batch = fmt.Sprintf("EXEC %s.sys.sp_executesql N'%s'", l.database, strings.ReplaceAll(batch, "'", "''"))
-	}
-	_, err := l.admin.ExecContext(t.Context(), batch)
+	_, err := l.admin.ExecContext(t.Context(), statement)
 	require.NoError(t, err)
 }
 
-// newEventSession creates an event session, which does not run yet. It is dropped at the end of the test. The definition
-// has %[1]s where the name of its file belongs.
-func (l *sessionLab) newEventSession(t *testing.T, definition string) string {
+// execIn runs a batch in a database.
+func (l *serverLab) execIn(t *testing.T, database, batch string) {
 	t.Helper()
-	name := "nd_it_" + strings.TrimPrefix(l.database, "nd_sessions_")
+	_, err := l.admin.ExecContext(
+		t.Context(),
+		"EXEC "+databasePrefix(database)+"sys.sp_executesql @batch",
+		sql.Named("batch", batch),
+	)
+	require.NoError(t, err)
+}
+
+// createDatabase returns the name of the database, which has the purpose in it.
+func (l *serverLab) createDatabase(t *testing.T, purpose string) string {
+	t.Helper()
+	name := fmt.Sprintf("nd_%s_%d", purpose, time.Now().UnixNano())
+	l.exec(t, "USE master; CREATE DATABASE "+quotedDatabase(name))
+	t.Cleanup(func() {
+		_, err := l.admin.ExecContext(context.Background(), fmt.Sprintf(
+			"USE master; ALTER DATABASE %[1]s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %[1]s",
+			quotedDatabase(name),
+		))
+		assert.NoError(t, err)
+	})
+	return name
+}
+
+func quotedDatabase(name string) string { return strings.TrimSuffix(databasePrefix(name), ".") }
+
+// recordQueries turns Query Store on for all queries of a database.
+func (l *serverLab) recordQueries(t *testing.T, database string) {
+	t.Helper()
+	l.exec(t, "USE master; ALTER DATABASE "+quotedDatabase(database)+" SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
+}
+
+// Query Store may report ON before it captures the first execution. Wait
+// for a separate marker so measured statements run exactly the requested times.
+func (l *serverLab) waitForQueryCapture(t *testing.T, database string) {
+	t.Helper()
+	const marker = "SELECT COUNT(*) AS netdata_capture_probe FROM sys.objects"
+	waitFor(t, func() bool {
+		l.execIn(t, database, marker)
+		var count int
+		err := l.admin.QueryRowContext(t.Context(), fmt.Sprintf(`
+SELECT COUNT(*)
+FROM %[1]ssys.query_store_query_text t
+JOIN %[1]ssys.query_store_query q ON q.query_text_id = t.query_text_id
+JOIN %[1]ssys.query_store_plan p ON p.query_id = q.query_id
+JOIN %[1]ssys.query_store_runtime_stats s ON s.plan_id = p.plan_id
+WHERE t.query_sql_text = @marker`, databasePrefix(database)), sql.Named("marker", marker)).Scan(&count)
+		require.NoError(t, err)
+		return count > 0
+	}, "Query Store did not capture the probe in %s", database)
+}
+
+// newEventSession creates an event session, which does not run yet. The definition has %[1]s where the name of its file
+// belongs.
+func (l *serverLab) newEventSession(t *testing.T, definition string) string {
+	t.Helper()
+	name := fmt.Sprintf("nd_it_%d", time.Now().UnixNano())
 	l.exec(t, fmt.Sprintf("USE master; CREATE EVENT SESSION [%[1]s] ON SERVER\n"+definition, name))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -109,11 +140,80 @@ func (l *sessionLab) newEventSession(t *testing.T, definition string) string {
 	return name
 }
 
-func (l *sessionLab) now(t *testing.T) time.Time {
+func (l *serverLab) now(t *testing.T) time.Time {
 	t.Helper()
 	var now time.Time
 	require.NoError(t, l.admin.QueryRowContext(t.Context(), "SELECT SYSDATETIMEOFFSET()").Scan(&now))
 	return now
+}
+
+type labLogin struct {
+	name string
+	db   *sql.DB
+}
+
+// newLogin creates a login without any rights. Its connections use master.
+func (l *serverLab) newLogin(t *testing.T) labLogin {
+	t.Helper()
+	password := "Aa1_" + rand.Text()
+	name := "nd_" + strings.ToLower(rand.Text())
+	l.exec(t, fmt.Sprintf("USE master; CREATE LOGIN [%s] WITH PASSWORD = '%s'", name, password))
+	dsn := labDSN(t, "nd-restricted", "master")
+	dsn.User = url.UserPassword(name, password)
+	db, err := sql.Open("sqlserver", dsn.String())
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		_ = db.Close()
+		// SQL Server refuses this until it has ended the session of the login.
+		waitFor(t, func() bool {
+			_, err := l.admin.ExecContext(context.Background(), fmt.Sprintf("DROP LOGIN [%s]", name))
+			return err == nil
+		}, "the login %s could not be dropped", name)
+	})
+	return labLogin{
+		name: name,
+		db:   db,
+	}
+}
+
+// labDSN is MSSQL_DSN with another application and database.
+func labDSN(t *testing.T, app, database string) *url.URL {
+	t.Helper()
+	dsn, err := url.Parse(getDSN(t))
+	require.NoError(t, err)
+	query := dsn.Query()
+	query.Set("app name", app)
+	query.Set("database", database)
+	dsn.RawQuery = query.Encode()
+	return dsn
+}
+
+// sessionLab is a database with sessions that a test controls.
+type sessionLab struct {
+	*serverLab
+	database string
+}
+
+func newSessionLab(t *testing.T) *sessionLab {
+	t.Helper()
+	server := newServerLab(t)
+	lab := &sessionLab{
+		serverLab: server,
+		database:  server.createDatabase(t, "sessions"),
+	}
+	lab.run(t, `
+CREATE TABLE dbo.t (id int PRIMARY KEY, v int);
+INSERT dbo.t SELECT TOP 1000 ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 0 FROM sys.all_objects;
+CREATE TABLE dbo.big (id int IDENTITY PRIMARY KEY, v int, pad char(200) DEFAULT 'x');
+INSERT dbo.big (v) SELECT TOP 300000 1 FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`)
+	return lab
+}
+
+// run runs a batch in the database of the lab.
+func (l *sessionLab) run(t *testing.T, batch string) {
+	t.Helper()
+	l.execIn(t, l.database, batch)
 }
 
 // eventually waits until a query about a session counts something.
@@ -147,10 +247,10 @@ type labSession struct {
 	id   int
 }
 
-// newSession prepares a session that ends, with its transaction, when the test does.
-func (l *sessionLab) newSession(t *testing.T, app string) *labSession {
+// newLabSession prepares a session that ends, with its transaction, when the test does.
+func newLabSession(t *testing.T, app, database string) *labSession {
 	t.Helper()
-	db, err := sql.Open("sqlserver", l.sessionDSN(app, l.database))
+	db, err := sql.Open("sqlserver", labDSN(t, app, database).String())
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(func() {
@@ -165,11 +265,16 @@ func (l *sessionLab) newSession(t *testing.T, app string) *labSession {
 	}
 }
 
-func (l *sessionLab) open(t *testing.T, app string) *labSession {
+func openLabSession(t *testing.T, app, database string) *labSession {
 	t.Helper()
-	session := l.newSession(t, app)
+	session := newLabSession(t, app, database)
 	require.NoError(t, session.connect())
 	return session
+}
+
+func (l *sessionLab) open(t *testing.T, app string) *labSession {
+	t.Helper()
+	return openLabSession(t, app, l.database)
 }
 
 func (s *labSession) connect() error {
@@ -204,70 +309,22 @@ func (s *labSession) start(statement string) {
 	})
 }
 
-type labLogin struct {
-	name string
-	db   *sql.DB
-}
-
-func (l *sessionLab) newLogin(t *testing.T) labLogin {
-	t.Helper()
-	password := "Aa1_" + rand.Text()
-	name := "nd_" + strings.ToLower(rand.Text())
-	l.exec(t, fmt.Sprintf("USE master; CREATE LOGIN [%s] WITH PASSWORD = '%s'", name, password))
-	dsn, err := url.Parse(l.sessionDSN("nd-restricted", "master"))
-	require.NoError(t, err)
-	dsn.User = url.UserPassword(name, password)
-	db, err := sql.Open("sqlserver", dsn.String())
-	require.NoError(t, err)
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		_ = db.Close()
-		_, _ = l.admin.ExecContext(context.Background(), fmt.Sprintf("DROP LOGIN [%s]", name))
-	})
-	return labLogin{
-		name: name,
-		db:   db,
-	}
-}
-
 // planLab has a database with recorded plans, and one that a restricted login cannot open.
 type planLab struct {
-	*sessionLab
+	*serverLab
 	shop, hidden string
 }
 
 func newPlanLab(t *testing.T) *planLab {
 	t.Helper()
-	dsn, err := url.Parse(getDSN(t))
-	require.NoError(t, err)
-	suffix := time.Now().UnixNano()
+	server := newServerLab(t)
 	lab := &planLab{
-		sessionLab: &sessionLab{
-			dsn: dsn,
-		},
-		shop:   fmt.Sprintf("nd_plans ]'%d", suffix),
-		hidden: fmt.Sprintf("nd_hidden_%d", suffix),
+		serverLab: server,
+		shop:      server.createDatabase(t, "plans ]'"),
+		hidden:    server.createDatabase(t, "hidden"),
 	}
-	lab.admin, err = sql.Open("sqlserver", dsn.String())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lab.admin.Close() })
-	require.NoError(t, lab.admin.QueryRowContext(
-		t.Context(),
-		"SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))",
-	).Scan(&lab.info.MajorVersion))
-
-	for _, name := range []string{lab.shop, lab.hidden} {
-		quoted := strings.TrimSuffix(databasePrefix(name), ".")
-		lab.exec(t, "USE master; CREATE DATABASE "+quoted)
-		t.Cleanup(func() {
-			_, err := lab.admin.ExecContext(
-				context.Background(),
-				"USE master; ALTER DATABASE "+quoted+" SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE "+quoted,
-			)
-			assert.NoError(t, err)
-		})
-		lab.exec(t, "USE master; ALTER DATABASE "+quoted+" SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
-	}
+	lab.recordQueries(t, lab.shop)
+	lab.recordQueries(t, lab.hidden)
 	// Customer 1 has nearly all orders. Customers 2 to 1001 have one each.
 	lab.run(t, `
 CREATE TABLE dbo.orders (id INT IDENTITY PRIMARY KEY, customer INT NOT NULL, status INT NOT NULL, pad CHAR(100) NOT NULL DEFAULT 'x');
@@ -285,12 +342,7 @@ SELECT COUNT(pad) AS changed_plan FROM dbo.orders WHERE customer = @customer AND
 // run runs a batch in the shop database.
 func (l *planLab) run(t *testing.T, batch string) {
 	t.Helper()
-	_, err := l.admin.ExecContext(
-		t.Context(),
-		"EXEC "+databasePrefix(l.shop)+"sys.sp_executesql @batch",
-		sql.Named("batch", batch),
-	)
-	require.NoError(t, err)
+	l.execIn(t, l.shop, batch)
 }
 
 func (l *planLab) call(
@@ -327,7 +379,7 @@ func (l *planLab) find(t *testing.T, db Queryer, method, marker string) map[stri
 	t.Helper()
 	var found map[string]any
 	waitFor(t, func() bool {
-		for _, row := range planHistoryRows(t, l.call(t, db, FunctionsConfig{}, method, nil)) {
+		for _, row := range rowsByColumn(t, l.call(t, db, FunctionsConfig{}, method, nil)) {
 			if text, _ := row["Query"].(string); strings.Contains(text, marker) {
 				found = row
 				return true
@@ -348,28 +400,6 @@ func waitFor(t *testing.T, ready func() bool, format string, args ...any) {
 		}
 	}
 	require.Failf(t, "timeout", format, args...)
-}
-
-// Query Store may report ON before it captures the first execution. Wait
-// for a separate marker so measured statements run exactly the requested times.
-func waitForQueryCapture(t *testing.T, db *sql.DB, database string) {
-	t.Helper()
-	const marker = "SELECT COUNT(*) AS netdata_capture_probe FROM sys.objects"
-	prefix := databasePrefix(database)
-	waitFor(t, func() bool {
-		_, err := db.ExecContext(t.Context(), "EXEC "+prefix+"sys.sp_executesql @batch", sql.Named("batch", marker))
-		require.NoError(t, err)
-		var count int
-		err = db.QueryRowContext(t.Context(), fmt.Sprintf(`
-SELECT COUNT(*)
-FROM %[1]ssys.query_store_query_text t
-JOIN %[1]ssys.query_store_query q ON q.query_text_id = t.query_text_id
-JOIN %[1]ssys.query_store_plan p ON p.query_id = q.query_id
-JOIN %[1]ssys.query_store_runtime_stats s ON s.plan_id = p.plan_id
-WHERE t.query_sql_text = @marker`, prefix), sql.Named("marker", marker)).Scan(&count)
-		require.NoError(t, err)
-		return count > 0
-	}, "Query Store did not capture the probe in %s", database)
 }
 
 // hasNotice reports whether a notice names the database for this reason. The server can have more databases, which are
