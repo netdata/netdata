@@ -19,7 +19,8 @@ compose_up mysql proxysql
 wait_healthy mysql 90
 compose_run proxysql-init
 
-build_plugin
+# The plugin runs in the network of the ProxySQL container, because the account for statistics is local only.
+build_plugin GOOS=linux "GOARCH=$(docker version --format '{{.Server.Arch}}')" CGO_ENABLED=0
 
 PROXYSQL_CID="$("${COMPOSE[@]}" ps -q proxysql)"
 if [ -z "$PROXYSQL_CID" ]; then
@@ -27,37 +28,15 @@ if [ -z "$PROXYSQL_CID" ]; then
   exit 1
 fi
 
-run_info_proxysql() {
-  local output="$WORKDIR/proxysql-info.json"
-  run docker run --rm \
-    --network "container:${PROXYSQL_CID}" \
-    -v "$WORKDIR:/work" \
-    -w /work \
-    debian:bookworm-slim \
-    /work/go.d.plugin \
-    --config-dir /work/config \
-    --function proxysql:top-queries \
-    --function-args info \
-    > "$output"
-  validate "$output"
-}
+PLUGIN=(
+  docker run --rm -i
+  --network "container:${PROXYSQL_CID}"
+  -v "$WORKDIR:/work"
+  debian:bookworm-slim
+  /work/go.d.plugin --config-dir /work/config
+)
 
-run_top_queries_proxysql() {
-  local output="$WORKDIR/proxysql-top-queries.json"
-  run docker run --rm \
-    --network "container:${PROXYSQL_CID}" \
-    -v "$WORKDIR:/work" \
-    -w /work \
-    debian:bookworm-slim \
-    /work/go.d.plugin \
-    --config-dir /work/config \
-    --function proxysql:top-queries \
-    --function-args __job:local \
-    > "$output"
-  validate "$output" --min-rows 1
-}
-
-run_info_proxysql
-run_top_queries_proxysql
+run_info proxysql
+run_top_queries proxysql
 
 echo "E2E checks passed for proxysql." >&2

@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Colors for output
-RED='\033[0;31m'
-YELLOW='\033[1;33m'
-GRAY='\033[0;90m'
-NC='\033[0m' # No Color
+RED=$'\033[0;31m'
+YELLOW=$'\033[1;33m'
+GRAY=$'\033[0;90m'
+NC=$'\033[0m' # No Color
 
 # Execute command with visibility
 run() {
@@ -58,6 +58,7 @@ WORKDIR=""
 PROJECT=""
 COMPOSE=()
 COMPOSE_STARTED=""
+PLUGIN=() # the command that starts the plugin
 USED_PORTS=""
 
 cleanup() {
@@ -135,26 +136,13 @@ write_env() {
 }
 
 pick_free_port() {
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - <<'PY'
+  python3 - <<'PY'
 import socket
 s = socket.socket()
-s.bind(("", 0))
+s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])
 s.close()
 PY
-  elif command -v python >/dev/null 2>&1; then
-    python - <<'PY'
-import socket
-s = socket.socket()
-s.bind(("", 0))
-print(s.getsockname()[1])
-s.close()
-PY
-  else
-    echo "python3 (or python) is required to select a free port" >&2
-    return 1
-  fi
 }
 
 reserve_port() {
@@ -176,11 +164,22 @@ replace_in_file() {
   local file="$1"
   local search="$2"
   local replace="$3"
-  run sed -i "s|$search|$replace|g" "$file"
+  # GNU and BSD sed agree on -i only with a suffix.
+  run sed -i.bak "s|$search|$replace|g" "$file"
+  rm "$file.bak"
 }
 
+# Build the plugin and the tool that calls it. Arguments are Go settings for the plugin, for example GOOS=linux.
 build_plugin() {
-  run bash -c "cd \"$REPO_ROOT/src/go\" && go build -o \"$WORKDIR/go.d.plugin\" ./cmd/godplugin"
+  run env "$@" go build -C "$REPO_ROOT/src/go" -o "$WORKDIR/go.d.plugin" ./cmd/godplugin
+  run go build -C "$REPO_ROOT/src/go" -o "$WORKDIR/call" ./tools/functions-validation/call
+
+  # The plugin must not touch the state or read the stock jobs of a Netdata Agent on this machine.
+  mkdir -p "$WORKDIR/lib" "$WORKDIR/stock"
+  PLUGIN=(
+    env "NETDATA_LIB_DIR=$WORKDIR/lib" "NETDATA_STOCK_CONFIG_DIR=$WORKDIR/stock"
+    "$WORKDIR/go.d.plugin" --config-dir "$WORKDIR/config"
+  )
 }
 
 validate() {
@@ -189,15 +188,21 @@ validate() {
   (cd "$REPO_ROOT/src/go" && run go run ./tools/functions-validation/validate --input "$input" "$@")
 }
 
+# Print the response of a Function. An error status is a response, too.
+call_function() {
+  local module="$1"
+  local method="$2"
+  local args="$3"
+  run "$WORKDIR/call" --function "${module}:${method}" --args "$args" -- "${PLUGIN[@]}"
+}
+
+# The functions below return on failure explicitly, because Bash clears errexit in command substitutions.
+
 run_info_method() {
   local module="$1"
   local method="$2"
   local output="$WORKDIR/${module}-${method}-info.json"
-  run "$WORKDIR/go.d.plugin" \
-    --config-dir "$WORKDIR/config" \
-    --function "${module}:${method}" \
-    --function-args info \
-    > "$output"
+  call_function "$module" "$method" info > "$output" || return
   validate "$output"
 }
 
@@ -206,6 +211,7 @@ run_info() {
   run_info_method "$module" "top-queries"
 }
 
+# Call a Function, validate its response and print the path of the saved response.
 run_function() {
   local module="$1"
   local method="$2"
@@ -213,16 +219,11 @@ run_function() {
   local require_rows="${4:-true}"
   local output="$WORKDIR/${module}-${method}.json"
 
-  run "$WORKDIR/go.d.plugin" \
-    --config-dir "$WORKDIR/config" \
-    --function "${module}:${method}" \
-    --function-args "$args" \
-    > "$output"
-
+  call_function "$module" "$method" "$args" > "$output" || return
   if [ "$require_rows" = "true" ]; then
-    validate "$output" --min-rows 1
+    validate "$output" --min-rows 1 || return
   else
-    validate "$output"
+    validate "$output" || return
   fi
 
   echo "$output"
@@ -230,32 +231,21 @@ run_function() {
 
 run_top_queries() {
   local module="$1"
-  local output="$WORKDIR/${module}-top-queries.json"
-  run "$WORKDIR/go.d.plugin" \
-    --config-dir "$WORKDIR/config" \
-    --function "${module}:top-queries" \
-    --function-args __job:local \
-    > "$output"
-  validate "$output" --min-rows 1
+  run_function "$module" top-queries > /dev/null
 }
 
 run_running_queries() {
   local module="$1"
   local min_rows="${2:-1}"
   local output="$WORKDIR/${module}-running-queries.json"
-  run "$WORKDIR/go.d.plugin" \
-    --config-dir "$WORKDIR/config" \
-    --function "${module}:running-queries" \
-    --function-args __job:local \
-    > "$output"
+  call_function "$module" running-queries __job:local > "$output" || return
   validate "$output" --min-rows "$min_rows"
 }
 
 has_min_rows() {
   local input="$1"
   local min_rows="${2:-1}"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" "$min_rows" <<'PY'
+  python3 - "$input" "$min_rows" <<'PY'
 import json
 import sys
 
@@ -266,19 +256,6 @@ with open(path, "r", encoding="utf-8") as fh:
 rows = data.get("data", [])
 sys.exit(0 if len(rows) >= min_rows else 1)
 PY
-  else
-    python - "$input" "$min_rows" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-min_rows = int(sys.argv[2])
-with open(path, "r", encoding="utf-8") as fh:
-    data = json.load(fh)
-rows = data.get("data", [])
-sys.exit(0 if len(rows) >= min_rows else 1)
-PY
-  fi
 }
 
 # Assert column visibility rules:
@@ -288,8 +265,7 @@ assert_column_visibility() {
   local input="$1"
   local context="${2:-response}"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" "$context" <<'PY'
+  python3 - "$input" "$context" <<'PY'
 import json
 import sys
 
@@ -332,48 +308,6 @@ else:
             f"but only {visible_count} of {total} are visible. Invisible columns: {invisible}"
         )
 PY
-  else
-    python - "$input" "$context" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-context = sys.argv[2]
-
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-columns = doc.get("columns") or {}
-
-col_list = []
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if isinstance(col, dict):
-            col_list.append({"field": field, "visible": col.get("visible", False)})
-else:
-    for col in columns:
-        if isinstance(col, dict):
-            col_list.append({"field": col.get("field", ""), "visible": col.get("visible", False)})
-
-total = len(col_list)
-visible_count = sum(1 for c in col_list if c["visible"] is True)
-
-if total < 5:
-    if visible_count != total:
-        invisible = [c["field"] for c in col_list if c["visible"] is not True]
-        raise SystemExit(
-            "%s: All %d columns must be visible (fewer than 5 total), "
-            "but only %d are visible. Invisible columns: %s" % (context, total, visible_count, invisible)
-        )
-else:
-    if visible_count < 5:
-        invisible = [c["field"] for c in col_list if c["visible"] is not True]
-        raise SystemExit(
-            "%s: At least 5 columns must be visible, "
-            "but only %d of %d are visible. Invisible columns: %s" % (context, visible_count, total, invisible)
-        )
-PY
-  fi
 }
 
 # Assert UniqueKey column has non-empty values in all rows
@@ -381,8 +315,7 @@ assert_unique_key_populated() {
   local input="$1"
   local context="${2:-response}"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" "$context" <<'PY'
+  python3 - "$input" "$context" <<'PY'
 import json
 import sys
 
@@ -427,48 +360,4 @@ for i, row in enumerate(data):
             f"deduplication will fail. This may indicate NULL digest handling is broken."
         )
 PY
-  else
-    python - "$input" "$context" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-context = sys.argv[2]
-
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-columns = doc.get("columns") or {}
-data = doc.get("data") or []
-
-unique_key_idx = None
-unique_key_field = None
-
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if isinstance(col, dict) and col.get("unique_key") is True:
-            unique_key_idx = col.get("index")
-            unique_key_field = field
-            break
-else:
-    for idx, col in enumerate(columns):
-        if isinstance(col, dict) and col.get("unique_key") is True:
-            unique_key_idx = idx
-            unique_key_field = col.get("field", "column_%d" % idx)
-            break
-
-if unique_key_idx is None:
-    sys.exit(0)
-
-for i, row in enumerate(data):
-    if unique_key_idx >= len(row):
-        raise SystemExit("%s: Row %d missing UniqueKey column (index %d)" % (context, i, unique_key_idx))
-    val = row[unique_key_idx]
-    if val is None or str(val).strip() == "":
-        raise SystemExit(
-            "%s: Row %d has empty UniqueKey (%s) - "
-            "deduplication will fail. This may indicate NULL digest handling is broken." % (context, i, unique_key_field)
-        )
-PY
-  fi
 }

@@ -24,155 +24,8 @@ compose_run mssql-init
 
 build_plugin
 
-MSSQL_JOB_RETRIES="${MSSQL_JOB_RETRIES:-6}"
-MSSQL_JOB_RETRY_DELAY="${MSSQL_JOB_RETRY_DELAY:-5}"
-
-mssql_is_no_jobs_started() {
-  local input="$1"
-  if [ ! -s "$input" ]; then
-    return 1
-  fi
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, "r", encoding="utf-8") as fh:
-        doc = json.load(fh)
-except Exception:
-    raise SystemExit(1)
-
-status = doc.get("status")
-msg = str(doc.get("errorMessage") or "").lower()
-if status == 503 and "no jobs started for module" in msg:
-    raise SystemExit(0)
-raise SystemExit(1)
-PY
-    return $?
-  fi
-
-  python - "$input" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, "r") as fh:
-        doc = json.load(fh)
-except Exception:
-    raise SystemExit(1)
-
-status = doc.get("status")
-msg = str(doc.get("errorMessage") or "").lower()
-if status == 503 and "no jobs started for module" in msg:
-    raise SystemExit(0)
-raise SystemExit(1)
-PY
-}
-
-run_mssql_info_with_retry() {
-  local output="$WORKDIR/mssql-top-queries-info.json"
-  local attempt=1
-
-  while true; do
-    if run "$WORKDIR/go.d.plugin" \
-      --config-dir "$WORKDIR/config" \
-      --function "mssql:top-queries" \
-      --function-args info \
-      > "$output"; then
-      validate "$output"
-      return 0
-    fi
-
-    if mssql_is_no_jobs_started "$output"; then
-      if [ "$attempt" -ge "$MSSQL_JOB_RETRIES" ]; then
-        echo "Timed out waiting for mssql jobs to start (info)" >&2
-        return 1
-      fi
-      attempt=$((attempt + 1))
-      sleep "$MSSQL_JOB_RETRY_DELAY"
-      continue
-    fi
-
-    echo "Unexpected failure while running mssql top-queries info" >&2
-    cat "$output" >&2
-    return 1
-  done
-}
-
-run_mssql_top_queries_with_retry() {
-  local output="$WORKDIR/mssql-top-queries.json"
-  local attempt=1
-
-  while true; do
-    if run "$WORKDIR/go.d.plugin" \
-      --config-dir "$WORKDIR/config" \
-      --function "mssql:top-queries" \
-      --function-args __job:local \
-      > "$output"; then
-      validate "$output" --min-rows 1
-      return 0
-    fi
-
-    if mssql_is_no_jobs_started "$output"; then
-      if [ "$attempt" -ge "$MSSQL_JOB_RETRIES" ]; then
-        echo "Timed out waiting for mssql jobs to start (top-queries)" >&2
-        return 1
-      fi
-      attempt=$((attempt + 1))
-      sleep "$MSSQL_JOB_RETRY_DELAY"
-      continue
-    fi
-
-    echo "Unexpected failure while running mssql top-queries" >&2
-    cat "$output" >&2
-    return 1
-  done
-}
-
-run_mssql_function_with_retry() {
-  local method="$1"
-  local args="${2:-__job:local}"
-  local require_rows="${3:-true}"
-  local output="$WORKDIR/mssql-${method}.json"
-  local attempt=1
-
-  while true; do
-    if run "$WORKDIR/go.d.plugin" \
-      --config-dir "$WORKDIR/config" \
-      --function "mssql:${method}" \
-      --function-args "$args" \
-      > "$output"; then
-      if [ "$require_rows" = "true" ]; then
-        validate "$output" --min-rows 1
-      else
-        validate "$output"
-      fi
-      echo "$output"
-      return 0
-    fi
-
-    if mssql_is_no_jobs_started "$output"; then
-      if [ "$attempt" -ge "$MSSQL_JOB_RETRIES" ]; then
-        echo "Timed out waiting for mssql jobs to start (${method})" >&2
-        return 1
-      fi
-      attempt=$((attempt + 1))
-      sleep "$MSSQL_JOB_RETRY_DELAY"
-      continue
-    fi
-
-    echo "Unexpected failure while running mssql ${method}" >&2
-    cat "$output" >&2
-    return 1
-  done
-}
-
-run_mssql_info_with_retry
-run_mssql_top_queries_with_retry
+run_info mssql
+run_top_queries mssql
 
 mssql_container_id() {
   "${COMPOSE[@]}" ps -q mssql
@@ -228,7 +81,7 @@ mssql_exec_sa() {
     echo "MSSQL container ID not found" >&2
     return 1
   fi
-  run docker exec -i "$cid" "$MSSQL_SQLCMD_PATH" "${MSSQL_SQLCMD_CFLAG[@]}" -S localhost -U sa -P "Netdata123!" -d netdata -b -y 0 -Y 0 -Q "$sql"
+  run docker exec -i "$cid" "$MSSQL_SQLCMD_PATH" ${MSSQL_SQLCMD_CFLAG[@]+"${MSSQL_SQLCMD_CFLAG[@]}"} -S localhost -U sa -P "Netdata123!" -d netdata -b -y 0 -Y 0 -Q "$sql"
 }
 
 mssql_exec_sa_allow_error() {
@@ -240,7 +93,7 @@ mssql_exec_sa_allow_error() {
     return 1
   fi
   set +e
-  docker exec -i "$cid" "$MSSQL_SQLCMD_PATH" "${MSSQL_SQLCMD_CFLAG[@]}" -S localhost -U sa -P "Netdata123!" -d netdata -b -y 0 -Y 0 -Q "$sql" >/dev/null 2>&1
+  docker exec -i "$cid" "$MSSQL_SQLCMD_PATH" ${MSSQL_SQLCMD_CFLAG[@]+"${MSSQL_SQLCMD_CFLAG[@]}"} -S localhost -U sa -P "Netdata123!" -d netdata -b -y 0 -Y 0 -Q "$sql" >/dev/null 2>&1
   set -e
 }
 
@@ -285,7 +138,7 @@ SQL
 assert_deadlock_info_content() {
   local input="$1"
   local expect="${2:-some}"
-  "$(command -v python3 || command -v python)" - "$input" "$expect" <<'PY'
+  python3 - "$input" "$expect" <<'PY'
 import io
 import json
 import sys
@@ -338,7 +191,7 @@ PY
 
 # assert_error_info_content checks the errors of the event session, or with "fallback" the notice about its absence.
 assert_error_info_content() {
-  "$(command -v python3 || command -v python)" - "$1" "${2:-errors}" <<'PY'
+  python3 - "$1" "${2:-errors}" <<'PY'
 import io
 import json
 import sys
@@ -389,7 +242,7 @@ PY
 verify_deadlock_info_no_deadlock() {
   local output
 
-  output="$(run_mssql_function_with_retry deadlock-info '__job:local' 'false')"
+  output="$(run_function mssql deadlock-info '__job:local' 'false')"
   validate "$output"
   assert_deadlock_info_content "$output" none
 }
@@ -401,7 +254,7 @@ verify_deadlock_info() {
 
   for attempt in 1 2 3 4 5; do
     induce_deadlock_once
-    output="$(run_mssql_function_with_retry deadlock-info '__job:local' 'false')"
+    output="$(run_function mssql deadlock-info '__job:local' 'false')"
     if has_min_rows "$output" 1; then
       validate "$output" --min-rows 1
       if assert_deadlock_info_content "$output"; then
@@ -425,15 +278,14 @@ verify_deadlock_info_no_deadlock
 verify_deadlock_info
 
 # Rows depend on what runs at that moment, so only the response is validated.
-run_mssql_function_with_retry running-queries '__job:local' 'false' > /dev/null
+run_function mssql running-queries '__job:local' 'false' > /dev/null
 
-error_output="$(run_mssql_function_with_retry error-info '__job:local' 'false')"
+error_output="$(run_function mssql error-info '__job:local' 'false')"
 assert_error_info_content "$error_output" fallback
 
 mssql_exec_sa "IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = 'netdata_errors') DROP EVENT SESSION [netdata_errors] ON SERVER;"
 mssql_exec_sa "CREATE EVENT SESSION [netdata_errors] ON SERVER ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname, sqlserver.server_principal_name, sqlserver.database_name) WHERE severity >= 11 OR error_number = 825 OR error_number = 833) ADD TARGET package0.event_file(SET filename=N'netdata_errors', max_file_size=6, max_rollover_files=3);"
 mssql_exec_sa "ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;"
-mssql_exec_sa "ALTER DATABASE netdata SET QUERY_STORE (QUERY_CAPTURE_MODE = ALL, OPERATION_MODE = READ_WRITE);"
 
 mssql_exec_sa "IF OBJECT_ID('dbo.netdata_error_map_e2e', 'U') IS NOT NULL DROP TABLE dbo.netdata_error_map_e2e;"
 mssql_exec_sa "CREATE TABLE dbo.netdata_error_map_e2e (id int NOT NULL PRIMARY KEY);"
@@ -475,11 +327,11 @@ done
 mssql_exec_sa "EXEC sys.sp_query_store_flush_db;"
 sleep 2
 
-error_output="$(run_mssql_function_with_retry error-info '__job:local' 'true')"
+error_output="$(run_function mssql error-info '__job:local' 'true')"
 assert_error_info_content "$error_output"
 assert_column_visibility "$error_output" "error-info"
 
-run_mssql_top_queries_with_retry
+run_top_queries mssql
 assert_column_visibility "$WORKDIR/mssql-top-queries.json" "top-queries"
 
 echo "E2E checks passed for ${MSSQL_VARIANT_LABEL}." >&2

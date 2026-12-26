@@ -5,35 +5,55 @@ of this document by heading anchor, and `.agents/sow/audit.sh` fails when a cite
 renaming or removing a heading here updates the skill in the same change.
 
 ## TL;DR
-- Bring up databases with Docker Compose.
-- Start `go.d.plugin` normally and send Function requests through its stdin protocol.
-- The current CLI has no `--function` or `--function-args` flags. `--config-dir` remains available as `-c`.
-- Config files live under `./config/go.d`.
-- Extract each Function JSON result and validate it against the canonical schema.
-- The container E2E scripts still use the removed CLI flags and need migration before they can validate current builds.
+- `e2e.sh` checks the Functions of 13 databases: it starts each database in a container, calls its Functions through
+  a `go.d.plugin` built from this tree and validates the responses. It is a manual run; CI does not run it.
+- `call` sends one Function call to `go.d.plugin` through the plugin's stdin protocol and prints the JSON response.
+- `validate` checks a response against the canonical schema.
+- The collector configurations are under `./config/go.d`.
 
-## Start containers
-```
-docker compose up -d
-```
+## Call a Function
 
-## Example CLI run (Postgres)
-Run from the repository root:
+Start one database of the compose file, from this directory:
 
 ```bash
-(cd src/go && go build -o /tmp/go.d.plugin ./cmd/godplugin)
-/tmp/go.d.plugin -c src/go/tools/functions-validation/config -m postgres
+docker compose up -d --wait postgres
 ```
 
-For an automated pipe-based harness, keep stdin open and consume stdout continuously. In non-terminal mode,
-wait for the job's `CONFIG ... create ... job` announcement, then enable that exact job through DynCfg. For a
-job announced as `go.d:collector:postgres:local`, send:
+Then build the plugin and call the Function, from `src/go/`:
+
+```bash
+go build -o /tmp/go.d.plugin ./cmd/godplugin
+go run ./tools/functions-validation/call --function postgres:top-queries --args __job:local -- \
+  /tmp/go.d.plugin -c "$PWD/tools/functions-validation/config" > /tmp/pg.json
+```
+
+- The binary must have the name `go.d.plugin`: the plugin takes its own name from the file name.
+- The command after `--` starts the plugin. The tool adds the module and the job (`--job`, by default `local`) to it.
+- A response with an error status is a response: the tool prints it and succeeds. It fails when no response arrives
+  within `--timeout`, for example because the job did not start. The log of the plugin on stderr has the reason.
+- `--args info` returns the description of the Function, not data.
+- The tool starts jobs. It does not support single-instance collectors, which have no job and no `__job` argument.
+
+Remove the database with its data, from this directory:
+
+```bash
+docker compose down -v
+```
+
+### The stdin protocol
+
+A harness of your own must keep stdin open and read stdout continuously. In non-terminal mode, the plugin does not start
+the jobs it finds. Wait for the `CONFIG ... create ... job` line of the job, then enable the job. For a job announced as
+`go.d:collector:postgres:local`, send:
 
 ```text
 FUNCTION enable-local 30 "config go.d:collector:postgres:local enable" 0xFFFF "method=api,role=test"
 ```
 
-After `FUNCTION GLOBAL "postgres:top-queries"` is announced, send requests on the same stdin:
+A job that fails to start is reported with `CONFIG ... status failed`. Send `restart` instead of `enable` to try again
+at once: a repeated `enable` does not start a failed job.
+
+After the plugin announces `FUNCTION GLOBAL "postgres:top-queries"`, send requests on the same stdin:
 
 ```text
 FUNCTION query-info 30 "postgres:top-queries info" 0xFFFF "method=api,role=test"
@@ -41,13 +61,11 @@ FUNCTION query-data 30 "postgres:top-queries __job:local" 0xFFFF "method=api,rol
 ```
 
 Match each response by its request ID in `FUNCTION_RESULT_BEGIN`, and save only the JSON body up to
-`FUNCTION_RESULT_END`; stdout also carries charts and configuration messages. `info` describes the method and
-is not a data sample. A collector that publishes collected snapshots may return unavailable until its first
-collection. Send `QUIT` and wait for this process when the harness finishes.
+`FUNCTION_RESULT_END`; stdout also carries charts and configuration messages. A collector that publishes collected
+snapshots may return unavailable until its first collection. Send `QUIT` and wait for the process at the end.
 
-The framing is shared by all job-backed Functions; use the module, method and announced job from the tested
-collector. Single-instance collectors do not expose `__job`. Sources: `pkg/cli`, `plugin/agent/policy/runmode.go`
-and the process-level examples in `plugin/agent/jobmgr/internal/jobmgrtest/agent_predicate_helpers.go`.
+`call/main_test.go` runs this exchange against a real Agent, so a change of the protocol or of the plugin's command line
+fails in CI. Sources: `pkg/cli`, `plugin/agent/policy/runmode.go`, `src/plugins.d/DYNCFG.md`.
 
 ## Validate output
 
@@ -163,39 +181,41 @@ succeeds while a handler queues on the busy Function pool. Additional cases cove
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.
 A passing controlled-delay test establishes this timeout mode, not the cause of an unrelated production 504.
 
-## E2E runner (legacy)
+## E2E runner
 
-These commands document the existing container scripts. They currently invoke removed CLI flags and do not
-validate current `go.d.plugin` builds; migrate their request transport before using them. The standalone JSON
-validator and topology fixture validation above remain usable.
-```
+Requirements: Docker with Compose, Go, `python3`, `curl` and `jq`. The scripts work on Linux and macOS.
+
+Run all databases one after another, some of them, or list them:
+
+```bash
 ./e2e.sh
-```
-```
-./e2e.sh --jobs 4
-```
-```
 ./e2e.sh --only postgres,mysql
-```
-```
 ./e2e.sh --list
 ```
 
-## Per-DB E2E (single DB)
-```
+`--jobs N` runs up to N databases at the same time. Each one needs memory for its containers.
+
+A script also runs on its own. The matrix scripts repeat one database for several versions:
+
+```bash
 ./e2e/postgres.sh
+./e2e/mssql-matrix.sh
 ```
 
 ### Behavior
-- Each DB script creates a workspace under `/tmp` and runs Docker Compose there.
-- Ports are auto-selected per run to avoid collisions.
-- Builds `go.d.plugin` into the `/tmp` workspace.
-- Validates schema **and** that data rows are returned for top-queries.
-- Cleans up the `/tmp` workspace on success; keeps it on failure for debugging.
+- Each script creates a workspace under `/tmp`, builds `go.d.plugin` and `call` into it and runs Docker Compose there.
+- Ports are free ports of `127.0.0.1`, selected for each run. The databases have fixed test passwords, so do not publish
+  their ports on other interfaces.
+- The plugin uses state and stock configuration directories in the workspace, not those of an installed Netdata Agent.
+- The scripts validate the schema and check that Functions return rows. The MySQL and SQL Server scripts also cause
+  deadlocks and errors and check what the Functions report about them.
+- The containers and volumes are removed at the end. The workspace is removed on success and kept after a failure. The
+  images stay.
 
 ## Notes
 - The compose file sets credentials that match the sample configs in `./config`.
-- MSSQL uses an init container to enable Query Store and seed data.
+- MSSQL uses an init container to enable Query Store and seed data. Query Store captures all queries, because the
+  default mode leaves out queries that ran only a few times.
 - MongoDB enables the profiler to populate `system.profile`.
 - The validator reads the canonical schema at `src/plugins.d/FUNCTION_UI_SCHEMA.json`.
 - Topology v1 fixtures live under `src/go/tools/functions-validation/fixtures/topology-v1/`.
