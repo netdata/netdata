@@ -97,7 +97,11 @@ func (r *planHistoryReader) read(ctx context.Context) ([]planChange, error) {
 }
 
 // statementText returns the text of the selected query, or errStatementGone.
-func (r *planHistoryReader) statementText(ctx context.Context, conn Queryer, db queryStoreDatabase) (planQueryText, error) {
+func (r *planHistoryReader) statementText(
+	ctx context.Context,
+	conn Queryer,
+	db queryStoreDatabase,
+) (planQueryText, error) {
 	id := r.query.statement.queryID
 	var found planChange
 	err := r.readQueryTexts(ctx, conn, db, []int64{id}, map[int64][]*planChange{

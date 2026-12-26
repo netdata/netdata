@@ -30,7 +30,7 @@ func TestIntegration_XEventFileIsolation(t *testing.T) {
 		"Azure blob": "https://storage.example/container/audit_1.xel",
 	} {
 		t.Run(pathName, func(t *testing.T) {
-			target := eventFileReadTarget(path)
+			target := newEventFileTarget(path)
 			prefix := strings.TrimSuffix(path, ".xel")
 			query := strings.Replace(
 				queryErrorEvents,

@@ -114,8 +114,12 @@ func findPlanChanges(runs []planRuns, after, before time.Time) []planChange {
 			index = len(changes)
 			indexes[pair] = index
 			changes = append(changes, planChange{
-				old: planUse{shape: old.shape},
-				new: planUse{shape: next.shape},
+				old: planUse{
+					shape: old.shape,
+				},
+				new: planUse{
+					shape: next.shape,
+				},
 			})
 		}
 		c := &changes[index]

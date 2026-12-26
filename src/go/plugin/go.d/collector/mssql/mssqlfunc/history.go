@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -32,7 +31,9 @@ func HistoryMethods(available func() bool) []funcapi.FunctionConfig {
 	return methods
 }
 
+// historyHandler does not close the store. The process service owns it and closes it after all jobs stop.
 type historyHandler struct {
+	rawFunction
 	store *sessionhistory.Store
 }
 
@@ -44,18 +45,6 @@ func NewHistoryHandler(store *sessionhistory.Store) funcapi.MethodHandler {
 }
 
 var _ funcapi.RawMethodHandler = (*historyHandler)(nil)
-
-func (h *historyHandler) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (h *historyHandler) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (h *historyHandler) Cleanup(context.Context) {
-	// The process service owns the store and closes it after all jobs stop.
-}
 
 func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	// The Agent passes the command and JSON payload separately. Either can
@@ -69,14 +58,37 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		}
 		req.Info = payload.Info
 	}
+	var respond func(context.Context, historyRequest) *funcapi.FunctionResponse
 	switch req.Method {
 	case blockingHistoryMethodID:
-		return h.blockingHistory(ctx, req)
+		respond = blockingHistory
 	case sessionHistoryMethodID:
-		return h.sessionHistory(ctx, req)
+		respond = sessionHistory
 	default:
 		return funcapi.NotFoundResponse(req.Method)
 	}
+	params, err := funcapi.ParseRawParams(req)
+	if err != nil {
+		return funcapi.ErrorResponse(400, "%s", err)
+	}
+	stream, selector, failed := h.selectStream(req, params)
+	if failed != nil {
+		return failed
+	}
+	return respond(ctx, historyRequest{
+		RawMethodRequest: req,
+		params:           params,
+		stream:           stream,
+		selector:         selector,
+	})
+}
+
+// historyRequest is a request with the history that it asks for.
+type historyRequest struct {
+	funcapi.RawMethodRequest
+	params   funcapi.RawParams
+	stream   *sessionhistory.Stream
+	selector funcapi.ParamConfig // of all histories
 }
 
 // selectStream returns the history that the request asks for, or the first one, and the selector of all of them.

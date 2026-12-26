@@ -117,7 +117,7 @@ func TestRefusedResponse(t *testing.T) {
 			defer db.Close()
 			tc.prepare(mock)
 
-			response := (mssqlFunctionTimeout{}).refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
+			response := (functionTimeout{}).refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
 
 			assert.Equal(t, 403, response.Status)
 			assert.Equal(t, tc.want, response.Message)

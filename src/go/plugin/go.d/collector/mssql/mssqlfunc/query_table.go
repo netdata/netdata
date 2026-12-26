@@ -29,19 +29,20 @@ func queryTableResponse(
 ) *funcapi.FunctionResponse {
 	cs := funcapi.Columns(cols, func(c queryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 	columns := cs.BuildColumns()
-	addRowColumns(columns, cs.Len())
-	columns[statementIDColumn] = linkColumn(cs.Len()+2, "Statement ID")
-	columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
+	addQueryRowColumns(columns, cs.Len())
 
 	data := make([][]any, 0, len(notices)+len(rows))
 	text := queryColumnIndex(cols, queryColumnText)
 	for i, notice := range notices {
 		values := make([]any, len(cols), len(cols)+4)
 		values[text] = notice
-		data = append(data, append(values, rowSeverity("warning"), fmt.Sprintf("warning:%d", i), noStatementID, nil))
+		data = append(
+			data,
+			append(values, rowSeverity(severityWarning), fmt.Sprintf("warning:%d", i), noStatementID, nil),
+		)
 	}
 	for _, row := range rows {
-		data = append(data, append(row.values, rowSeverity("normal"), row.id, row.statement, row.plan))
+		data = append(data, append(row.values, rowSeverity(severityNormal), row.id, row.statement, row.plan))
 	}
 	return &funcapi.FunctionResponse{
 		Status:            200,

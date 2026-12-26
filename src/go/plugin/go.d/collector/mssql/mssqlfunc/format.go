@@ -4,7 +4,6 @@ package mssqlfunc
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,11 +22,9 @@ func formatCount(count int64, one, many string) string {
 	return fmt.Sprintf("%d %s", count, many)
 }
 
+// counted is formatCount for a name that only needs an s.
 func counted(n int, name string) string {
-	if n == 1 {
-		return "1 " + name
-	}
-	return strconv.Itoa(n) + " " + name + "s"
+	return formatCount(int64(n), name, name+"s")
 }
 
 func formatShare(share float64) string {

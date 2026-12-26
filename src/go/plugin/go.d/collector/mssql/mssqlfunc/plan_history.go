@@ -178,7 +178,7 @@ var planHistoryColumns = func() []planHistoryColumn {
 			"Procedure",
 			"Procedure, function or trigger that contains the query",
 			true,
-			func(c planChange) any { return emptyAsNil(c.procedure) },
+			func(c planChange) any { return optional(c.procedure) },
 		),
 		extra(number(
 			planHistoryExtraReads,
@@ -268,13 +268,6 @@ func (t planTotals) average(total float64) any {
 	return total / float64(t.runs)
 }
 
-func emptyAsNil(text string) any {
-	if text == "" {
-		return nil
-	}
-	return text
-}
-
 func planHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             planHistoryMethodID,
@@ -323,7 +316,10 @@ func planHistoryOptions(changes []planChange) []funcapi.ParamOption {
 		planHistoryAllOption(true),
 	}
 	for _, c := range changes {
-		key := queryStoreStatement{database: c.database, queryID: c.statementID}
+		key := queryStoreStatement{
+			database: c.database,
+			queryID:  c.statementID,
+		}
 		if !seen[key] {
 			seen[key] = true
 			options = append(options, planHistoryOption(c.statement(), c.query))
@@ -341,6 +337,7 @@ func planHistoryOption(statement queryStoreStatement, text planQueryText) funcap
 
 // funcPlanHistory lists the queries that changed their plan in a requested time range.
 type funcPlanHistory struct {
+	rawFunction
 	router *router
 }
 
@@ -351,17 +348,6 @@ func newFuncPlanHistory(r *router) *funcPlanHistory {
 }
 
 var _ funcapi.RawMethodHandler = (*funcPlanHistory)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcPlanHistory) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcPlanHistory) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcPlanHistory) Cleanup(context.Context) {}
 
 func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
@@ -447,7 +433,7 @@ func (f *funcPlanHistory) respond(ctx context.Context, reader *planHistoryReader
 		if len(changes) > 0 {
 			text = changes[0].query
 		} else {
-			response.Data = [][]any{planHistoryMessageRow(planHistoryUnchanged, "notice", "unchanged")}
+			response.Data = [][]any{planHistoryMessageRow(planHistoryUnchanged, severityNotice, "unchanged")}
 		}
 		option := planHistoryOption(*selected, text)
 		option.Default = true
@@ -472,14 +458,12 @@ func planHistoryMessageRow(message, severity, rowID string) []any {
 func (f *funcPlanHistory) response(changes []planChange, warnings []string) *funcapi.FunctionResponse {
 	cs := funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 	columns := cs.BuildColumns()
-	addRowColumns(columns, cs.Len())
-	columns[statementIDColumn] = linkColumn(cs.Len()+2, "Statement ID")
-	columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
+	addQueryRowColumns(columns, cs.Len())
 	columns[planHistoryPreviousPlanID] = linkColumn(cs.Len()+4, "Previous Plan ID")
 
 	data := make([][]any, 0, len(warnings)+len(changes))
 	for i, warning := range warnings {
-		data = append(data, planHistoryMessageRow(warning, "warning", fmt.Sprintf("warning:%d", i)))
+		data = append(data, planHistoryMessageRow(warning, severityWarning, fmt.Sprintf("warning:%d", i)))
 	}
 	for _, c := range changes {
 		row := make([]any, 0, len(planHistoryColumns)+5)
@@ -489,7 +473,7 @@ func (f *funcPlanHistory) response(changes []planChange, warnings []string) *fun
 		id := fmt.Sprintf("change:%s:%d:%s:%s", c.database, c.queryID, c.old.shape, c.new.shape)
 		data = append(data, append(
 			row,
-			rowSeverity("normal"),
+			rowSeverity(severityNormal),
 			id,
 			c.statement().optionID(),
 			strconv.FormatInt(c.new.planID, 10),

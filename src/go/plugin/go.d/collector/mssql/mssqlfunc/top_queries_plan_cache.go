@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 )
 
 var (
@@ -22,10 +21,8 @@ var (
 
 // planCache reads the statistics of the plans that SQL Server has in memory. They cover all databases.
 type planCache struct {
-	deps Deps
-
-	columnsMu     sync.RWMutex
-	cachedColumns map[string]bool // of sys.dm_exec_query_stats
+	deps         Deps
+	statsColumns serverProbe[map[string]bool]
 }
 
 func newPlanCache(deps Deps) *planCache {
@@ -57,33 +54,22 @@ const queryPlanCacheColumns = `SELECT TOP 0 * FROM sys.dm_exec_query_stats`
 
 // columnNames returns the lower-case names of the columns of sys.dm_exec_query_stats.
 func (c *planCache) columnNames(ctx context.Context) (map[string]bool, error) {
-	c.columnsMu.RLock()
-	cached := c.cachedColumns
-	c.columnsMu.RUnlock()
-	if cached != nil {
-		return cached, nil
-	}
-
-	rows, err := c.deps.DB().QueryContext(ctx, queryPlanCacheColumns)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
-	}
-	defer rows.Close()
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
-	}
-	names := make(map[string]bool, len(columns))
-	for _, name := range columns {
-		names[strings.ToLower(name)] = true
-	}
-
-	c.columnsMu.Lock()
-	defer c.columnsMu.Unlock()
-	if c.cachedColumns == nil {
-		c.cachedColumns = names
-	}
-	return c.cachedColumns, nil
+	return c.statsColumns.get(func() (map[string]bool, error) {
+		rows, err := c.deps.DB().QueryContext(ctx, queryPlanCacheColumns)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
+		}
+		defer rows.Close()
+		columns, err := rows.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
+		}
+		names := make(map[string]bool, len(columns))
+		for _, name := range columns {
+			names[strings.ToLower(name)] = true
+		}
+		return names, nil
+	})
 }
 
 // read returns the queries with the highest values of the sort column, highest first. Days limits them to queries that

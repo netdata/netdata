@@ -74,7 +74,9 @@ type deadlockHistory struct {
 }
 
 func newDeadlockHistory(view string) *deadlockHistory {
-	h := &deadlockHistory{seen: make(map[[sha256.Size]byte]bool)}
+	h := &deadlockHistory{
+		seen: make(map[[sha256.Size]byte]bool),
+	}
 	if view == deadlockViewPatterns {
 		h.patterns = make(map[string]*deadlockPattern)
 	} else {
@@ -123,8 +125,11 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 		if healthErr != nil {
 			switch {
 			case cannotOpenEventFiles(ctx, healthErr):
-				history.addProblem("SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
-					healthSessionName, sqlErrorNumber(healthErr))
+				history.addProblem(
+					"SQL Server could not read the files of %q (error %d) and its ring buffer is unavailable.",
+					healthSessionName,
+					sqlErrorNumber(healthErr),
+				)
 			case health == nil || eventReadAborted(ctx, healthErr) || isPermissionError(healthErr):
 				return nil, healthErr
 			default:
@@ -154,11 +159,7 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 
 func (r *deadlockReader) noteReadError(history *deadlockHistory, name string, err error) {
 	r.log.Debugf("deadlock-info: cannot read the event session %q: %v", name, err)
-	reason := ""
-	if number := sqlErrorNumber(err); number != 0 {
-		reason = fmt.Sprintf(" (SQL Server error %d)", number)
-	}
-	history.addProblem("Cannot read the event session %q%s.", name, reason)
+	history.addProblem("Cannot read the event session %q%s.", name, sqlErrorNote(err))
 }
 
 func (r *deadlockReader) readHealth(
@@ -233,7 +234,7 @@ WHERE f.object_name = N'xml_deadlock_report';
 
 // Managed Instance can report version 12 even though it supports large HASHBYTES inputs.
 func (s ServerInfo) supportsLargeHashInputs() bool {
-	return s.AzureSQLManagedInstance || s.MajorVersion >= 13
+	return s.AzureSQLManagedInstance || s.MajorVersion >= majorVersion2016
 }
 
 func (r *deadlockReader) readFiles(
@@ -243,27 +244,19 @@ func (r *deadlockReader) readFiles(
 	session *eventSession,
 	match bool,
 ) (*recordingSource, error) {
-	reader := sessionReader{
-		db: r.db,
-	}
 	files := newEventFileAge(session)
-	from, to := "", "~" // before and after all times
-	if !r.after.IsZero() {
-		from = r.after.UTC().Format(eventTimeLayout)
-	}
-	if !r.before.IsZero() {
-		to = r.before.UTC().Format(eventTimeLayout)
-	}
+	from, to := eventTimeBounds(r.after, r.before)
 	match = match && (!r.after.IsZero() || !r.before.IsZero())
 	if match && !r.server.supportsLargeHashInputs() {
 		// Before SQL Server 2016, HASHBYTES accepts at most 8,000 bytes.
 		// Read both streams in full and compare their graphs in Go.
 		match = false
-		from, to = "", "~"
+		from, to = eventTimeBounds(time.Time{}, time.Time{})
 	}
 	var readReport bool
-	err := reader.query(
+	err := forEachRow(
 		ctx,
+		r.db,
 		func(rows *sql.Rows) error {
 			var file, at string
 			var event sql.NullString
@@ -285,7 +278,7 @@ func (r *deadlockReader) readFiles(
 	)
 	if err == nil {
 		// SQL Server can delete a file during the scan. Check retention afterwards.
-		err = files.readOldest(ctx, reader)
+		err = files.readOldest(ctx, r.db)
 	}
 	if err != nil {
 		if !readReport {
@@ -397,12 +390,22 @@ func (h *deadlockHistory) add(at, event string, digest []byte, after, before tim
 		if pattern.ID != "" {
 			h.repeats[pattern.ID]++
 		}
-		position := deadlockPosition{at: when, id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1)}
+		position := deadlockPosition{
+			at: when,
+			id: fmt.Sprintf("%s %s %d", at, hex.EncodeToString(hash[:4]), i+1),
+		}
 		// A smaller group from the next source cannot fill space left by a newer omitted group.
 		if h.firstOmitted.id != "" && position.compare(h.firstOmitted) >= 0 {
 			continue
 		}
-		h.deadlocks = append(h.deadlocks, recordedDeadlock{Deadlock: d, deadlockPosition: position, patternID: pattern.ID})
+		h.deadlocks = append(
+			h.deadlocks,
+			recordedDeadlock{
+				Deadlock:         d,
+				deadlockPosition: position,
+				patternID:        pattern.ID,
+			},
+		)
 		h.rows += 1 + len(d.Sessions)
 		if h.rows > 2*h.limit {
 			h.trim()
@@ -417,7 +420,11 @@ func (h *deadlockHistory) addPattern(p deadlock.Pattern, d deadlock.Deadlock, at
 	}
 	pattern := h.patterns[p.ID]
 	if pattern == nil {
-		pattern = &deadlockPattern{Pattern: p, first: at, last: at}
+		pattern = &deadlockPattern{
+			Pattern: p,
+			first:   at,
+			last:    at,
+		}
 		h.patterns[p.ID] = pattern
 	}
 	pattern.deadlocks++

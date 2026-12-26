@@ -55,7 +55,7 @@ func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*r
 	switch {
 	case server.info.AzureSQLDatabase:
 		return nil, "this is not supported on Azure SQL Database", nil
-	case server.info.MajorVersion < 14 && !server.info.AzureSQLManagedInstance:
+	case server.info.MajorVersion < majorVersion2017 && !server.info.AzureSQLManagedInstance:
 		return nil, "it needs SQL Server 2017 or later", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
@@ -84,15 +84,13 @@ SELECT DISTINCT file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, 
 // readCoverage finds the oldest file of the event session. SQL Server deletes the oldest file first.
 func (f *reportReader) readCoverage(
 	ctx context.Context,
-	target mssqlXEventReadTarget,
+	target eventFileTarget,
 	currentFileFrom time.Time,
 ) (time.Time, error) {
 	oldest := currentFileFrom
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := sessionReader{
-		db: f.db,
-	}.query(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, f.db, func(rows *sql.Rows) error {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return err
@@ -106,18 +104,15 @@ func (f *reportReader) readCoverage(
 	return oldest, err
 }
 
-// readReports are the reports of all gaps, in order of time.
-type readReports struct {
+// gapReports are the reports of all gaps, in order of time.
+type gapReports struct {
 	reports []blockedProcessReport
 	damaged map[string]bool // by gap
 	stopped string          // which read limit was reached
 }
 
-func (f *reportReader) readReports(
-	ctx context.Context,
-	target mssqlXEventReadTarget,
-	gaps []ReportGap,
-) (*readReports, error) {
+// gapReportsQuery returns the statement that reads the reports of all gaps, and its parameters.
+func gapReportsQuery(target eventFileTarget, gaps []ReportGap) (string, []any) {
 	query := &strings.Builder{}
 	query.WriteString(`
 SELECT file_name, CAST(timestamp_utc AS datetime2(7)), event_data
@@ -137,8 +132,18 @@ WHERE object_name = N'blocked_process_report' AND (`)
 		)
 	}
 	query.WriteString(");")
+	return query.String(), args
+}
 
-	read := &readReports{damaged: make(map[string]bool)}
+func (f *reportReader) readReports(
+	ctx context.Context,
+	target eventFileTarget,
+	gaps []ReportGap,
+) (*gapReports, error) {
+	query, args := gapReportsQuery(target, gaps)
+	read := &gapReports{
+		damaged: make(map[string]bool),
+	}
 	parser := reportParser{
 		texts: make(map[string]string),
 	}
@@ -146,9 +151,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 	errFull := errors.New("enough")
 	readCtx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	err := sessionReader{
-		db: f.db,
-	}.query(readCtx, func(rows *sql.Rows) error {
+	err := forEachRow(readCtx, f.db, func(rows *sql.Rows) error {
 		var file, event string
 		var at time.Time
 		if err := rows.Scan(&file, &at, &event); err != nil {
@@ -176,7 +179,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 			read.reports = append(read.reports, report)
 		}
 		return nil
-	}, query.String(), args...)
+	}, query, args...)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:

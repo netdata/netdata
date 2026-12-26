@@ -4,7 +4,6 @@ package mssqlfunc
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -115,6 +114,7 @@ func queryHistoryFunctionConfig() funcapi.FunctionConfig {
 
 // funcQueryHistory lists the queries that Query Store recorded in a requested time range.
 type funcQueryHistory struct {
+	rawFunction
 	router *router
 }
 
@@ -125,17 +125,6 @@ func newFuncQueryHistory(r *router) *funcQueryHistory {
 }
 
 var _ funcapi.RawMethodHandler = (*funcQueryHistory)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcQueryHistory) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcQueryHistory) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcQueryHistory) Cleanup(context.Context) {}
 
 func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router

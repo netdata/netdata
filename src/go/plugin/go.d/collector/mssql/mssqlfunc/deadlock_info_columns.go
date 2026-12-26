@@ -80,8 +80,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value:      session(func(s *deadlock.Session) any { return optional(s.Login) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Database", "Recorded database name, Database ID N if only the ID is known, or empty"),
-			value:      session(func(s *deadlock.Session) any { return optional(s.Database) }),
+			ColumnMeta: textColumnMeta(
+				"Database",
+				"Recorded database name, Database ID N if only the ID is known, or empty",
+			),
+			value: session(func(s *deadlock.Session) any { return optional(s.Database) }),
 		},
 		{
 			ColumnMeta: textColumnMeta(
@@ -123,8 +126,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			}),
 		},
 		{
-			ColumnMeta: durationColumnMeta("Wait Time", "How long the session had waited when SQL Server found the deadlock"),
-			value:      session(func(s *deadlock.Session) any { return s.Wait.Milliseconds() }),
+			ColumnMeta: durationColumnMeta(
+				"Wait Time",
+				"How long the session had waited when SQL Server found the deadlock",
+			),
+			value: session(func(s *deadlock.Session) any { return s.Wait.Milliseconds() }),
 		},
 		{
 			ColumnMeta: countColumnMeta(
@@ -139,12 +145,17 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 		visible[i].Visible = true
 	}
 
-	logUsed := countColumnMeta("Log Used", "Transaction log of the session in bytes. SQL Server prefers a victim with little.")
+	logUsed := countColumnMeta(
+		"Log Used",
+		"Transaction log of the session in bytes. SQL Server prefers a victim with little.",
+	)
 	logUsed.Units = "bytes"
 	return append(
 		visible,
 		column{
-			ColumnMeta: wrapped(queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning.")),
+			ColumnMeta: wrapped(
+				queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning."),
+			),
 			value: session(func(s *deadlock.Session) any {
 				return optional(strmutil.TruncateText(s.Batch, maxQueryTextLength))
 			}),
@@ -173,8 +184,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value: session(func(s *deadlock.Session) any { return s.Priority }),
 		},
 		column{
-			ColumnMeta: textColumnMeta("Pattern", "Identifies the queries and waits. Empty if any waiting statement is unidentified."),
-			value:      withPattern(func(r *deadlockRow) any { return r.deadlock.patternID }),
+			ColumnMeta: textColumnMeta(
+				"Pattern",
+				"Identifies the queries and waits. Empty if any waiting statement is unidentified.",
+			),
+			value: withPattern(func(r *deadlockRow) any { return r.deadlock.patternID }),
 		},
 		column{
 			ColumnMeta: textColumnMeta(deadlockColParent, "Row ID of the deadlock"),
@@ -198,8 +212,11 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			return value(r.pattern)
 		}
 	}
-	queries := textColumnMeta("Queries", "The waiting statements and what each waited for. A question mark replaces each literal. "+
-		"Double-quoted text stays because it can be a name.")
+	queries := textColumnMeta(
+		"Queries",
+		"The waiting statements and what each waited for. A question mark replaces each literal. "+
+			"Double-quoted text stays because it can be a name.",
+	)
 	queries.Wrap, queries.FullWidth, queries.Sticky = true, true, true
 
 	columns := []column{
@@ -238,20 +255,29 @@ var deadlockPatternColumns = func() []valueColumn[*deadlockPatternRow] {
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.objects()) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Databases", "Recorded database names or Database ID N when the name is missing"),
-			value:      pattern(func(p *deadlockPattern) any { return optional(p.databases.String()) }),
+			ColumnMeta: textColumnMeta(
+				"Databases",
+				"Recorded database names or Database ID N when the name is missing",
+			),
+			value: pattern(func(p *deadlockPattern) any { return optional(p.databases.String()) }),
 		},
 		{
 			ColumnMeta: textColumnMeta("Applications", "Applications of all sessions"),
 			value:      pattern(func(p *deadlockPattern) any { return optional(p.applications.String()) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Victim Applications", "Applications of the sessions chosen as deadlock victims"),
-			value:      pattern(func(p *deadlockPattern) any { return optional(p.victimApplications.String()) }),
+			ColumnMeta: textColumnMeta(
+				"Victim Applications",
+				"Applications of the sessions chosen as deadlock victims",
+			),
+			value: pattern(func(p *deadlockPattern) any { return optional(p.victimApplications.String()) }),
 		},
 		{
-			ColumnMeta: keyColumnMeta("Pattern", "Identifies these queries and objects. The list of deadlocks has the same value."),
-			value:      func(r *deadlockPatternRow) any { return r.id },
+			ColumnMeta: keyColumnMeta(
+				"Pattern",
+				"Identifies these queries and objects. The list of deadlocks has the same value.",
+			),
+			value: func(r *deadlockPatternRow) any { return r.id },
 		},
 	}
 	for i := range columns {

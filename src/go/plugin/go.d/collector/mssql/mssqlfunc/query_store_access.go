@@ -9,9 +9,6 @@ import (
 	"fmt"
 )
 
-// SQL Server uses error 297 for both server and database denials.
-// Check effective access before suggesting a grant.
-
 func missingDatabaseAccess(login, function string) missingReason {
 	return missingReason{
 		text: fmt.Sprintf(
@@ -27,21 +24,28 @@ func missingDatabaseAccess(login, function string) missingReason {
 // Membership in an availability group does not say whether the replica
 // accepts reads. Even on a primary a database denial overrides the server grant.
 func closedOnReplica(login string, connectsToAny bool) missingReason {
-	reason := missingReason{text: fmt.Sprintf(
-		"No data from databases on an availability replica: %s. "+
-			"Check whether the replica allows reads and whether the login %s has a DENY CONNECT.",
-		namesMark, login,
-	)}
+	reason := missingReason{
+		text: fmt.Sprintf(
+			"No data from databases on an availability replica: %s. "+
+				"Check whether the replica allows reads and whether the login %s has a DENY CONNECT.",
+			namesMark, login,
+		),
+	}
 	if !connectsToAny {
 		reason.refused = true
-		reason.text += " If the login needs access, run as an administrator: GRANT CONNECT ANY DATABASE TO " + quoteName(login) + ";"
+		reason.text += " If the login needs access, run as an administrator: " +
+			"GRANT CONNECT ANY DATABASE TO " + quoteName(login) + ";"
 	}
 	return reason
 }
 
 func restrictedConnect(login string) missingReason {
 	return missingReason{
-		text:    fmt.Sprintf("The login %s cannot open %s despite CONNECT ANY DATABASE. Check for DENY CONNECT on the database user or its roles.", login, databasesMark),
+		text: fmt.Sprintf(
+			"The login %s cannot open %s despite CONNECT ANY DATABASE. Check for DENY CONNECT on the database user or its roles.",
+			login,
+			databasesMark,
+		),
 		refused: true,
 	}
 }
@@ -56,7 +60,8 @@ JOIN %[1]ssys.database_permissions p ON p.grantee_principal_id = u.principal_id
 WHERE u.sid = SUSER_SID() AND u.type IN ('S','U','E')
   AND p.class = 0 AND p.state = 'D' AND p.permission_name = @permission;`
 	var user string
-	err := db.QueryRowContext(ctx, fmt.Sprintf(query, databasePrefix(d.name)), sql.Named("permission", d.lacks.String)).Scan(&user)
+	err := db.QueryRowContext(ctx, fmt.Sprintf(query, databasePrefix(d.name)), sql.Named("permission", d.lacks.String)).
+		Scan(&user)
 	if err == nil {
 		return deniedInDatabase(d.login, user, d.lacks.String), nil
 	}
@@ -72,7 +77,12 @@ WHERE u.sid = SUSER_SID() AND u.type IN ('S','U','E')
 // Metadata visibility, role membership or a concurrent access change can hide the cause.
 func (d databaseState) missingPermission() missingReason {
 	return missingReason{
-		text:    fmt.Sprintf("The login %s lacks %s in %s. Check permissions and denials on the mapped database user and its roles.", d.login, d.lacks.String, namesMark),
+		text: fmt.Sprintf(
+			"The login %s lacks %s in %s. Check permissions and denials on the mapped database user and its roles.",
+			d.login,
+			d.lacks.String,
+			namesMark,
+		),
 		refused: true,
 	}
 }

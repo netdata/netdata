@@ -8,34 +8,50 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
+	"sync/atomic"
 )
 
 // errQueryStoreNotEnabled marks a configuration state, not a failure: the server supports
 // Query Store but no user database has it turned on.
-var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user database that the monitoring login can read")
+var errQueryStoreNotEnabled = errors.New(
+	"Query Store is not enabled on any user database that the monitoring login can read",
+)
 
 // sqlUnixEpoch has no quotes, so it also fits into the statement that is built as a string.
 const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"
 
 // queryStore reads Query Store across the user databases of the instance.
-// What the server supports does not change while it is connected, so it is probed once. Each
-// probe has its own lock so they cannot block each other on the database round trip.
 type queryStore struct {
 	deps Deps
 
-	supportedMu     sync.RWMutex
-	cachedSupported *bool // nil until the capability probe has run
-	columnsMu       sync.RWMutex
-	cachedColumns   map[string]bool
-	waitsMu         sync.RWMutex
-	cachedWaits     *bool // nil until the capability probe has run
+	isSupported    serverProbe[bool]
+	runtimeColumns serverProbe[map[string]bool]
+	recordsWaits   serverProbe[bool]
 }
 
 func newQueryStore(deps Deps) *queryStore {
 	return &queryStore{
 		deps: deps,
 	}
+}
+
+// serverProbe keeps the first answer about what the server supports, which does not change while it is connected.
+// Requests that start before there is an answer each read it. With a lock, one would wait for the query of another
+// beyond its own deadline.
+type serverProbe[T any] struct {
+	answer atomic.Pointer[T]
+}
+
+func (p *serverProbe[T]) get(read func() (T, error)) (T, error) {
+	if known := p.answer.Load(); known != nil {
+		return *known, nil
+	}
+	answer, err := read()
+	if err != nil {
+		return answer, err
+	}
+	p.answer.CompareAndSwap(nil, &answer)
+	return *p.answer.Load(), nil
 }
 
 // queryQueryStoreSupported reports whether this instance exposes Query Store.
@@ -62,25 +78,7 @@ func (s *queryStore) supported(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
-	s.supportedMu.RLock()
-	cached := s.cachedSupported
-	s.supportedMu.RUnlock()
-	if cached != nil {
-		return *cached, nil
-	}
-
-	var count int
-	if err := s.deps.DB().QueryRowContext(ctx, queryQueryStoreSupported).Scan(&count); err != nil {
-		return false, err
-	}
-
-	supported := count > 0
-	s.supportedMu.Lock()
-	defer s.supportedMu.Unlock()
-	if s.cachedSupported == nil {
-		s.cachedSupported = &supported
-	}
-	return *s.cachedSupported, nil
+	return s.isSupported.get(func() (bool, error) { return s.finds(ctx, queryQueryStoreSupported) })
 }
 
 // azureDatabase returns the name of the database that Netdata is connected to, or errQueryStoreNotEnabled. Azure SQL
@@ -101,41 +99,30 @@ WHERE actual_state IN (1, 2, 4);
 
 // databaseColumns returns the lower-case column names of sys.query_store_runtime_stats in the database of prefix.
 func (s *queryStore) databaseColumns(ctx context.Context, prefix string) (map[string]bool, error) {
-	s.columnsMu.RLock()
-	cached := s.cachedColumns
-	s.columnsMu.RUnlock()
-	if cached != nil {
-		return cached, nil
-	}
-
-	query := fmt.Sprintf("SELECT TOP 0 * FROM %ssys.query_store_runtime_stats", prefix)
-	rows, err := s.deps.DB().QueryContext(ctx, query)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	return s.runtimeColumns.get(func() (map[string]bool, error) {
+		query := fmt.Sprintf("SELECT TOP 0 * FROM %ssys.query_store_runtime_stats", prefix)
+		rows, err := s.deps.DB().QueryContext(ctx, query)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	defer rows.Close()
+		defer rows.Close()
 
-	names, err := rows.Columns()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get column names: %w", err)
-	}
-	if len(names) == 0 {
-		return nil, errors.New("no columns found in sys.query_store_runtime_stats")
-	}
-	columns := make(map[string]bool, len(names))
-	for _, name := range names {
-		columns[strings.ToLower(name)] = true
-	}
-
-	s.columnsMu.Lock()
-	defer s.columnsMu.Unlock()
-	if s.cachedColumns == nil {
-		s.cachedColumns = columns
-	}
-	return s.cachedColumns, nil
+		names, err := rows.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get column names: %w", err)
+		}
+		if len(names) == 0 {
+			return nil, errors.New("no columns found in sys.query_store_runtime_stats")
+		}
+		columns := make(map[string]bool, len(names))
+		for _, name := range names {
+			columns[strings.ToLower(name)] = true
+		}
+		return columns, nil
+	})
 }
 
 // queryQueryStoreHasWaits reports whether this instance records the waits of queries in Query Store.
@@ -148,25 +135,14 @@ WHERE name = 'query_store_wait_stats'
 
 // hasWaits reports whether this instance has sys.query_store_wait_stats, which SQL Server 2017 added.
 func (s *queryStore) hasWaits(ctx context.Context) (bool, error) {
-	s.waitsMu.RLock()
-	cached := s.cachedWaits
-	s.waitsMu.RUnlock()
-	if cached != nil {
-		return *cached, nil
-	}
+	return s.recordsWaits.get(func() (bool, error) { return s.finds(ctx, queryQueryStoreHasWaits) })
+}
 
+// finds reports whether a query counts anything.
+func (s *queryStore) finds(ctx context.Context, query string) (bool, error) {
 	var count int
-	if err := s.deps.DB().QueryRowContext(ctx, queryQueryStoreHasWaits).Scan(&count); err != nil {
-		return false, err
-	}
-
-	hasWaits := count > 0
-	s.waitsMu.Lock()
-	defer s.waitsMu.Unlock()
-	if s.cachedWaits == nil {
-		s.cachedWaits = &hasWaits
-	}
-	return *s.cachedWaits, nil
+	err := s.deps.DB().QueryRowContext(ctx, query).Scan(&count)
+	return count > 0, err
 }
 
 // unixMilliseconds converts a DATETIMEOFFSET expression.

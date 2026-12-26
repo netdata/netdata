@@ -34,31 +34,29 @@ func TestConfig_FunctionsDisabledDefaults(t *testing.T) {
 	assert.False(t, cfg.RunningQueries.Disabled, "running_queries should be enabled by default")
 }
 
-func TestConfig_ErrorInfoSessionName(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  FunctionsConfig
-		want string
+func TestConfig_EventSessionNames(t *testing.T) {
+	tests := map[string]struct {
+		configured   string
+		wantDeadlock string
+		wantError    string
 	}{
-		{
-			name: "default session name",
-			cfg:  FunctionsConfig{},
-			want: "netdata_errors",
-		},
-		{
-			name: "explicit session name",
-			cfg: FunctionsConfig{
-				ErrorInfo: ErrorInfoConfig{
-					SessionName: "custom_errors",
-				},
-			},
-			want: "custom_errors",
-		},
+		"not set":         {wantDeadlock: "netdata_deadlocks", wantError: "netdata_errors"},
+		"only spaces":     {configured: "  ", wantDeadlock: "netdata_deadlocks", wantError: "netdata_errors"},
+		"set":             {configured: "custom", wantDeadlock: "custom", wantError: "custom"},
+		"set with spaces": {configured: " custom ", wantDeadlock: "custom", wantError: "custom"},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.cfg.errorInfoSessionName())
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := FunctionsConfig{
+				DeadlockInfo: DeadlockInfoConfig{
+					SessionName: tc.configured,
+				},
+				ErrorInfo: ErrorInfoConfig{
+					SessionName: tc.configured,
+				},
+			}
+			assert.Equal(t, tc.wantDeadlock, cfg.deadlockInfoSessionName())
+			assert.Equal(t, tc.wantError, cfg.errorInfoSessionName())
 		})
 	}
 }

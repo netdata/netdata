@@ -20,8 +20,7 @@ const (
 	sessionChartLimit      = 1000
 	sessionHistoryHelp     = "Running requests and blockers from retained 10-second samples, including idle blockers. " +
 		"Live samples have one row per request. Failed samples and gaps show when recording stopped. " +
-		"SQL Server reports during gaps are best effort. Enable recording with functions.session_history.enabled. " +
-		"WARNING: Query text may contain unmasked literals (potential PII)."
+		"SQL Server reports during gaps are best effort. Enable recording with functions.session_history.enabled. " + queryTextWarning
 
 	// paramJournalSources is the selector of the journal SDK. A page can cover only one stream, so paramServer
 	// replaces it.
@@ -143,30 +142,19 @@ var sessionHistoryViewKeys = []string{
 	sessionhistory.FieldQuery,
 }
 
-func (h *historyHandler) sessionHistory(
-	ctx context.Context,
-	req funcapi.RawMethodRequest,
-) *funcapi.FunctionResponse {
-	params, err := funcapi.ParseRawParams(req)
-	if err != nil {
-		return funcapi.ErrorResponse(400, "%s", err)
-	}
-	stream, selector, failed := h.selectStream(req, params)
-	if failed != nil {
-		return failed
-	}
-	logs := sessionHistoryLogs(stream)
+func sessionHistory(ctx context.Context, req historyRequest) *funcapi.FunctionResponse {
+	logs := sessionHistoryLogs(req.stream)
 	var response *funcapi.FunctionResponse
 	if req.Info {
-		response = logs.HandleRaw(ctx, req)
+		response = logs.HandleRaw(ctx, req.RawMethodRequest)
 	} else {
-		response = readSessionLogs(ctx, stream, logs, req)
+		response = readSessionLogs(ctx, req.stream, logs, req.RawMethodRequest)
 	}
 	raw := response.RawResponse
 	if raw == nil {
 		return response
 	}
-	if stream.ReadOnly() {
+	if req.stream.ReadOnly() {
 		// A terminal has no writer service to confirm a cursor. Offer a single snapshot only.
 		delete(raw, "last_modified")
 		raw["pagination"] = map[string]any{"enabled": false}
@@ -176,7 +164,7 @@ func (h *historyHandler) sessionHistory(
 		raw["accepted_params"] = append(accepted, paramServer)
 	}
 	if req.Info || raw["accepted_params"] != nil {
-		raw["required_params"] = []any{selector.RequiredParam()}
+		raw["required_params"] = []any{req.selector.RequiredParam()}
 	}
 	return response
 }
@@ -219,7 +207,7 @@ func readSessionLogs(
 	}
 
 	from, to := time.UnixMicro(after), time.UnixMicro(end-1)
-	window, err := stream.Window(ctx, from, earliest(to, time.Now()))
+	window, err := stream.Window(ctx, from, earlier(to, time.Now()))
 	if err == nil {
 		err = window.CheckHeads(ctx, stream, from, nil)
 	}

@@ -168,7 +168,8 @@ func reportRoundID(prefix string, reports []blockedProcessReport) string {
 		h.Write(timestamp[:])
 		h.Write(reports[i].digest[:])
 	}
-	return prefix + strconv.FormatInt(reports[0].at.UnixMicro(), 36) + "." + hex.EncodeToString(h.Sum(nil)[:reportRoundDigestSize])
+	first := strconv.FormatInt(reports[0].at.UnixMicro(), 36)
+	return prefix + first + "." + hex.EncodeToString(h.Sum(nil)[:reportRoundDigestSize])
 }
 
 // storedReportRound reads the round start and strips the optional retry suffix.
@@ -206,7 +207,7 @@ func (g *ReportGap) attemptID(round string) string {
 func (s *reportSource) fill(
 	ctx context.Context,
 	gap ReportGap,
-	read *readReports,
+	read *gapReports,
 	databases map[int]string,
 ) (GapFill, error) {
 	fill := GapFill{
@@ -214,7 +215,7 @@ func (s *reportSource) fill(
 	}
 	from, to := gap.ServerFrom, gap.ServerTo
 	ahead := gap.To.Sub(gap.ServerTo) // the clock of the Agent
-	agentTime := func(t time.Time) time.Time { return earliest(later(t.Add(ahead), gap.From), gap.To) }
+	agentTime := func(t time.Time) time.Time { return earlier(later(t.Add(ahead), gap.From), gap.To) }
 
 	threshold := s.threshold(gap)
 	round := max(reportedRound, threshold)

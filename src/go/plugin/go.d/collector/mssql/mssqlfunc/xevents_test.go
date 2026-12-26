@@ -40,7 +40,7 @@ func TestEventFileCreated(t *testing.T) {
 	assert.Zero(t, eventFileCreated("nd.xel"))
 }
 
-func TestEventFileReadTarget(t *testing.T) {
+func TestNewEventFileTarget(t *testing.T) {
 	tests := map[string]struct {
 		configured string
 		wantPath   string
@@ -83,7 +83,7 @@ func TestEventFileReadTarget(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			target := eventFileReadTarget(tc.configured)
+			target := newEventFileTarget(tc.configured)
 			assert.Equal(t, tc.wantPath, target.filePath)
 			assert.Equal(t, tc.wantPrefix, target.filePrefix)
 		})

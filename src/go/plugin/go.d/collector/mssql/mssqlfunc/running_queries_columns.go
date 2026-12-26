@@ -107,7 +107,7 @@ var runningQueriesColumns = slices.Concat(shown(
 			"The statement that runs now. For an idle session, the last text it ran, which may not be the "+
 				"statement that took the lock. The command for a request without text. Empty if a blocker resumed between reads.",
 		),
-		value: func(r *sessionRow) any { return optional(runningQueryText(r)) },
+		value: func(r *sessionRow) any { return optional(r.queryText()) },
 	},
 	textColumn(
 		"Login",
@@ -123,7 +123,7 @@ var runningQueriesColumns = slices.Concat(shown(
 		"Blocked By",
 		"Every session that this one waits for. It is nested under the first. When SQL Server cannot name the "+
 			"session, this tells why.",
-		runningQueryBlockedBy,
+		(*sessionRow).blockedBy,
 	),
 	textColumn(
 		"Wait Type",
@@ -151,8 +151,11 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 ), []runningQueriesColumn{
 	{
-		ColumnMeta: keyColumnMeta("Row ID", "Session and request ID, or only the session ID when no request was sampled"),
-		value:      func(r *sessionRow) any { return runningQueryRowID(r) },
+		ColumnMeta: keyColumnMeta(
+			"Row ID",
+			"Session and request ID, or only the session ID when no request was sampled",
+		),
+		value: func(r *sessionRow) any { return runningQueryRowID(r) },
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{

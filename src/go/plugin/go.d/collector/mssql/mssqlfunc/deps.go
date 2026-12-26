@@ -18,6 +18,29 @@ type Queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// forEachRow runs a statement and calls scan for each row of its result.
+func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, statement string, args ...any) error {
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Major versions of SQL Server.
+const (
+	majorVersion2016 = 13
+	majorVersion2017 = 14
+	majorVersion2022 = 16
+)
+
 // ServerInfo is the server information needed to select diagnostic SQL and permissions.
 type ServerInfo struct {
 	MajorVersion            int

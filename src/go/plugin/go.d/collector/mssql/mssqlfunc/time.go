@@ -50,13 +50,6 @@ func earlier(a, b time.Time) time.Time {
 	return a
 }
 
-func earliest(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
-}
-
 func later(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
