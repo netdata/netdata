@@ -2124,19 +2124,19 @@ One row per deadlock and one per session of it, or one row per kind of deadlock 
 | Waited For | string |  |  | Locks that the session waited for. |
 | Blocked By | string |  |  | Sessions of the deadlock that held what this one waited for. |
 | Wait Time | duration | milliseconds |  | How long the session had waited when SQL Server found the deadlock. |
-| Same Pattern | integer | deadlocks |  | Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified. |
+| Same Pattern | integer |  |  | Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified. |
 | Batch | string |  | hidden | Last batch that the client sent. SQL Server records only its beginning. |
 | Isolation Level | string |  | hidden | Transaction isolation level of the session. |
 | Transaction | string |  | hidden | Name of the transaction. |
-| Open Transactions | integer | transactions | hidden | Transactions that the session had open. |
+| Open Transactions | integer |  | hidden | Transactions that the session had open. |
 | Log Used | integer | bytes | hidden | Transaction log of the session. SQL Server prefers a victim with little. |
 | Deadlock Priority | integer |  | hidden | DEADLOCK_PRIORITY of the session. SQL Server chooses the victim with the lowest value first. |
 | Pattern | string |  | hidden | Identifies the same queries and waits in both views. Empty if any waiting statement is unidentified. |
 | Parent | string |  | hidden | Row ID of the deadlock that the session belongs to. |
 | Row ID | string |  | hidden | Unique row identifier: the time and number of the deadlock, and the session. |
 | Queries | string |  |  | Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name. |
-| Deadlocks | integer | deadlocks |  | Repeated deadlocks: deadlocks in the timeframe with these queries and objects. |
-| Victims | integer | sessions |  | Repeated deadlocks: sessions chosen as deadlock victims. |
+| Deadlocks | integer |  |  | Repeated deadlocks: deadlocks in the timeframe with these queries and objects. |
+| Victims | integer |  |  | Repeated deadlocks: sessions chosen as deadlock victims. |
 | First | timestamp |  |  | Repeated deadlocks: the first one in the timeframe. |
 | Last | timestamp |  |  | Repeated deadlocks: the last one in the timeframe. |
 | Objects | string |  |  | Repeated deadlocks: tables and other objects that the sessions waited for. |

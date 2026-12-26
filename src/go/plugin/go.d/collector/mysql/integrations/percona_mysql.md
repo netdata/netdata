@@ -481,7 +481,7 @@ Query text is truncated at 4096 characters for display purposes.
 | Require Cloud | yes |
 | Performance | Queries the `events_statements_summary_by_digest` table:<br/>• On busy servers with high query throughput, the digest table can grow large<br/>• Default limit of 500 rows balances usefulness with performance |
 | Security | Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only |
-| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
+| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, or the function is disabled (`functions.top_queries.disabled`)<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
 
 #### Prerequisites
 
@@ -501,13 +501,13 @@ Performance Schema must be enabled and statement instrumentation must be configu
    ```
 
 3. The following consumer should be enabled:
-   - `events_statements_summary_by_digest`
+   - `statements_digest`
 
 4. Enable statement consumers if needed:
    ```sql
    UPDATE performance_schema.setup_consumers
    SET ENABLED = 'YES'
-   WHERE NAME LIKE 'events_statements%';
+   WHERE NAME LIKE '%statement%';
    ```
 
    :::info
@@ -559,6 +559,7 @@ The netdata user must have SELECT permission on Performance Schema tables. The s
 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the collection job. | no | First available job |  |
 | Sort By | select | Select the primary sort column. The available options depend on your MySQL/MariaDB version and include metrics like total execution time, number of calls, lock time, errors, rows examined, and more. With the results, they name the day of the first counted statement, such as `Total Execution Time, since 2026-12-20`. Defaults to total execution time. | yes | totalTime |  |
 
 #### Returns
@@ -578,10 +579,6 @@ Aggregated statement statistics from Performance Schema, grouped by query digest
 | Lock Time | duration | milliseconds |  | Total time spent waiting for table locks across all executions. High lock time may indicate contention from concurrent transactions. |
 | Errors | integer |  |  | Total number of times this query pattern resulted in an error. Non-zero values require investigation into the underlying issue. |
 | Warnings | integer |  |  | Total number of times this query pattern generated warnings. Warnings may indicate data type conversions, NULL handling issues, or other non-critical problems. |
-| Error Attribution | string |  |  | Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable). |
-| Error Number | integer |  |  | Most recent error number observed for this query digest (when error attribution is enabled). |
-| SQL State | string |  | hidden | SQLSTATE code for the most recent error (when error attribution is enabled). |
-| Error Message | string |  |  | Most recent error message for this query digest (when error attribution is enabled). |
 | Rows Affected | integer |  |  | Total number of rows modified by INSERT, UPDATE, DELETE, or REPLACE statements. Useful for tracking write workloads. |
 | Rows Sent | integer |  |  | Total number of rows returned to the client by SELECT statements. High values may indicate result sets that are too large. |
 | Rows Examined | integer |  |  | Total number of rows read during query execution. A high ratio of rows examined to rows sent suggests missing or inefficient indexes. |
@@ -609,6 +606,10 @@ Aggregated statement statistics from Performance Schema, grouped by query digest
 | CPU Time | duration | milliseconds |  | Total CPU time consumed across all executions. Available in MySQL 8.0.28+. Helps identify CPU-intensive queries. |
 | Max Controlled Memory | integer |  |  | Maximum memory controlled by the query executor for this query pattern. Available in MySQL 8.0.31+. Helps identify memory-intensive operations. |
 | Max Total Memory | integer |  |  | Maximum total memory used by this query pattern including both controlled and uncontrolled allocations. Available in MySQL 8.0.31+. |
+| Error Attribution | string |  |  | Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable), unavailable (the statement history could not be read, or not within the collector `timeout`). |
+| Error Number | integer |  |  | Most recent error number observed for this query digest (when error attribution is enabled). |
+| SQL State | string |  | hidden | SQLSTATE code for the most recent error (when error attribution is enabled). |
+| Error Message | string |  |  | Most recent error message for this query digest (when error attribution is enabled). |
 
 ### Deadlock Info
 
@@ -630,14 +631,9 @@ Query text is truncated at 4096 characters for display purposes.
 | Require Cloud | yes |
 | Performance | Executes `SHOW ENGINE INNODB STATUS` on demand:<br/>• Not part of regular collection<br/>• Query cost depends on server load and the size of the InnoDB status output |
 | Security | Query text and wait resource strings may include unmasked literal values including sensitive data (PII/secrets):<br/>• SQL literals such as emails, IDs, or tokens<br/>• Schema and table names that may be sensitive in some environments<br/>• Restrict dashboard access to authorized personnel only |
-| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• `deadlock_info_function_enabled` is true<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled |
+| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled (`functions.deadlock_info.disabled`) |
 
 #### Prerequisites
-
-##### Enable deadlock-info function in Netdata
-
-Set `deadlock_info_function_enabled: true` in the `go.d/mysql.conf` job.
-
 
 ##### Grant PROCESS privilege
 
@@ -647,7 +643,9 @@ The monitoring user must have PROCESS privilege to run `SHOW ENGINE INNODB STATU
 
 #### Parameters
 
-This function has no parameters.
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the collection job. | no | First available job |  |
 
 #### Returns
 
@@ -656,17 +654,17 @@ Parsed deadlock participants from the latest detected deadlock. Each row represe
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Row ID | string |  | hidden | Unique row identifier composed of deadlock ID and process ID. |
-| Deadlock ID | string |  |  | Identifier for the deadlock event, used to group participating transactions. |
 | Timestamp | timestamp |  |  | Timestamp of the deadlock event. Parsed from the deadlock section when available; otherwise the function execution time. |
-| Process ID | string |  |  | MySQL thread id of the transaction involved in the deadlock. |
-| Connection ID | integer |  |  | Numeric connection identifier when the process id is numeric. |
-| ECID | integer |  |  | Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency. |
 | Victim | string |  |  | "true" when the transaction was chosen as the deadlock victim and rolled back; otherwise "false". |
 | Query | string |  |  | SQL query text for the transaction involved in the deadlock. Truncated to 4096 characters. |
-| Lock Mode | string |  |  | Lock mode reported for the waiting lock (for example X or S). |
+| Database | string |  |  | Database name when it can be inferred. This may be empty or null depending on the deadlock output. |
+| Lock Mode | string |  |  | Mode of the lock the transaction was waiting for or, if none is reported, of a lock it held: `Exclusive (X)`, `Shared (S)`, `Intent Exclusive (IX)` or `Intent Shared (IS)`. Other modes, such as `AUTO-INC`, are shown as InnoDB reports them. |
 | Lock Status | string |  |  | Lock status for the transaction. WAITING indicates the transaction was waiting on a lock. |
 | Wait Resource | string |  |  | Lock resource line from InnoDB status showing what the transaction was waiting on. |
-| Database | string |  |  | Database name when it can be inferred. This may be empty or null depending on the deadlock output. |
+| Connection ID | integer |  |  | Numeric connection identifier when the process id is numeric. |
+| Process ID | string |  |  | MySQL thread ID of the transaction, or its number in the deadlock (for example `txn-1`) when InnoDB reports no thread. |
+| Deadlock ID | string |  |  | Identifier for the deadlock event, used to group participating transactions. |
+| ECID | integer |  | hidden | Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency. |
 
 ### Error Info
 
@@ -690,18 +688,13 @@ Error messages are truncated by Performance Schema (usually 128 characters).
 | Require Cloud | yes |
 | Performance | Reads Performance Schema statement history tables on demand:<br/>• Not part of regular collection<br/>• Query cost depends on history table size and server load |
 | Security | Error messages and query text may include unmasked literals (PII/secrets).<br/>• Restrict dashboard access to authorized personnel only |
-| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• `error_info_function_enabled` is true<br/>• Performance Schema statement history consumers are enabled (history and/or history_long)<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 when required consumers are not enabled or function disabled<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
+| Availability | Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled, with its statement history consumers (history and/or history_long)<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, the required consumers are not enabled or cannot be read, or the function is disabled (`functions.error_info.disabled`)<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
 
 #### Prerequisites
 
-##### Enable error-info function in Netdata
-
-Set `error_info_function_enabled: true` in the `go.d/mysql.conf` job.
-
-
 ##### Enable statement history consumers
 
-Ensure `events_statements_history` and/or `events_statements_history_long` consumers are enabled.
+Performance Schema must be enabled, with the `events_statements_history` and/or `events_statements_history_long` consumers enabled.
 
 
 ##### Grant SELECT on Performance Schema
@@ -712,7 +705,9 @@ The monitoring user must have SELECT on `performance_schema.*` to read statement
 
 #### Parameters
 
-This function has no parameters.
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the collection job. | no | First available job |  |
 
 #### Returns
 
