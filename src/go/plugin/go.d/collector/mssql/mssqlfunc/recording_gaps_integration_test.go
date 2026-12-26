@@ -36,7 +36,7 @@ func newHistoryLab(t *testing.T, lab *sessionLab) *historyLab {
 	}
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", lab.info.serverStatePermission(), h.login.name))
 	h.login.db.SetMaxIdleConns(0) // a read that uses the pool twice would connect again
-	h.sampler = NewSessionSampler(h.login.db, h.serverInfo)
+	h.sampler = NewSessionSampler(h.login.db)
 	var err error
 	h.stream, err = sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
@@ -47,8 +47,6 @@ func newHistoryLab(t *testing.T, lab *sessionLab) *historyLab {
 	})
 	return h
 }
-
-func (h *historyLab) serverInfo(string, int) ServerInfo { return h.lab.info }
 
 // sample stores a sample that stands for the time since the last one, but not for more than limit.
 func (h *historyLab) sample(t *testing.T, limit time.Duration) *sessionhistory.Sample {
@@ -162,7 +160,7 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 		eventSession := lab.newEventSession(t, `ADD EVENT sqlserver.blocked_process_report
 ADD TARGET package0.event_file (SET filename = N'%[1]s', max_file_size = (5), max_rollover_files = (2))
 WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`)
-		filler := NewGapFiller(h.login.db, h.serverInfo, eventSession)
+		filler := NewGapFiller(h.login.db, eventSession)
 		gapOf := func(from, to *sessionhistory.Sample) sessionhistory.Gap {
 			return sessionhistory.Gap{
 				Time:       to.Time,
@@ -189,7 +187,7 @@ WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`)
 				eventSession: eventSession,
 				maxBytes:     reportReadMaxBytes,
 			}
-			server, err := reader.readServer(t.Context(), h.serverInfo)
+			server, err := reader.readServer(t.Context())
 			require.NoError(t, err)
 			source, reason, err := reader.readSource(t.Context(), server)
 			require.NoError(t, err)

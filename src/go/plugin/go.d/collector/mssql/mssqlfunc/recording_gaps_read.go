@@ -32,10 +32,10 @@ type reportReader struct {
 	maxBytes     int
 }
 
-func (f *reportReader) readServer(ctx context.Context, serverInfo ServerInfoFunc) (sampledServer, error) {
+func (f *reportReader) readServer(ctx context.Context) (sampledServer, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
-	return readSampledServer(ctx, f.db, serverInfo)
+	return readSampledServer(ctx, f.db)
 }
 
 func (f *reportReader) readDatabaseNames(ctx context.Context) (map[int]string, error) {

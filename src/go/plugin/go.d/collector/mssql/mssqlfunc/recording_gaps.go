@@ -21,15 +21,13 @@ const reportSettleTime = 10 * time.Second // after the gap and the event session
 // GapFiller fills gaps of the session history with blocked process reports.
 type GapFiller struct {
 	db           *sql.DB
-	serverInfo   ServerInfoFunc
 	eventSession string
 	maxBytes     int // of XML accepted per read
 }
 
-func NewGapFiller(db *sql.DB, serverInfo ServerInfoFunc, eventSession string) *GapFiller {
+func NewGapFiller(db *sql.DB, eventSession string) *GapFiller {
 	return &GapFiller{
 		db:           db,
-		serverInfo:   serverInfo,
 		eventSession: eventSession,
 		maxBytes:     reportReadMaxBytes,
 	}
@@ -62,7 +60,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	}
 
 	gaps = gaps[:min(len(gaps), ReportReadMaxGaps)]
-	server, err := reader.readServer(ctx, f.serverInfo)
+	server, err := reader.readServer(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the state of the server: %w", err)
 	}

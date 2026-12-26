@@ -11,26 +11,22 @@ import (
 )
 
 const (
-	engineEditionAzureSQLDatabase        = 5
-	engineEditionAzureSQLManagedInstance = 8
-)
-
-const (
 	majorVersion2012 = 11
 	majorVersion2016 = 13
 	majorVersion2019 = 15
 )
 
+// serverInfo adds the properties as read, which tell when a connection reached another server.
 type serverInfo struct {
+	mssqlfunc.ServerInfo
 	version       string
-	majorVersion  int // zero when the version cannot be parsed
 	engineEdition int
 }
 
 func newServerInfo(version string, edition int) *serverInfo {
 	return &serverInfo{
+		ServerInfo:    mssqlfunc.NewServerInfo(version, edition),
 		version:       version,
-		majorVersion:  parseMajorVersion(version),
 		engineEdition: edition,
 	}
 }
@@ -57,7 +53,7 @@ func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) 
 	}
 	if c.serverInfo.CompareAndSwap(nil, info) {
 		c.Debugf("connected to SQL Server version %s (major: %d, engine edition: %d)",
-			info.version, info.majorVersion, info.engineEdition)
+			info.version, info.MajorVersion, info.engineEdition)
 	}
 	return nil
 }
@@ -79,32 +75,13 @@ func (c *Collector) currentServerInfo() serverInfo {
 	return serverInfo{}
 }
 
-// forDiagnostics returns what selects the statements of Functions and the session history.
-func (i serverInfo) forDiagnostics() mssqlfunc.ServerInfo {
-	return mssqlfunc.ServerInfo{
-		MajorVersion:            i.majorVersion,
-		AzureSQLDatabase:        i.engineEdition == engineEditionAzureSQLDatabase,
-		AzureSQLManagedInstance: i.engineEdition == engineEditionAzureSQLManagedInstance,
-	}
-}
-
 // SQL Server 2008 R2 (10.50) added the process CPU counters.
 func (i serverInfo) hasProcessCPU() bool {
-	if i.majorVersion != 10 {
-		return i.majorVersion == 0 || i.majorVersion > 10
+	if i.MajorVersion != 10 {
+		return i.MajorVersion == 0 || i.MajorVersion > 10
 	}
 	_, rest, _ := strings.Cut(i.version, ".")
 	minor, _, _ := strings.Cut(rest, ".")
 	n, _ := strconv.Atoi(minor)
 	return n >= 50
-}
-
-// parseMajorVersion extracts the major version from a string like "16.0.4175.1".
-func parseMajorVersion(version string) int {
-	major, _, _ := strings.Cut(version, ".")
-	v, err := strconv.Atoi(major)
-	if err != nil {
-		return 0
-	}
-	return v
 }

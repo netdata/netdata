@@ -43,7 +43,7 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 		"failover readiness": c.collectAGFailoverReadiness,
 		"page repair":        c.collectAGPageRepair,
 	}
-	if c.currentServerInfo().majorVersion >= majorVersion2019 {
+	if c.currentServerInfo().MajorVersion >= majorVersion2019 {
 		collectors["threads"] = c.collectAGThreads
 	}
 	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {

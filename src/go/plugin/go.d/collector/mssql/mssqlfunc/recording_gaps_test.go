@@ -216,9 +216,21 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 				started = clock(seconds)
 				target = `<EventFileTarget><File name="` + fileName(s.files[len(s.files)-1]) + `"/></EventFileTarget>`
 			}
-			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target, "blocked")
+			rows.AddRow(
+				clock(s.restarted),
+				s.latencyMs,
+				s.file,
+				!s.noEvent,
+				s.filter,
+				started,
+				s.dropped,
+				target,
+				"blocked",
+			)
 		}
-		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked", "blocked_process_report").WillReturnRows(rows)
+		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").
+			WithArgs("blocked", "blocked_process_report").
+			WillReturnRows(rows)
 	}
 	expectSource()
 	expectReports := func(gaps []ReportGap, reports []serverReport, delay time.Duration) {
@@ -258,18 +270,17 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 		}
 	}
 
-	filler := NewGapFiller(db, func(version string, _ int) ServerInfo {
-		var major int
-		_, _ = fmt.Sscanf(version, "%d.", &major)
-		return ServerInfo{
-			MajorVersion: major,
-		}
-	}, "blocked")
+	filler := NewGapFiller(db, "blocked")
 	filler.maxBytes = maxBytes
 	fills, err := filler.Fill(t.Context(), gaps)
 	assert.Equal(t, 1, *connections, "another connection can reach another server")
 	if s.skipCoverage {
-		assert.ErrorContains(t, mock.ExpectationsWereMet(), "SELECT DISTINCT file_name", "the file listing must stay unused")
+		assert.ErrorContains(
+			t,
+			mock.ExpectationsWereMet(),
+			"SELECT DISTINCT file_name",
+			"the file listing must stay unused",
+		)
 	}
 	return fills, time.Since(start), err
 }
@@ -709,7 +720,9 @@ func TestGapFiller_StopsAtLimit(t *testing.T) {
 				first := []serverReport{waits(-890, 52, 51, 22), waits(-900, 52, 51, 12), waits(-880, 52, 51, 32)}
 				server.retry = first[:test.firstGapReports]
 				// SQL can send the later gap before any report from the first one.
-				server.reports = append([]serverReport{waits(-300, 52, 51, 12), waits(-310, 52, 51, 22)}, server.retry...)
+				server.reports = append(
+					[]serverReport{waits(-300, 52, 51, 12), waits(-310, 52, 51, 22)},
+					server.retry...)
 				server.readDelay = test.readDelay
 				gaps := openReportGaps(testGap(start, -1000, -800), testGap(start, -400, -100))
 				fills, _, err := server.fill(t, gaps, 2*len(first[0].xml))
@@ -875,7 +888,14 @@ func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
 		sample := first[0].Samples[0]
 		require.Equal(t, 1, sample.Sessions[0].BlockedSessions)
 		gaps, err := ReportGaps([]sessionhistory.Gap{gap}, func(yield func(sessionhistory.StoredSession, error) bool) {
-			yield(sessionhistory.StoredSession{Event: sessionhistory.EventSession, Sample: sample.Sample, Session: sample.Sessions[0]}, nil)
+			yield(
+				sessionhistory.StoredSession{
+					Event:   sessionhistory.EventSession,
+					Sample:  sample.Sample,
+					Session: sample.Sessions[0],
+				},
+				nil,
+			)
 		})
 		require.NoError(t, err)
 		server.reports = append(server.reports, waits(-490.1, 53, 51, 26))
@@ -1029,7 +1049,7 @@ func TestReportGaps_RejectsInvalidRound(t *testing.T) {
 func TestGapFiller_Errors(t *testing.T) {
 	db, mock := newMockDB(t)
 	mock.ExpectQuery("sys.dm_os_sys_info").WillReturnError(context.DeadlineExceeded)
-	filler := NewGapFiller(db, func(string, int) ServerInfo { return ServerInfo{} }, "blocked")
+	filler := NewGapFiller(db, "blocked")
 	gaps := openReportGaps(testGap(time.Now(), -1000, -100))
 	fills, err := filler.Fill(t.Context(), gaps)
 	require.ErrorIs(t, err, context.DeadlineExceeded)

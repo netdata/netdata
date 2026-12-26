@@ -62,12 +62,9 @@ func (c *Collector) recordSessions(ctx context.Context) {
 	}
 	defer stream.Release(ctx)
 
-	serverInfo := func(version string, edition int) mssqlfunc.ServerInfo {
-		return newServerInfo(version, edition).forDiagnostics()
-	}
 	recorder := &sessionRecorder{
 		Logger:  c.Logger,
-		sampler: mssqlfunc.NewSessionSampler(db, serverInfo),
+		sampler: mssqlfunc.NewSessionSampler(db),
 		stream:  stream,
 		maxAge:  policy.MaxDuration,
 		fill: func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
@@ -78,7 +75,7 @@ func (c *Collector) recordSessions(ctx context.Context) {
 			}
 			defer func() { _ = db.Close() }()
 			eventSession := c.Functions.SessionHistory.BlockedProcessSessionName()
-			return mssqlfunc.NewGapFiller(db, serverInfo, eventSession).Fill(ctx, gaps)
+			return mssqlfunc.NewGapFiller(db, eventSession).Fill(ctx, gaps)
 		},
 	}
 	recorder.run(ctx)

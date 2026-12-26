@@ -406,7 +406,11 @@ func TestSessionRecorder_PendingFailure(t *testing.T) {
 					time.Sleep(sampleEvery)
 					recorder.record(ctx)
 				}
-				assert.Equal(t, []string{"failed 0: SQL Server did not answer in time"}, storedRows(t, &stream.Stream, start))
+				assert.Equal(
+					t,
+					[]string{"failed 0: SQL Server did not answer in time"},
+					storedRows(t, &stream.Stream, start),
+				)
 			})
 		})
 	}
@@ -1016,11 +1020,11 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel", "blocked"))
 		// The batch times out, then the oldest gap times out on its own.
 		for range 2 {
-			mock.ExpectQuery("fn_xe_file_target_read_file").WillDelayFor(time.Minute).WillReturnRows(sqlmock.NewRows(make([]string, 3)))
+			mock.ExpectQuery("fn_xe_file_target_read_file").
+				WillDelayFor(time.Minute).
+				WillReturnRows(sqlmock.NewRows(make([]string, 3)))
 		}
-		filler := mssqlfunc.NewGapFiller(db, func(string, int) mssqlfunc.ServerInfo {
-			return mssqlfunc.ServerInfo{MajorVersion: 16}
-		}, "blocked")
+		filler := mssqlfunc.NewGapFiller(db, "blocked")
 		r := sessionRecorder{
 			Logger: logger.New(), stream: stream, maxAge: time.Hour,
 			resumed: true, last: &sessionhistory.Sample{Time: now}, fill: filler.Fill,
