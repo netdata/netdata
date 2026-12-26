@@ -25,7 +25,7 @@ func TestWorkerExitsWithSupervisor(t *testing.T) {
 		// Force the same handoff as a worker scheduled off the leader thread.
 		runtime.LockOSThread()
 		execProbe := func() {
-			_ = execWorker("/bin/sh", []string{"sh", "-c", stalled})
+			_ = execSupervised("/bin/sh", []string{"sh", "-c", stalled})
 			os.Exit(2)
 		}
 		if unix.Gettid() == os.Getpid() {
@@ -86,7 +86,7 @@ func checkWorkerExit(t *testing.T, stage string) {
 
 func TestWorkerPrivilegesDropped(t *testing.T) {
 	if os.Getenv("NETDATA_JAVA_PRIVILEGE_PROBE") == "1" {
-		if err := workerPrivileges(); err != nil {
+		if err := checkPrivilegesDropped(); err != nil {
 			os.Exit(23)
 		}
 		os.Exit(0)

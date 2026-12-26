@@ -33,9 +33,9 @@ func TestExchange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var sent strings.Builder
 			count := 0
-			got := exchange(&sent, strings.NewReader(tt.response), func(load bool) error {
+			got := exchange(&sent, strings.NewReader(tt.response), func(stage string) error {
 				count++
-				require.Equal(t, count == 2, load)
+				require.Equal(t, count == 2, stage == loadStage)
 				if tt.deny == count {
 					return errors.New("withdrawn")
 				}

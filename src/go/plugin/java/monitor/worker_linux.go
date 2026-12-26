@@ -18,53 +18,48 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// runWorker prepares the agent configuration as the application user, then
+// replaces itself with the Attach client.
 func runWorker(input io.Reader) error {
-	if err := workerPrivileges(); err != nil {
+	if err := checkPrivilegesDropped(); err != nil {
 		return err
 	}
-	var req protocol.AttachRequest
-	if decode(bufio.NewReaderSize(input, maxRequest), &req) != nil || validateRequest(req) != nil ||
-		req.UID != uint32(os.Getuid()) || req.GID != uint32(os.Getgid()) || current(req) != nil {
-		return errors.New("worker request refused")
+	req, err := readWorkerRequest(input)
+	if err != nil {
+		return err
 	}
-	for _, name := range []string{javaAgentJar, javaAgentExtension} {
-		if !visible(req.PID, filepath.Join(bundle(), name)) {
+	for _, name := range []string{agentJar, agentExtension} {
+		if !visible(req.PID, bundlePath(name)) {
 			return errors.New("instrumentation unavailable in target filesystem")
 		}
 	}
-	template, err := os.ReadFile(filepath.Join(bundle(), javaAgentConfig))
+	config, err := writeAgentConfig(req)
 	if err != nil {
 		return err
 	}
-	cert, err := privateFile(req.Certificate)
-	if err != nil {
-		return err
-	}
-	config, err := privateFile(properties(req, string(template), cert))
-	if err != nil || !visible(req.PID, config) || !visible(req.PID, cert) {
-		return errors.New("private configuration unavailable in target filesystem")
-	}
-	java := filepath.Join(bundle(), "runtime/bin/java")
-	args := []string{java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
-		"-cp", filepath.Join(bundle(), "attach"), "NetdataAttach",
-		strconv.Itoa(req.PID), filepath.Join(bundle(), javaAgentJar), config}
+	java := bundlePath(bundledJava)
 	// Only the two one-word grants remain on stdin. The target's JVM reads
 	// credentials from the sealed files, never argv or the environment.
-	return execWorker(java, args)
+	return execSupervised(java, []string{
+		java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
+		"-cp", bundlePath(attachClientDir), attachClientClass,
+		strconv.Itoa(req.PID), bundlePath(agentJar), config,
+	})
 }
 
-func workerPrivileges() error {
+func checkPrivilegesDropped() error {
 	if os.Getuid() == 0 || os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
 		return errors.New("worker credentials are not dropped")
 	}
-	status, err := os.ReadFile("/proc/self/status")
+	data, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return err
 	}
-	if _, _, err = credentials(string(status)); err != nil {
+	status := string(data)
+	if _, _, err := parseCredentials(status); err != nil {
 		return err
 	}
-	for _, line := range strings.Split(string(status), "\n") {
+	for line := range strings.SplitSeq(status, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
@@ -87,21 +82,32 @@ func workerPrivileges() error {
 	return nil
 }
 
+func readWorkerRequest(input io.Reader) (protocol.AttachRequest, error) {
+	req, err := readRequest(bufio.NewReaderSize(input, maxRequest))
+	if err != nil || validateRequest(req) != nil ||
+		req.UID != uint32(os.Getuid()) || req.GID != uint32(os.Getgid()) || checkTarget(req) != nil {
+		return protocol.AttachRequest{}, errors.New("worker request refused")
+	}
+	return req, nil
+}
+
+// visible reports whether the target opens the same regular file at this path.
 func visible(pid int, path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	installed, err := file.Stat()
-	if err != nil || !installed.Mode().IsRegular() {
+	own, err := file.Stat()
+	if err != nil || !own.Mode().IsRegular() {
 		return false
 	}
 	target, err := os.Stat(filepath.Join(procfs.Root, strconv.Itoa(pid), "root", path))
-	return err == nil && os.SameFile(installed, target)
+	return err == nil && os.SameFile(own, target)
 }
 
-func execWorker(path string, args []string) error {
+// execSupervised replaces the worker with a program that dies with the supervisor.
+func execSupervised(path string, args []string) error {
 	// Linux tracks the parent-death signal per thread. Go may exec the JVM
 	// on a different thread from the one created by the supervisor.
 	runtime.LockOSThread()
@@ -109,5 +115,5 @@ func execWorker(path string, args []string) error {
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0, 0, 0); err != nil {
 		return err
 	}
-	return syscall.Exec(path, args, []string{"LANG=C", "LC_ALL=C"})
+	return syscall.Exec(path, args, workerEnv)
 }

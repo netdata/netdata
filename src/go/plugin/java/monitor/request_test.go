@@ -57,8 +57,8 @@ func TestAttachRequest(t *testing.T) {
 	req := testRequest(t)
 	input := new(bytes.Buffer)
 	require.NoError(t, json.NewEncoder(input).Encode(req))
-	var got protocol.AttachRequest
-	require.NoError(t, decode(bufio.NewReaderSize(input, maxRequest), &got))
+	got, err := readRequest(bufio.NewReaderSize(input, maxRequest))
+	require.NoError(t, err)
 	require.Equal(t, req, got)
 	require.NoError(t, validateRequest(got))
 	for name, change := range map[string]func(*protocol.AttachRequest){
@@ -86,11 +86,13 @@ func TestAttachFraming(t *testing.T) {
 		"too large":       "{}" + strings.Repeat(" ", maxRequest-2) + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Error(t, decode(bufio.NewReaderSize(strings.NewReader(frame), maxRequest), new(protocol.AttachRequest)))
+			_, err := readRequest(bufio.NewReaderSize(strings.NewReader(frame), maxRequest))
+			require.Error(t, err)
 		})
 	}
 	frame := "{}" + strings.Repeat(" ", maxRequest-3) + "\n"
-	require.NoError(t, decode(bufio.NewReaderSize(strings.NewReader(frame), maxRequest), new(protocol.AttachRequest)))
+	_, err := readRequest(bufio.NewReaderSize(strings.NewReader(frame), maxRequest))
+	require.NoError(t, err)
 }
 
 func TestAttachInputDeadline(t *testing.T) {
@@ -98,9 +100,9 @@ func TestAttachInputDeadline(t *testing.T) {
 	require.NoError(t, err)
 	defer reader.Close()
 	defer writer.Close()
-	var req protocol.AttachRequest
 	started := time.Now()
-	require.Error(t, decodeWithTimeout(bufio.NewReaderSize(reader, maxRequest), &req, 50*time.Millisecond))
+	_, err = readRequestWithin(bufio.NewReaderSize(reader, maxRequest), 50*time.Millisecond)
+	require.Error(t, err)
 	require.Less(t, time.Since(started), time.Second)
 }
 
@@ -115,8 +117,9 @@ func TestCancellationPipe(t *testing.T) {
 			defer cancel()
 			require.NoError(t, json.NewEncoder(w).Encode(testRequest(t)))
 			reader := bufio.NewReaderSize(r, maxRequest)
-			require.NoError(t, decodeWithTimeout(reader, new(protocol.AttachRequest), time.Second))
-			go cancelOnEOF(reader, cancel)
+			_, err = readRequestWithin(reader, time.Second)
+			require.NoError(t, err)
+			go cancelOnWithdrawal(reader, cancel)
 			require.NoError(t, ctx.Err())
 			if test == "EOF" {
 				require.NoError(t, w.Close())

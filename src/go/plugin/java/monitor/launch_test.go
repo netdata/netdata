@@ -26,7 +26,7 @@ func TestApplication(t *testing.T) {
 		"malformed":         {[]string{"java", "-jar"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, reason := application([]byte(strings.Join(tt.args, "\x00") + "\x00"))
+			got, reason := parseLaunch([]byte(strings.Join(tt.args, "\x00") + "\x00"))
 			if tt.want == "" {
 				require.NotEmpty(t, reason)
 				require.Equal(t, "java", got)
@@ -36,7 +36,7 @@ func TestApplication(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
-	_, reason := application([]byte("java\x00-jar\x00app.jar"))
+	_, reason := parseLaunch([]byte("java\x00-jar\x00app.jar"))
 	require.NotEmpty(t, reason)
 	require.Len(t, displayName(strings.Repeat("a", 200)), 128)
 }

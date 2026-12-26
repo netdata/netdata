@@ -13,35 +13,55 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
+// Installed files, relative to the bundle directory.
 const (
-	javaAgentJar       = "opentelemetry-javaagent.jar"
-	javaAgentExtension = "netdata-javaagent-extension.jar"
-	javaAgentConfig    = "opentelemetry-javaagent.properties"
+	bundledJava       = "runtime/bin/java"
+	attachClientDir   = "attach"
+	attachClientClass = "NetdataAttach"
+	agentJar          = "opentelemetry-javaagent.jar"
+	agentExtension    = "netdata-javaagent-extension.jar"
+	agentProperties   = "opentelemetry-javaagent.properties"
+	versionsFile      = "VERSIONS"
 )
 
-func bundle() string { return filepath.Join(buildinfo.StockDataDir, "java") }
+// expectedVersions matches the file that packaging/java/build-bundle.cmake writes.
+var expectedVersions = fmt.Sprintf(`Temurin JDK 21.0.12.1+1
+OpenTelemetry Java agent 2.34.0
+Netdata Java agent extension 1.0
+Netdata Java protocol %d
+`, protocol.Version)
+
+const maxVersionsSize = 1024
+
+func bundleDir() string { return filepath.Join(buildinfo.StockDataDir, "java") }
+
+func bundlePath(name string) string { return filepath.Join(bundleDir(), name) }
 
 func checkBundle() error {
-	if !filepath.IsAbs(bundle()) {
+	if !filepath.IsAbs(bundleDir()) {
 		return errors.New("Missing Java bundle path")
 	}
 	for _, name := range []string{
-		"runtime/bin/java", "attach/NetdataAttach.class", "VERSIONS",
-		javaAgentJar, javaAgentExtension, javaAgentConfig,
+		bundledJava,
+		filepath.Join(attachClientDir, attachClientClass+".class"),
+		versionsFile,
+		agentJar,
+		agentExtension,
+		agentProperties,
 	} {
-		if err := trusted(filepath.Join(bundle(), name)); err != nil {
+		if err := checkTrusted(bundlePath(name)); err != nil {
 			return err
 		}
 	}
-	versions, err := readBounded(filepath.Join(bundle(), "VERSIONS"), 1024)
-	expected := fmt.Sprintf("Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 1.0\nNetdata Java protocol %d\n", protocol.Version)
-	if err != nil || string(versions) != expected {
+	versions, err := readBounded(bundlePath(versionsFile), maxVersionsSize)
+	if err != nil || string(versions) != expectedVersions {
 		return errors.New("Incompatible Java monitoring bundle")
 	}
 	return nil
 }
 
-func trusted(path string) error {
+// checkTrusted requires that only root can replace the path or any of its parents.
+func checkTrusted(path string) error {
 	for {
 		info, err := os.Lstat(path)
 		if err != nil {

@@ -10,40 +10,60 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// Require separate grants for contacting the JVM and for loading the agent.
-// A worker may only return a fixed status, never arbitrary target-controlled text.
-func exchange(input io.Writer, output io.Reader, grant func(bool) error) protocol.AttachResult {
-	scanner := bufio.NewScanner(io.LimitReader(output, 256))
-	for _, stage := range []string{"CONTACT", "LOAD"} {
-		if !scanner.Scan() {
+// Words shared with the Attach client, src/collectors/java.plugin/NetdataAttach.java.
+// It announces each stage and continues only when the supervisor repeats the word.
+// It ends with an acknowledgement or the reason for refusing the application.
+const (
+	contactStage = "CONTACT"
+	loadStage    = "LOAD"
+
+	loadAcknowledged = "ACK"
+
+	unsupportedStack     = "STACK"
+	conflictingTelemetry = "CONFIG"
+	unsupportedJVM       = "JDK"
+)
+
+const maxWorkerOutput = 256
+
+// exchange requires separate grants for contacting the JVM and for loading the
+// agent. Its result never contains worker output, which the target can control.
+func exchange(input io.Writer, output io.Reader, grant func(stage string) error) protocol.AttachResult {
+	words := bufio.NewScanner(io.LimitReader(output, maxWorkerOutput))
+	for _, stage := range []string{contactStage, loadStage} {
+		if !words.Scan() {
 			return result(protocol.Blocked, "Worker stopped before loading")
 		}
-		if scanner.Text() != stage {
-			switch scanner.Text() {
-			case "STACK":
-				return result(protocol.Blocked, "Unsupported Spring Boot, Tomcat or HikariCP application")
-			case "CONFIG":
-				return result(protocol.Blocked, "Existing instrumentation or conflicting telemetry configuration")
-			case "JDK":
-				return result(protocol.Blocked, "Unsupported JVM version or vendor")
-			default:
-				return result(protocol.Blocked, "JVM or instrumentation unavailable")
-			}
+		if words.Text() != stage {
+			return result(protocol.Blocked, refusalDetail(words.Text()))
 		}
-		if err := grant(stage == "LOAD"); err != nil {
+		if err := grant(stage); err != nil {
 			return result(protocol.Blocked, err.Error())
 		}
 		if _, err := fmt.Fprintln(input, stage); err != nil {
-			if stage == "CONTACT" {
+			if stage == contactStage {
 				return result(protocol.Blocked, "Worker stopped before loading")
 			}
 			return result(protocol.Unknown, "Load handoff interrupted, no automatic retry")
 		}
 	}
-	if scanner.Scan() && scanner.Text() == "ACK" {
+	if words.Scan() && words.Text() == loadAcknowledged {
 		return result(protocol.Attached, "Agent load acknowledged")
 	}
 	return result(protocol.Unknown, "Agent load outcome unknown, no automatic retry")
+}
+
+func refusalDetail(word string) string {
+	switch word {
+	case unsupportedStack:
+		return "Unsupported Spring Boot, Tomcat or HikariCP application"
+	case conflictingTelemetry:
+		return "Existing instrumentation or conflicting telemetry configuration"
+	case unsupportedJVM:
+		return "Unsupported JVM version or vendor"
+	default:
+		return "JVM or instrumentation unavailable"
+	}
 }
 
 func result(status, detail string) protocol.AttachResult {

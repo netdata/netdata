@@ -3,73 +3,92 @@
 package monitor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-func discover(ctx context.Context, root, history string) (protocol.Discovery, error) {
-	out := protocol.Discovery{Version: protocol.DiscoveryVersion, Processes: []protocol.Process{}}
-	boot, err := procfs.BootID(root)
+// Unrelated processes can greatly outnumber JVMs, so procfs is read in batches.
+const procfsBatch = 256
+
+var errTooManyProcesses = errors.New("Java discovery response exceeds process limit")
+
+// discover reports every JVM together with the evidence of prior loads.
+func discover(ctx context.Context, procRoot, markersDir string) (protocol.Discovery, error) {
+	boot, err := procfs.BootID(procRoot)
 	if err != nil {
-		return out, err
+		return protocol.Discovery{}, err
 	}
-	dir, err := os.Open(root)
+	processes, err := scan(ctx, procRoot, boot)
 	if err != nil {
-		return out, err
+		return protocol.Discovery{}, err
+	}
+	markers, err := liveMarkers(ctx, procRoot, markersDir, boot)
+	if err != nil {
+		return protocol.Discovery{}, err
+	}
+	processes = mergeMarkers(processes, markers)
+	if len(processes) > protocol.MaxProcesses {
+		return protocol.Discovery{}, errTooManyProcesses
+	}
+	slices.SortFunc(processes, func(a, b protocol.Process) int { return cmp.Compare(a.PID, b.PID) })
+	return protocol.Discovery{Version: protocol.DiscoveryVersion, Processes: processes}, nil
+}
+
+// scan skips processes that cannot be inspected. They may have exited meanwhile.
+func scan(ctx context.Context, procRoot, boot string) ([]protocol.Process, error) {
+	dir, err := os.Open(procRoot)
+	if err != nil {
+		return nil, err
 	}
 	defer dir.Close()
-	// Stream procfs in batches: only Java rows count towards the response,
-	// but unrelated processes can greatly outnumber those rows.
+	processes := []protocol.Process{}
 	for {
-		entries, err := dir.ReadDir(256)
+		entries, err := dir.ReadDir(procfsBatch)
 		if err == io.EOF {
-			break
+			return processes, nil
 		}
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
-				return protocol.Discovery{}, err
+				return nil, err
 			}
 			pid, err := strconv.Atoi(entry.Name())
 			if err != nil || pid <= 0 {
 				continue
 			}
-			p, err := inspect(root, pid, boot)
+			p, err := inspect(procRoot, pid, boot)
 			if err != nil || p == nil {
 				continue
 			}
-			if len(out.Processes) == protocol.MaxProcesses {
-				return protocol.Discovery{}, errors.New("Java discovery response exceeds process limit")
+			if len(processes) == protocol.MaxProcesses {
+				return nil, errTooManyProcesses
 			}
-			out.Processes = append(out.Processes, *p)
+			processes = append(processes, *p)
 		}
 	}
-	markers, err := liveAttempts(ctx, root, history, boot)
-	if err != nil {
-		return protocol.Discovery{}, err
-	}
-	for i := range out.Processes {
-		p := &out.Processes[i]
+}
+
+// mergeMarkers flags the marked processes and appends the markers that match none of them.
+func mergeMarkers(processes []protocol.Process, markers map[int]protocol.Process) []protocol.Process {
+	for i := range processes {
+		p := &processes[i]
 		if marker, ok := markers[p.PID]; ok && marker.StartTime == p.StartTime {
 			p.PriorLoad = true
 			delete(markers, p.PID)
 		}
 	}
-	if len(out.Processes)+len(markers) > protocol.MaxProcesses {
-		return protocol.Discovery{}, errors.New("Java discovery response exceeds process limit")
-	}
 	for _, marker := range markers {
-		out.Processes = append(out.Processes, marker)
+		processes = append(processes, marker)
 	}
-	sort.Slice(out.Processes, func(i, j int) bool { return out.Processes[i].PID < out.Processes[j].PID })
-	return out, nil
+	return processes
 }

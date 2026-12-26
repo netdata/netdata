@@ -10,57 +10,76 @@ import (
 	"strings"
 )
 
-// A point-in-time eligibility floor. The agent can consume more than this
-// after load, and concurrent applications can use the same headroom.
+const cgroupfsRoot = "/sys/fs/cgroup"
+
+// A point-in-time eligibility floor in bytes. The agent can consume more than
+// this after load, and concurrent applications can use the same headroom.
 const minimumFree = 96 << 20
 
-func headroom(proc, cgroups string, pid int) bool {
-	mem, err := os.ReadFile(filepath.Join(proc, "meminfo"))
-	if err != nil {
+// hasHeadroom checks the host and every memory limit enclosing the process.
+// Unreadable or unexpected values count as no headroom.
+func hasHeadroom(procRoot, cgroupRoot string, pid int) bool {
+	if !hostHasHeadroom(procRoot) {
 		return false
 	}
-	var available uint64
-	for line := range strings.SplitSeq(string(mem), "\n") {
-		if strings.HasPrefix(line, "MemAvailable:") {
-			if _, err := fmt.Sscanf(line, "MemAvailable: %d kB", &available); err != nil {
-				return false
-			}
-			break
+	group, ok := cgroupPath(procRoot, pid)
+	if !ok {
+		return false
+	}
+	for ; group != "/"; group = filepath.Dir(group) {
+		if !cgroupHasHeadroom(filepath.Join(cgroupRoot, group)) {
+			return false
 		}
 	}
-	if available < minimumFree/1024 {
-		return false
-	}
-	// Supported hosts use cgroup v2. Check every enclosing memory limit.
-	data, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "cgroup"))
+	return true
+}
+
+func hostHasHeadroom(procRoot string) bool {
+	meminfo, err := os.ReadFile(filepath.Join(procRoot, "meminfo"))
 	if err != nil {
 		return false
+	}
+	for line := range strings.SplitSeq(string(meminfo), "\n") {
+		if !strings.HasPrefix(line, "MemAvailable:") {
+			continue
+		}
+		var availableKB uint64
+		_, err := fmt.Sscanf(line, "MemAvailable: %d kB", &availableKB)
+		return err == nil && availableKB >= minimumFree/1024
+	}
+	return false
+}
+
+// cgroupPath returns the cgroup v2 path of a process. Supported hosts have no other hierarchy.
+func cgroupPath(procRoot string, pid int) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return "", false
 	}
 	path, ok := strings.CutPrefix(strings.TrimSuffix(string(data), "\n"), "0::")
 	if !ok || !filepath.IsAbs(path) || strings.Contains(path, "\n") || filepath.Clean(path) != path {
+		return "", false
+	}
+	return path, true
+}
+
+func cgroupHasHeadroom(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+	if err != nil {
 		return false
 	}
-	for path != "/" {
-		dir := filepath.Join(cgroups, path)
-		maxBytes, err := os.ReadFile(filepath.Join(dir, "memory.max"))
-		if err != nil {
-			return false
-		}
-		if max := strings.TrimSpace(string(maxBytes)); max != "max" {
-			limit, err := strconv.ParseUint(max, 10, 64)
-			if err != nil {
-				return false
-			}
-			cur, err := os.ReadFile(filepath.Join(dir, "memory.current"))
-			if err != nil {
-				return false
-			}
-			used, err := strconv.ParseUint(strings.TrimSpace(string(cur)), 10, 64)
-			if err != nil || used >= limit || limit-used < minimumFree {
-				return false
-			}
-		}
-		path = filepath.Dir(path)
+	maximum := strings.TrimSpace(string(data))
+	if maximum == "max" {
+		return true
 	}
-	return true
+	limit, err := strconv.ParseUint(maximum, 10, 64)
+	if err != nil {
+		return false
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "memory.current"))
+	if err != nil {
+		return false
+	}
+	used, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	return err == nil && used < limit && limit-used >= minimumFree
 }

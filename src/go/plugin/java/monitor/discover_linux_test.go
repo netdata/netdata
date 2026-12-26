@@ -29,7 +29,7 @@ func TestDiscoveryWithdrawnByPipeClosure(t *testing.T) {
 	defer r.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go cancelOnEOF(bufio.NewReader(r), cancel)
+	go cancelOnWithdrawal(bufio.NewReader(r), cancel)
 	require.NoError(t, w.Close())
 	select {
 	case <-ctx.Done():
@@ -38,7 +38,7 @@ func TestDiscoveryWithdrawnByPipeClosure(t *testing.T) {
 	}
 	_, err = discover(ctx, proc, history)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = liveAttempts(ctx, proc, history, "boot")
+	_, err = liveMarkers(ctx, proc, history, "boot")
 	require.ErrorIs(t, err, context.Canceled)
 	require.FileExists(t, marker, "withdrawn discovery must not retire markers")
 }
@@ -76,7 +76,7 @@ func TestDiscoverNativeBoundary(t *testing.T) {
 	require.True(t, p.Eligible)
 	require.Equal(t, protocol.DiscoveryVersion, found.Version)
 	require.False(t, p.PriorLoad)
-	require.NoError(t, reserve(history, protocol.AttachRequest{PID: p.PID, StartTime: p.StartTime}))
+	require.NoError(t, createMarker(history, p.PID, p.StartTime))
 	prior, err := discover(t.Context(), root, history)
 	require.NoError(t, err)
 	marked := p
@@ -88,7 +88,7 @@ func TestDiscoverNativeBoundary(t *testing.T) {
 	require.False(t, young.Eligible)
 	require.Equal(t, "Waiting for JVM startup", young.Reason)
 	write("uptime", "133.45 0.00\n")
-	write("42/cmdline", "java\x00-jar\x00orders.jar\x00"+strings.Repeat("x", maxCommand))
+	write("42/cmdline", "java\x00-jar\x00orders.jar\x00"+strings.Repeat("x", maxCmdline))
 	long, err := inspect(root, 42, p.BootID)
 	require.NoError(t, err)
 	require.False(t, long.Eligible)

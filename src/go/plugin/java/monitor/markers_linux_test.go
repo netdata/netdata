@@ -25,16 +25,16 @@ func TestAttemptLifetime(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			proc, dir := t.TempDir(), t.TempDir()
-			require.NoError(t, reserve(dir, req))
-			require.Error(t, reserve(dir, req))
+			require.NoError(t, createMarker(dir, req.PID, req.StartTime))
+			require.Error(t, createMarker(dir, req.PID, req.StartTime))
 			if tt.stat != "" {
 				require.NoError(t, os.Mkdir(filepath.Join(proc, "42"), 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(proc, "42/stat"), []byte(tt.stat), 0600))
 			}
-			live, err := liveAttempts(t.Context(), proc, dir, req.BootID)
+			live, err := liveMarkers(t.Context(), proc, dir, req.BootID)
 			require.NoError(t, err)
 			require.Equal(t, !tt.retire, live[req.PID].PriorLoad)
-			require.Equal(t, tt.retire, reserve(dir, req) == nil)
+			require.Equal(t, tt.retire, createMarker(dir, req.PID, req.StartTime) == nil)
 		})
 	}
 }

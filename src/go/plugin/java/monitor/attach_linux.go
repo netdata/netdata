@@ -15,67 +15,103 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Environment of the worker and of the Attach client that replaces it.
+var workerEnv = []string{"LANG=C", "LC_ALL=C"}
+
 func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-	if err := allowed(ctx, req); err != nil {
+	if err := checkAdmission(ctx, req); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
 	if err := checkBundle(); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
-	if err := checkAttempt(req); err != nil {
+	if err := checkUnmarked(req); err != nil {
 		return result(protocol.Unknown, err.Error())
 	}
-	cmd := exec.Command("/proc/self/exe", "worker")
-	cmd.Env = []string{"LANG=C", "LC_ALL=C"}
-	cmd.Dir = "/"
+	return attachWithWorker(ctx, req)
+}
+
+func attachWithWorker(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+	worker := exec.Command("/proc/self/exe", workerOperation)
+	worker.Env = workerEnv
+	worker.Dir = "/"
 	credentials := &syscall.Credential{Uid: req.UID, Gid: req.GID, Groups: []uint32{}}
-	input, err := cmd.StdinPipe()
+	input, err := worker.StdinPipe()
 	if err != nil {
 		return result(protocol.Blocked, "Cannot start worker")
 	}
 	defer input.Close()
-	output, err := cmd.StdoutPipe()
+	output, err := worker.StdoutPipe()
 	if err != nil {
 		return result(protocol.Blocked, "Cannot start worker")
 	}
 	defer output.Close()
-	// The fork/exec thread passes no_new_privs to every worker thread and the JVM.
+
+	// The restrictions apply to this OS thread only. Stay on it until it has
+	// forked the worker, which passes them on to all its threads and the JVM.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	var capabilities [2]unix.CapUserData
-	if err := unix.Capget(&header, &capabilities[0]); err != nil {
-		return result(protocol.Blocked, "Cannot inspect attachment capabilities")
+	if err := restrictThread(); err != nil {
+		return result(protocol.Blocked, err.Error())
 	}
-	capabilities[0].Inheritable, capabilities[1].Inheritable = 0, 0
-	if unix.Capset(&header, &capabilities[0]) != nil || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
-		return result(protocol.Blocked, "Cannot restrict attachment privileges")
-	}
-	r := result(protocol.Blocked, "Worker failed before attachment")
-	err = supervise(ctx, cmd, credentials, func() {
+
+	outcome := result(protocol.Blocked, "Worker failed before attachment")
+	err = supervise(ctx, worker, credentials, func() {
 		defer input.Close()
 		if json.NewEncoder(input).Encode(req) != nil {
 			return
 		}
-		r = exchange(input, output, func(load bool) error {
-			if err := checkBundle(); err != nil {
-				return err
-			}
-			if load {
-				if err := recordAttempt(req); err != nil {
-					return err
-				}
-			}
-			return allowed(ctx, req)
+		outcome = exchange(input, output, func(stage string) error {
+			return grantStage(ctx, req, stage)
 		})
 	})
-	if err != nil && r.Status == protocol.Attached {
+	if err != nil && outcome.Status == protocol.Attached {
 		return result(protocol.Unknown, "Acknowledgement interrupted after load")
 	}
-	return r
+	return outcome
 }
 
-func current(req protocol.AttachRequest) error {
+func restrictThread() error {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var capabilities [2]unix.CapUserData
+	if err := unix.Capget(&header, &capabilities[0]); err != nil {
+		return errors.New("Cannot inspect attachment capabilities")
+	}
+	capabilities[0].Inheritable, capabilities[1].Inheritable = 0, 0
+	if unix.Capset(&header, &capabilities[0]) != nil || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
+		return errors.New("Cannot restrict attachment privileges")
+	}
+	return nil
+}
+
+// grantStage records the load marker before the final admission check. An
+// interruption after that point can only prevent a load, never repeat one.
+func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) error {
+	if err := checkBundle(); err != nil {
+		return err
+	}
+	if stage == loadStage {
+		if err := recordMarker(req); err != nil {
+			return err
+		}
+	}
+	return checkAdmission(ctx, req)
+}
+
+func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {
+	if err := checkTarget(req); err != nil {
+		return err
+	}
+	if !hasHeadroom(procfs.Root, cgroupfsRoot, req.PID) {
+		return errors.New("Insufficient or unknown host or cgroup memory headroom")
+	}
+	if withdrawn(ctx) {
+		return errors.New("Activation cancelled")
+	}
+	return nil
+}
+
+func checkTarget(req protocol.AttachRequest) error {
 	boot, err := procfs.BootID(procfs.Root)
 	if err != nil || boot != req.BootID {
 		return errors.New("Host boot identity changed")
@@ -88,19 +124,10 @@ func current(req protocol.AttachRequest) error {
 	return nil
 }
 
-func allowed(ctx context.Context, req protocol.AttachRequest) error {
-	if err := current(req); err != nil {
-		return err
-	}
-	if !headroom(procfs.Root, "/sys/fs/cgroup", req.PID) {
-		return errors.New("Insufficient or unknown host or cgroup memory headroom")
-	}
-	// Also check the pipe synchronously, including when the EOF watcher has
-	// not yet been scheduled following a parent crash.
-	fds := []unix.PollFd{{Fd: 0, Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	if n != 0 || err != nil || ctx.Err() != nil {
-		return errors.New("Activation cancelled")
-	}
-	return nil
+// withdrawn also checks the request pipe synchronously, because the goroutine
+// watching it may not have been scheduled yet following a caller crash.
+func withdrawn(ctx context.Context) bool {
+	stdin := []unix.PollFd{{Fd: 0, Events: unix.POLLIN}}
+	n, err := unix.Poll(stdin, 0)
+	return n != 0 || err != nil || ctx.Err() != nil
 }

@@ -14,12 +14,12 @@ import (
 
 func TestPrivateFiles(t *testing.T) {
 	req := testRequest(t)
-	data := properties(req, "otel.traces.exporter=none", "/proc/42/fd/8")
+	data := renderAgentConfig(req, "otel.traces.exporter=none", "/proc/42/fd/8")
 	require.Contains(t, data, "otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:19997/v1/metrics\n")
 	require.Contains(t, data, "otel.exporter.otlp.metrics.headers=x-netdata-java-token="+req.Token+"\n")
 	require.Contains(t, data, "otel.exporter.otlp.metrics.certificate=/proc/42/fd/8\n")
 	require.Contains(t, data, "otel.resource.attributes=service.instance.id="+req.BootID+"-42:1\n")
-	path, err := privateFile(data)
+	path, err := writeSealed(data)
 	require.NoError(t, err)
 	descriptor, err := strconv.Atoi(filepath.Base(path))
 	require.NoError(t, err)

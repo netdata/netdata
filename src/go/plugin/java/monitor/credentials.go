@@ -4,50 +4,55 @@ package monitor
 
 import (
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 )
 
 var errMixedCredentials = errors.New("mixed process credentials are unsupported")
 
-func credentials(status string) (uid, gid uint32, err error) {
-	seen := 0
-	mixed := false
-	for _, line := range strings.Split(status, "\n") {
+// parseCredentials returns the effective IDs from a procfs status file. It also
+// returns them with errMixedCredentials when the real, effective, saved and
+// filesystem IDs differ.
+func parseCredentials(status string) (uid, gid uint32, err error) {
+	var hasUID, hasGID, mixed bool
+	for line := range strings.SplitSeq(status, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 0 || (f[0] != "Uid:" && f[0] != "Gid:") {
 			continue
 		}
-		if len(f) != 5 {
-			return 0, 0, fmt.Errorf("invalid credentials")
+		id, same, err := parseIDs(f[1:])
+		if err != nil {
+			return 0, 0, err
 		}
-		var ids [4]uint32
-		for i, v := range f[1:] {
-			id, e := strconv.ParseUint(v, 10, 32)
-			if e != nil {
-				return 0, 0, e
-			}
-			ids[i] = uint32(id)
-		}
-		for _, id := range ids {
-			if id != ids[1] {
-				mixed = true
-			}
-		}
+		mixed = mixed || !same
 		if f[0] == "Uid:" {
-			uid = ids[1]
-			seen |= 1
+			uid, hasUID = id, true
 		} else {
-			gid = ids[1]
-			seen |= 2
+			gid, hasGID = id, true
 		}
 	}
-	if seen != 3 {
-		return 0, 0, fmt.Errorf("missing credentials")
+	if !hasUID || !hasGID {
+		return 0, 0, errors.New("missing credentials")
 	}
 	if mixed {
 		return uid, gid, errMixedCredentials
 	}
 	return uid, gid, nil
+}
+
+// parseIDs reads the real, effective, saved and filesystem IDs, in this order.
+func parseIDs(fields []string) (effective uint32, same bool, err error) {
+	if len(fields) != 4 {
+		return 0, false, errors.New("invalid credentials")
+	}
+	var ids [4]uint32
+	for i, field := range fields {
+		id, err := strconv.ParseUint(field, 10, 32)
+		if err != nil {
+			return 0, false, err
+		}
+		ids[i] = uint32(id)
+	}
+	effective = ids[1]
+	return effective, ids == [4]uint32{effective, effective, effective, effective}, nil
 }
