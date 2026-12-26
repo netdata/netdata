@@ -60,6 +60,9 @@ You can also install Netdata directly without connecting to Netdata Cloud. Choos
 **GCP** - Deploy on Google Cloud Platform
 [→ Install on GCP](/packaging/installer/methods/gcp.md)
 
+**Weeny Cloud** - Deploy the Netdata Agent with Docker on a cloud VM
+[→ Install on Weeny Cloud](https://weeny.cloud/deploy/netdata) · [Installation guide](https://weeny.cloud/recipes/netdata)
+
 ## Verify Your Installation
 
 If the installation completed but nothing appears in your dashboard, work through this checklist:
