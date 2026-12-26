@@ -60,13 +60,6 @@ func isPermissionError(err error) bool {
 		case 229, 297, 916:
 			return true
 		}
-		if permissionMessage := strings.ToLower(sqlErr.Message); permissionMessage != "" {
-			if strings.Contains(permissionMessage, "view server state") ||
-				strings.Contains(permissionMessage, "permission") ||
-				strings.Contains(permissionMessage, "denied") {
-				return true
-			}
-		}
 	}
 
 	msg := strings.ToLower(err.Error())

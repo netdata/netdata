@@ -219,21 +219,17 @@ func readSessionLogs(
 	if failed != nil {
 		return failed
 	}
-	var current *eventjournal.QueryView
 	if !readOnly {
 		inventory, err := stream.Inventory(ctx)
 		if err != nil {
 			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
 		}
-		current = before.WithFiles(inventory.Files)
-	}
-	for _, read := range scans {
-		if readOnly {
-			continue
-		}
-		// Do not advance past an append whose marker was absent from our window.
-		if issue := read.Check(before, current, cursor, true); issue != "" {
-			return funcapi.UnavailableResponse(issue.Message())
+		current := before.WithFiles(inventory.Files)
+		for _, read := range scans {
+			// Do not advance past an append whose marker was absent from our window.
+			if issue := read.Check(before, current, cursor, true); issue != "" {
+				return funcapi.UnavailableResponse(issue.Message())
+			}
 		}
 	}
 	response := scans[0].Response

@@ -36,6 +36,19 @@ func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, sta
 	return rows.Err()
 }
 
+// lowerColumnNames returns the names of the columns of a result, in lower case.
+func lowerColumnNames(rows *sql.Rows) (map[string]bool, error) {
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(columns))
+	for _, name := range columns {
+		names[strings.ToLower(name)] = true
+	}
+	return names, nil
+}
+
 // Major versions of SQL Server.
 const (
 	majorVersion2016 = 13

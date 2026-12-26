@@ -29,7 +29,8 @@ func (c *Collector) collectDatabaseSize(ctx context.Context) error {
 	})
 }
 
-// Return the user database names visible in this poll, including offline databases.
+// collectDatabaseStatus reads the state of the databases, and keeps those that are online in c.onlineDatabases for the
+// backup metrics. It returns the names of the user databases visible in this poll, including offline ones.
 func (c *Collector) collectDatabaseStatus(ctx context.Context) (map[string]bool, error) {
 	m := &c.metrics.database
 	clear(c.onlineDatabases)

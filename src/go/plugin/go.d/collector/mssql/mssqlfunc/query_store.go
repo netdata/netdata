@@ -54,10 +54,8 @@ func (p *serverProbe[T]) get(read func() (T, error)) (T, error) {
 	return *p.answer.Load(), nil
 }
 
-// queryQueryStoreSupported reports whether this instance exposes Query Store.
-// sys.databases.is_query_store_on arrived in SQL Server 2016 (13.x). Probing for the
-// column rather than comparing ProductVersion keeps Azure SQL Database working: it
-// reports version 12.x yet is newer than SQL Server 2016 and does support Query Store.
+// queryQueryStoreSupported looks for sys.databases.is_query_store_on, which arrived in SQL Server 2016 (13.x). The
+// version cannot tell: Azure SQL reports 12.x and has Query Store, and a version string can be unreadable.
 const queryQueryStoreSupported = `
 SELECT COUNT(*)
 FROM sys.all_columns AS c
@@ -68,11 +66,6 @@ WHERE o.name = 'databases'
 `
 
 // supported reports whether this instance exposes Query Store.
-//
-// It deliberately does NOT compare ProductVersion: Azure SQL Database reports 12.x while
-// being newer than SQL Server 2016, so a "major < 13" test would wrongly report it as
-// unsupported. Probing the catalog is version-proof, and it also fails closed on servers
-// whose version string cannot be parsed.
 func (s *queryStore) supported(ctx context.Context) (bool, error) {
 	if s.deps.ServerInfo().AzureSQLDatabase {
 		return true, nil
@@ -110,16 +103,12 @@ func (s *queryStore) databaseColumns(ctx context.Context, prefix string) (map[st
 		}
 		defer rows.Close()
 
-		names, err := rows.Columns()
+		columns, err := lowerColumnNames(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get column names: %w", err)
 		}
-		if len(names) == 0 {
+		if len(columns) == 0 {
 			return nil, errors.New("no columns found in sys.query_store_runtime_stats")
-		}
-		columns := make(map[string]bool, len(names))
-		for _, name := range names {
-			columns[strings.ToLower(name)] = true
 		}
 		return columns, nil
 	})

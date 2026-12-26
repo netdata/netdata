@@ -60,13 +60,9 @@ func (c *planCache) columnNames(ctx context.Context) (map[string]bool, error) {
 			return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
 		}
 		defer rows.Close()
-		columns, err := rows.Columns()
+		names, err := lowerColumnNames(rows)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errPlanCacheRead, err)
-		}
-		names := make(map[string]bool, len(columns))
-		for _, name := range columns {
-			names[strings.ToLower(name)] = true
 		}
 		return names, nil
 	})
