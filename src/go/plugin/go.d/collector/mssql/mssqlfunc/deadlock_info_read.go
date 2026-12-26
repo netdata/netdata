@@ -455,13 +455,6 @@ func (h *deadlockHistory) addProblem(format string, args ...any) {
 	h.problems = append(h.problems, fmt.Sprintf(format, args...))
 }
 
-func earlier(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
-	}
-	return a
-}
-
 // nameList collects some different names.
 type nameList struct {
 	names []string

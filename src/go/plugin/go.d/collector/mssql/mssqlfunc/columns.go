@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+// valueColumn is a column with the way to get its value from a row. The value is nil when it does not apply.
+type valueColumn[T any] struct {
+	funcapi.ColumnMeta
+	value func(T) any
+}
+
+// buildTable returns the columns and the data of a response. Rows have a severity, which gives them a color.
+func buildTable[T any](columns []valueColumn[T], rows []T, severity func(T) string) (map[string]any, [][]any) {
+	set := funcapi.Columns(columns, func(c valueColumn[T]) funcapi.ColumnMeta { return c.ColumnMeta })
+	built := set.BuildColumns()
+	built["rowOptions"] = funcapi.Column{
+		Index:         len(columns),
+		Name:          "rowOptions",
+		Type:          funcapi.FieldTypeNone,
+		Visualization: funcapi.FieldVisualRowOptions,
+		Dummy:         true,
+	}.BuildColumn()
+	data := make([][]any, len(rows))
+	for i, row := range rows {
+		data[i] = make([]any, 0, len(columns)+1)
+		for _, column := range columns {
+			data[i] = append(data[i], column.value(row))
+		}
+		data[i] = append(data[i], map[string]any{"severity": severity(row)})
+	}
+	return built, data
+}
+
+const (
+	deadlockDefaultSeverity = "normal"
+	deadlockNoticeSeverity  = "warning"
+)
+
+func rowSeverity(severity string) map[string]any {
+	return map[string]any{
+		"severity": severity,
+	}
+}
+
+const paramSort = "__sort"
+
+// Columns for row links and row colors. The dashboard does not show them.
+const (
+	statementIDColumn = "statementId"
+	planIDColumn      = "planId"
+	rowOptionsColumn  = "rowOptions"
+	rowIDColumn       = "rowId"
+)
+
+// addRowColumns adds the columns for the color and the identity of each row at index and index+1.
+func addRowColumns(columns map[string]any, index int) {
+	columns[rowOptionsColumn] = funcapi.Column{
+		Index:         index,
+		Name:          rowOptionsColumn,
+		Type:          funcapi.FieldTypeNone,
+		Visualization: funcapi.FieldVisualRowOptions,
+		Dummy:         true,
+	}.BuildColumn()
+	columns[rowIDColumn] = funcapi.Column{
+		Index:     index + 1,
+		Name:      "Row ID",
+		Type:      funcapi.FieldTypeString,
+		UniqueKey: true,
+		Filter:    funcapi.FieldFilterNone,
+	}.BuildColumn()
+}
+
+// linkColumn describes a column that only row links use.
+func linkColumn(index int, name string) map[string]any {
+	return funcapi.Column{
+		Index: index,
+		Name:  name,
+		Type:  funcapi.FieldTypeString,
+		Dummy: true,
+	}.BuildColumn()
+}
+
+func textColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformNone,
+		Sort:      funcapi.FieldSortAscending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterMultiselect,
+	}
+}
+
+func countColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeInteger,
+		Transform: funcapi.FieldTransformNumber,
+		Sort:      funcapi.FieldSortDescending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryMax,
+		Filter:    funcapi.FieldFilterRange,
+	}
+}
+
+// durationColumnMeta describes a column with milliseconds.
+func durationColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:          name,
+		Tooltip:       tooltip,
+		Type:          funcapi.FieldTypeDuration,
+		Units:         "milliseconds",
+		Transform:     funcapi.FieldTransformDuration,
+		DecimalPoints: 2,
+		Sort:          funcapi.FieldSortDescending,
+		Sortable:      true,
+		Summary:       funcapi.FieldSummaryMax,
+		Filter:        funcapi.FieldFilterRange,
+	}
+}
+
+func timeColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeTimestamp,
+		Transform: funcapi.FieldTransformDatetime,
+		Sort:      funcapi.FieldSortDescending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryMax,
+		Filter:    funcapi.FieldFilterRange,
+	}
+}
+
+func queryColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformSQL,
+		Sort:      funcapi.FieldSortAscending,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterNone,
+		FullWidth: true,
+	}
+}
+
+// keyColumnMeta describes the column that identifies a row.
+func keyColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformNone,
+		Sort:      funcapi.FieldSortAscending,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterNone,
+		UniqueKey: true,
+	}
+}
+
+func optional(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func optionalTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixMilli()
+}

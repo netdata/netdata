@@ -436,10 +436,3 @@ func lockWaitType(mode string) string {
 	}
 	return "LCK_M_" + lockModeNames.Replace(mode)
 }
-
-func later(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}

@@ -346,11 +346,29 @@ func cannotOpenEventFiles(ctx context.Context, err error) bool {
 	return (number == 25717 || number == 25718) && !eventReadAborted(ctx, err)
 }
 
-// sqlErrorNumber returns the number of an error from SQL Server, or zero.
-func sqlErrorNumber(err error) int32 {
-	var sqlErr mssqlDriver.Error
-	errors.As(err, &sqlErr)
-	return sqlErr.Number
+// controlCharacters are references that SQL Server writes and XML 1.0 does not allow.
+var controlCharacters = regexp.MustCompile(`&#(x0*([0-8bcBC]|[eE]|[fF]|1[0-9a-fA-F])|0*([0-8]|1[124-9]|2[0-9]|3[01]));`)
+
+func withoutElement(text, name string) string {
+	open, end := "<"+name+">", "</"+name+">"
+	if !strings.Contains(text, open) {
+		return text
+	}
+	var out strings.Builder
+	for {
+		from := strings.Index(text, open)
+		if from < 0 {
+			break
+		}
+		length := strings.Index(text[from:], end)
+		if length < 0 {
+			break
+		}
+		out.WriteString(text[:from])
+		text = text[from+length+len(end):]
+	}
+	out.WriteString(text)
+	return out.String()
 }
 
 // recordedTimeRange returns the timeframe of a request that lists events. A zero time means no limit.

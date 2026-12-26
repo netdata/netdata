@@ -34,6 +34,12 @@ func TestRecordedTimeRange_ExclusiveUpperBound(t *testing.T) {
 	}
 }
 
+func TestEventFileCreated(t *testing.T) {
+	want := time.Date(2026, 12, 22, 20, 24, 37, 721_000_000, time.UTC)
+	assert.Equal(t, want, eventFileCreated(`C:\Logs\nd_0_134424446777210000.xel`))
+	assert.Zero(t, eventFileCreated("nd.xel"))
+}
+
 func TestEventFileReadTarget(t *testing.T) {
 	tests := map[string]struct {
 		configured string

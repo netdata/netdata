@@ -151,8 +151,25 @@ func (c FunctionsConfig) topQueriesLimit() int {
 	return c.TopQueries.Limit
 }
 
+func (c FunctionsConfig) topQueriesTimeWindowDays() int {
+	if c.TopQueries.TimeWindowDays == -1 {
+		return 0 // -1 means "query all history"
+	}
+	if c.TopQueries.TimeWindowDays <= 0 {
+		return 7
+	}
+	return c.TopQueries.TimeWindowDays
+}
+
 func (c FunctionsConfig) queryHistoryTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("query_history", c.QueryHistory.Timeout)
+}
+
+func (c FunctionsConfig) queryHistoryLimit() int {
+	if c.QueryHistory.Limit <= 0 {
+		return defaultQueryLimit
+	}
+	return c.QueryHistory.Limit
 }
 
 func (c FunctionsConfig) queryPlanTimeout() mssqlFunctionTimeout {
@@ -172,23 +189,6 @@ func (c FunctionsConfig) planHistoryLimit() int {
 
 func (c FunctionsConfig) runningQueriesTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("running_queries", c.RunningQueries.Timeout)
-}
-
-func (c FunctionsConfig) queryHistoryLimit() int {
-	if c.QueryHistory.Limit <= 0 {
-		return defaultQueryLimit
-	}
-	return c.QueryHistory.Limit
-}
-
-func (c FunctionsConfig) topQueriesTimeWindowDays() int {
-	if c.TopQueries.TimeWindowDays == -1 {
-		return 0 // -1 means "query all history"
-	}
-	if c.TopQueries.TimeWindowDays <= 0 {
-		return 7
-	}
-	return c.TopQueries.TimeWindowDays
 }
 
 func (c FunctionsConfig) deadlockInfoTimeout() mssqlFunctionTimeout {

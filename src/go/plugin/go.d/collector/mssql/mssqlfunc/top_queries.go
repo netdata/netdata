@@ -17,8 +17,6 @@ const (
 	topQueriesMethodID = "top-queries"
 	topQueriesName     = "Top Queries"
 
-	queryTextWarning = "WARNING: Query text may contain unmasked literals (potential PII)."
-
 	// topQueriesInfoHelp is for a dashboard that has no answer yet. The period is an option of the job.
 	topQueriesInfoHelp = "The queries that cost the most, from Query Store. " +
 		"The period is 7 days by default, and the time picker does not change it. " +

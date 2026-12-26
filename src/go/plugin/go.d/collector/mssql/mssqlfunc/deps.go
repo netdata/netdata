@@ -25,6 +25,9 @@ type ServerInfo struct {
 	AzureSQLManagedInstance bool
 }
 
+// ServerInfoFunc interprets the properties of a server.
+type ServerInfoFunc func(version string, edition int) ServerInfo
+
 // Deps provides access to collector-owned pools. DB returns nil before
 // initialization. Unpinned reads share the metrics server snapshot.
 type Deps interface {

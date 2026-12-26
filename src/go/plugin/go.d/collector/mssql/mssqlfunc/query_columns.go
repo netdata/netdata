@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	paramSort = "__sort"
-
 	// queryStoreWaitColumn is the column of sys.query_store_wait_stats that the wait columns need.
 	queryStoreWaitColumn = "total_query_wait_time_ms"
 )

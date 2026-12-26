@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/xml"
 	"errors"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -46,9 +45,6 @@ type reportedProcess struct {
 type reportParser struct {
 	texts map[string]string
 }
-
-// controlCharacters are references that SQL Server writes and XML 1.0 does not allow.
-var controlCharacters = regexp.MustCompile(`&#(x0*([0-8bcBC]|[eE]|[fF]|1[0-9a-fA-F])|0*([0-8]|1[124-9]|2[0-9]|3[01]));`)
 
 func (p reportParser) parse(event string) (blockedProcessReport, error) {
 	const open, end = "<blocked-process-report", "</blocked-process-report>"
@@ -102,26 +98,4 @@ func (p reportParser) shared(text string) string {
 	}
 	p.texts[text] = text
 	return text
-}
-
-func withoutElement(text, name string) string {
-	open, end := "<"+name+">", "</"+name+">"
-	if !strings.Contains(text, open) {
-		return text
-	}
-	var out strings.Builder
-	for {
-		from := strings.Index(text, open)
-		if from < 0 {
-			break
-		}
-		length := strings.Index(text[from:], end)
-		if length < 0 {
-			break
-		}
-		out.WriteString(text[:from])
-		text = text[from+length+len(end):]
-	}
-	out.WriteString(text)
-	return out.String()
 }

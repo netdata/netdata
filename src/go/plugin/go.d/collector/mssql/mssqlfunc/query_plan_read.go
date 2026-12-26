@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 // queryPlanStatements is how many queries the selector offers. Rows of other Functions open any query.
@@ -226,12 +225,4 @@ func (r *queryPlanReader) planText(ctx context.Context, database string, planID 
 		return "", r.databaseError(ctx, db, err)
 	}
 	return text.String, nil
-}
-
-// halfOfTimeLeft bounds additional work, so that it cannot cost the request what it already has.
-func halfOfTimeLeft(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, time.Until(deadline)/2)
-	}
-	return context.WithTimeout(ctx, limit)
 }
