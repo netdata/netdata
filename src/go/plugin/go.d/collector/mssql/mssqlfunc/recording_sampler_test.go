@@ -163,7 +163,7 @@ func TestSessionSampler_Read(t *testing.T) {
 				expectSampledDetails(mock)
 			}
 
-			sample, got, err := NewSessionSampler(db, testServerInfo).Read(t.Context())
+			sample, got, err := NewSessionSampler(db).Read(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, mock.ExpectationsWereMet())
 			var lines []string
@@ -237,7 +237,7 @@ func TestSessionSampler_ReadLimit(t *testing.T) {
 		mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
 	}
 
-	sample, got, err := NewSessionSampler(db, testServerInfo).Read(t.Context())
+	sample, got, err := NewSessionSampler(db).Read(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, waiters+1, sample.Sessions)
@@ -278,8 +278,6 @@ func TestReadFailure(t *testing.T) {
 		reasons[reason] = name
 	}
 }
-
-func testServerInfo(string, int) ServerInfo { return ServerInfo{} }
 
 func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, workers int) {
 	mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(8, [][]driver.Value{

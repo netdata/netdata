@@ -38,6 +38,7 @@ const (
 	// planHistoryDefaultRange applies to a request without `after`.
 	planHistoryDefaultRange = 24 * time.Hour
 
+	planHistoryQueryText  = "Query"
 	planHistoryExtraCPU   = "Extra CPU"
 	planHistoryLastChange = "Last Change"
 	planHistoryExtraTime  = "Extra Time"
@@ -62,37 +63,18 @@ func (c planHistoryColumn) SortColumn() string  { return "" }
 
 // planHistoryColumns are the columns of a response. Their names are the headers in the dashboard.
 var planHistoryColumns = func() []planHistoryColumn {
-	text := func(name, tooltip string, visible bool, value func(c planChange) any) planHistoryColumn {
+	column := func(meta funcapi.ColumnMeta, visible bool, value func(c planChange) any) planHistoryColumn {
+		meta.Visible = visible
 		return planHistoryColumn{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      name,
-				Tooltip:   tooltip,
-				Type:      funcapi.FieldTypeString,
-				Transform: funcapi.FieldTransformNone,
-				Sort:      funcapi.FieldSortAscending,
-				Sortable:  true,
-				Visible:   visible,
-				Summary:   funcapi.FieldSummaryCount,
-				Filter:    funcapi.FieldFilterMultiselect,
-			},
-			value: value,
+			ColumnMeta: meta,
+			value:      value,
 		}
 	}
+	text := func(name, tooltip string, visible bool, value func(c planChange) any) planHistoryColumn {
+		return column(textColumnMeta(name, tooltip), visible, value)
+	}
 	number := func(name, tooltip string, visible bool, value func(c planChange) any) planHistoryColumn {
-		return planHistoryColumn{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:      name,
-				Tooltip:   tooltip,
-				Type:      funcapi.FieldTypeInteger,
-				Transform: funcapi.FieldTransformNumber,
-				Sort:      funcapi.FieldSortDescending,
-				Sortable:  true,
-				Visible:   visible,
-				Summary:   funcapi.FieldSummaryMax,
-				Filter:    funcapi.FieldFilterRange,
-			},
-			value: value,
-		}
+		return column(countColumnMeta(name, tooltip), visible, value)
 	}
 	average := func(name, tooltip string, visible bool, value func(c planChange) any) planHistoryColumn {
 		col := number(name, tooltip, visible, value)
@@ -101,24 +83,21 @@ var planHistoryColumns = func() []planHistoryColumn {
 		return col
 	}
 	duration := func(name, tooltip string, visible bool, value func(c planChange) any) planHistoryColumn {
-		col := number(name, tooltip, visible, value)
-		col.Type = funcapi.FieldTypeDuration
-		col.Units = "milliseconds"
-		col.DecimalPoints = 2
-		col.Transform = funcapi.FieldTransformDuration
-		return col
+		return column(durationColumnMeta(name, tooltip), visible, value)
 	}
 
-	last := number(
-		planHistoryLastChange,
-		"When a completed run last showed a change to the new plan",
+	last := column(
+		timeColumnMeta(planHistoryLastChange, "When a completed run last showed a change to the new plan"),
 		true,
 		func(c planChange) any { return c.last.UnixMilli() },
 	)
-	last.Type = funcapi.FieldTypeTimestamp
-	last.Transform = funcapi.FieldTransformDatetime
 	last.sortChoice = true
-	query := text("Query", "Query text", true, func(c planChange) any { return tableQueryText(string(c.query)) })
+	query := text(
+		planHistoryQueryText,
+		"Query text",
+		true,
+		func(c planChange) any { return tableQueryText(string(c.query)) },
+	)
 	query.Transform = funcapi.FieldTransformSQL
 	query.Sticky = true
 	query.FullWidth = true
@@ -258,14 +237,6 @@ func nullable(value sql.Null[float64]) any {
 		return nil
 	}
 	return value.V
-}
-
-// average returns the average per run of one of the totals. There is none without runs.
-func (t planTotals) average(total float64) any {
-	if t.runs == 0 {
-		return nil
-	}
-	return total / float64(t.runs)
 }
 
 func planHistoryFunctionConfig() funcapi.FunctionConfig {
@@ -446,39 +417,40 @@ func (f *funcPlanHistory) respond(ctx context.Context, reader *planHistoryReader
 
 // planHistoryMessageRow returns a row that has a message instead of a query.
 func planHistoryMessageRow(message, severity, rowID string) []any {
-	row := make([]any, len(planHistoryColumns), len(planHistoryColumns)+5)
+	row := make([]any, len(planHistoryColumns), len(planHistoryColumns)+queryRowColumns+1)
 	for i, col := range planHistoryColumns {
-		if col.Name == "Query" {
+		if col.Name == planHistoryQueryText {
 			row[i] = message
 		}
 	}
-	return append(row, rowSeverity(severity), rowID, noStatementID, nil, nil)
+	row = appendQueryRowValues(row, severity, rowID, noStatementID, nil)
+	return append(row, nil) // no previous plan
 }
 
 func (f *funcPlanHistory) response(changes []planChange, warnings []string) *funcapi.FunctionResponse {
 	cs := funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 	columns := cs.BuildColumns()
 	addQueryRowColumns(columns, cs.Len())
-	columns[planHistoryPreviousPlanID] = linkColumn(cs.Len()+4, "Previous Plan ID")
+	columns[planHistoryPreviousPlanID] = linkColumn(cs.Len()+queryRowColumns, "Previous Plan ID")
 
 	data := make([][]any, 0, len(warnings)+len(changes))
 	for i, warning := range warnings {
 		data = append(data, planHistoryMessageRow(warning, severityWarning, fmt.Sprintf("warning:%d", i)))
 	}
 	for _, c := range changes {
-		row := make([]any, 0, len(planHistoryColumns)+5)
+		row := make([]any, 0, len(planHistoryColumns)+queryRowColumns+1)
 		for _, col := range planHistoryColumns {
 			row = append(row, col.value(c))
 		}
 		id := fmt.Sprintf("change:%s:%d:%s:%s", c.database, c.queryID, c.old.shape, c.new.shape)
-		data = append(data, append(
+		row = appendQueryRowValues(
 			row,
-			rowSeverity(severityNormal),
+			severityNormal,
 			id,
 			c.statement().optionID(),
 			strconv.FormatInt(c.new.planID, 10),
-			strconv.FormatInt(c.old.planID, 10),
-		))
+		)
+		data = append(data, append(row, strconv.FormatInt(c.old.planID, 10)))
 	}
 
 	var links []funcapi.RowLink

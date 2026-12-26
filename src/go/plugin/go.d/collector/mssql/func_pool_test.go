@@ -153,7 +153,7 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 		"managed instance uses named zones despite its version": {
 			metricsVersion: "15.0",
 			sessionVersion: "12.0",
-			edition:        engineEditionAzureSQLManagedInstance,
+			edition:        8, // Azure SQL Managed Instance
 			zoneSQL:        "CURRENT_TIMEZONE_ID",
 			permission:     "VIEW SERVER STATE",
 		},
@@ -168,7 +168,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			handler := mssqlfunc.NewRouter(functionDeps{
 				collector: c,
 			}, c.Logger, c.Functions)
-			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, test.metricsVersion, 3))
+			metricsMock.ExpectQuery(querySessions).
+				WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, test.metricsVersion, 3))
 			require.NoError(t, runCycle(t, c, t.Context(), c.collectSessions))
 			snapshot := c.currentServerInfo()
 			require.Equal(t, test.metricsVersion, snapshot.version)
@@ -180,7 +181,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			expectProbe()
 			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(sqlmock.NewRows(nil))
 			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_exec_requests").WillReturnRows(sqlmock.NewRows(nil))
-			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").WillReturnRows(sqlmock.NewRows(nil))
+			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").
+				WillReturnRows(sqlmock.NewRows(nil))
 			response := callFunction(t.Context(), handler, "running-queries")
 			require.Equal(t, 200, response.Status, response.Message)
 			require.Zero(t, sessions.Stats().InUse)
@@ -220,7 +222,7 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 		message         string
 	}{
 		"permissions follow the function connection": {3, 403, "GRANT VIEW SERVER STATE"},
-		"edition follows the function connection":    {engineEditionAzureSQLDatabase, 503, "Azure SQL Database"},
+		"edition follows the function connection":    {5, 503, "Azure SQL Database"}, // the edition with this name
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, mock := newMockDB(t)
@@ -229,7 +231,8 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 			c.functionDB = db
 			c.refreshServerInfo("16.0", 3)
 			metrics := c.currentServerInfo()
-			mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
+			mock.ExpectQuery("SERVERPROPERTY").
+				WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
 			if tc.edition == 3 {
 				mock.ExpectQuery("FROM sys.server_event_sessions").WillReturnError(errors.New("permission denied"))
 				mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs("VIEW SERVER STATE").

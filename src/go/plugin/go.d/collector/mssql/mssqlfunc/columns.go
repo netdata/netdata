@@ -64,7 +64,11 @@ func rowOptionsColumnAt(index int) map[string]any {
 	}.BuildColumn()
 }
 
+// queryRowColumns is the number of columns that addQueryRowColumns adds.
+const queryRowColumns = 4
+
 // addQueryRowColumns adds the columns for the color, the identity, the query and the plan of each row, from index on.
+// appendQueryRowValues has their values.
 func addQueryRowColumns(columns map[string]any, index int) {
 	columns[rowOptionsColumn] = rowOptionsColumnAt(index)
 	columns[rowIDColumn] = funcapi.Column{
@@ -76,6 +80,12 @@ func addQueryRowColumns(columns map[string]any, index int) {
 	}.BuildColumn()
 	columns[statementIDColumn] = linkColumn(index+2, "Statement ID")
 	columns[planIDColumn] = linkColumn(index+3, "Plan ID")
+}
+
+// appendQueryRowValues appends the values of the columns of addQueryRowColumns, in their order, to a row. The plan is
+// nil when it is not known.
+func appendQueryRowValues(row []any, severity, id, statement string, plan any) []any {
+	return append(row, rowSeverity(severity), id, statement, plan)
 }
 
 // linkColumn describes a column that only row links use.

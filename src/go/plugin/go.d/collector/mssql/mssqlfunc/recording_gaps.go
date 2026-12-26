@@ -21,15 +21,13 @@ const reportSettleTime = 10 * time.Second // after the gap and the event session
 // GapFiller fills gaps of the session history with blocked process reports.
 type GapFiller struct {
 	db           *sql.DB
-	serverInfo   ServerInfoFunc
 	eventSession string
 	maxBytes     int // of XML accepted per read
 }
 
-func NewGapFiller(db *sql.DB, serverInfo ServerInfoFunc, eventSession string) *GapFiller {
+func NewGapFiller(db *sql.DB, eventSession string) *GapFiller {
 	return &GapFiller{
 		db:           db,
-		serverInfo:   serverInfo,
 		eventSession: eventSession,
 		maxBytes:     reportReadMaxBytes,
 	}
@@ -62,7 +60,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	}
 
 	gaps = gaps[:min(len(gaps), ReportReadMaxGaps)]
-	server, err := reader.readServer(ctx, f.serverInfo)
+	server, err := reader.readServer(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the state of the server: %w", err)
 	}
@@ -160,7 +158,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 
 // checkCoverage marks fills as incomplete when the event files do not go back to the start of their gap. The name of the
 // current file is known, so only a gap that began before it needs another read.
-func (f *reportReader) checkCoverage(ctx context.Context, source *reportSource, fills []GapFill) error {
+func (r *reportReader) checkCoverage(ctx context.Context, source *reportSource, fills []GapFill) error {
 	currentFileFrom := eventFileCreated(source.currentFile)
 	needsCoverage := func(fill GapFill) bool {
 		return fill.Result == sessionhistory.GapComplete && currentFileFrom.After(fill.ServerFrom)
@@ -168,7 +166,7 @@ func (f *reportReader) checkCoverage(ctx context.Context, source *reportSource, 
 	if !slices.ContainsFunc(fills, needsCoverage) {
 		return nil
 	}
-	filesFrom, err := f.readCoverage(ctx, source.target, currentFileFrom)
+	filesFrom, err := r.readCoverage(ctx, source.target, currentFileFrom)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

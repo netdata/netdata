@@ -367,7 +367,7 @@ func TestCollector_BackupSupport(t *testing.T) {
 	expectBackups(m, 0, appHistory(900, backupNowUTC.Add(-time.Hour)))
 	c.refreshServerInfo("10.50.6000", 3)
 	assert.Empty(t, timesWithoutBackup(t, c))
-	c.refreshServerInfo("16.0", engineEditionAzureSQLManagedInstance)
+	c.refreshServerInfo("16.0", 8) // Azure SQL Managed Instance
 	assert.Empty(t, timesWithoutBackup(t, c))
 	c.refreshServerInfo("11.0", 3)
 	assert.Equal(t, time.Hour, timesWithoutBackup(t, c)["app full"])

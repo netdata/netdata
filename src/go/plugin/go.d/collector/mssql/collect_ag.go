@@ -44,7 +44,7 @@ func (c *Collector) collectAvailabilityGroups(ctx context.Context) {
 		c.collectAGFailoverReadiness,
 		c.collectAGPageRepair,
 	}
-	if c.currentServerInfo().majorVersion >= majorVersion2019 {
+	if c.currentServerInfo().MajorVersion >= majorVersion2019 {
 		optional = append(optional, c.collectAGThreads)
 	}
 	for _, collect := range optional {
@@ -100,7 +100,7 @@ func (c *Collector) collectAGReplicas(ctx context.Context) error {
 // rate or lag of its own, and the send queue of a stopped or suspended replica is unknown, not empty.
 func (c *Collector) collectAGDatabases(ctx context.Context) error {
 	query := queryAGDatabasesPre2016
-	if c.currentServerInfo().majorVersion >= majorVersion2016 {
+	if c.currentServerInfo().MajorVersion >= majorVersion2016 {
 		query = queryAGDatabases2016
 	}
 

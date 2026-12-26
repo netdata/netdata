@@ -196,6 +196,14 @@ func (t *planTotals) add(other planTotals) {
 	t.rows += other.rows
 }
 
+// average returns the average per run of one of the totals. There is none without runs.
+func (t planTotals) average(total float64) any {
+	if t.runs == 0 {
+		return nil
+	}
+	return total / float64(t.runs)
+}
+
 // label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
 // 12:30 UTC · plan 14.
 func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
