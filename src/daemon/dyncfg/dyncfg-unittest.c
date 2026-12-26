@@ -1839,6 +1839,83 @@ static void dyncfg_standby_unittest(void) {
     dyncfg_unittest_tree_is_standby(id, "after the replay");
 }
 
+static int dyncfg_unittest_remove_as(const char *id, HTTP_ACCESS access) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    char cmd[1024];
+    snprintfz(cmd, sizeof(cmd), PLUGINSD_FUNCTION_CONFIG " %s remove", id);
+
+    return nrpc_call(&(struct nrpc_call_spec) {
+        .owner = rrdhost_nrpc_owner(localhost),
+        .result_wb = wb,
+        .cmd = cmd,
+        .source = LINE_FILE_STR,
+        .user_access = access,
+        .timeout_s = 10,
+        .wait = true,
+        .allow_restricted = false,
+    });
+}
+
+// A configuration loaded from a saved file has no registered owner yet. It carries the default access masks,
+// so removing it needs the same access as editing a registered configuration that uses the defaults.
+static void dyncfg_loaded_access_unittest(void) {
+    const char *id = "unittest:dyncfg-load:access";
+
+    DYNCFG saved = {
+        .host_uuid = localhost->host_id,
+        .template = string_strdupz("unittest:dyncfg-load"),
+        .path = string_strdupz("/unittests/dyncfg-load"),
+        .cmds = DYNCFG_CMD_GET | DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_REMOVE,
+        .type = DYNCFG_TYPE_JOB,
+        .sync = true,
+        .dyncfg = {
+            .source_type = DYNCFG_SOURCE_TYPE_DYNCFG,
+            .source = string_strdupz("dyncfg-loaded-access-unittest"),
+            .payload = buffer_create(0, NULL),
+        },
+    };
+    buffer_strcat(saved.dyncfg.payload, "{}");
+    saved.dyncfg.payload->content_type = CT_APPLICATION_JSON;
+    dyncfg_status_unittest_check(dyncfg_file_save(id, &saved), id, "the job is saved");
+    dyncfg_cleanup(&saved);
+
+    CLEAN_CHAR_P *escaped_id = dyncfg_escape_id_for_filename(id);
+    char d_name[FILENAME_MAX];
+    snprintfz(d_name, sizeof(d_name), "%s.dyncfg", escaped_id);
+    char filename[PATH_MAX];
+    snprintfz(filename, sizeof(filename), "%s/%s", dyncfg_globals.dir, d_name);
+
+    dyncfg_file_unittest_reload();
+
+    DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
+    dyncfg_status_unittest_check(loaded != NULL, id, "the saved job loads");
+    if(!loaded) {
+        unlink(filename);
+        return;
+    }
+
+    dyncfg_status_unittest_check(
+        loaded->view_access == DYNCFG_DEFAULT_VIEW_ACCESS, id, "a loaded job has the default view access");
+    dyncfg_status_unittest_check(
+        loaded->edit_access == DYNCFG_DEFAULT_EDIT_ACCESS, id, "a loaded job has the default edit access");
+
+    int rc = dyncfg_unittest_remove_as(id, HTTP_ACCESS_ANONYMOUS_DATA);
+    dyncfg_status_unittest_check(
+        rc == HTTP_RESP_FORBIDDEN, id, "removing a loaded job without edit access is refused with 403");
+    dyncfg_status_unittest_check(
+        dictionary_get(dyncfg_globals.nodes, id) != NULL && access(filename, F_OK) == 0, id,
+        "a refused remove keeps the loaded job and its file");
+
+    rc = dyncfg_unittest_remove_as(id, HTTP_ACCESS_ANONYMOUS_DATA | DYNCFG_DEFAULT_EDIT_ACCESS);
+    dyncfg_status_unittest_check(rc == HTTP_RESP_OK, id, "removing a loaded job with the default edit access succeeds");
+    dyncfg_status_unittest_check(
+        dictionary_get(dyncfg_globals.nodes, id) == NULL && access(filename, F_OK) != 0 && errno == ENOENT, id,
+        "a successful remove deletes the loaded job and its file");
+
+    // leave nothing behind when a check above failed
+    dyncfg_file_unittest_remove(id);
+}
+
 // An MCP caller that may view a node but not edit it cannot change it through the metadata call, which appends
 // " info" to the caller's function. And a command never carries words beyond its grammar:
 // "config <id> disable info" is refused, not run as a disable.
@@ -1954,6 +2031,7 @@ int dyncfg_unittest(void) {
     dyncfg_saved_state_unittest();
     dyncfg_status_unittest();
     dyncfg_inline_save_unittest();
+    dyncfg_loaded_access_unittest();
     dyncfg_legacy_single_unittest();
     dyncfg_restore_scan_unittest();
     dyncfg_restore_single_unittest();

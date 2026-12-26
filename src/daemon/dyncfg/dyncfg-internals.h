@@ -40,6 +40,15 @@ struct dyncfg_registration {
     DYNCFG_CMDS mutation;
 };
 
+// The access a configuration requires when its owner does not declare one
+// (HTTP_ACCESS_NONE at registration), and until its owner registers it when
+// it is loaded from a saved file, which does not store access masks.
+#define DYNCFG_DEFAULT_VIEW_ACCESS \
+    (HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_VIEW_AGENT_CONFIG)
+
+#define DYNCFG_DEFAULT_EDIT_ACCESS \
+    (HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_EDIT_AGENT_CONFIG | HTTP_ACCESS_COMMERCIAL_SPACE)
+
 typedef struct dyncfg {
     ND_UUID host_uuid;
     STRING *function;
