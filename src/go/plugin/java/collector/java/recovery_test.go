@@ -47,7 +47,7 @@ func fixtureExport(t *testing.T, p protocol.Process, token string) *http.Request
 	require.NoError(t, protojson.Unmarshal(data, &export))
 	wire, err := proto.Marshal(&export)
 	require.NoError(t, err)
-	url := "https://127.0.0.1:" + strconv.Itoa(int(protocol.Port)) + "/v1/metrics"
+	url := "https://127.0.0.1:" + strconv.Itoa(int(protocol.ReceiverPort)) + "/v1/metrics"
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(wire))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-protobuf")
@@ -179,7 +179,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
 	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, "boot-one")
+	j, err := openJournal(runtime.StateDir, testBootID)
 	require.NoError(t, err)
 	defer j.close()
 	// The first candidate has no marker. All prior attempts sort after it.
@@ -236,7 +236,7 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 			runtime, h := runtimeFixture(t)
 			c := New(runtime)
 			c.LiveInstrumentation = true
-			j, err := openJournal(runtime.StateDir, "boot-one")
+			j, err := openJournal(runtime.StateDir, testBootID)
 			require.NoError(t, err)
 			defer j.close()
 			pending, err := c.reconcile(j, h.processes, "")
@@ -268,7 +268,7 @@ func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
 		runtime, h := runtimeFixture(t)
 		c := New(runtime)
 		c.LiveInstrumentation = true
-		j, err := openJournal(runtime.StateDir, "boot-one")
+		j, err := openJournal(runtime.StateDir, testBootID)
 		require.NoError(t, err)
 		t.Cleanup(j.close)
 		p := h.processes[0]
@@ -334,7 +334,7 @@ func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
 	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, "boot-one")
+	j, err := openJournal(runtime.StateDir, testBootID)
 	require.NoError(t, err)
 	defer j.close()
 	var found []protocol.Process

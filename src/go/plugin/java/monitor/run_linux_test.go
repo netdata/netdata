@@ -358,10 +358,10 @@ func TestDiscoveryResponseBudget(t *testing.T) {
 		PriorLoad:   true,
 	}
 	out := protocol.Discovery{Version: protocol.DiscoveryVersion}
-	for range maxProcesses {
+	for range protocol.MaxProcesses {
 		out.Processes = append(out.Processes, p)
 	}
 	body, err := json.Marshal(out)
 	require.NoError(t, err)
-	require.Less(t, len(body), 1<<20)
+	require.Less(t, len(body), protocol.MaxResponseSize)
 }

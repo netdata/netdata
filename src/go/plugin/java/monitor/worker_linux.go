@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -86,20 +87,21 @@ func visible(pid int, path string) bool {
 	if err != nil || !installed.Mode().IsRegular() {
 		return false
 	}
-	target, err := os.Stat(filepath.Join(procRoot, strconv.Itoa(pid), "root", path))
+	target, err := os.Stat(filepath.Join(procfs.Root, strconv.Itoa(pid), "root", path))
 	return err == nil && os.SameFile(installed, target)
 }
 
 func properties(req protocol.AttachRequest, base, certificate string) string {
 	return fmt.Sprintf(`%s
 otel.service.name=%s
-otel.resource.attributes=service.instance.id=%s-%d:%d
+otel.resource.attributes=service.instance.id=%s
 otel.javaagent.extensions=%s
-otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:%d/v1/metrics
-otel.exporter.otlp.metrics.headers=x-netdata-java-token=%s
+otel.exporter.otlp.metrics.endpoint=https://%s:%d%s
+otel.exporter.otlp.metrics.headers=%s=%s
 otel.exporter.otlp.metrics.certificate=%s
-`, base, req.Application, req.BootID, req.PID, req.StartTime,
-		filepath.Join(bundle(), javaAgentExtension), protocol.Port, req.Token, certificate)
+`, base, req.Application, req.Instance(), filepath.Join(bundle(), javaAgentExtension),
+		protocol.ReceiverHost, protocol.ReceiverPort, protocol.MetricsPath,
+		protocol.TokenHeader, req.Token, certificate)
 }
 
 func runWorker(input io.Reader) error {

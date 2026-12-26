@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -43,7 +44,7 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), helperDeadline)
 		defer cancel()
 		go cancelOnEOF(bufio.NewReader(input), cancel)
-		found, err := discover(ctx, procRoot, attemptsDir)
+		found, err := discover(ctx, procfs.Root, attemptsDir)
 		if err != nil {
 			return errors.New("cannot discover Java processes")
 		}
@@ -90,11 +91,11 @@ func trusted(path string) error {
 func bundle() string { return filepath.Join(buildinfo.StockDataDir, "java") }
 
 func current(req protocol.AttachRequest) error {
-	boot, err := bootID(procRoot)
+	boot, err := procfs.BootID(procfs.Root)
 	if err != nil || boot != req.BootID {
 		return errors.New("Host boot identity changed")
 	}
-	p, err := inspect(procRoot, req.PID, boot)
+	p, err := inspect(procfs.Root, req.PID, boot)
 	if err != nil || p == nil || !p.Eligible || p.StartTime != req.StartTime ||
 		p.UID != req.UID || p.GID != req.GID || p.Application != req.Application {
 		return errors.New("Process identity or eligibility changed")
@@ -106,7 +107,7 @@ func allowed(ctx context.Context, req protocol.AttachRequest) error {
 	if err := current(req); err != nil {
 		return err
 	}
-	if !headroom(procRoot, "/sys/fs/cgroup", req.PID) {
+	if !headroom(procfs.Root, "/sys/fs/cgroup", req.PID) {
 		return errors.New("Insufficient or unknown host or cgroup memory headroom")
 	}
 	// Also check the pipe synchronously, including when the EOF watcher has

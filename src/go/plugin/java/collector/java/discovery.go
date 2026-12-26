@@ -6,11 +6,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -31,11 +29,8 @@ type admission struct {
 
 // A missing row can mean a partial scan. Retire only on confirmed exit or reuse.
 func processGone(root string, p protocol.Process) bool {
-	data, err := os.ReadFile(filepath.Join(root, strconv.Itoa(p.PID), "stat"))
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return false
-		}
+	start, err := procfs.StartTime(root, p.PID)
+	if errors.Is(err, os.ErrNotExist) {
 		// With hidepid, a live process can be invisible to the plugin account.
 		// Signal 0 checks existence without delivering a signal. Permission denial
 		// is consistent with a running application owned by another user.
@@ -47,16 +42,7 @@ func processGone(root string, p protocol.Process) bool {
 		err = process.Signal(syscall.Signal(0))
 		return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
 	}
-	end := strings.LastIndex(string(data), ") ")
-	if end < 0 {
-		return false
-	}
-	fields := strings.Fields(string(data)[end+2:])
-	if len(fields) <= 19 {
-		return false
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	return err == nil && (start != p.StartTime || fields[0] == "Z" || fields[0] == "X" || fields[0] == "x")
+	return errors.Is(err, procfs.ErrExited) || err == nil && start != p.StartTime
 }
 
 func (c *Collector) admit(a attempt) {
@@ -121,7 +107,7 @@ func (j *journal) recoverPriorLoad(p protocol.Process) (protocol.Process, bool) 
 			p = a.Process
 			p.PriorLoad = true
 		} else {
-			p.Application = "java"
+			p.Application = protocol.UnnamedApplication
 		}
 	}
 	// A refusal applies only to this journal. Another installation may

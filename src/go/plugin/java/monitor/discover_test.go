@@ -9,13 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIdentityParsers(t *testing.T) {
-	stat := "42 (name with ) inside) S " + strings.Repeat("0 ", 18) + "12345 0"
-	start, err := startTime(stat)
-	require.NoError(t, err)
-	require.EqualValues(t, 12345, start)
-	_, err = startTime("42 broken")
-	require.Error(t, err)
+func TestCredentials(t *testing.T) {
 	uid, gid, err := credentials("Uid:\t1001\t1001\t1001\t1001\nGid:\t1002\t1002\t1002\t1002\n")
 	require.NoError(t, err)
 	require.EqualValues(t, 1001, uid)

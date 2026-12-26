@@ -8,22 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-)
 
-func startTime(stat string) (uint64, error) {
-	end := strings.LastIndex(stat, ") ")
-	if end < 0 {
-		return 0, fmt.Errorf("invalid process stat")
-	}
-	fields := strings.Fields(stat[end+2:])
-	if len(fields) <= 19 {
-		return 0, fmt.Errorf("short process stat")
-	}
-	if fields[0] == "Z" || fields[0] == "X" || fields[0] == "x" {
-		return 0, errExited
-	}
-	return strconv.ParseUint(fields[19], 10, 64)
-}
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+)
 
 var errMixedCredentials = errors.New("mixed process credentials are unsupported")
 
@@ -84,14 +71,12 @@ func displayName(s string) string {
 	return b.String()
 }
 
-var errExited = errors.New("process exited")
-
 // Accept only direct, unambiguous -jar launches. Arguments after the JAR
 // belong to the application, including anything resembling a launcher flag.
 func application(cmd []byte) (name, reason string) {
 	const unsupported = "Requires a direct java -jar launch"
 	if len(cmd) == 0 || cmd[len(cmd)-1] != 0 {
-		return "java", "Cannot verify complete Java launch"
+		return protocol.UnnamedApplication, "Cannot verify complete Java launch"
 	}
 	_, rest, _ := strings.Cut(string(cmd), "\x00")
 	for rest != "" {
@@ -102,20 +87,20 @@ func application(cmd []byte) (name, reason string) {
 			jar, _, _ := strings.Cut(rest, "\x00")
 			base := filepath.Base(jar)
 			if !strings.HasSuffix(base, ".jar") || strings.HasPrefix(jar, "@") {
-				return "java", unsupported
+				return protocol.UnnamedApplication, unsupported
 			}
 			return displayName(base), ""
 		case strings.HasPrefix(arg, "-javaagent:"), strings.HasPrefix(arg, "-agentlib:"),
 			strings.HasPrefix(arg, "-agentpath:"), strings.HasPrefix(arg, "-Xrun"),
 			strings.HasPrefix(strings.ToLower(arg), "-dotel."):
-			return "java", "Existing instrumentation or OpenTelemetry configuration"
+			return protocol.UnnamedApplication, "Existing instrumentation or OpenTelemetry configuration"
 		case arg == "-XX:+DisableAttachMechanism", arg == "-XX:-EnableDynamicAgentLoading":
-			return "java", "JVM launch disallows attachment or agent loading"
+			return protocol.UnnamedApplication, "JVM launch disallows attachment or agent loading"
 		case strings.HasPrefix(arg, "-D"), strings.HasPrefix(arg, "-X"), arg == "-server", arg == "-ea", arg == "-da":
 			continue
 		default:
-			return "java", unsupported
+			return protocol.UnnamedApplication, unsupported
 		}
 	}
-	return "java", unsupported
+	return protocol.UnnamedApplication, unsupported
 }

@@ -7,12 +7,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/net/netutil"
 )
@@ -29,13 +27,9 @@ func (c *Collector) run(ctx context.Context, ready func()) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	boot, err := os.ReadFile(filepath.Join(c.runtime.ProcDir, "sys/kernel/random/boot_id"))
+	bootID, err := procfs.BootID(c.runtime.ProcDir)
 	if err != nil {
 		return err
-	}
-	bootID := strings.TrimSpace(string(boot))
-	if bootID == "" {
-		return errors.New("empty Linux boot identity")
 	}
 	j, err := openJournal(c.runtime.StateDir, bootID)
 	if err != nil {
@@ -46,7 +40,7 @@ func (c *Collector) run(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
-	listener, err := c.listen("tcp4", fmt.Sprintf("127.0.0.1:%d", j.state.Port))
+	listener, err := c.listen("tcp4", fmt.Sprintf("%s:%d", protocol.ReceiverHost, j.state.Port))
 	if err != nil {
 		return fmt.Errorf("bind persisted Java receiver: %w", err)
 	}

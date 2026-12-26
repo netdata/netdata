@@ -26,6 +26,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const testBootID = "11111111-1111-1111-1111-111111111111"
+
 type fixtureHelper struct {
 	address   string
 	mu        sync.Mutex
@@ -37,7 +39,7 @@ type fixtureHelper struct {
 // Keep the journal and helper protocol on the real port. Map it to a private
 // loopback socket for this test and reuse the same address across restarts.
 func (h *fixtureHelper) listen(network, address string) (net.Listener, error) {
-	if network != "tcp4" || address != fmt.Sprintf("127.0.0.1:%d", protocol.Port) {
+	if network != "tcp4" || address != fmt.Sprintf("127.0.0.1:%d", protocol.ReceiverPort) {
 		return nil, fmt.Errorf("unexpected receiver address %s %s", network, address)
 	}
 	if h.address == "" {
@@ -68,9 +70,9 @@ func runtimeFixture(t *testing.T) (RuntimeConfig, *fixtureHelper) {
 	root := t.TempDir()
 	proc := filepath.Join(root, "proc")
 	require.NoError(t, os.MkdirAll(filepath.Join(proc, "sys/kernel/random"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(proc, "sys/kernel/random/boot_id"), []byte("boot-one\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(proc, "sys/kernel/random/boot_id"), []byte(testBootID+"\n"), 0600))
 	return RuntimeConfig{StateDir: filepath.Join(root, "state"), ProcDir: proc}, &fixtureHelper{
-		processes: []protocol.Process{{PID: 42, StartTime: 9876, BootID: "boot-one", UID: 10001, GID: 10001, Application: "checkout", Location: "Host", Eligible: true}}, outcome: protocol.Attached,
+		processes: []protocol.Process{{PID: 42, StartTime: 9876, BootID: testBootID, UID: 10001, GID: 10001, Application: "checkout", Location: "Host", Eligible: true}}, outcome: protocol.Attached,
 	}
 }
 func fixtureCollector(runtime RuntimeConfig, helper *fixtureHelper) *Collector {
@@ -192,7 +194,7 @@ func TestMissingScanAndRetirement(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)
 	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, "boot-one")
+	j, err := openJournal(runtime.StateDir, testBootID)
 	require.NoError(t, err)
 	defer j.close()
 	p := h.processes[0]

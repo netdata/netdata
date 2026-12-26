@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -75,7 +75,7 @@ func openJournal(dir, bootID string) (*journal, error) {
 		if err != nil {
 			return nil, err
 		}
-		j.state = persistentState{Version: protocol.Version, BootID: bootID, Port: protocol.Port, Receiver: identity, Attempts: make(map[string]attempt)}
+		j.state = persistentState{Version: protocol.Version, BootID: bootID, Port: protocol.ReceiverPort, Receiver: identity, Attempts: make(map[string]attempt)}
 		if err := j.save(); err != nil {
 			return nil, err
 		}
@@ -115,13 +115,13 @@ func ResidualPIDs(dir string) ([]int, error) {
 	}
 	var pids []int
 	if len(s.Attempts) > 0 {
-		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		boot, err := procfs.BootID(procfs.Root)
 		if err != nil {
 			return nil, err
 		}
-		if s.BootID == strings.TrimSpace(string(boot)) {
+		if s.BootID == boot {
 			for _, a := range s.Attempts {
-				if a.Status != protocol.Blocked && !processGone("/proc", a.Process) {
+				if a.Status != protocol.Blocked && !processGone(procfs.Root, a.Process) {
 					pids = append(pids, a.Process.PID)
 				}
 			}
@@ -132,7 +132,7 @@ func ResidualPIDs(dir string) ([]int, error) {
 }
 
 func (s persistentState) validate() error {
-	if s.Version != protocol.Version || s.BootID == "" || s.Port != protocol.Port || s.Attempts == nil {
+	if s.Version != protocol.Version || s.BootID == "" || s.Port != protocol.ReceiverPort || s.Attempts == nil {
 		return fmt.Errorf("invalid Java attachment state")
 	}
 	if _, err := s.Receiver.keyPair(); err != nil {
@@ -154,11 +154,10 @@ func (s persistentState) validate() error {
 			}
 			continue
 		}
-		token, err := hex.DecodeString(a.Token)
-		if len(tokens) >= maxAttempts || err != nil || len(token) != 32 || tokens[a.Token] || p.UID == 0 || p.GID == 0 || !p.Eligible {
+		if len(tokens) >= maxAttempts || !protocol.ValidToken(a.Token) || tokens[a.Token] || p.UID == 0 || p.GID == 0 || !p.Eligible {
 			return fmt.Errorf("invalid Java attachment identity or credential")
 		}
-		if a.Status != protocol.Unknown && a.Status != protocol.Attached && a.Status != protocol.Blocked {
+		if !protocol.ValidOutcome(a.Status) {
 			return fmt.Errorf("invalid Java attachment outcome")
 		}
 		tokens[a.Token] = true
@@ -210,7 +209,7 @@ func syncDirectory(path string) error {
 }
 
 func newToken() (string, error) {
-	b := make([]byte, 32)
+	b := make([]byte, protocol.TokenSize)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}

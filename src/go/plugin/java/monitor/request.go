@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -59,10 +58,9 @@ func decode(input *bufio.Reader, value any) error {
 }
 
 func validateRequest(req protocol.AttachRequest) error {
-	token, err := hex.DecodeString(req.Token)
-	if req.Version != protocol.Version || req.PID <= 0 || req.StartTime == 0 || req.Port != protocol.Port ||
+	if req.Version != protocol.Version || req.PID <= 0 || req.StartTime == 0 || req.Port != protocol.ReceiverPort ||
 		req.UID == 0 || req.GID == 0 || len(req.BootID) != 36 || req.Application == "" || req.Application != displayName(req.Application) ||
-		err != nil || len(token) != 32 {
+		!protocol.ValidToken(req.Token) {
 		return errors.New("invalid attach request")
 	}
 	block, rest := pem.Decode([]byte(req.Certificate))
@@ -70,7 +68,7 @@ func validateRequest(req protocol.AttachRequest) error {
 		return errors.New("invalid receiver certificate")
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || cert.VerifyHostname("127.0.0.1") != nil || cert.CheckSignatureFrom(cert) != nil {
+	if err != nil || cert.VerifyHostname(protocol.ReceiverHost) != nil || cert.CheckSignatureFrom(cert) != nil {
 		return errors.New("expected a self-signed loopback certificate")
 	}
 	return nil

@@ -5,7 +5,6 @@ package monitor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,18 +12,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
-
-const procRoot = "/proc"
 
 // Avoid retaining all launcher arguments per JVM. Reject over-limit
 // command lines instead of treating a prefix as the complete launch.
 const maxCommand = 64 << 10
-
-// The collector accepts a 1 MiB discovery response. Each fixed-format
-// process record, including the 128-byte display name, fits within 512 bytes.
-const maxProcesses = protocol.MaxProcesses
 
 var errTooLarge = errors.New("process input too large")
 
@@ -39,18 +33,6 @@ func readBounded(path string, limit int64) ([]byte, error) {
 		return nil, errTooLarge
 	}
 	return b, err
-}
-
-func bootID(root string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(root, "sys/kernel/random/boot_id"))
-	if err != nil {
-		return "", err
-	}
-	id := strings.TrimSpace(string(b))
-	if len(id) != 36 {
-		return "", fmt.Errorf("invalid boot identity")
-	}
-	return id, nil
 }
 
 func namespaceReason(root, proc string) string {
@@ -90,11 +72,7 @@ func inspect(root string, pid int, boot string) (*protocol.Process, error) {
 	if filepath.Base(strings.TrimSuffix(exe, " (deleted)")) != "java" || exe == filepath.Join(bundle(), "runtime/bin/java") {
 		return nil, nil
 	}
-	stat, err := os.ReadFile(filepath.Join(proc, "stat"))
-	if err != nil {
-		return nil, err
-	}
-	start, err := startTime(string(stat))
+	start, err := procfs.StartTime(root, pid)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +134,7 @@ func startupComplete(root string, start uint64) bool {
 
 func discover(ctx context.Context, root, history string) (protocol.Discovery, error) {
 	out := protocol.Discovery{Version: protocol.DiscoveryVersion, Processes: []protocol.Process{}}
-	boot, err := bootID(root)
+	boot, err := procfs.BootID(root)
 	if err != nil {
 		return out, err
 	}
@@ -187,7 +165,7 @@ func discover(ctx context.Context, root, history string) (protocol.Discovery, er
 			if err != nil || p == nil {
 				continue
 			}
-			if len(out.Processes) == maxProcesses {
+			if len(out.Processes) == protocol.MaxProcesses {
 				return protocol.Discovery{}, errors.New("Java discovery response exceeds process limit")
 			}
 			out.Processes = append(out.Processes, *p)
@@ -204,7 +182,7 @@ func discover(ctx context.Context, root, history string) (protocol.Discovery, er
 			delete(markers, p.PID)
 		}
 	}
-	if len(out.Processes)+len(markers) > maxProcesses {
+	if len(out.Processes)+len(markers) > protocol.MaxProcesses {
 		return protocol.Discovery{}, errors.New("Java discovery response exceeds process limit")
 	}
 	for _, marker := range markers {

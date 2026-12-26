@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -74,13 +75,12 @@ func liveAttempts(ctx context.Context, proc, dir, boot string) (map[int]protocol
 		if err != nil || want == 0 || strconv.FormatUint(want, 10) != ticks {
 			continue
 		}
-		stat, readErr := os.ReadFile(filepath.Join(proc, pid, "stat"))
-		got, parseErr := startTime(string(stat))
-		if os.IsNotExist(readErr) || readErr == nil && (errors.Is(parseErr, errExited) || parseErr == nil && got != want) {
+		got, err := procfs.StartTime(proc, id)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, procfs.ErrExited) || err == nil && got != want {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 			continue
 		}
-		if _, duplicate := live[id]; duplicate || len(live) >= maxProcesses {
+		if _, duplicate := live[id]; duplicate || len(live) >= protocol.MaxProcesses {
 			return nil, errors.New("ambiguous or oversized Java load history")
 		}
 		live[id] = protocol.Process{PID: id, StartTime: want, BootID: boot, PriorLoad: true}

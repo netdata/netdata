@@ -23,7 +23,7 @@ type helper interface {
 
 func (nativeHelper) discover(ctx context.Context) ([]protocol.Process, error) {
 	var response protocol.Discovery
-	err := callHelper(ctx, "java-discover-v1", nil, &response)
+	err := callHelper(ctx, protocol.DiscoverCommand, nil, &response)
 	if err == nil && response.Version != protocol.DiscoveryVersion {
 		return nil, fmt.Errorf("incompatible Java helper protocol")
 	}
@@ -32,10 +32,10 @@ func (nativeHelper) discover(ctx context.Context) ([]protocol.Process, error) {
 
 func (nativeHelper) attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
 	var response protocol.AttachResult
-	if err := callHelper(ctx, "java-attach-v1", req, &response); err != nil {
+	if err := callHelper(ctx, protocol.AttachCommand, req, &response); err != nil {
 		return protocol.AttachResult{Status: protocol.Unknown, Detail: "Attachment could not be acknowledged; no automatic retry for this process"}
 	}
-	if response.Status != protocol.Attached && response.Status != protocol.Blocked && response.Status != protocol.Unknown {
+	if !protocol.ValidOutcome(response.Status) {
 		return protocol.AttachResult{Status: protocol.Unknown, Detail: "Invalid helper outcome; no automatic retry for this process"}
 	}
 	return response
@@ -76,7 +76,7 @@ func callHelper(parent context.Context, command string, request, response any) e
 	decoded := make(chan error, 1)
 	go func() {
 		var err error
-		data, err = io.ReadAll(io.LimitReader(output, (1<<20)+1))
+		data, err = io.ReadAll(io.LimitReader(output, protocol.MaxResponseSize+1))
 		decoded <- err
 	}()
 	waited := make(chan error, 1)
@@ -91,7 +91,7 @@ func callHelper(parent context.Context, command string, request, response any) e
 			return ctx.Err()
 		}
 	}
-	if len(data) > 1<<20 {
+	if len(data) > protocol.MaxResponseSize {
 		return fmt.Errorf("oversized Java helper response")
 	}
 	return json.Unmarshal(data, response)

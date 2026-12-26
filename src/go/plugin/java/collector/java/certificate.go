@@ -14,6 +14,8 @@ import (
 	"math/big"
 	"net"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // Producers outlive java.plugin. They trust only this installation's receiver
@@ -37,7 +39,7 @@ func newIdentity(now time.Time) (receiverIdentity, error) {
 		SerialNumber: serial,
 		NotBefore:    now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0),
 		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP(protocol.ReceiverHost)},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
@@ -59,7 +61,7 @@ func (id receiverIdentity) keyPair() (tls.Certificate, error) {
 		return tls.Certificate{}, errors.New("invalid Java receiver identity")
 	}
 	cert, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil || cert.VerifyHostname("127.0.0.1") != nil || time.Now().After(cert.NotAfter) || time.Now().Before(cert.NotBefore) {
+	if err != nil || cert.VerifyHostname(protocol.ReceiverHost) != nil || time.Now().After(cert.NotAfter) || time.Now().Before(cert.NotBefore) {
 		return tls.Certificate{}, errors.New("invalid or expired Java receiver certificate")
 	}
 	return pair, nil

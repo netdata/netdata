@@ -49,7 +49,7 @@ func testRequest(t *testing.T) protocol.AttachRequest {
 		BootID:      "11111111-1111-1111-1111-111111111111",
 		Application: "orders.jar",
 		Token:       strings.Repeat("ab", 32),
-		Port:        protocol.Port,
+		Port:        protocol.ReceiverPort,
 		Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
 	}
 }

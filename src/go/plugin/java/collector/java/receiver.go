@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/protobuf/proto"
 )
 
 func (c *Collector) receiverServer() *http.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/metrics", c.receiver())
+	mux.HandleFunc("POST "+protocol.MetricsPath, c.receiver())
 	return &http.Server{
 		Handler:           mux,
 		MaxHeaderBytes:    8192,
@@ -31,12 +32,12 @@ func (c *Collector) receiverServer() *http.Server {
 
 func (c *Collector) receiver() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := r.Header.Get("x-netdata-java-token")
+		token := r.Header.Get(protocol.TokenHeader)
 		hash := sha256.Sum256([]byte(token))
 		c.mu.Lock()
 		admitted, ok := c.credentials[hash]
 		c.mu.Unlock()
-		if len(token) != 64 || !ok {
+		if !protocol.ValidToken(token) || !ok {
 			http.Error(w, "unrecognized Java credential", http.StatusUnauthorized)
 			return
 		}
