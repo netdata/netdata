@@ -25,7 +25,10 @@ type receiverIdentity struct {
 	PrivateKey  string `json:"private_key"`
 }
 
-func newIdentity(now time.Time) (receiverIdentity, error) {
+// newIdentity creates a certificate that is valid at any time. The journal
+// replaces it after a reboot, but JVMs keep it until they exit, while the clock
+// of their host can be corrected in either direction.
+func newIdentity() (receiverIdentity, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return receiverIdentity{}, err
@@ -39,8 +42,8 @@ func newIdentity(now time.Time) (receiverIdentity, error) {
 			CommonName: "Netdata Java receiver",
 		},
 		SerialNumber:          serial,
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.AddDate(10, 0, 0),
+		NotBefore:             time.Unix(0, 0),
+		NotAfter:              time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC),
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -69,24 +72,10 @@ func newIdentity(now time.Time) (receiverIdentity, error) {
 	}, nil
 }
 
-// keyPair does not check the dates. They matter only while JVMs of the same boot
-// use the certificate.
 func (id receiverIdentity) keyPair() (tls.Certificate, error) {
 	pair, err := tls.X509KeyPair([]byte(id.Certificate), []byte(id.PrivateKey))
 	if err != nil || len(pair.Certificate) != 1 || pair.Leaf.VerifyHostname(protocol.ReceiverHost) != nil {
 		return tls.Certificate{}, errors.New("invalid Java receiver identity")
 	}
 	return pair, nil
-}
-
-// checkDates fails when JVMs would refuse the certificate at the given time.
-func (id receiverIdentity) checkDates(now time.Time) error {
-	pair, err := id.keyPair()
-	if err != nil {
-		return err
-	}
-	if now.Before(pair.Leaf.NotBefore) || now.After(pair.Leaf.NotAfter) {
-		return errors.New("invalid or expired Java receiver certificate")
-	}
-	return nil
 }

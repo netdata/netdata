@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
@@ -86,13 +85,10 @@ func (j *journal) load(bootID string) error {
 		return err
 	}
 	if previous.BootID == bootID {
-		if err := previous.Receiver.checkDates(time.Now()); err != nil {
-			return err
-		}
 		j.state = previous
 		return nil
 	}
-	identity, err := newIdentity(time.Now())
+	identity, err := newIdentity()
 	if err != nil {
 		return err
 	}
@@ -205,9 +201,6 @@ func (a attempt) validate() error {
 
 func (j *journal) save() error {
 	if err := j.state.validate(); err != nil {
-		return err
-	}
-	if err := j.state.Receiver.checkDates(time.Now()); err != nil {
 		return err
 	}
 	data, err := json.Marshal(j.state)
