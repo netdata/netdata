@@ -43,9 +43,10 @@ func (c *capture) String() string {
 }
 
 type testDaemon struct {
-	in    io.WriteCloser
-	out   capture
-	state string
+	in     io.WriteCloser
+	out    capture
+	stderr capture
+	state  string
 }
 
 // Exercise the same pluginconfig, discovery, restore and Function paths as
@@ -55,18 +56,15 @@ func startDaemon(t *testing.T, restore string, liveFile bool) *testDaemon {
 	return launchDaemon(t, os.Args[0], restore, liveFile)
 }
 
-func launchDaemon(t *testing.T, executable, restore string, liveFile bool) *testDaemon {
+func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env ...string) *testDaemon {
 	t.Helper()
 	root := t.TempDir()
 	dir := filepath.Join(root, "etc")
 	lib := filepath.Join(root, "lib")
 	stock := filepath.Join(root, "stock")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "java"), 0700))
-	require.NoError(t, os.MkdirAll(filepath.Join(stock, "java"), 0700))
 	require.NoError(t, os.Mkdir(lib, 0700))
-	data, err := os.ReadFile("../../plugin/java/config/java/java.conf")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(stock, "java/java.conf"), data, 0600))
+	require.NoError(t, os.CopyFS(stock, os.DirFS("../../plugin/java/config")))
 	if liveFile {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "java/java.conf"), []byte("jobs:\n  - name: java\n    live_instrumentation: true\n"), 0600))
 	}
@@ -75,13 +73,13 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool) *test
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonChild$")
 	cmd.Env = []string{"JAVA_TEST_DAEMON=1", "NETDATA_USER_CONFIG_DIR=" + dir, "NETDATA_STOCK_CONFIG_DIR=" + stock, "NETDATA_LIB_DIR=" + lib, "NETDATA_DYNCFG_RESTORE=" + restore}
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	d := &testDaemon{in: in, state: filepath.Join(lib, "java")}
-	var stderr bytes.Buffer
 	cmd.Stdout = &d.out
-	cmd.Stderr = &stderr
+	cmd.Stderr = &d.stderr
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
 		if restore == "1" {
@@ -90,7 +88,7 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool) *test
 		_ = in.Close()
 		err := cmd.Wait()
 		if t.Failed() || err != nil {
-			t.Logf("plugin output: %.4096s\nstderr: %.2048s", d.out.String(), stderr.String())
+			t.Logf("plugin output: %.4096s\nstderr: %.2048s", d.out.String(), d.stderr.String())
 		}
 		require.NoError(t, err)
 		require.NoFileExists(t, filepath.Join(d.state, "state.json"))
@@ -136,6 +134,17 @@ func TestDaemonRequiresRestore(t *testing.T) {
 	d := startDaemon(t, "", true)
 	d.wait(t, "DISABLE\n")
 	require.NotContains(t, d.out.String(), "CONFIG ")
+}
+
+func TestDaemonLoadsStockConfigWithAgentLogLevel(t *testing.T) {
+	d := launchDaemon(t, os.Args[0], "1", false, "NETDATA_LOG_LEVEL=debug")
+	d.wait(t, "CONFIG "+jobID+" create ")
+	// The Agent library names the file it searches for only at debug level.
+	for _, line := range []string{"looking for 'java.conf'", "config successfully loaded"} {
+		require.Eventually(t, func() bool {
+			return strings.Contains(d.stderr.String(), line)
+		}, 5*time.Second, 10*time.Millisecond, "waiting for log line %q", line)
+	}
 }
 
 func TestDaemonStockJob(t *testing.T) {

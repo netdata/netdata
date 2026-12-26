@@ -6,10 +6,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
@@ -20,10 +23,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
+	"go.uber.org/automaxprocs/maxprocs"
 )
 
-func main() {
+func init() {
 	executable.Name = "java"
+	if v := os.Getenv("TZ"); strings.HasPrefix(v, ":") {
+		_ = os.Unsetenv("TZ")
+	}
+}
+
+func main() {
+	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
 	cmd := parseCommand(os.Args)
 	switch cmd {
@@ -36,6 +47,10 @@ func main() {
 	}
 
 	pluginconfig.MustInit(pluginconfig.InitInput{})
+
+	if lvl := pluginconfig.EnvLogLevel(); lvl != "" {
+		logger.Level.SetByName(lvl)
+	}
 
 	stateDir := filepath.Join(pluginconfig.StateDir(), "java")
 	if cmd == commandStatus {
@@ -67,6 +82,14 @@ func main() {
 		DisableVnodes:           true,
 	})
 	a.Out = safewriter.New(agentOutput{os.Stdout})
+
+	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())
+	if u, err := user.Current(); err == nil {
+		a.Debugf("current user: name=%s, uid=%s", u.Username, u.Uid)
+	}
+
+	a.Infof("directories → config: %s | collectors: %s | varlib: %s",
+		a.ConfigDir, a.CollectorsConfDir, a.VarLibDir)
 
 	replaced := make(chan struct{})
 	go stopWhenReplaced(a, replaced)
