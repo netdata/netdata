@@ -170,9 +170,7 @@ struct mqtt_puback {
 
 struct mqtt_suback {
     uint16_t packet_id;
-    uint8_t *reason_codes;
-    uint8_t reason_code_count;
-    uint8_t reason_codes_pending;
+    uint32_t reason_codes_pending;  // the codes are not used: they are only consumed
 };
 
 struct mqtt_publish {
@@ -441,7 +439,7 @@ static void buffer_frag_free_data(struct buffer_fragment *frag)
 #define GROWTH_FACTOR 1.25
 
 #define BUFFER_BYTES_USED(buf) ((size_t)((buf)->tail - (buf)->data))
-#define BUFFER_BYTES_AVAILABLE(buf) ((buf)->size - BUFFER_BYTES_USED(buf))
+#define BUFFER_BYTES_AVAILABLE(buf) (BUFFER_BYTES_USED(buf) < (buf)->size ? (buf)->size - BUFFER_BYTES_USED(buf) : 0)
 #define BUFFER_FIRST_FRAG(buf) ((struct buffer_fragment *)((buf)->tail_frag ? (buf)->data : NULL))
 static void buffer_purge(struct header_buffer *buf) {
     struct buffer_fragment *frag = BUFFER_FIRST_FRAG(buf);
@@ -1602,10 +1600,12 @@ int mqtt_ng_generate_subscribe(struct transaction_buffer *trx_buf, struct mqtt_s
         if (!mqtt_ng_get_2byte_field_length("Topic Filter", subs[i].topic, &topic_len))
             goto fail_user_rollback;
         BUFFER_TRANSACTION_NEW_FRAG(&trx_buf->hdr_buffer, 0, frag, goto fail_rollback)
+        CHECK_BYTES_AVAILABLE(&trx_buf->hdr_buffer, 2, goto fail_rollback)
         PACK_2B_INT(&trx_buf->hdr_buffer, topic_len, frag)
         if (optimized_add(&trx_buf->hdr_buffer, subs[i].topic, topic_len, subs[i].topic_free, &frag))
             goto fail_rollback;
         BUFFER_TRANSACTION_NEW_FRAG(&trx_buf->hdr_buffer, 0, frag, goto fail_rollback)
+        CHECK_BYTES_AVAILABLE(&trx_buf->hdr_buffer, 1, goto fail_rollback)
         *WRITE_POS(frag) = subs[i].options;
         DATA_ADVANCE(&trx_buf->hdr_buffer, 1, frag)
     }
@@ -1834,9 +1834,6 @@ static void mqtt_ng_parser_reset(struct mqtt_ng_parser *parser)
     // only after the full payload is available.
     if (current_variable_header && control_packet_type == MQTT_CPT_PUBLISH)
         freez(parser->mqtt_packet.publish.topic);
-
-    if (current_variable_header && control_packet_type == MQTT_CPT_SUBACK)
-        freez(parser->mqtt_packet.suback.reason_codes);
 
     memset(parser, 0, sizeof(*parser));
     parser->received_data = received_data;
@@ -2169,12 +2166,11 @@ static int parse_puback_varhdr(struct mqtt_ng_client *client)
 static int parse_suback_varhdr(struct mqtt_ng_client *client)
 {
     int rc;
-    size_t avail, stored;
+    size_t skip;
     struct mqtt_ng_parser *parser = &client->parser;
     struct mqtt_suback *suback = &client->parser.mqtt_packet.suback;
     switch (parser->varhdr_state) {
         case MQTT_PARSE_VARHDR_INITIAL:
-            suback->reason_codes = NULL;
             if (parser->mqtt_fixed_hdr_remaining_length < 4) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "Error parsing SUBACK message");
                 return MQTT_NG_CLIENT_PROTOCOL_ERROR;
@@ -2192,25 +2188,17 @@ static int parse_suback_varhdr(struct mqtt_ng_client *client)
             if (rc != MQTT_NG_CLIENT_PARSE_DONE) 
                 return rc;
             parser->mqtt_parsed_len += parser->properties_parser.bytes_consumed;
-            suback->reason_code_count = parser->mqtt_fixed_hdr_remaining_length - parser->mqtt_parsed_len;
-            if (!suback->reason_code_count) {
+            if (parser->mqtt_parsed_len >= parser->mqtt_fixed_hdr_remaining_length) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "Error parsing SUBACK message");
                 return MQTT_NG_CLIENT_PROTOCOL_ERROR;
             }
-            suback->reason_codes = callocz(suback->reason_code_count, sizeof(*suback->reason_codes));
-            suback->reason_codes_pending = suback->reason_code_count;
+            suback->reason_codes_pending = parser->mqtt_fixed_hdr_remaining_length - parser->mqtt_parsed_len;
             parser->varhdr_state = MQTT_PARSE_REASONCODES;
             /* FALLTHROUGH */
         case MQTT_PARSE_REASONCODES:
-            avail = rbuf_bytes_available(parser->received_data);
-            if (avail < 1)
-                return MQTT_NG_CLIENT_NEED_MORE_BYTES;
-
-            stored = suback->reason_code_count - suback->reason_codes_pending;
-            suback->reason_codes_pending -= rbuf_pop(
-                parser->received_data,
-                (char *)&suback->reason_codes[stored],
-                MIN(suback->reason_codes_pending, avail));
+            skip = MIN((size_t)suback->reason_codes_pending, rbuf_bytes_available(parser->received_data));
+            rbuf_bump_tail(parser->received_data, skip);
+            suback->reason_codes_pending -= skip;
 
             if (!suback->reason_codes_pending)
                 return MQTT_NG_CLIENT_PARSE_DONE;
@@ -2344,9 +2332,6 @@ static int parse_data(struct mqtt_ng_client *client)
                     return rc;
                 case MQTT_CPT_SUBACK:
                     rc = parse_suback_varhdr(client);
-                    if (rc != MQTT_NG_CLIENT_NEED_MORE_BYTES && rc != MQTT_NG_CLIENT_OK_CALL_AGAIN) {
-                        freez(parser->mqtt_packet.suback.reason_codes);
-                    }
                     if (rc == MQTT_NG_CLIENT_PARSE_DONE) {
                         parser->state = MQTT_PARSE_MQTT_PACKET_DONE;
                         break;
@@ -2574,6 +2559,13 @@ int handle_incoming_traffic(struct mqtt_ng_client *client)
             // unless a new Topic Alias takes over pub->topic
             const char *topic = pub->topic;
             uint16_t new_alias = 0;
+
+            // the server sends CONNACK before any PUBLISH and nothing after DISCONNECT (MQTT 5, 3.2 and 3.14.4)
+            if (client->client_state != MQTT_STATE_CONNECTED) {
+                nd_log(NDLS_DAEMON, NDLP_ERR, "PUBLISH received while the MQTT session is not established");
+                rc = MQTT_NG_CLIENT_PROTOCOL_ERROR;
+                goto publish_done;
+            }
 
             if (pub->qos > 1) {
                 rc = MQTT_NG_CLIENT_NOT_IMPL_YET;
@@ -2901,6 +2893,7 @@ static int mqtt_ng_unittest_topic_alias_uint16(void)
         return errors;
     }
 
+    client->client_state = MQTT_STATE_CONNECTED;
     MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, publish_alias_44, sizeof(publish_alias_44)),
                  "push PUBLISH with alias 44");
 
@@ -2977,6 +2970,7 @@ static int mqtt_ng_unittest_reject_publish(const char *name, const char *packet,
         return errors;
     }
 
+    client->client_state = MQTT_STATE_CONNECTED;
     MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, packet, packet_len), name);
 
     int rc = handle_incoming_traffic(client);
@@ -3059,6 +3053,7 @@ static int mqtt_ng_unittest_publish_topic_validation(void)
         'h', 'i',
     };
 
+    client->client_state = MQTT_STATE_CONNECTED;
     MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, publish_alias_5_a, sizeof(publish_alias_5_a)),
                  "push PUBLISH defining alias 5");
     int rc = handle_incoming_traffic(client);
@@ -3132,6 +3127,7 @@ static int mqtt_ng_unittest_reset_after_partial_publish(void)
         'h', 'i',
     };
 
+    client->client_state = MQTT_STATE_CONNECTED;
     MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, normal_publish, sizeof(normal_publish)),
                  "push normal PUBLISH after reconnect");
 
@@ -3181,26 +3177,15 @@ static int mqtt_ng_unittest_partial_suback_reason_codes(void)
     MQTT_NG_TEST(rc == MQTT_NG_CLIENT_NEED_MORE_BYTES, "partial SUBACK needs more bytes");
     MQTT_NG_TEST(client->parser.state == MQTT_PARSE_VARIABLE_HEADER, "partial SUBACK stays in variable-header parser");
     MQTT_NG_TEST(client->parser.varhdr_state == MQTT_PARSE_REASONCODES, "partial SUBACK waits for reason codes");
-    MQTT_NG_TEST(client->parser.mqtt_packet.suback.reason_code_count == 2, "partial SUBACK reason-code count");
     MQTT_NG_TEST(client->parser.mqtt_packet.suback.reason_codes_pending == 1, "partial SUBACK pending reason code");
-    uint8_t *reason_codes = client->parser.mqtt_packet.suback.reason_codes;
-    MQTT_NG_TEST(reason_codes != NULL, "partial SUBACK owns reason-code buffer");
-    if (reason_codes)
-        MQTT_NG_TEST(reason_codes[0] == 0, "partial SUBACK stores first reason code");
 
     MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, remaining_suback, sizeof(remaining_suback)),
                  "push remaining SUBACK reason code");
 
     rc = parse_suback_varhdr(client);
     MQTT_NG_TEST(rc == MQTT_NG_CLIENT_PARSE_DONE, "fragmented SUBACK reason codes parse done");
-    if (reason_codes) {
-        MQTT_NG_TEST(reason_codes[0] == 0, "fragmented SUBACK preserves first reason code");
-        MQTT_NG_TEST(reason_codes[1] == 0x80, "fragmented SUBACK appends second reason code");
-    }
     MQTT_NG_TEST(client->parser.mqtt_packet.suback.reason_codes_pending == 0, "fragmented SUBACK consumes all reason codes");
 
-    freez(client->parser.mqtt_packet.suback.reason_codes);
-    client->parser.mqtt_packet.suback.reason_codes = NULL;
     mqtt_ng_destroy(client);
     rbuf_free(input);
     return errors;
@@ -3239,8 +3224,6 @@ static int mqtt_ng_unittest_malformed_suback_properties_length(void)
 
     int rc = handle_incoming_traffic(client);
     MQTT_NG_TEST(rc == MQTT_NG_CLIENT_PROTOCOL_ERROR, "malformed SUBACK properties length is rejected");
-    MQTT_NG_TEST(client->parser.mqtt_packet.suback.reason_codes == NULL,
-                 "malformed SUBACK does not allocate reason codes");
     MQTT_NG_TEST(rbuf_bytes_available(input) == 3,
                  "malformed SUBACK leaves following bytes unread");
 
@@ -3694,6 +3677,262 @@ static int mqtt_ng_unittest_max_msg_size_reset_on_connect(void)
     return errors;
 }
 
+// ----------------------------------------------------------------------------
+// SUBSCRIBE space accounting
+
+static struct mqtt_ng_client *mqtt_ng_unittest_client(rbuf_t input, mqtt_ng_send_fnc_t send_fnc)
+{
+    struct mqtt_ng_init settings = {
+        .data_in = input,
+        .data_out_fnc = send_fnc,
+        .user_ctx = NULL,
+        .connack_callback = NULL,
+        .puback_callback = NULL,
+        .msg_callback = mqtt_ng_unittest_msg_callback,
+    };
+    memset(&mqtt_ng_unittest_msg, 0, sizeof(mqtt_ng_unittest_msg));
+    return mqtt_ng_init(&settings);
+}
+
+// Generates a SUBSCRIBE into buffers of every size around the one it needs. It must either fit
+// completely or fail and leave the buffer as it was. Buffer growth can produce sizes that are not a
+// multiple of the fragment alignment, so every size is tried, not only the aligned ones.
+static int mqtt_ng_unittest_subscribe_space(void)
+{
+    int errors = 0;
+    const size_t topic_lens[] = { 1, 8, 9, 57, 64, 120, 121, 122, 128, 129, 200 };
+    char topic[201];
+
+    for (size_t t = 0; t < _countof(topic_lens); t++) {
+        memset(topic, 't', topic_lens[t]);
+        topic[topic_lens[t]] = '\0';
+
+        for (size_t sub_count = 1; sub_count <= 2; sub_count++) {
+            struct mqtt_sub subs[2] = { { .topic = topic, .options = 1 }, { .topic = topic, .options = 1 } };
+            size_t exceeded = 0, bad_rollback = 0, succeeded = 0, last_failed = 0, first_fit = 0, first_fit_used = 0;
+
+            for (size_t size = 1; size <= 1024; size++) {
+                struct transaction_buffer buf = { 0 };
+                transaction_buffer_init(&buf, size);
+
+                int rc = mqtt_ng_generate_subscribe(&buf, subs, sub_count);
+                if (BUFFER_BYTES_USED(&buf.hdr_buffer) > size)
+                    exceeded++;
+
+                if (rc == MQTT_NG_MSGGEN_OK) {
+                    succeeded++;
+                    if (!first_fit) {
+                        first_fit = size;
+                        first_fit_used = BUFFER_BYTES_USED(&buf.hdr_buffer);
+                    }
+                }
+                else {
+                    last_failed = size;
+                    if (rc != MQTT_NG_MSGGEN_BUFFER_OOM || BUFFER_BYTES_USED(&buf.hdr_buffer) || buf.hdr_buffer.tail_frag)
+                        bad_rollback++;
+                }
+
+                transaction_buffer_destroy(&buf);
+            }
+
+            if (exceeded)
+                fprintf(stderr, "    topic length %zu, %zu subscription(s): %zu buffer size(s) exceeded\n",
+                        topic_lens[t], sub_count, exceeded);
+
+            MQTT_NG_TEST(!exceeded, "SUBSCRIBE stays inside the buffer");
+            MQTT_NG_TEST(!bad_rollback, "SUBSCRIBE that does not fit leaves the buffer unchanged");
+            MQTT_NG_TEST(succeeded && last_failed && first_fit == last_failed + 1 && first_fit_used == first_fit,
+                         "SUBSCRIBE fits from its exact size upwards");
+        }
+    }
+
+    // the space macro reports no space, not a wrapped value, once the buffer is used up
+    unsigned char data[8];
+    struct header_buffer full = { .size = sizeof(data), .data = data, .tail = data + sizeof(data) };
+    MQTT_NG_TEST(BUFFER_BYTES_AVAILABLE(&full) == 0, "a full buffer has no space");
+    full.size--;
+    MQTT_NG_TEST(BUFFER_BYTES_AVAILABLE(&full) == 0, "an exceeded buffer has no space");
+
+    return errors;
+}
+
+static ssize_t mqtt_ng_unittest_send_everything(void *user_ctx __maybe_unused, const void *buf __maybe_unused, size_t len)
+{
+    return (ssize_t)len;
+}
+
+static const char mqtt_ng_unittest_connack[] = {
+    (char)(MQTT_CPT_CONNACK << 4), 3,
+    0, 0,
+    0,
+};
+
+// QoS 1, topic "t", packet id 1, no properties, no payload
+static const char mqtt_ng_unittest_publish_qos1[] = {
+    (char)((MQTT_CPT_PUBLISH << 4) | 0x02), 6,
+    0, 1, 't',
+    0, 1,
+    0,
+};
+
+// Brings a client to MQTT_STATE_CONNECTING: CONNECT sent, no CONNACK yet
+static int mqtt_ng_unittest_send_connect(struct mqtt_ng_client *client)
+{
+    struct mqtt_auth_properties auth = { .client_id = "unit-test" };
+    if (mqtt_ng_connect(client, &auth, NULL, 60))
+        return 1;
+    try_send_all(client);
+    return client->client_state != MQTT_STATE_CONNECTING;
+}
+
+// QoS 1 messages that arrive right behind the CONNACK queue PUBACKs before the first SUBSCRIBE is
+// generated. When nothing can be sent these fill the buffer; the SUBSCRIBEs must still fit or fail.
+static int mqtt_ng_unittest_subscribe_behind_queued_pubacks(void)
+{
+    int errors = 0;
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_client *client = mqtt_ng_unittest_client(input, mqtt_ng_unittest_send_everything);
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_send_connect(client), "CONNECT is sent");
+    client->send_fnc_ptr = mqtt_ng_unittest_send_nothing;
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, mqtt_ng_unittest_connack, sizeof(mqtt_ng_unittest_connack)),
+                 "push CONNACK");
+    MQTT_NG_TEST(handle_incoming_traffic(client) >= 0 && client->client_state == MQTT_STATE_CONNECTED, "CONNACK connects");
+
+    struct header_buffer *hdr = &client->main_buffer.hdr_buffer;
+    size_t size = hdr->size, puback = sizeof(struct buffer_fragment) + 4;
+    puback += FRAG_PADDING(puback);
+
+    bool queued = true;
+    while (queued && BUFFER_BYTES_AVAILABLE(hdr) >= 2 * puback) {
+        queued = !mqtt_ng_unittest_push_bytes(input, mqtt_ng_unittest_publish_qos1, sizeof(mqtt_ng_unittest_publish_qos1)) &&
+                 handle_incoming_traffic(client) == MQTT_NG_CLIENT_WANT_WRITE;
+    }
+    MQTT_NG_TEST(queued, "PUBACKs are queued");
+
+    // a topic for which everything but the options byte fits in what is left
+    size_t start = BUFFER_BYTES_USED(hdr) + FRAG_PADDING(hdr->tail);
+    size_t topic_len = size - start - sizeof(struct buffer_fragment) - 7;
+    char topic[SMALL_STRING_DONT_FRAGMENT_LIMIT + 1];
+    MQTT_NG_TEST(topic_len && topic_len <= 121, "topic length");
+    if (topic_len > 121)
+        topic_len = 121;
+    memset(topic, 't', topic_len);
+    topic[topic_len] = '\0';
+
+    // like mqtt_connected_actions(), which subscribes twice
+    for (int i = 0; i < 2; i++) {
+        struct mqtt_sub sub = { .topic = topic, .options = 1 };
+        int rc = mqtt_ng_generate_subscribe(&client->main_buffer, &sub, 1);
+        if (BUFFER_BYTES_USED(hdr) > size)
+            fprintf(stderr, "    subscribe %d: rc %d, %zu bytes used of %zu\n", i + 1, rc, BUFFER_BYTES_USED(hdr), size);
+        MQTT_NG_TEST(rc == MQTT_NG_MSGGEN_BUFFER_OOM, "SUBSCRIBE that does not fit is refused");
+        MQTT_NG_TEST(BUFFER_BYTES_USED(hdr) <= size, "SUBSCRIBE stays inside the buffer behind queued PUBACKs");
+    }
+
+    // the public call reclaims the space of the acknowledged CONNECT, then succeeds
+    struct mqtt_sub sub = { .topic = topic, .options = 1 };
+    MQTT_NG_TEST(mqtt_ng_subscribe(client, &sub, 1) == MQTT_NG_MSGGEN_OK, "SUBSCRIBE succeeds once space is reclaimed");
+    MQTT_NG_TEST(BUFFER_BYTES_USED(hdr) <= hdr->size, "SUBSCRIBE stays inside the reclaimed buffer");
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
+// MQTT 5, 3.2: the server sends CONNACK before anything else (AUTH aside, which is not supported)
+static int mqtt_ng_unittest_publish_before_connack(void)
+{
+    int errors = 0;
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_client *client = mqtt_ng_unittest_client(input, mqtt_ng_unittest_send_everything);
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_send_connect(client), "CONNECT is sent");
+    size_t used = BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer);
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, mqtt_ng_unittest_publish_qos1, sizeof(mqtt_ng_unittest_publish_qos1)),
+                 "push PUBLISH before CONNACK");
+    MQTT_NG_TEST(handle_incoming_traffic(client) == MQTT_NG_CLIENT_PROTOCOL_ERROR, "PUBLISH before CONNACK is rejected");
+    MQTT_NG_TEST(mqtt_ng_unittest_msg.calls == 0, "PUBLISH before CONNACK is not delivered");
+    MQTT_NG_TEST(BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer) == used, "PUBLISH before CONNACK is not acknowledged");
+    MQTT_NG_TEST(client->parser.mqtt_packet.publish.topic == NULL, "PUBLISH before CONNACK releases its topic");
+
+    // a new connection starts clean and takes the same message after its CONNACK
+    MQTT_NG_TEST(!mqtt_ng_unittest_send_connect(client), "CONNECT is sent again");
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, mqtt_ng_unittest_connack, sizeof(mqtt_ng_unittest_connack)), "push CONNACK");
+    MQTT_NG_TEST(handle_incoming_traffic(client) >= 0 && client->client_state == MQTT_STATE_CONNECTED, "CONNACK connects");
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, mqtt_ng_unittest_publish_qos1, sizeof(mqtt_ng_unittest_publish_qos1)),
+                 "push PUBLISH after CONNACK");
+    MQTT_NG_TEST(handle_incoming_traffic(client) == MQTT_NG_CLIENT_WANT_WRITE && mqtt_ng_unittest_msg.calls == 1,
+                 "PUBLISH after CONNACK is delivered");
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
+// Parses one SUBACK with `reason_codes` reason codes followed by a PINGRESP, fed in small pieces.
+// All of the SUBACK must be consumed, so that the PINGRESP is parsed next.
+static int mqtt_ng_unittest_suback_count(size_t reason_codes)
+{
+    int errors = 0;
+    char name[100];
+    snprintfz(name, sizeof(name), "SUBACK with %zu reason codes", reason_codes);
+
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_client *client = mqtt_ng_unittest_client(input, NULL);
+
+    char *packet = callocz(1, 1 + 4 + 3 + reason_codes + 2);
+    size_t len = 0;
+    packet[len++] = (char)(MQTT_CPT_SUBACK << 4);
+    len += uint32_to_mqtt_vbi(3 + reason_codes, (unsigned char *)&packet[len]);
+    packet[len + 1] = 1; // packet id 1; then no properties and all reason codes 0
+    len += 3 + reason_codes;
+    packet[len++] = (char)(MQTT_CPT_PINGRESP << 4);
+    packet[len++] = 0;
+
+    size_t pos = 0;
+    int rc;
+    do {
+        size_t chunk = MIN(MIN(len - pos, (size_t)100), rbuf_bytes_free(input));
+        rbuf_push(input, &packet[pos], chunk);
+        pos += chunk;
+        while ((rc = parse_data(client)) == MQTT_NG_CLIENT_OK_CALL_AGAIN) ;
+    } while (rc == MQTT_NG_CLIENT_NEED_MORE_BYTES && pos < len);
+
+    MQTT_NG_TEST(rc == MQTT_NG_CLIENT_MQTT_PACKET_DONE, name);
+    if (rc == MQTT_NG_CLIENT_MQTT_PACKET_DONE) {
+        size_t left = rbuf_bytes_available(input) + (len - pos);
+        if (left != 2)
+            fprintf(stderr, "    %zu bytes left behind the SUBACK, expected 2\n", left);
+        MQTT_NG_TEST(left == 2, name);
+
+        rbuf_push(input, &packet[pos], len - pos);
+        while ((rc = parse_data(client)) == MQTT_NG_CLIENT_OK_CALL_AGAIN) ;
+        MQTT_NG_TEST(rc == MQTT_NG_CLIENT_MQTT_PACKET_DONE &&
+                         get_control_packet_type(client->parser.mqtt_control_packet_type) == MQTT_CPT_PINGRESP,
+                     "the packet behind the SUBACK is parsed");
+    }
+
+    freez(packet);
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
+static int mqtt_ng_unittest_suback_counts(void)
+{
+    int errors = 0;
+    errors += mqtt_ng_unittest_suback_count(1);
+    errors += mqtt_ng_unittest_suback_count(255);
+    errors += mqtt_ng_unittest_suback_count(256);
+    errors += mqtt_ng_unittest_suback_count(257);
+    errors += mqtt_ng_unittest_suback_count(1024);
+    errors += mqtt_ng_unittest_suback_count(70000);
+    return errors;
+}
+
 int mqtt_ng_unittest(void)
 {
     int errors = 0;
@@ -3715,6 +3954,10 @@ int mqtt_ng_unittest(void)
     errors += mqtt_ng_unittest_packet_id_wrap();
     errors += mqtt_ng_unittest_varsize_int_bytes();
     errors += mqtt_ng_unittest_max_msg_size_reset_on_connect();
+    errors += mqtt_ng_unittest_subscribe_space();
+    errors += mqtt_ng_unittest_subscribe_behind_queued_pubacks();
+    errors += mqtt_ng_unittest_publish_before_connack();
+    errors += mqtt_ng_unittest_suback_counts();
 
     if (errors)
         fprintf(stderr, "mqtt_ng unittest: %d ERROR(S)\n", errors);

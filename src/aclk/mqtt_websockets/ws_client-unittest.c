@@ -589,6 +589,203 @@ static int ws_client_unittest_handshake(void)
     return errors;
 }
 
+static ws_client *ws_client_unittest_established(size_t buf_size)
+{
+    static char *host = (char *)"localhost";
+    ws_client *client = ws_client_new(buf_size, &host);
+    client->state = WS_ESTABLISHED;
+    return client;
+}
+
+static int ws_client_unittest_run(ws_client *client)
+{
+    int ret;
+    do {
+        ret = ws_client_process_rx_ws(client);
+    } while (ret == 0);
+    return ret;
+}
+
+// one frame with an empty or 3 byte payload, selected by its first header byte
+static int ws_client_unittest_first_byte(unsigned char first, int expected_rc, const char *name)
+{
+    int errors = 0;
+    ws_client *client = ws_client_unittest_established(1024);
+    const char frame[] = { (char)first, 3, 'a', 'b', 'c' };
+
+    WS_TEST(rbuf_push(client->buf_read, frame, sizeof(frame)) == sizeof(frame), name);
+    int ret = ws_client_unittest_run(client);
+    if (ret != expected_rc)
+        fprintf(stderr, "    first byte 0x%02x: got %d, expected %d\n", first, ret, expected_rc);
+    WS_TEST(ret == expected_rc, name);
+
+    size_t delivered = (expected_rc == WS_CLIENT_PARSING_DONE && (first & 0x0f) == WS_OP_BINARY_FRAME) ? 3 : 0;
+    WS_TEST(rbuf_bytes_available(client->buf_to_mqtt) == delivered, name);
+
+    ws_client_destroy(client);
+    return errors;
+}
+
+static int ws_client_unittest_frame_header(void)
+{
+    int errors = 0;
+    errors += ws_client_unittest_first_byte(0x82, WS_CLIENT_PARSING_DONE, "a final binary frame is accepted");
+    errors += ws_client_unittest_first_byte(0x81, WS_CLIENT_PARSING_DONE, "a final text frame is skipped");
+    errors += ws_client_unittest_first_byte(0x8a, WS_CLIENT_PARSING_DONE, "a PONG is skipped");
+    errors += ws_client_unittest_first_byte(0x02, WS_CLIENT_PROTOCOL_ERROR, "a first binary fragment is rejected");
+    errors += ws_client_unittest_first_byte(0x01, WS_CLIENT_PROTOCOL_ERROR, "a first text fragment is rejected");
+    errors += ws_client_unittest_first_byte(0x00, WS_CLIENT_PROTOCOL_ERROR, "a continuation frame is rejected");
+    errors += ws_client_unittest_first_byte(0x80, WS_CLIENT_PROTOCOL_ERROR, "a final continuation frame is rejected");
+    errors += ws_client_unittest_first_byte(0x09, WS_CLIENT_PROTOCOL_ERROR, "a fragmented PING is rejected");
+    errors += ws_client_unittest_first_byte(0x83, WS_CLIENT_PROTOCOL_ERROR, "a reserved opcode is rejected");
+    errors += ws_client_unittest_first_byte(0xc2, WS_CLIENT_PROTOCOL_ERROR, "RSV1 is rejected");
+    errors += ws_client_unittest_first_byte(0xa2, WS_CLIENT_PROTOCOL_ERROR, "RSV2 is rejected");
+    errors += ws_client_unittest_first_byte(0x92, WS_CLIENT_PROTOCOL_ERROR, "RSV3 is rejected");
+    return errors;
+}
+
+// control frames carry at most 125 bytes (RFC 6455 5.5): the extended lengths are rejected with the header
+static int ws_client_unittest_control_frame_length(void)
+{
+    int errors = 0;
+    const enum websocket_opcode opcodes[] = { WS_OP_CONNECTION_CLOSE, WS_OP_PING, WS_OP_PONG };
+
+    for (size_t i = 0; i < _countof(opcodes); i++) {
+        for (int len = 126; len <= 127; len++) {
+            ws_client *client = ws_client_unittest_established(1024);
+            char frame[2];
+            ws_client_unittest_control_header(frame, opcodes[i], len);
+            WS_TEST(rbuf_push(client->buf_read, frame, sizeof(frame)) == sizeof(frame), "push control frame header");
+            WS_TEST(ws_client_unittest_run(client) == WS_CLIENT_PROTOCOL_ERROR, "a control frame above 125 bytes is rejected");
+            ws_client_destroy(client);
+        }
+    }
+    return errors;
+}
+
+// a skipped frame larger than the read buffer is consumed as it arrives and the next frame parses
+static int ws_client_unittest_skip_large_frame(void)
+{
+    int errors = 0;
+    const size_t payload_len = 10000;
+    ws_client *client = ws_client_unittest_established(1024);
+
+    char header[10];
+    size_t header_len = ws_client_unittest_binary_header(header, payload_len);
+    header[0] = (char)(0x80 | WS_OP_TEXT_FRAME);
+    rbuf_push(client->buf_read, header, header_len);
+
+    char chunk[512];
+    memset(chunk, 'x', sizeof(chunk));
+
+    size_t sent = 0;
+    int ret = ws_client_unittest_run(client);
+    while (sent < payload_len && ret == WS_CLIENT_NEED_MORE_BYTES) {
+        size_t bytes = MIN(MIN(sizeof(chunk), payload_len - sent), rbuf_bytes_free(client->buf_read));
+        if (!bytes)
+            break;
+        rbuf_push(client->buf_read, chunk, bytes);
+        sent += bytes;
+        ret = ws_client_unittest_run(client);
+    }
+    if (sent != payload_len)
+        fprintf(stderr, "    stuck with %zu of %zu bytes taken and the read buffer full\n", sent, payload_len);
+    WS_TEST(sent == payload_len && ret == WS_CLIENT_PARSING_DONE, "a large skipped frame is consumed");
+    WS_TEST(rbuf_bytes_available(client->buf_read) == 0, "a large skipped frame leaves nothing behind");
+
+    if (ret == WS_CLIENT_PARSING_DONE) {
+        while (ret == WS_CLIENT_PARSING_DONE)
+            ret = ws_client_unittest_run(client);
+        WS_TEST(ret == WS_CLIENT_NEED_MORE_BYTES, "parser is ready for the next frame");
+        WS_TEST(ws_client_unittest_process_frame(client, 32) == WS_CLIENT_PARSING_DONE, "the frame behind a skipped one parses");
+        errors += ws_client_unittest_verify_mqtt_payload(client, 32);
+    }
+
+    ws_client_destroy(client);
+    return errors;
+}
+
+// the length of a frame has 64 bits also where size_t has 32
+static int ws_client_unittest_64bit_payload_length(void)
+{
+    int errors = 0;
+    ws_client *client = ws_client_unittest_established(1024);
+
+    // 4 GiB: the low 32 bits of the length are zero
+    const char frame[] = { (char)(0x80 | WS_OP_BINARY_FRAME), 127, 0, 0, 0, 1, 0, 0, 0, 0, 'a', 'b' };
+    rbuf_push(client->buf_read, frame, sizeof(frame));
+
+    WS_TEST(ws_client_unittest_run(client) == WS_CLIENT_NEED_MORE_BYTES, "a 4 GiB frame waits for more data");
+    WS_TEST(client->rx.payload_length == (uint64_t)1 << 32, "the 64-bit payload length is kept");
+    WS_TEST(rbuf_bytes_available(client->buf_to_mqtt) == 2, "the payload received so far is delivered");
+
+    ws_client_destroy(client);
+    return errors;
+}
+
+// a reset leaves nothing of a CLOSE frame behind for a PING on the next connection
+static int ws_client_unittest_ping_after_close_and_reset(void)
+{
+    int errors = 0;
+    ws_client *client = ws_client_unittest_established(1024);
+
+    const char close_frame[] = { (char)(0x80 | WS_OP_CONNECTION_CLOSE), 2, 0x03, (char)0xe8 };
+    rbuf_push(client->buf_read, close_frame, sizeof(close_frame));
+    WS_TEST(ws_client_unittest_run(client) == WS_CLIENT_CONNECTION_REMOTE_CLOSED, "close frame with a code parses");
+
+    ws_client_reset(client);
+    client->state = WS_ESTABLISHED;
+    WS_TEST(client->rx.specific_data.ping_msg == NULL, "reset clears the close code");
+
+    // only the header of the PING arrives before the connection ends
+    const char ping_header[] = { (char)(0x80 | WS_OP_PING), 3 };
+    rbuf_push(client->buf_read, ping_header, sizeof(ping_header));
+    WS_TEST(ws_client_unittest_run(client) == WS_CLIENT_NEED_MORE_BYTES, "partial PING waits for its payload");
+
+    if (errors) // keep the cleanup valid when the reset did not clear it
+        client->rx.specific_data.ping_msg = NULL;
+    ws_client_destroy(client);
+    return errors;
+}
+
+static int ws_client_unittest_long_host(void)
+{
+    int errors = 0;
+    char *host = mallocz(8001);
+    memset(host, 'h', 8000);
+    host[8000] = '\0';
+
+    ws_client *client = ws_client_new(0, &host);
+    WS_TEST(ws_client_start_handshake(client) != 0, "an upgrade request that does not fit is refused");
+    WS_TEST(rbuf_bytes_available(client->buf_write) == 0, "nothing of a refused upgrade request is queued");
+    WS_TEST(client->state == WS_RAW, "a refused upgrade request does not start the handshake");
+    ws_client_destroy(client);
+    freez(host);
+    return errors;
+}
+
+// the header over the limit is released (checked by the leak sanitizer)
+static int ws_client_unittest_too_many_headers(void)
+{
+    int errors = 0;
+    char *host = (char *)"localhost";
+    ws_client *client = ws_client_new(0, &host);
+    WS_TEST(ws_client_start_handshake(client) == 0, "handshake starts");
+
+    const char status[] = "HTTP/1.1 101 Switching Protocols\r\n", hdr[] = "X-Filler: value\r\n";
+    rbuf_push(client->buf_read, status, sizeof(status) - 1);
+    for (int i = 0; i < 200; i++)
+        rbuf_push(client->buf_read, hdr, sizeof(hdr) - 1);
+
+    int ret;
+    do {
+        ret = ws_client_parse_handshake_resp(client);
+    } while (ret == 0);
+    WS_TEST(ret == WS_CLIENT_PROTOCOL_ERROR, "too many headers are rejected");
+    ws_client_destroy(client);
+    return errors;
+}
+
 int ws_client_unittest(void)
 {
     int errors = 0;
@@ -603,6 +800,13 @@ int ws_client_unittest(void)
     errors += ws_client_unittest_reset_frees_partial_close_reason();
     errors += ws_client_unittest_ping_payload_cleanup();
     errors += ws_client_unittest_handshake();
+    errors += ws_client_unittest_frame_header();
+    errors += ws_client_unittest_control_frame_length();
+    errors += ws_client_unittest_skip_large_frame();
+    errors += ws_client_unittest_64bit_payload_length();
+    errors += ws_client_unittest_ping_after_close_and_reset();
+    errors += ws_client_unittest_long_host();
+    errors += ws_client_unittest_too_many_headers();
 
     if (errors)
         fprintf(stderr, "ws_client unittest: %d ERROR(S)\n", errors);
