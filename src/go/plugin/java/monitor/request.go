@@ -13,16 +13,13 @@ import (
 	"io"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-const (
-	// One request fits a process identity, a 256-bit token and a single
-	// PEM-encoded loopback certificate.
-	maxRequest = 4096
-
-	bootIDLength = 36
-)
+// One request fits a process identity, a 256-bit token and a single
+// PEM-encoded loopback certificate.
+const maxRequest = 4096
 
 // cancelOnWithdrawal waits for the caller to withdraw its request. Only one
 // request is legal, so either a closed pipe or any further input withdraws it,
@@ -71,7 +68,7 @@ func readRequest(input *bufio.Reader) (protocol.AttachRequest, error) {
 
 func validateRequest(req protocol.AttachRequest) error {
 	if req.Version != protocol.Version || req.Port != protocol.ReceiverPort ||
-		req.PID <= 0 || req.StartTime == 0 || len(req.BootID) != bootIDLength ||
+		req.PID <= 0 || req.StartTime == 0 || len(req.BootID) != procfs.BootIDLength ||
 		req.UID == 0 || req.GID == 0 ||
 		req.Application == "" || req.Application != displayName(req.Application) ||
 		!protocol.ValidToken(req.Token) {

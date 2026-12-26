@@ -15,6 +15,9 @@ import (
 // Root is where Linux mounts procfs. Tests use a directory of their own.
 const Root = "/proc"
 
+// BootIDLength is the size of the UUID text that identifies a boot.
+const BootIDLength = 36
+
 // ErrExited reports a process that has exited but still has a procfs entry.
 var ErrExited = errors.New("process exited")
 
@@ -25,7 +28,7 @@ func BootID(root string) (string, error) {
 		return "", err
 	}
 	id := strings.TrimSpace(string(data))
-	if len(id) != 36 {
+	if len(id) != BootIDLength {
 		return "", errors.New("invalid Linux boot identity")
 	}
 	return id, nil

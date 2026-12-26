@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/stretchr/testify/require"
 )
@@ -89,7 +90,7 @@ func TestDiscoveryResponseBudget(t *testing.T) {
 	p := protocol.Process{
 		PID:         math.MaxInt,
 		StartTime:   math.MaxUint64,
-		BootID:      strings.Repeat("a", bootIDLength),
+		BootID:      strings.Repeat("a", procfs.BootIDLength),
 		UID:         math.MaxUint32,
 		GID:         math.MaxUint32,
 		Application: strings.Repeat("a", maxDisplayName),
