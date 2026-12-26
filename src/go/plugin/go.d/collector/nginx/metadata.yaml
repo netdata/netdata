@@ -53,7 +53,7 @@ modules:
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
             - The `net_listeners` discoverer matches processes whose command name is `nginx` and that listen on port 80 or 8080, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers that use the official `nginx` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - The `docker` discoverer matches containers that use the official `nginx` image and expose port 80 or 8080, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs look for the status page at `/stub_status`, `/basic_status`, `/nginx_status`, and `/status`, over plain HTTP and without credentials. Add a job yourself if your status page has another path or port, uses HTTPS, or requires a login.
         limits:

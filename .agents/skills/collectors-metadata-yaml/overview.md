@@ -114,8 +114,9 @@ Three mechanisms make it false; describe every one that applies:
   A file containing only comments creates no jobs (`cfgFormat` in `src/go/plugin/agent/discovery/file/parse.go`).
 - Service discovery: the module is covered by a rule in `src/go/plugin/go.d/config/go.d/sd/*.conf` (`services[].id`
   is the module name unless the rule's `config_template` sets `module:`). The field MUST say which discoverer
-  (`net_listeners`: local listening ports and process names; `docker`: container image names), what it matches, that a
-  job is created automatically when it matches, and the rule file the operator edits (`go.d/sd/<file>.conf`).
+  (`net_listeners`: local listening ports and process names; `docker`: container ports and image names), what it
+  matches, that a job is created automatically when it matches, and the rule file the operator edits
+  (`go.d/sd/<file>.conf`).
   `http.conf` is not collector-specific (an operator-defined job feed, disabled by default) and does not count.
   See `nginx/metadata.yaml` and `postgres/metadata.yaml` for jobs created by discovery alone.
   `integrations/tests/test_collector_metadata.py` fails for covered collectors with empty `auto_detection`
