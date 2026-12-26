@@ -50,6 +50,7 @@ type JobV2Config struct {
 	Publication             *hostoutput.Publisher
 	FunctionOnly            bool
 	StoreFirst              bool
+	UseTickTime             bool // stamp completed intervals at the whole second of the tick
 	RuntimeService          runtimecomp.Service
 	LifecycleErrorSanitizer func(error) error
 }
@@ -75,6 +76,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		isStock:                 cfg.IsStock,
 		functionOnly:            cfg.FunctionOnly,
 		storeFirst:              cfg.StoreFirst,
+		useTickTime:             cfg.UseTickTime,
 		module:                  cfg.Module,
 		labels:                  cloneLabels(cfg.Labels),
 		out:                     cfg.Out,
@@ -124,6 +126,7 @@ type JobV2 struct {
 	isStock         bool
 	functionOnly    bool
 	storeFirst      bool
+	useTickTime     bool
 	labels          map[string]string
 
 	*logger.Logger
@@ -447,7 +450,7 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 			}
 		}
 		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-		j.runOnce()
+		j.runOnceAt(tick.at)
 		lastRunStopped = time.Now()
 		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
@@ -570,14 +573,20 @@ func (j *JobV2) postCheck() error {
 	return nil
 }
 
-func (j *JobV2) runOnce() {
+func (j *JobV2) runOnceAt(tick time.Time) {
 	defer j.ResetAllOnce()
 	defer j.flushRuntimeAggregator()
 
 	j.refreshVnodeSnapshot()
 
 	curTime := time.Now()
-	sample := netdataapi.NewSampleTime(curTime)
+	start := netdataapi.NewSampleTime(curTime)
+	sample := start
+	if j.useTickTime {
+		// The Agent scheduler wakes on second boundaries. Drop wake-up jitter
+		// so adjacent completed intervals occupy distinct storage slots.
+		sample = netdataapi.NewSampleTime(tick.Truncate(time.Second))
+	}
 	prepared, ok := j.collectAndEmit(sample)
 	elapsed := int64(durationTo(time.Since(curTime), time.Millisecond))
 	if ok && !j.panicked.Load() {
@@ -593,7 +602,7 @@ func (j *JobV2) runOnce() {
 	}
 	j.buf.Reset()
 	if !j.panicked.Load() {
-		self := j.selfMetrics.prepare(j.api, sample, elapsed, ok, false)
+		self := j.selfMetrics.prepare(j.api, start, elapsed, ok, false)
 		if _, err := commitHostOutput(j.out, hostoutput.Request{
 			Payload: j.buf.Bytes(),
 		}, self); err != nil {

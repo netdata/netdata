@@ -445,6 +445,7 @@ func TestFunctionControllerRawRequestFidelity(t *testing.T) {
 		require.False(t, cleanup.Valid())
 	}
 	got := handler.rawRequest()
+	require.True(t, got.HasPayload)
 	require.False(t, got.Method != "raw" || !got.Info ||
 		got.ContentType != lookup.ContentType ||
 		got.Permissions != lookup.Permissions ||
@@ -454,6 +455,21 @@ func TestFunctionControllerRawRequestFidelity(t *testing.T) {
 	got.Args[0] = "changed"
 	got.Payload[0] = 'X'
 	require.False(t, lookup.Args[0] != "info" || lookup.Payload[0] != '{')
+
+	// A GET and an empty FUNCTION_PAYLOAD have the same body but different framing.
+	lookup.Args, lookup.Payload = nil, nil
+	for _, present := range []bool{true, false} {
+		lookup.HasPayload = present
+		decision, err := catalog.ResolveAndAcquire(lookup)
+		require.NoError(t, err)
+		require.Zero(t, decision.Rejected)
+		_, err = decision.Plan.Work(t.Context())
+		require.NoError(t, err)
+		_, err = catalog.ReleaseInvocation(decision.Lease)
+		require.NoError(t, err)
+		require.Equal(t, present, handler.rawRequest().HasPayload)
+		require.Empty(t, handler.rawRequest().Payload)
+	}
 }
 
 func TestFunctionControllerAgentAvailabilityIsMonotonic(t *testing.T) {
@@ -519,6 +535,10 @@ func TestFunctionControllerRejectsInvalidDeclarations(t *testing.T) {
 		methods []funcapi.FunctionConfig
 	}{
 		"empty method ID":       {methods: []funcapi.FunctionConfig{{}}},
+		"unknown version":       {methods: []funcapi.FunctionConfig{{ID: "method", Version: 2, RawRequest: true}}},
+		"structured v1":         {methods: []funcapi.FunctionConfig{{ID: "method", Version: 1}}},
+		"managed v1 info":       {methods: []funcapi.FunctionConfig{{ID: "method", Version: 1, RawRequest: true, ManagedInfo: true}}},
+		"negative timeout":      {methods: []funcapi.FunctionConfig{{ID: "method", TimeoutSeconds: -1}}},
 		"duplicate method ID":   {methods: []funcapi.FunctionConfig{{ID: "same"}, {ID: "same"}}},
 		"empty alias":           {methods: []funcapi.FunctionConfig{{ID: "method", Aliases: []string{""}}}},
 		"quote in help":         {methods: []funcapi.FunctionConfig{{ID: "method", Help: `invalid "help"`}}},

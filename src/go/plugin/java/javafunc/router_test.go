@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package javafunc
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+type fixture struct{ reads int }
+
+func (f *fixture) Applications() []Application {
+	f.reads++
+	return []Application{{Name: "checkout.jar", Instance: "instance", PID: 12, Status: "Collecting", HTTP: "Collecting", Pools: "1 observed", LastSample: "2026-01-03T00:00:00Z", Restart: true}}
+}
+
+func TestRegistration(t *testing.T) {
+	methods := Methods()
+	require.Len(t, methods, 1)
+	require.Equal(t, "java:applications", funcapi.FunctionName("java", methods[0]))
+	require.True(t, methods[0].RequireCloud)
+	require.True(t, methods[0].RawRequest)
+	require.Equal(t, 1, methods[0].Version)
+	require.Equal(t, 5, methods[0].TimeoutSeconds)
+}
+
+func TestReadOnlyProtocol(t *testing.T) {
+	schema := functionSchema(t)
+	for name, test := range map[string]struct {
+		command, access string
+		status          int
+		reads           int
+	}{
+		"table":               {"applications", "0x13", 200, 1},
+		"info":                {"applications info", "0xffff", 200, 0},
+		"Cloud live info":     {"applications info after:-900 before:0", "0x13", 200, 0},
+		"Cloud fixed period":  {"applications info after:1750000000 before:1750000900", "0x13", 200, 0},
+		"info single bound":   {"applications info before:0", "0x13", 200, 0},
+		"info no access":      {"applications info after:-900 before:0", "0x3", 403, 0},
+		"history on data":     {"applications after:-900 before:0", "0x13", 400, 0},
+		"info unknown option": {"applications info query:checkout", "0x13", 400, 0},
+		"info extra command":  {"applications info after:-900 before:0 restart", "0x13", 400, 0},
+		"info missing value":  {"applications info before:", "0x13", 400, 0},
+		"info invalid time":   {"applications info after:yesterday", "0x13", 400, 0},
+		"info duplicate time": {"applications info after:-900 after:-5", "0x13", 400, 0},
+		"no sensitive access": {"applications", "0x3", 403, 0},
+		"invalid access":      {"applications", "invalid", 403, 0},
+		"start":               {"start", "0xffff", 404, 0},
+		"restart":             {"restart", "0xffff", 404, 0},
+		"unknown argument":    {"applications reload", "0xffff", 400, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &fixture{}
+			args := strings.Fields(test.command)
+			response := New(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+				Method:      args[0],
+				Args:        args[1:],
+				Permissions: test.access,
+			})
+			require.Equal(t, test.reads, source.reads)
+			if test.status != 200 {
+				require.Equal(t, test.status, response.Status)
+				require.Nil(t, response.RawResponse)
+				return
+			}
+			body, err := json.Marshal(response.RawResponse)
+			require.NoError(t, err)
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(body, &result))
+			require.NoError(t, schema.Validate(result))
+			require.Equal(t, "table", result["type"])
+			require.Equal(t, float64(200), result["status"])
+			require.Equal(t, float64(1), result["v"], "Cloud uses POST for v3 tables")
+			require.Equal(t, float64(1), result["update_every"])
+			require.Equal(t, false, result["has_history"])
+			require.Equal(t, []any{}, result["accepted_params"])
+			require.Equal(t, []any{}, result["required_params"])
+			if test.reads == 0 {
+				require.NotContains(t, result, "columns")
+				require.NotContains(t, result, "data")
+				return
+			}
+			require.Len(t, result["columns"], 9)
+			want := []any{"checkout.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
+			require.Equal(t, []any{want}, result["data"])
+		})
+	}
+}
+
+func TestRejectPayloadBeforeRefresh(t *testing.T) {
+	source := &fixture{}
+	handler := New(source)
+	req := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013", HasPayload: true}
+	for _, body := range [][]byte{nil, []byte(`{"last":200}`)} {
+		req.Payload = body
+		require.Equal(t, 400, handler.HandleRaw(t.Context(), req).Status)
+	}
+	require.Zero(t, source.reads)
+
+	refresh := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013"}
+	require.Equal(t, 200, handler.HandleRaw(t.Context(), refresh).RawResponse["status"])
+	require.Equal(t, 1, source.reads)
+}
+
+func functionSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
+	require.NoError(t, err)
+	var doc any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	compiler := jsonschema.NewCompiler()
+	require.NoError(t, compiler.AddResource("schema.json", doc))
+	schema, err := compiler.Compile("schema.json")
+	require.NoError(t, err)
+	return schema
+}

@@ -1,0 +1,29 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Java application monitoring",
+    "type": "object",
+    "properties": {
+      "live_instrumentation": {
+        "title": "Enable live instrumentation",
+        "description": "Inspect local JVMs and load the bundled OpenTelemetry Java agent into eligible applications. Loading can briefly increase latency. Monitoring consumes CPU and memory. Turning this off stops collection. Restart affected applications to unload the agent.",
+        "type": "boolean",
+        "default": false
+      },
+      "exclude_uids": {
+        "title": "Excluded service account UIDs",
+        "description": "Skip applications owned by these numeric Linux user IDs.",
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967294
+        },
+        "default": []
+      }
+    },
+    "additionalProperties": false
+  },
+  "uiSchema": {}
+}

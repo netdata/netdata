@@ -33,6 +33,30 @@ func TestFunctionPublicationFrame(t *testing.T) {
 	require.EqualValues(t, want, output.String())
 }
 
+func TestFunctionRegistrationOverrides(t *testing.T) {
+	base := funcapi.FunctionConfig{ID: "snapshot", Help: "Live snapshot", RawRequest: true, RequireCloud: true}
+	for name, test := range map[string]struct {
+		version, timeout int
+		frame            string
+	}{
+		"raw defaults":    {0, 0, `FUNCTION GLOBAL "module:snapshot" 60 "Live snapshot" "top" 0x0013 100 3`},
+		"v1":              {1, 0, `FUNCTION GLOBAL "module:snapshot" 60 "Live snapshot" "top" 0x0013 100 1`},
+		"timeout":         {0, 5, `FUNCTION GLOBAL "module:snapshot" 5 "Live snapshot" "top" 0x0013 100 3`},
+		"v1 with timeout": {1, 5, `FUNCTION GLOBAL "module:snapshot" 5 "Live snapshot" "top" 0x0013 100 1`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method := base
+			method.Version = test.version
+			method.TimeoutSeconds = test.timeout
+			_, err := validateConfiguredMethods("module", []funcapi.FunctionConfig{method})
+			require.NoError(t, err)
+			frame, err := encodeFunctionRegistration(methodPublicationRecord("module:snapshot", "module", method, 1))
+			require.NoError(t, err)
+			require.Equal(t, test.frame+"\n\n", string(frame))
+		})
+	}
+}
+
 func TestFunctionWithdrawalUsesRegistrationNameBytes(t *testing.T) {
 	name := "module:\u0085method"
 	registration, err := encodeFunctionRegistration(PublicationRecord{

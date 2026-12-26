@@ -1,0 +1,89 @@
+---
+name: Java plugin tests
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/java-plugin-tests.yml'
+      - 'CMakeLists.txt'
+      - 'netdata-installer.sh'
+      - 'packaging/cmake/Modules/NetdataGo*.cmake'
+      - 'packaging/cmake/Modules/NetdataInstallLayout.cmake'
+      - 'packaging/cmake/Modules/NetdataNdsudo.cmake'
+      - 'packaging/cmake/Modules/NetdataOptions.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginJava.cmake'
+      - 'packaging/installer/functions.sh'
+      - 'packaging/installer/tests/test_java_delivery.py'
+      - 'packaging/java/**'
+      - 'src/collectors/java.plugin/**'
+      - 'src/collectors/utils/ndsudo*'
+      - 'src/go/cmd/java*/**'
+      - 'src/go/go.mod'
+      - 'src/go/go.sum'
+      - 'src/go/plugin/framework/jobruntime/**'
+      - 'src/go/plugin/java/**'
+permissions:
+  contents: read
+concurrency:
+  group: java-plugin-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/go.mod
+          cache-dependency-path: src/go/go.sum
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libcurl4-openssl-dev libjson-c-dev \
+            liblz4-dev libpcre2-dev libprotobuf-dev libssl-dev libuv1-dev libyaml-dev \
+            libzstd-dev protobuf-compiler uuid-dev zlib1g-dev
+      - name: Check installer defaults and unsupported builds
+        run: python3 packaging/installer/tests/test_java_delivery.py -v
+      - name: Test Java monitoring and scheduled chart timestamps
+        working-directory: src/go
+        run: go test -race -count=1 ./cmd/javamonitor ./cmd/javaplugin ./plugin/java/... ./plugin/framework/jobruntime
+      - name: Build the source-only plugin and its helpers
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/netdata \
+            -DDEFAULT_FEATURE_STATE=OFF -DENABLE_PLUGIN_JAVA=ON -DENABLE_UNITTESTS=OFF \
+            -DENABLE_PLUGIN_SCRIPTS=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
+            -DENABLE_DBENGINE=OFF -DENABLE_BUNDLED_SQLITE=ON -DUSE_LTO=OFF -DENABLE_LOG2JOURNAL=OFF
+          cmake --build build --parallel 4 --target ndsudo java-plugin
+      - name: Verify the staged source install and default-off Java job
+        run: |
+          DESTDIR="$PWD/stage" cmake --install build --component plugin-java
+          prefix="$PWD/stage/opt/netdata"
+          plugins="$prefix/usr/libexec/netdata/plugins.d"
+          bundle="$prefix/usr/share/netdata/java"
+          test -x "$plugins/nd-java-monitor"
+          test -x "$plugins/java.plugin"
+          test -s "$bundle/opentelemetry-javaagent.jar"
+          test -s "$bundle/opentelemetry-javaagent.properties"
+          test -s "$bundle/opentelemetry-javaagent.LICENSE"
+          test -s "$bundle/VERSIONS"
+          test -s "$bundle/netdata-javaagent-extension.jar"
+          test -s "$bundle/attach/NetdataAttach.class"
+          "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
+          test ! -e "$prefix/etc/netdata/java/java.conf"
+          grep -Fx '    live_instrumentation: false' "$prefix/usr/lib/netdata/conf.d/java/java.conf"
+      - name: Test the Attach client and HikariCP observer
+        run: |
+          bundle="$PWD/build/java-bundle"
+          jdk=("$bundle"/tools/jdk-*)
+          test "${#jdk[@]}" -eq 1
+          deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
+          classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
+          "${jdk[0]}/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
+            -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
+          "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
+          "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest

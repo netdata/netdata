@@ -1,0 +1,374 @@
+plugin_name: java.plugin
+modules:
+  - meta:
+      plugin_name: java.plugin
+      module_name: java
+      monitored_instance:
+        name: Java applications
+        link: https://spring.io/projects/spring-boot
+        categories:
+          - data-collection.applications
+        icon_filename: java.svg
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - spring boot
+        - tomcat
+        - hikaricp
+        - java
+        - jvm
+        - opentelemetry
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor HTTP latency, server errors and database connection pool pressure in Java applications.
+          Compare slow server requests with the number of callers waiting for a connection in the same JVM.
+        method_description: |
+          With your permission, Netdata finds eligible running JVMs and loads the OpenTelemetry Java agent into
+          each one. The application sends metrics over an authenticated local HTTPS connection every second.
+          You can enable this without changing application launch commands or setting up an exporter.
+
+          The integration collects HTTP totals and durations without URL or route labels. A HikariCP pool
+          becomes visible after the first observed connection request. Passive JVM monitoring in `apps.plugin`
+          works independently.
+      supported_platforms:
+        include: [Linux]
+        exclude: []
+      multi_instance: false
+      additional_permissions:
+        description: |
+          Keep the permissions set by the source installer on `ndsudo` and `nd-java-monitor`.
+          Netdata uses `nd-java-monitor` to discover JVMs and run the Attach client as the application user.
+          Only grant these operations to trusted accounts. They can invoke the helper independently
+          of the Java job settings. Authorized Dynamic Configuration editors can opt in for this host.
+          Netdata skips root-owned JVMs.
+          The application must allow dynamic agent loading.
+      default_behavior:
+        auto_detection:
+          description: |
+            Monitoring is off by default. When enabled, Netdata scans for eligible JVMs at startup
+            and waits one minute between scans. It loads one agent at a time. Applications that
+            start and exit between scans can go undetected.
+        limits:
+          description: |
+            One host can monitor up to six JVMs with up to 16 observed pools per JVM. Possible prior
+            loads count toward this limit. At 256 tracked process identities, including refusals,
+            Netdata stops attempting to monitor additional JVMs. A scan can report up to 2,048
+            Java processes.
+
+            Netdata skips JVMs with conflicting instrumentation or telemetry settings. It checks for at least
+            96 MiB of available host memory and headroom under each applicable cgroup memory limit before
+            attachment. This is a minimum check. It reserves no memory and does not limit actual usage.
+        performance_impact:
+          description: |
+            Loading the agent can stall requests for a second or longer. On a busy host, other
+            applications can also slow down. Allow for additional CPU and memory while the application
+            runs. At 100 requests per second, the monitored JVM used 97 to 106 MiB more private
+            memory in testing, exceeding the 96 MiB minimum check. It used another 6 to 7 percent
+            of one CPU core during a 40-second sample. Actual usage depends on the workload.
+            Allow extra memory for each JVM, especially when several share a cgroup limit.
+
+            Turning monitoring off stops collection. The loaded agent keeps running and can log failed
+            export attempts. Restart each affected application to remove the agent and recover its resources.
+    setup:
+      prerequisites:
+        list:
+          - title: Check the application
+            description: |
+              Use a native Linux x86-64 host with glibc and cgroup v2. Run an executable Spring Boot
+              JAR with `java -jar` under a non-root service account. Use HotSpot on
+              Eclipse Temurin or Amazon Corretto 17, 21 or 25, or Debian OpenJDK 21. Netdata checks
+              the reported JVM vendor and Java major version. Patch updates can differ from the
+              builds tested.
+
+              Use one complete row from this table. The JAR must contain a single version of each
+              listed library, including the embedded Tomcat server.
+
+              | Spring Boot | Spring MVC | Tomcat | HikariCP |
+              | --- | --- | --- | --- |
+              | 3.2.11 | 6.1.14 | 10.1.31 | 5.0.1 |
+              | 3.2.12 | 6.1.15 | 10.1.33 | 5.0.1 |
+              | 3.3.12 | 6.1.20 | 10.1.41 | 5.1.0 |
+              | 3.3.13 | 6.1.21 | 10.1.42 | 5.1.0 |
+              | 3.4.11 | 6.2.12 | 10.1.48 | 5.1.0 |
+              | 3.4.12 | 6.2.14 | 10.1.49 | 5.1.0 |
+              | 3.5.7 | 6.2.12 | 10.1.48 | 6.3.3 |
+              | 3.5.8 | 6.2.14 | 10.1.49 | 6.3.3 |
+              | 4.0.1 | 7.0.2 | 11.0.15 | 7.0.2 |
+              | 4.0.2 | 7.0.3 | 11.0.15 | 7.0.2 |
+
+              On Java 25, the Spring Boot 3.2 and 3.3 versions above ran applications compiled for
+              Java 17 and 21. Their Maven plugins could not package Java 25 bytecode in testing.
+
+              Netdata observes pools in the main Spring Boot application class loader. Pools in child
+              class loaders are outside this scope.
+              Containers and applications in separate PID, user or network namespaces are outside this scope.
+          - title: Build Netdata from source with Java monitoring
+            description: |
+              Java application monitoring is experimental and available for development builds
+              from source. Standard Agent builds omit it. Run the installer from the Netdata
+              source directory with the Java plugin enabled.
+
+              ```bash
+              sudo ./netdata-installer.sh --enable-plugin-java
+              ```
+
+              This installs the plugin and its private Java runtime. Live instrumentation starts off on
+              a fresh installation. Use the Agent and plugin from the same build. The plugin needs an
+              Agent that restores saved job settings before collection starts.
+              Pass the build option again when reinstalling. Omitting it or using
+              `--disable-plugin-java` skips the build and leaves existing files and settings in place.
+
+              Keep TCP port 19997 free on IPv4 loopback. If you have disabled new plugins globally,
+              allow `java = yes` in the `[plugins]` section of `netdata.conf`.
+          - title: Choose which applications to monitor
+            description: |
+              Set exclusions before enabling live instrumentation. Netdata can contact candidate JVMs
+              to verify the runtime and telemetry settings before deciding whether to load the agent.
+              JVMs younger than ten seconds wait for another scan.
+              Check **Java applications** in Live for the result.
+      configuration:
+        file:
+          name: java/java.conf
+          description: Use the Java job in the Agent configuration directory.
+        options:
+          description: |
+            Edit the Java job in Dynamic Configuration or use `java/java.conf` in the Agent configuration
+            directory. Restart Netdata after file changes. A saved UI configuration takes precedence over
+            the entire file job, including exclusions. The earlier experimental activation file is ignored.
+
+            One job named `java` controls monitoring on this host. Test and preview check the configuration
+            without contacting JVMs. Enable and Restart use the current settings.
+          folding:
+            title: Java job settings
+            enabled: false
+          list:
+            - name: live_instrumentation
+              description: Set to `true` to inspect and instrument eligible running and future JVMs.
+              detailed_description: |
+                Netdata checks the exact library versions in the table before loading the agent.
+                It records each attempt and does not retry a refused or uncertain load in the same JVM.
+                Re-enabling monitoring can resume collection without loading the agent again.
+
+                Save `live_instrumentation: false` to stop collection and new loads. Disabling the job
+                pauses monitoring and keeps the current settings. A load already handed to a JVM may finish.
+
+                :::caution
+                Stopping Netdata preserves your settings. Withdraw the opt-in before maintenance to prevent
+                new loads when Netdata starts again. Restart affected applications to unload the agent.
+                :::
+
+                **Before replacing or removing the Java monitoring bundle**
+
+                1. Turn off live instrumentation and verify the effective setting in Dynamic Configuration.
+                2. Run `sudo -u netdata /usr/libexec/netdata/plugins.d/java.plugin --status` to list
+                   JVMs that may need a restart. Adjust the installation prefix if necessary. If you
+                   customized the Agent's state directory, set `NETDATA_LIB_DIR` to that directory
+                   when running the command as the Netdata user.
+                3. Restart the affected applications while the original bundle is still installed.
+                   Check the list again before removing or replacing the bundle.
+
+                Keep `var/lib/netdata/java/state.json` private and preserve it across Agent restarts
+                and upgrades. If Netdata loses this file, an empty list cannot rule out a previous
+                load. To resume monitoring after an upgrade, enable live instrumentation again.
+              required: false
+              default_value: "false"
+            - name: exclude_uids
+              description: Skip Linux service accounts by numeric UID. Use unique decimal integers from 1 to 4294967294.
+              required: false
+              default_value: "[]"
+        examples:
+          folding:
+            enabled: false
+            title: ""
+          list:
+            - name: Enable application monitoring
+              description: Choose this only if every eligible JVM on this host can tolerate a temporary latency spike.
+              config: |
+                jobs:
+                  - name: java
+                    live_instrumentation: true
+            - name: Exclude a service account
+              description: Skip processes running as user ID 1001. Changing the list cannot unload an agent already in memory.
+              config: |
+                jobs:
+                  - name: java
+                    live_instrumentation: true
+                    exclude_uids: [1001]
+    troubleshooting:
+      errors:
+        list:
+          - error: No Java application charts appear
+            cause: The plugin is missing, the job is inactive or no JVM has exported measurements.
+            fix: |
+              Verify that you built with `--enable-plugin-java`. Check that the job is enabled and
+              `live_instrumentation` is true in Dynamic Configuration. Saved UI settings take precedence
+              over file edits. Check Java applications in Live.
+              Allow time for the first requests and two consecutive exports.
+          - error: java.plugin removed or replaced, stopping Java monitoring
+            when: You removed or replaced the running plugin during a source installation.
+            cause: |
+              Replacing the running plugin stops its receiver. Netdata can keep collecting passive
+              JVM metrics while Java application charts stop updating.
+            fix: |
+              If you reinstalled the same version and kept live instrumentation enabled, restart Netdata.
+              With the original state file intact, collection can resume without restarting the JVM
+              or loading the Java agent again. Check that the receiver is listening on `127.0.0.1:19997`
+              and that **Last sample** advances for the JVM in **Java applications** in Live.
+          - error: Unknown
+            cause: Netdata cannot confirm whether the Java agent loaded.
+            fix: |
+              Check for fresh measurements before intervening. Netdata avoids a second load in the same
+              JVM. If necessary, restart the application during a maintenance window.
+          - error: No fresh data
+            cause: The most recent valid observation is at least five seconds old.
+            fix: |
+              Check the application logs and make sure the original Netdata installation owns the receiver
+              port and still has its private Java state. Keep the state file in place across Agent restarts.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        Missing observations leave gaps. HTTP rates need two comparable snapshots about one second apart.
+        When two exports arrive between collections, the second interval can appear one second later.
+        After monitoring resumes, the first export establishes a new baseline. Pool charts can also
+        show a gap at that boundary.
+        The 5xx chart omits intervals with unclassified responses. Duration covers time inside the server.
+        Netdata omits timings when it cannot establish that the whole request was observed.
+
+        The pool connections chart shows separate lines for active and idle connections. HikariCP
+        reads them at different times, so their sum can briefly exceed the pool limit. Use the
+        pool connection limit chart to check the configured maximum.
+      availability: []
+      scopes:
+        - name: JVM
+          description: One running Java process serving HTTP requests.
+          labels:
+            - name: application
+              description: Shortened JAR file name.
+            - name: instance
+              description: Host boot ID, PID and process start time for this JVM launch.
+          metrics:
+            - name: java.http_requests
+              description: Completed HTTP server requests
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: java.http_server_errors
+              description: HTTP server error responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: 5xx
+            - name: java.http_unclassified_responses
+              description: HTTP responses without a status code
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: unclassified
+            - name: java.http_request_duration
+              description: HTTP server request duration in seconds
+              unit: requests/s
+              chart_type: heatmap
+              dimensions:
+                - name: "0.005"
+                - name: "0.01"
+                - name: "0.025"
+                - name: "0.05"
+                - name: "0.075"
+                - name: "0.1"
+                - name: "0.25"
+                - name: "0.5"
+                - name: "0.75"
+                - name: "1"
+                - name: "2.5"
+                - name: "5"
+                - name: "7.5"
+                - name: "10"
+                - name: "+Inf"
+        - name: HikariCP pool
+          description: One pool observed during a connection request in a monitored JVM.
+          labels:
+            - name: application
+              description: Shortened JAR file name.
+            - name: instance
+              description: JVM launch that owns the pool.
+            - name: pool_id
+              description: Unique ID assigned when this pool is first observed.
+          metrics:
+            - name: java.pool_connections
+              description: Pool connections
+              unit: connections
+              chart_type: line
+              dimensions:
+                - name: active
+                - name: idle
+            - name: java.pool_pending_requests
+              description: Requests waiting for a pool connection
+              unit: requests
+              chart_type: line
+              dimensions:
+                - name: waiting
+            - name: java.pool_connection_limit
+              description: Maximum pool connections
+              unit: connections
+              chart_type: line
+              dimensions:
+                - name: limit
+    functions:
+      description: Use `java:applications` to check which JVMs report HTTP and pool measurements.
+      list:
+        - id: applications
+          name: Java applications
+          description: Check the process ID, monitoring status and freshness before investigating missing charts.
+          parameters: []
+          returns:
+            description: One row per discovered Java process or retained attempt awaiting verification.
+            columns:
+              - name: Application
+                type: string
+                unit: ""
+                description: JAR file name, shortened for display.
+              - name: Instance
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Unique identifier of this JVM launch.
+              - name: PID
+                type: integer
+                unit: ""
+                description: Numeric process ID on this host.
+              - name: Status
+                type: string
+                unit: ""
+                description: Current stage of monitoring or reason the JVM was skipped.
+              - name: HTTP
+                type: string
+                unit: ""
+                description: Last HTTP interval status and cumulative counts since the reported start time.
+              - name: Pools
+                type: string
+                unit: ""
+                description: Number of observed HikariCP pools or a coverage limitation.
+              - name: Last sample
+                type: string
+                unit: ""
+                description: Newest source observation in UTC.
+              - name: Restart to unload
+                type: boolean
+                unit: ""
+                description: Whether the application may need a restart to unload instrumentation.
+              - name: Details
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Outcome of the last attempt or reason the application was skipped.
+          performance: Reads a local snapshot without contacting applications.
+          security: Requires signed-in access to the same Space and permission to view sensitive data.
+          availability: The table is empty while live instrumentation is off. Disabling the Java job removes the Function.
+          require_cloud: true

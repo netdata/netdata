@@ -1037,6 +1037,18 @@ func validateConfiguredMethods(module string, methods []funcapi.FunctionConfig) 
 			return nil, errors.New("jobmgr Function controller: duplicate method ID")
 		}
 		seen[method.ID] = struct{}{}
+		switch method.Version {
+		case 0, 3:
+		case 1:
+			if !method.RawRequest || method.ManagedInfo {
+				return nil, fmt.Errorf("jobmgr Function controller: method %q version 1 requires RawRequest without ManagedInfo", method.ID)
+			}
+		default:
+			return nil, fmt.Errorf("jobmgr Function controller: method %q unsupported version %d", method.ID, method.Version)
+		}
+		if method.TimeoutSeconds < 0 {
+			return nil, fmt.Errorf("jobmgr Function controller: method %q invalid timeout %d", method.ID, method.TimeoutSeconds)
+		}
 		if method.DynamicInfo && method.RawRequest {
 			return nil, fmt.Errorf("jobmgr Function controller: method %q DynamicInfo requires structured request handling", method.ID)
 		}
@@ -1100,6 +1112,8 @@ func controllerGroupSignature(
 		writeDigestBool(digest, method.RequireCommercial)
 		writeDigestString(digest, method.Tags)
 		writeDigestString(digest, method.ResponseType)
+		writeDigestUint64(digest, uint64(method.Version))
+		writeDigestUint64(digest, uint64(method.TimeoutSeconds))
 		writeDigestBool(digest, method.RawRequest)
 		writeDigestBool(digest, method.ManagedInfo)
 		writeDigestBool(digest, method.DynamicInfo)
@@ -1173,12 +1187,12 @@ func methodPublicationRecord(
 	return PublicationRecord{
 		Name:       name,
 		Generation: generation,
-		Timeout:    60,
+		Timeout:    cmp.Or(method.TimeoutSeconds, 60),
 		Help:       help,
 		Tags:       tags,
 		Access:     access,
 		Priority:   100,
-		Version:    3,
+		Version:    cmp.Or(method.Version, 3),
 	}
 }
 
