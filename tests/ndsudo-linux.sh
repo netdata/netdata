@@ -6,12 +6,14 @@
 #
 # usage: tests/ndsudo-linux.sh [--install-stubs] [--exec] /path/to/ndsudo
 #
-# Every case runs `ndsudo --test`, which prints the argv it would execute without running it, so no
-# privileges are needed. `--test` still resolves the executable in ndsudo's fixed PATH, so every listed
-# tool must be installed. `--install-stubs` (root) writes argv-printing stubs to /usr/local/bin for the
-# tools that are missing and removes them when the script exits; while it runs they are visible host-wide,
-# so do not run two copies at once. `--exec` additionally runs the accepted cases
-# for real (requires root or a setuid-root ndsudo, and the stubs) and compares the argv the stub received.
+# The cases run `ndsudo --test`, which prints the argv it would execute without running it, so no
+# privileges are needed. The exception is the working directory and umask check: as root with
+# `--install-stubs`, it runs one of the stubs this script created. `--test` still resolves the executable
+# in ndsudo's fixed PATH, so every listed tool must be installed. `--install-stubs` (root) writes
+# argv-printing stubs to /usr/local/bin for the tools that are missing and removes them when the script
+# exits; while it runs they are visible host-wide, so do not run two copies at once. `--exec`
+# additionally runs the accepted cases for real (requires root or a setuid-root ndsudo, and the stubs)
+# and compares the argv the stub received.
 
 set -euo pipefail
 
@@ -426,6 +428,39 @@ if [[ "${EUID}" -eq 0 ]] && command -v setpriv >/dev/null 2>&1; then
     fi
     ndsudo="${root_fixtures}/as-nobody-in-group"
     expect_exit 2 --message "'${root_fixtures}/group' is writable" varnishstat-stats --instanceName "${root_fixtures}/group"
+
+    # A command starts in '/' with umask 0022, whatever the caller's are. This really runs a command, so it
+    # needs a tool that this run stubbed: that stub is replaced with one that prints its own state.
+    state_command=""
+    for c in nvme-list storcli-controllers-info ssacli-controllers-info arcconf-ld-info megacli-disk-info; do
+        state_stub=$(resolve_tool "$(command_tool "${c}")") || continue
+        if [[ " ${created_stubs[*]-} " == *" ${state_stub} "* ]]; then
+            state_command="${c}"
+            break
+        fi
+    done
+    if [[ -n "${state_command}" ]]; then
+        # shellcheck disable=SC2016 # expanded when the stub runs
+        printf '#!/bin/sh\necho "$(pwd) $(umask)"\n' > "${state_stub}"
+        ndsudo="${root_fixtures}/as-nobody"
+        for dir in / /usr "${tmp_fixtures}"; do
+            for mask in 0000 0007 0077; do
+                show cd "${dir}" '&&' umask "${mask}" '&&' "${state_command}"
+                set +e
+                output=$(cd "${dir}" && umask "${mask}" && "${ndsudo}" "${state_command}" 2>&1)
+                rc=$?
+                set -e
+                if [[ "${rc}" -ne 0 || "${output}" != "/ 0022" ]]; then
+                    fail "from ${dir} with umask ${mask}: expected '/ 0022' got '${output}' (exit ${rc})"
+                else
+                    ok
+                fi
+            done
+        done
+        printf '%s\n' "${stub_content}" > "${state_stub}"
+    else
+        echo "${YELLOW}[SKIP]${NC} working directory and umask checks need --install-stubs and a tool that is not installed" >&2
+    fi
     ndsudo="${root_ndsudo}"
 else
     echo "${YELLOW}[SKIP]${NC} caller ownership checks need root and setpriv" >&2

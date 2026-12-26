@@ -238,6 +238,7 @@ func TestSupervisedBoundaryClient(t *testing.T) {
 		rawSupervisedBoundary(t, helper, mode)
 		return
 	}
+	unix.Umask(0) // The helper must not pass it on.
 	a := NewAcquisition("boundary", "job")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -261,15 +262,16 @@ func TestSupervisedBoundaryClient(t *testing.T) {
 	line, err := bufio.NewReader(read).ReadString('\n')
 	require.NoError(t, err)
 	var pid, parent, uid, gid, extra, env, leaf int
-	var cwd string
-	n, err := fmt.Sscan(line, &pid, &parent, &uid, &gid, &extra, &env, &cwd, &leaf)
+	var cwd, mask string
+	n, err := fmt.Sscan(line, &pid, &parent, &uid, &gid, &extra, &env, &cwd, &mask, &leaf)
 	require.NoError(t, err)
-	require.Equal(t, 8, n)
+	require.Equal(t, 9, n)
 	require.Zero(t, uid)
 	require.Zero(t, gid)
 	require.Zero(t, extra)
 	require.Zero(t, env)
 	require.Equal(t, "/", cwd)
+	require.Equal(t, "0022", mask)
 	if mode == "parent-loss" {
 		fmt.Printf("owned %d\n", pid)
 		os.Exit(0) // Simulate plugin loss, without invoking cancel/Close or defers.

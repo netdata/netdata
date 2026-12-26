@@ -904,6 +904,9 @@ void show_help() {
 }
 
 int main(int argc, char *argv[]) {
+    // The commands start with a fixed umask, not the caller's. Set here to cover the supervised command too.
+    umask(022);
+
 #ifdef __linux__
     // This command never enters the legacy exec/PATH path, including --test.
     if (argc >= 2 && strcmp(argv[1], "tegrastats") == 0)
@@ -1017,6 +1020,13 @@ int main(int argc, char *argv[]) {
         exit(0);
     }
     else {
+        // Like the environment, the working directory of the command does not depend on the caller:
+        // some tools read or create files in it.
+        if (chdir("/") != 0) {
+            fprintf(stderr, "ndsudo: failed to change the working directory to '/': %s\n", strerror(errno));
+            return 8;
+        }
+
         // Restore default signal dispositions before exec. SIG_IGN survives execve(), so an ignored
         // signal in our caller would be inherited by the command we run. netdata ignores SIGPIPE,
         // and a command that gets EPIPE instead of dying keeps running after netdata closes its

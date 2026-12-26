@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
 
@@ -65,7 +66,7 @@ int main(int argc, char **argv) {
         if (read(ready[0], &leaf, sizeof(leaf)) != sizeof(leaf)) return 10;
         close(ready[0]);
     }
-    printf("%d %d %d %d %d %d %s %d\n", getpid(), getppid(), getuid(), getgid(), extra, env, cwd, leaf);
+    printf("%d %d %d %d %d %d %s %04o %d\n", getpid(), getppid(), getuid(), getgid(), extra, env, cwd, (unsigned)umask(022), leaf);
     fflush(stdout);
     if (!strcmp(mode, "loss")) {
         delay_ms(200);

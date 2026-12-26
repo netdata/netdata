@@ -181,7 +181,10 @@ builds remain separate validation.
 
 Linux `ndsudo tegrastats` is a private supervised command. It accepts no additional arguments and never enters the
 legacy PATH/template execution path (`--test tegrastats` is not supported). It runs only
-`/usr/bin/tegrastats --interval 1000`. Existing ndsudo commands retain their behavior.
+`/usr/bin/tegrastats --interval 1000`.
+
+All ndsudo commands, supervised or not, start in `/` with umask `022` and an empty environment, whatever the caller's
+working directory, umask and environment are.
 
 The regular ELF and every directory component in `/usr/bin/tegrastats` must be root-owned and reject group/world writes.
 Symlinks, scripts, setuid/setgid modes and file capabilities are rejected. Directory traversal uses pinned descriptors and
