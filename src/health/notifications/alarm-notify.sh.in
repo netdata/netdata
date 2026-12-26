@@ -1623,8 +1623,19 @@ json_escape() {
   printf '%s' "${s}"
 }
 
+farazsms_response_status() {
+  # Print the top-level JSON "status" value from a Faraz SMS API response.
+  local body="${1-}" status=""
+  if command -v jq >/dev/null 2>&1 && printf '%s' "${body}" | jq -e . >/dev/null 2>&1; then
+    status="$(printf '%s' "${body}" | jq -r 'if type == "object" then (.status // empty) else empty end' 2>/dev/null)"
+  elif [[ "${body}" =~ \"status\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+    status="${BASH_REMATCH[1]}"
+  fi
+  printf '%s' "${status}"
+}
+
 send_farazsms() {
-  local API_KEY="${1}" farazsmssender="${2}" recipients="${3}" title="${4}" message="${5}" httpcode sent=0 user payload body response_file
+  local API_KEY="${1}" farazsmssender="${2}" recipients="${3}" title="${4}" message="${5}" httpcode sent=0 user payload body response_file curl_ret api_status
   if [ "${SEND_FARAZSMS}" = "YES" ] && [ -n "${API_KEY}" ] && [ -n "${farazsmssender}" ] && [ -n "${recipients}" ] && [ -n "${message}" ] && [ -n "${title}" ]; then
     # https://api.farazsms.com/ws/v1/sms/simple
     for user in ${recipients}; do
@@ -1650,6 +1661,7 @@ send_farazsms() {
         -H "Content-Type: application/json" \
         -H "Accept: application/json" \
         --data "${payload}")
+      curl_ret=$?
 
       body=$(cat "${response_file}" 2>/dev/null)
       rm -f "${response_file}"
@@ -1659,15 +1671,22 @@ send_farazsms() {
         printf >&2 '%s\n' "${body}"
         echo >&2 "--- END received response ---"
         echo >&2 "RECEIVED HTTP RESPONSE CODE: ${httpcode}"
+        echo >&2 "CURL EXIT STATUS: ${curl_ret}"
+      fi
+
+      if [ ${curl_ret} -ne 0 ]; then
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, curl exited with code ${curl_ret}."
+        continue
       fi
 
       case "${httpcode}" in
       2[0-9][0-9])
-        if printf '%s' "${body}" | grep -Fq '"status":"error"' || printf '%s' "${body}" | grep -Fq '"status": "error"'; then
-          error "failed to send Faraz SMS to '${user}' for ${notification_description}, API returned status error with HTTP response status code ${httpcode}."
-        else
+        api_status="$(farazsms_response_status "${body}")"
+        if [ "${api_status}" = "success" ]; then
           info "sent Faraz SMS to '${user}' for ${notification_description}"
           sent=$((sent + 1))
+        else
+          error "failed to send Faraz SMS to '${user}' for ${notification_description}, API returned status '${api_status}' with HTTP response status code ${httpcode}."
         fi
         ;;
       *)
