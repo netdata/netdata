@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 type attempt struct {

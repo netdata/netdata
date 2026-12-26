@@ -16,7 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
 )
 
 //go:embed charts.yaml

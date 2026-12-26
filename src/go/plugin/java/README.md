@@ -10,7 +10,7 @@ Passive JVM monitoring in `apps.plugin` runs independently.
 
 [The plugin command](../../cmd/javaplugin/main.go) hosts a single [V2 collector](collector/java/)
 through the [Go Agent](../agent/README.md). Use **Dynamic Configuration** to edit the Java job
-or copy the [stock configuration](config/java.conf) to `java/java.conf` in the Agent configuration
+or copy the [stock configuration](config/java/java.conf) to `java/java.conf` in the Agent configuration
 directory. Set `live_instrumentation` to `true` to inspect and instrument eligible local JVMs.
 Set `exclude_uids` first to skip specific Linux service accounts. Loading can stall requests for
 a second or longer. Each instrumented JVM uses additional memory and CPU.
@@ -29,8 +29,8 @@ enabled with live instrumentation on.
 1. The [runner](collector/java/run.go) opens the per-host journal, restores previously admitted JVMs
    and starts the local HTTPS receiver. Discovery runs immediately and one minute after each scan finishes.
 2. The [collector](collector/java/helper.go) invokes `nd-java-monitor` through the fixed `ndsudo`
-   commands `java-discover-v1` and `java-attach-v1`. Both executables use the same [protocol](protocol/).
-   The [monitor](privileged/) checks eligibility and supervises the
+   commands `java-discover-v1` and `java-attach-v1`. Both executables use the same [protocol](internal/protocol/).
+   The [monitor](monitor/) checks eligibility and supervises the
    [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application user.
 3. The OpenTelemetry Java agent and [Netdata extension](../../../collectors/java.plugin/extension/)
    export metrics to the receiver. The [ingestion package](collector/java/internal/ingest/) validates
@@ -38,7 +38,7 @@ enabled with live instrumentation on.
 4. Once a second, [collection](collector/java/collect.go) publishes
    [observations](collector/java/write_metrics.go) for the [chart templates](collector/java/charts.yaml).
    The [runtime](../framework/jobruntime/README.md#chart-sample-times) timestamps completed intervals
-   on whole-second ticks. The read-only [Java applications Function](javafunc/router.go)
+   on whole-second ticks. The read-only [Java applications Function](collector/java/javafunc/router.go)
    reads a [snapshot](collector/java/func_deps.go) without triggering discovery or attachment.
 
 The collector enforces the opt-in, account exclusions and dispatch limits. Treat the Netdata service

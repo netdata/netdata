@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 type nativeHelper struct{}

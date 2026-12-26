@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package privileged
+package monitor
 
 import (
 	"bufio"
@@ -15,7 +15,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // One helper request fits a process identity, a 256-bit token and a single

@@ -15,7 +15,7 @@ import (
 func TestJavaJobDefaultsAndChecks(t *testing.T) {
 	runtime, _ := runtimeFixture(t)
 	creator := Creator(runtime)
-	stock, err := os.ReadFile("../../config/java.conf")
+	stock, err := os.ReadFile("../../config/java/java.conf")
 	require.NoError(t, err)
 	require.NoError(t, creator.InputValidator.ValidateFile(stock))
 	var file struct {

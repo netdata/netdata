@@ -5,7 +5,7 @@ package java
 import (
 	"context"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // Only the control loop writes the journal. Dispatch at most one candidate,

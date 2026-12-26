@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 const (

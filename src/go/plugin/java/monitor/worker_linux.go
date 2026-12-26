@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package privileged
+package monitor
 
 import (
 	"bufio"
@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
 )
 

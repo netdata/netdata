@@ -32,7 +32,7 @@ if(ENABLE_PLUGIN_JAVA)
 
     install(PROGRAMS "${CMAKE_BINARY_DIR}/java.plugin" "${CMAKE_BINARY_DIR}/nd-java-monitor"
             COMPONENT plugin-java DESTINATION ${PLUGINS_DEST})
-    install(FILES src/go/plugin/java/config/java.conf
+    install(FILES src/go/plugin/java/config/java/java.conf
             COMPONENT plugin-java DESTINATION ${LIBCONFIG_DEST}/java)
     install(FILES src/collectors/java.plugin/opentelemetry-javaagent.properties
             COMPONENT plugin-java DESTINATION ${STOCK_DATA_DEST}/java)

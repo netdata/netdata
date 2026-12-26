@@ -64,7 +64,7 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool) *test
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "java"), 0700))
 	require.NoError(t, os.MkdirAll(filepath.Join(stock, "java"), 0700))
 	require.NoError(t, os.Mkdir(lib, 0700))
-	data, err := os.ReadFile("../../plugin/java/config/java.conf")
+	data, err := os.ReadFile("../../plugin/java/config/java/java.conf")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(stock, "java/java.conf"), data, 0600))
 	if liveFile {

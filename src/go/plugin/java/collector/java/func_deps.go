@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
-	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 func (c *Collector) Applications() []javafunc.Application {
