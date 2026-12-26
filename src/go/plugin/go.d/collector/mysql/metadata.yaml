@@ -265,6 +265,13 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Sort By
               description: Select the primary sort column. The available options depend on your MySQL/MariaDB version and include metrics like total execution time, number of calls, lock time, errors, rows examined, and more. With the results, they name the day of the first counted statement, such as `Total Execution Time, since 2026-12-20`. Defaults to total execution time.
@@ -322,23 +329,6 @@ modules:
                 type: integer
                 unit: ""
                 description: "Total number of times this query pattern generated warnings. Warnings may indicate data type conversions, NULL handling issues, or other non-critical problems."
-              - name: Error Attribution
-                type: string
-                unit: ""
-                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable)."
-              - name: Error Number
-                type: integer
-                unit: ""
-                description: "Most recent error number observed for this query digest (when error attribution is enabled)."
-              - name: SQL State
-                type: string
-                unit: ""
-                visibility: hidden
-                description: "SQLSTATE code for the most recent error (when error attribution is enabled)."
-              - name: Error Message
-                type: string
-                unit: ""
-                description: "Most recent error message for this query digest (when error attribution is enabled)."
               - name: Rows Affected
                 type: integer
                 unit: ""
@@ -460,6 +450,23 @@ modules:
                 type: integer
                 unit: ""
                 description: "Maximum total memory used by this query pattern including both controlled and uncontrolled allocations. Available in MySQL 8.0.31+."
+              - name: Error Attribution
+                type: string
+                unit: ""
+                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable)."
+              - name: Error Number
+                type: integer
+                unit: ""
+                description: "Most recent error number observed for this query digest (when error attribution is enabled)."
+              - name: SQL State
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "SQLSTATE code for the most recent error (when error attribution is enabled)."
+              - name: Error Message
+                type: string
+                unit: ""
+                description: "Most recent error message for this query digest (when error attribution is enabled)."
           performance: |
             Queries the `events_statements_summary_by_digest` table:<br/>• On busy servers with high query throughput, the digest table can grow large<br/>• Default limit of 500 rows balances usefulness with performance
           security: |
@@ -482,13 +489,13 @@ modules:
                      ```
 
                   3. The following consumer should be enabled:
-                     - `events_statements_summary_by_digest`
+                     - `statements_digest`
 
                   4. Enable statement consumers if needed:
                      ```sql
                      UPDATE performance_schema.setup_consumers
                      SET ENABLED = 'YES'
-                     WHERE NAME LIKE 'events_statements%';
+                     WHERE NAME LIKE '%statement%';
                      ```
 
                      :::info
@@ -532,7 +539,7 @@ modules:
                      SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest;
                      ```
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, or the function is disabled (`functions.top_queries.disabled`)<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info
@@ -547,7 +554,14 @@ modules:
             - Correlate deadlocks with application changes or deployment events
 
             Query text is truncated at 4096 characters for display purposes.
-          parameters: []
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
           returns:
             description: Parsed deadlock participants from the latest detected deadlock. Each row represents one transaction involved in the deadlock.
             columns:
@@ -556,26 +570,10 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Unique row identifier composed of deadlock ID and process ID."
-              - name: Deadlock ID
-                type: string
-                unit: ""
-                description: "Identifier for the deadlock event, used to group participating transactions."
               - name: Timestamp
                 type: timestamp
                 unit: ""
                 description: "Timestamp of the deadlock event. Parsed from the deadlock section when available; otherwise the function execution time."
-              - name: Process ID
-                type: string
-                unit: ""
-                description: "MySQL thread id of the transaction involved in the deadlock."
-              - name: Connection ID
-                type: integer
-                unit: ""
-                description: "Numeric connection identifier when the process id is numeric."
-              - name: ECID
-                type: integer
-                unit: ""
-                description: "Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency."
               - name: Victim
                 type: string
                 unit: ""
@@ -584,10 +582,14 @@ modules:
                 type: string
                 unit: ""
                 description: "SQL query text for the transaction involved in the deadlock. Truncated to 4096 characters."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database name when it can be inferred. This may be empty or null depending on the deadlock output."
               - name: Lock Mode
                 type: string
                 unit: ""
-                description: "Lock mode reported for the waiting lock (for example X or S)."
+                description: "Mode of the lock the transaction was waiting for or, if none is reported, of a lock it held: `Exclusive (X)`, `Shared (S)`, `Intent Exclusive (IX)` or `Intent Shared (IS)`. Other modes, such as `AUTO-INC`, are shown as InnoDB reports them."
               - name: Lock Status
                 type: string
                 unit: ""
@@ -596,24 +598,34 @@ modules:
                 type: string
                 unit: ""
                 description: "Lock resource line from InnoDB status showing what the transaction was waiting on."
-              - name: Database
+              - name: Connection ID
+                type: integer
+                unit: ""
+                description: "Numeric connection identifier when the process id is numeric."
+              - name: Process ID
                 type: string
                 unit: ""
-                description: "Database name when it can be inferred. This may be empty or null depending on the deadlock output."
+                description: "MySQL thread id of the transaction involved in the deadlock."
+              - name: Deadlock ID
+                type: string
+                unit: ""
+                description: "Identifier for the deadlock event, used to group participating transactions."
+              - name: ECID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency."
           performance: |
             Executes `SHOW ENGINE INNODB STATUS` on demand:<br/>• Not part of regular collection<br/>• Query cost depends on server load and the size of the InnoDB status output
           security: |
             Query text and wait resource strings may include unmasked literal values including sensitive data (PII/secrets):<br/>• SQL literals such as emails, IDs, or tokens<br/>• Schema and table names that may be sensitive in some environments<br/>• Restrict dashboard access to authorized personnel only
           prerequisites:
             list:
-              - title: Enable deadlock-info function in Netdata
-                description: |
-                  Set `deadlock_info_function_enabled: true` in the `go.d/mysql.conf` job.
               - title: Grant PROCESS privilege
                 description: |
                   The monitoring user must have PROCESS privilege to run `SHOW ENGINE INNODB STATUS`.
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• `deadlock_info_function_enabled` is true<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled (`functions.deadlock_info.disabled`)
           require_cloud: true
         - id: error-info
           name: Error Info
@@ -630,7 +642,14 @@ modules:
             - Validate error rates seen in top-queries
 
             Error messages are truncated by Performance Schema (usually 128 characters).
-          parameters: []
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
           returns:
             description: Most recent error per query digest from Performance Schema history tables.
             columns:
@@ -665,17 +684,14 @@ modules:
             Error messages and query text may include unmasked literals (PII/secrets).<br/>• Restrict dashboard access to authorized personnel only
           prerequisites:
             list:
-              - title: Enable error-info function in Netdata
-                description: |
-                  Set `error_info_function_enabled: true` in the `go.d/mysql.conf` job.
               - title: Enable statement history consumers
                 description: |
-                  Ensure `events_statements_history` and/or `events_statements_history_long` consumers are enabled.
+                  Performance Schema must be enabled, with the `events_statements_history` and/or `events_statements_history_long` consumers enabled.
               - title: Grant SELECT on Performance Schema
                 description: |
                   The monitoring user must have SELECT on `performance_schema.*` to read statement history tables.
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• `error_info_function_enabled` is true<br/>• Performance Schema statement history consumers are enabled (history and/or history_long)<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 when required consumers are not enabled or function disabled<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled, with its statement history consumers (history and/or history_long)<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, the required consumers are not enabled or cannot be read, or the function is disabled (`functions.error_info.disabled`)<br/>• Returns HTTP 500 if the query fails or times out
           require_cloud: true
     metrics:
       folding:
