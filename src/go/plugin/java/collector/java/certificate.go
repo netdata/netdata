@@ -69,15 +69,24 @@ func newIdentity(now time.Time) (receiverIdentity, error) {
 	}, nil
 }
 
+// keyPair does not check the dates. They matter only while JVMs of the same boot
+// use the certificate.
 func (id receiverIdentity) keyPair() (tls.Certificate, error) {
 	pair, err := tls.X509KeyPair([]byte(id.Certificate), []byte(id.PrivateKey))
-	if err != nil || len(pair.Certificate) != 1 {
+	if err != nil || len(pair.Certificate) != 1 || pair.Leaf.VerifyHostname(protocol.ReceiverHost) != nil {
 		return tls.Certificate{}, errors.New("invalid Java receiver identity")
 	}
-	cert, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil || cert.VerifyHostname(protocol.ReceiverHost) != nil || time.Now().After(cert.NotAfter) ||
-		time.Now().Before(cert.NotBefore) {
-		return tls.Certificate{}, errors.New("invalid or expired Java receiver certificate")
-	}
 	return pair, nil
+}
+
+// checkDates fails when JVMs would refuse the certificate at the given time.
+func (id receiverIdentity) checkDates(now time.Time) error {
+	pair, err := id.keyPair()
+	if err != nil {
+		return err
+	}
+	if now.Before(pair.Leaf.NotBefore) || now.After(pair.Leaf.NotAfter) {
+		return errors.New("invalid or expired Java receiver certificate")
+	}
+	return nil
 }

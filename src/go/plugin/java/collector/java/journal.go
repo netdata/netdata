@@ -86,6 +86,9 @@ func (j *journal) load(bootID string) error {
 		return err
 	}
 	if previous.BootID == bootID {
+		if err := previous.Receiver.checkDates(time.Now()); err != nil {
+			return err
+		}
 		j.state = previous
 		return nil
 	}
@@ -202,6 +205,9 @@ func (a attempt) validate() error {
 
 func (j *journal) save() error {
 	if err := j.state.validate(); err != nil {
+		return err
+	}
+	if err := j.state.Receiver.checkDates(time.Now()); err != nil {
 		return err
 	}
 	data, err := json.Marshal(j.state)
