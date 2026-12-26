@@ -144,6 +144,40 @@ NETDATA_INSTALLER_OPTIONS='--disable-telemetry --dont-start-it'
                 self.addCleanup(shutil.rmtree, created)
                 self.assertEqual(created.parent, self.scratch)
 
+    def test_updater_prefers_runtime_tmpdir_over_the_saved_one(self):
+        saved, runtime = self.root / 'saved', self.root / 'runtime'
+        saved.mkdir()
+        runtime.mkdir()
+        functions = '\n'.join(shell_function(self.updater, name)
+                              for name in ('_cannot_use_tmpdir', 'create_exec_tmp_directory'))
+        for name, tmpdir, expected in [('usable', runtime, runtime), ('unusable', self.root / 'missing', saved),
+                                       ('unset', None, saved)]:
+            with self.subTest(runtime=name):
+                script = functions + '\ninfo() { :; }; fatal() { exit 99; }\nndtmpdir=\n'
+                script += 'NETDATA_TMPDIR=' + shlex.quote(str(saved)) + '\n'
+                if tmpdir:
+                    script += 'export TMPDIR=' + shlex.quote(str(tmpdir)) + '\n'
+                result = self.run_shell(script + 'create_exec_tmp_directory\nprintf "%s\\n" "${ndtmpdir}"\n')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(result.stdout.strip()).resolve().parent, expected)
+
+    def test_kickstart_passes_usable_tmpdir_to_scripts_run_as_root(self):
+        child = self.root / 'child'
+        child.write_text('#!/bin/sh\nprintf "%s\\n" "${TMPDIR-unset}" "$@"\n')
+        child.chmod(0o755)
+        functions = '\n'.join(shell_function(self.kickstart, name) for name in ('_cannot_use_tmpdir', 'run_script'))
+        for name, tmpdir, expected in [('usable', self.scratch, str(self.scratch)),
+                                       ('unusable', self.root / 'missing', 'unset'), ('unset', None, 'unset')]:
+            with self.subTest(runtime=name):
+                script = functions + '\nset_tmpdir() { :; }; fatal() { exit 99; }; run() { "$@"; }\n'
+                # Model a privilege boundary dropping TMPDIR, as sudo does.
+                script += 'ROOTCMD="env -u TMPDIR"; tmpdir=' + shlex.quote(str(self.root)) + '\n'
+                if tmpdir:
+                    script += 'export TMPDIR=' + shlex.quote(str(tmpdir)) + '\n'
+                result = self.run_shell(script + 'run_script ' + shlex.quote(str(child)) + ' --non-interactive\n')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [expected, '--non-interactive'])
+
     def test_updater_static_child_uses_actual_tmpdir_path_and_keeps_failure_inputs(self):
         (self.prefix / 'bin').mkdir(parents=True)
         (self.prefix / 'bin/netdatacli').write_text('#!/bin/sh\nexit 255\n')
