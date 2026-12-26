@@ -160,36 +160,7 @@ static bool machine_guid_close_and_unlink_temporary(
 }
 
 static bool machine_guid_rename_and_sync(const char *directory, const char *tmp_filename, const char *filename) {
-#if defined(OS_WINDOWS)
-    UNUSED(directory);
-
-    wchar_t *windows_tmp = os_translate_msys_to_windows_pathW(tmp_filename);
-    wchar_t *windows_final = os_translate_msys_to_windows_pathW(filename);
-    if (!windows_tmp || !windows_final) {
-        freez(windows_tmp);
-        freez(windows_final);
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "MACHINE_GUID: cannot translate GUID publication paths for Windows");
-        errno = EINVAL;
-        return false;
-    }
-
-    bool moved = MoveFileExW(windows_tmp, windows_final, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    DWORD error = moved ? ERROR_SUCCESS : GetLastError();
-    freez(windows_tmp);
-    freez(windows_final);
-
-    if (!moved) {
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "MACHINE_GUID: cannot move temporary GUID file '%s' to '%s' (Windows error %lu)",
-               tmp_filename, filename, (unsigned long)error);
-        errno = EIO;
-        return false;
-    }
-
-    return true;
-#else
-    if (rename(tmp_filename, filename) != 0) {
+    if (os_rename(tmp_filename, filename) != 0) {
         int saved_errno = errno;
         nd_log(NDLS_DAEMON, NDLP_ERR,
                "MACHINE_GUID: cannot rename temporary GUID file '%s' to '%s'",
@@ -198,6 +169,10 @@ static bool machine_guid_rename_and_sync(const char *directory, const char *tmp_
         return false;
     }
 
+#if defined(OS_WINDOWS)
+    UNUSED(directory);
+    return true;
+#else
     int directory_flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_DIRECTORY
     directory_flags |= O_DIRECTORY;
