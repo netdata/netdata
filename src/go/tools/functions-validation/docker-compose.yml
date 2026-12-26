@@ -7,7 +7,7 @@ services:
       POSTGRES_DB: netdata
     command: ["postgres", "-c", "shared_preload_libraries=${POSTGRES_PRELOAD_LIBRARIES:-pg_stat_statements}"]
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./seed/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
@@ -29,7 +29,7 @@ services:
       MARIADB_PASSWORD: netdata
     command: ["--performance_schema=ON"]
     ports:
-      - "${MYSQL_PORT:-3306}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     volumes:
       - ./seed/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
@@ -44,7 +44,7 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "Netdata123!"
     ports:
-      - "${MSSQL_PORT:-1433}:1433"
+      - "127.0.0.1:${MSSQL_PORT:-1433}:1433"
     healthcheck:
       test: ["CMD-SHELL", "if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P $$MSSQL_SA_PASSWORD -Q \"SELECT 1\" > /dev/null; else /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P $$MSSQL_SA_PASSWORD -Q \"SELECT 1\" > /dev/null; fi"]
       interval: 10s
@@ -69,7 +69,7 @@ services:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: rootpw
     ports:
-      - "${MONGO_PORT:-27017}:27017"
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
     volumes:
       - ./seed/mongodb/init.js:/docker-entrypoint-initdb.d/init.js:ro
     healthcheck:
@@ -94,7 +94,7 @@ services:
   redis:
     image: redis:7
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -117,7 +117,7 @@ services:
       CLICKHOUSE_PASSWORD: netdata
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports:
-      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --host 127.0.0.1 --user \"$${CLICKHOUSE_USER}\" --password \"$${CLICKHOUSE_PASSWORD}\" --query 'SELECT 1' > /dev/null"]
       interval: 5s
@@ -143,7 +143,7 @@ services:
       xpack.security.enabled: "false"
       ES_JAVA_OPTS: "-Xms512m -Xmx512m"
     ports:
-      - "${ELASTICSEARCH_PORT:-9200}:9200"
+      - "127.0.0.1:${ELASTICSEARCH_PORT:-9200}:9200"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s > /dev/null"]
       interval: 10s
@@ -171,8 +171,8 @@ services:
   couchbase:
     image: couchbase/server:7.2.5
     ports:
-      - "${COUCHBASE_HTTP_PORT:-8091}:8091"
-      - "${COUCHBASE_QUERY_PORT:-8093}:8093"
+      - "127.0.0.1:${COUCHBASE_HTTP_PORT:-8091}:8091"
+      - "127.0.0.1:${COUCHBASE_QUERY_PORT:-8093}:8093"
     ulimits:
       nofile:
         soft: 200000
@@ -199,8 +199,8 @@ services:
   proxysql:
     image: proxysql/proxysql:2.6.6
     ports:
-      - "${PROXYSQL_ADMIN_PORT:-6032}:6032"
-      - "${PROXYSQL_MYSQL_PORT:-6033}:6033"
+      - "127.0.0.1:${PROXYSQL_ADMIN_PORT:-6032}:6032"
+      - "127.0.0.1:${PROXYSQL_MYSQL_PORT:-6033}:6033"
     volumes:
       - proxysql-data:/var/lib/proxysql
       - ./seed/proxysql/proxysql.cnf:/etc/proxysql.cnf:ro
@@ -237,8 +237,8 @@ services:
         "0.0.0.0:26258"
       ]
     ports:
-      - "${COCKROACH_HTTP_PORT:-8080}:8080"
-      - "${COCKROACH_SQL_PORT:-26258}:26258"
+      - "127.0.0.1:${COCKROACH_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${COCKROACH_SQL_PORT:-26258}:26258"
     healthcheck:
       test: ["CMD-SHELL", "cockroach sql --insecure --host=localhost:26258 -e \"SELECT 1\" > /dev/null"]
       interval: 10s
@@ -269,8 +269,8 @@ services:
     image: yugabytedb/yugabyte:2.21.1.0-b271
     command: ["/home/yugabyte/bin/yugabyted", "start", "--daemon=false"]
     ports:
-      - "${YUGABYTE_MASTER_PORT:-7000}:7000"
-      - "${YUGABYTE_YSQL_PORT:-5433}:5433"
+      - "127.0.0.1:${YUGABYTE_MASTER_PORT:-7000}:7000"
+      - "127.0.0.1:${YUGABYTE_YSQL_PORT:-5433}:5433"
     healthcheck:
       test: ["CMD-SHELL", "/home/yugabyte/bin/ysqlsh -h \"$(hostname -i)\" -U yugabyte -d yugabyte -c \"SELECT 1\" > /dev/null"]
       interval: 10s
@@ -304,7 +304,7 @@ services:
       APP_USER: netdata
       APP_USER_PASSWORD: "Netdata123!"
     ports:
-      - "${ORACLE_PORT:-1521}:1521"
+      - "127.0.0.1:${ORACLE_PORT:-1521}:1521"
     volumes:
       - ./seed/oracledb/init.sql:/container-entrypoint-initdb.d/init.sql:ro
     healthcheck:
@@ -336,7 +336,7 @@ services:
   rethinkdb:
     image: rethinkdb:2.4
     ports:
-      - "${RETHINKDB_PORT:-28015}:28015"
+      - "127.0.0.1:${RETHINKDB_PORT:-28015}:28015"
     healthcheck:
       test: ["CMD-SHELL", "rethinkdb --version > /dev/null"]
       interval: 5s

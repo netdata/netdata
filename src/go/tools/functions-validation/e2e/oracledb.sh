@@ -17,11 +17,13 @@ wait_healthy oracledb 300
 
 compose_run oracledb-seed
 
+build_plugin
+
+# The query runs for 30 seconds.
 run_bg compose_run oracledb-sleep
 SLEEP_PID="$LAST_BG_PID"
 sleep 3
 
-build_plugin
 run_info oracledb
 run_top_queries oracledb
 run_running_queries oracledb 1

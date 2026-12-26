@@ -27,8 +27,7 @@ run_top_queries mysql
 
 assert_top_queries_error_columns() {
   local input="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -53,34 +52,6 @@ else:
 missing = sorted(required - found)
 if missing:
     raise SystemExit("missing top-queries error columns: {}".format(missing))
-PY
-    return
-  fi
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-columns = doc.get("columns") or {}
-required = {"errorAttribution", "errorNumber", "sqlState", "errorMessage"}
-
-found = set()
-if isinstance(columns, dict):
-    for key in columns.keys():
-        found.add(key)
-else:
-    for col in columns:
-        if isinstance(col, dict):
-            field = col.get("field")
-            if field:
-                found.add(field)
-
-missing = sorted(required - found)
-if missing:
-    raise SystemExit("missing top-queries error columns: %s" % missing)
 PY
 }
 
@@ -173,8 +144,7 @@ SQL
 
 assert_deadlock_info_content() {
   local input="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import re
@@ -241,7 +211,7 @@ waiting_rows = [row for row in data if norm(get_value(row, "lock_status")).upper
 if any(norm(get_value(row, "wait_resource")) == "" for row in waiting_rows):
     raise SystemExit("WAITING rows must include wait_resource")
 
-lock_mode_re = re.compile(r"^[A-Za-z0-9_-]+$")
+lock_mode_re = re.compile(r"^((Exclusive|Shared|Intent Exclusive|Intent Shared) \((X|S|IX|IS)\)|[A-Z0-9_-]+)$")
 if any(norm(get_value(row, "lock_mode")) != "" and not lock_mode_re.match(norm(get_value(row, "lock_mode"))) for row in waiting_rows):
     raise SystemExit("WAITING rows must include a valid lock_mode")
 
@@ -273,116 +243,12 @@ for deadlock_id, count in victim_counts.items():
 if not has_database:
     raise SystemExit("expected at least one row with database populated")
 PY
-  else
-    python - "$input" <<'PY'
-import io
-import json
-import re
-import sys
-
-path = sys.argv[1]
-with io.open(path, "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("row_id", "deadlock_id", "process_id", "is_victim", "lock_mode", "lock_status", "query_text", "wait_resource", "database"):
-    if required not in field_to_idx:
-        raise SystemExit("missing expected column: {}".format(required))
-
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("deadlock-info returned no rows")
-
-def get_value(row, field):
-    idx = field_to_idx[field]
-    return row[idx] if idx < len(row) else None
-
-def norm(val):
-    return "" if val is None else str(val).strip()
-
-has_waiting = any(str(get_value(row, "lock_status")).upper() == "WAITING" for row in data)
-if not has_waiting:
-    raise SystemExit("no WAITING lock_status found in deadlock-info output")
-
-table_pattern = re.compile(r"deadlock_(a|b)", re.IGNORECASE)
-has_expected_query = any(table_pattern.search(str(get_value(row, "query_text"))) for row in data)
-if not has_expected_query:
-    raise SystemExit("query_text does not reference deadlock tables")
-
-waiting_rows = [row for row in data if norm(get_value(row, "lock_status")).upper() == "WAITING"]
-if any(norm(get_value(row, "lock_mode")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include lock_mode")
-if any(norm(get_value(row, "wait_resource")) == "" for row in waiting_rows):
-    raise SystemExit("WAITING rows must include wait_resource")
-
-lock_mode_re = re.compile(r"^[A-Za-z0-9_-]+$")
-if any(not lock_mode_re.match(norm(get_value(row, "lock_mode"))) for row in waiting_rows):
-    raise SystemExit("WAITING rows must include a valid lock_mode")
-
-victim_counts = {}
-expected_db = "netdata"
-has_database = False
-for row in data:
-    deadlock_id = norm(get_value(row, "deadlock_id"))
-    if deadlock_id == "":
-        raise SystemExit("deadlock_id missing from deadlock-info output")
-    process_id = norm(get_value(row, "process_id"))
-    if process_id == "":
-        raise SystemExit("process_id missing from deadlock-info output")
-    row_id = norm(get_value(row, "row_id"))
-    if row_id != "%s:%s" % (deadlock_id, process_id):
-        raise SystemExit("row_id %s does not match deadlock_id/process_id" % row_id)
-    victim_counts.setdefault(deadlock_id, 0)
-    if norm(get_value(row, "is_victim")).lower() == "true":
-        victim_counts[deadlock_id] += 1
-    db_val = norm(get_value(row, "database")).lower()
-    if db_val:
-        has_database = True
-        if db_val != expected_db:
-            raise SystemExit("unexpected database value %r, expected %r" % (db_val, expected_db))
-
-for deadlock_id, count in victim_counts.items():
-    if count != 1:
-        raise SystemExit("deadlock_id {} has victim count {}, expected 1".format(deadlock_id, count))
-if not has_database:
-    raise SystemExit("expected at least one row with database populated")
-PY
-  fi
 }
 
 assert_deadlock_info_empty_success() {
   local input="$1"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -406,40 +272,12 @@ data = doc.get("data") or []
 if len(data) != 0:
     raise SystemExit("expected no rows, got {}".format(len(data)))
 PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-data = doc.get("data") or []
-if len(data) != 0:
-    raise SystemExit("expected no rows, got %s" % len(data))
-PY
 }
 
 assert_error_info_not_enabled() {
   local input="$1"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -460,37 +298,12 @@ err = str(doc.get("errorMessage") or "").lower()
 if "not enabled" not in err:
     raise SystemExit("expected errorMessage to contain 'not enabled', got {!r}".format(err))
 PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status < 400:
-    raise SystemExit("expected error status, got %s" % status)
-
-err = str(doc.get("errorMessage") or "").lower()
-if "not enabled" not in err:
-    raise SystemExit("expected errorMessage to contain 'not enabled', got %r" % err)
-PY
 }
 
 assert_error_info_has_errors() {
   local input="$1"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -573,97 +386,12 @@ missing = [cat for cat, info in error_categories.items() if not info["found"]]
 if missing:
     raise SystemExit("error-info missing error categories: {}".format(", ".join(missing)))
 PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-try:
-    status = int(doc.get("status"))
-except (TypeError, ValueError):
-    raise SystemExit("unexpected status value: %r" % (doc.get("status"),))
-
-if status != 200:
-    raise SystemExit("expected status 200, got %s" % status)
-
-if doc.get("errorMessage"):
-    raise SystemExit("unexpected errorMessage on status 200: %r" % (doc.get("errorMessage"),))
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("errorNumber", "errorMessage"):
-    if required not in field_to_idx:
-        raise SystemExit("missing expected column: %s" % required)
-
-data = doc.get("data") or []
-if not data:
-    raise SystemExit("error-info returned no rows")
-
-err_idx = field_to_idx["errorMessage"]
-num_idx = field_to_idx["errorNumber"]
-def normalize(val):
-    return "" if val is None else str(val)
-
-# Error categories to verify:
-# 1146 - Table doesn't exist (missing_table)
-# 1062 - Duplicate key (constraint violation)
-# 1064 - Syntax error (should be captured with synthetic digest)
-error_categories = {
-    "table_not_found": {"patterns": ["missing_table", "doesn't exist", "does not exist"], "error_nums": [1146], "found": False},
-    "duplicate_key": {"patterns": ["duplicate", "primary", "unique"], "error_nums": [1062], "found": False},
-    "syntax_error": {"patterns": ["syntax", "error in your sql"], "error_nums": [1064], "found": False},
-}
-
-for row in data:
-    if num_idx >= len(row) or row[num_idx] is None:
-        continue
-    err_num = row[num_idx]
-    msg = normalize(row[err_idx]).lower()
-    for cat, info in error_categories.items():
-        if info["found"]:
-            continue
-        if err_num in info.get("error_nums", []):
-            info["found"] = True
-            continue
-        for pattern in info["patterns"]:
-            if pattern in msg:
-                info["found"] = True
-                break
-
-missing = [cat for cat, info in error_categories.items() if not info["found"]]
-if missing:
-    raise SystemExit("error-info missing error categories: %s" % ", ".join(missing))
-PY
 }
 
 assert_top_queries_error_attribution_enabled() {
   local input="$1"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -714,67 +442,12 @@ for row in data:
 if not matched:
     raise SystemExit("no top-queries row had enabled error attribution for missing_table")
 PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-for required in ("errorAttribution", "errorNumber", "errorMessage"):
-    if required not in field_to_idx:
-        raise SystemExit("missing expected column: %s" % required)
-
-data = doc.get("data") or []
-status_idx = field_to_idx["errorAttribution"]
-num_idx = field_to_idx["errorNumber"]
-msg_idx = field_to_idx["errorMessage"]
-
-matched = False
-for row in data:
-    if status_idx >= len(row):
-        continue
-    if str(row[status_idx]) != "enabled":
-        continue
-    num = row[num_idx] if num_idx < len(row) else None
-    msg = str(row[msg_idx]).lower() if msg_idx < len(row) else ""
-    if num is not None and "missing_table" in msg:
-        matched = True
-        break
-
-if not matched:
-    raise SystemExit("no top-queries row had enabled error attribution for missing_table")
-PY
 }
 
 assert_top_queries_error_attribution_not_enabled() {
   local input="$1"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$input" <<'PY'
+  python3 - "$input" <<'PY'
 import io
 import json
 import sys
@@ -811,47 +484,6 @@ for row in data:
         continue
     if str(row[idx]) != "not_enabled":
         raise SystemExit("expected errorAttribution 'not_enabled', got {!r}".format(row[idx]))
-PY
-    return
-  fi
-
-  python - "$input" <<'PY'
-import io
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, "r") as fh:
-    doc = json.load(fh)
-
-columns = doc.get("columns") or {}
-field_to_idx = {}
-if isinstance(columns, dict):
-    for field, col in columns.items():
-        if not isinstance(col, dict):
-            continue
-        try:
-            field_to_idx[field] = int(col.get("index"))
-        except (TypeError, ValueError):
-            continue
-else:
-    for idx, col in enumerate(columns):
-        if not isinstance(col, dict):
-            continue
-        field = col.get("field")
-        if field:
-            field_to_idx[field] = idx
-
-if "errorAttribution" not in field_to_idx:
-    raise SystemExit("missing expected column: errorAttribution")
-
-data = doc.get("data") or []
-idx = field_to_idx["errorAttribution"]
-for row in data:
-    if idx >= len(row):
-        continue
-    if str(row[idx]) != "not_enabled":
-        raise SystemExit("expected errorAttribution 'not_enabled', got %r" % row[idx])
 PY
 }
 

@@ -4,7 +4,8 @@ BEGIN
 END
 GO
 
-ALTER DATABASE netdata SET QUERY_STORE = ON;
+-- The default capture mode leaves out queries that ran only a few times.
+ALTER DATABASE netdata SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = 'netdata_limited')

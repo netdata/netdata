@@ -5,25 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib.sh"
 
+# The Function lists the searches that run at that moment.
 run_top_queries_retry() {
-  local module="$1"
-  local attempts="${2:-20}"
-  local delay="${3:-0.5}"
-  local output="$WORKDIR/${module}-top-queries.json"
-  local i=1
+  local output
+  local attempts=20
 
-  while [ "$i" -le "$attempts" ]; do
-    run "$WORKDIR/go.d.plugin" \
-      --config-dir "$WORKDIR/config" \
-      --function "${module}:top-queries" \
-      --function-args __job:local \
-      > "$output"
-    validate "$output"
+  for _ in $(seq 1 "$attempts"); do
+    output="$(run_function elasticsearch top-queries '__job:local' 'false')"
     if has_min_rows "$output" 1; then
       return 0
     fi
-    sleep "$delay"
-    i=$((i + 1))
+    sleep 0.5
   done
 
   echo "top-queries returned 0 rows after ${attempts} attempts" >&2
@@ -44,6 +36,6 @@ compose_up elasticsearch-searcher
 
 build_plugin
 run_info elasticsearch
-run_top_queries_retry elasticsearch
+run_top_queries_retry
 
 echo "E2E checks passed for elasticsearch." >&2
