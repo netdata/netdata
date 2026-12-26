@@ -482,13 +482,13 @@ modules:
                      ```
 
                   3. The following consumer should be enabled:
-                     - `events_statements_summary_by_digest`
+                     - `statements_digest`
 
                   4. Enable statement consumers if needed:
                      ```sql
                      UPDATE performance_schema.setup_consumers
                      SET ENABLED = 'YES'
-                     WHERE NAME LIKE 'events_statements%';
+                     WHERE NAME LIKE '%statement%';
                      ```
 
                      :::info
@@ -532,7 +532,7 @@ modules:
                      SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest;
                      ```
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled with statement digest collection<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, or the function is disabled (`functions.top_queries.disabled`)<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info
@@ -575,6 +575,7 @@ modules:
               - name: ECID
                 type: integer
                 unit: ""
+                visibility: hidden
                 description: "Execution context id (engine-specific). This is typically null for MySQL and reserved for cross-engine consistency."
               - name: Victim
                 type: string
@@ -587,7 +588,7 @@ modules:
               - name: Lock Mode
                 type: string
                 unit: ""
-                description: "Lock mode reported for the waiting lock (for example X or S)."
+                description: "Mode of the lock the transaction was waiting for or, if none is reported, of a lock it held: `Exclusive (X)`, `Shared (S)`, `Intent Exclusive (IX)` or `Intent Shared (IS)`. Other modes, such as `AUTO-INC`, are shown as InnoDB reports them."
               - name: Lock Status
                 type: string
                 unit: ""
@@ -606,14 +607,11 @@ modules:
             Query text and wait resource strings may include unmasked literal values including sensitive data (PII/secrets):<br/>• SQL literals such as emails, IDs, or tokens<br/>• Schema and table names that may be sensitive in some environments<br/>• Restrict dashboard access to authorized personnel only
           prerequisites:
             list:
-              - title: Enable deadlock-info function in Netdata
-                description: |
-                  Set `deadlock_info_function_enabled: true` in the `go.d/mysql.conf` job.
               - title: Grant PROCESS privilege
                 description: |
                   The monitoring user must have PROCESS privilege to run `SHOW ENGINE INNODB STATUS`.
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• `deadlock_info_function_enabled` is true<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• The account can run `SHOW ENGINE INNODB STATUS` (PROCESS privilege)<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when PROCESS privilege is missing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 561 when the deadlock section cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled (`functions.deadlock_info.disabled`)
           require_cloud: true
         - id: error-info
           name: Error Info
@@ -665,17 +663,14 @@ modules:
             Error messages and query text may include unmasked literals (PII/secrets).<br/>• Restrict dashboard access to authorized personnel only
           prerequisites:
             list:
-              - title: Enable error-info function in Netdata
-                description: |
-                  Set `error_info_function_enabled: true` in the `go.d/mysql.conf` job.
               - title: Enable statement history consumers
                 description: |
-                  Ensure `events_statements_history` and/or `events_statements_history_long` consumers are enabled.
+                  Performance Schema must be enabled, with the `events_statements_history` and/or `events_statements_history_long` consumers enabled.
               - title: Grant SELECT on Performance Schema
                 description: |
                   The monitoring user must have SELECT on `performance_schema.*` to read statement history tables.
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• `error_info_function_enabled` is true<br/>• Performance Schema statement history consumers are enabled (history and/or history_long)<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 when required consumers are not enabled or function disabled<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled, with its statement history consumers (history and/or history_long)<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, the required consumers are not enabled or cannot be read, or the function is disabled (`functions.error_info.disabled`)<br/>• Returns HTTP 500 if the query fails or times out
           require_cloud: true
     metrics:
       folding:
