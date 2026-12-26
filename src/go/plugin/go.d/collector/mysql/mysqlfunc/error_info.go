@@ -397,14 +397,10 @@ func fetchMySQLErrorHistory(ctx context.Context, deps Deps, source mysqlErrorSou
 	}
 
 	fallback, err := buildMySQLErrorSource(ctx, deps, source.fallbackTable)
-	if err == nil && fallback.status == mysqlErrorAttrEnabled {
-		rows, err = fetchMySQLErrorRows(ctx, deps, fallback, digests, limit)
-	}
-	if isTimeout(ctx, err) {
+	if err != nil || fallback.status != mysqlErrorAttrEnabled {
 		return nil, err
 	}
-	// The first table was read, so a fallback table that cannot be read is not a failure.
-	return rows, nil
+	return fetchMySQLErrorRows(ctx, deps, fallback, digests, limit)
 }
 
 func fetchMySQLErrorRows(ctx context.Context, deps Deps, source mysqlErrorSource, digests []string, limit int) ([]mysqlErrorRow, error) {

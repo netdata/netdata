@@ -139,7 +139,8 @@ func TestFuncErrorInfo_FailedQueryIsNotATimeout(t *testing.T) {
 		"consumers":                  {query: 1, wantStatus: 503},
 		"columns":                    {query: 2, wantStatus: 503},
 		"rows":                       {query: 3, wantStatus: 500},
-		"fallback rows":              {query: 5, wantStatus: 200},
+		"fallback columns":           {query: 4, wantStatus: 500},
+		"fallback rows":              {query: 5, wantStatus: 500},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -192,13 +193,13 @@ func TestFuncTopQueries_SlowErrorHistoryKeepsRows(t *testing.T) {
 
 func TestFuncTopQueries_FailedErrorHistoryKeepsRows(t *testing.T) {
 	tests := map[string]struct {
-		query      int
-		wantStatus string
+		query int
 	}{
-		"consumers":     {query: 3, wantStatus: mysqlErrorAttrUnavailable},
-		"columns":       {query: 4, wantStatus: mysqlErrorAttrUnavailable},
-		"rows":          {query: 5, wantStatus: mysqlErrorAttrUnavailable},
-		"fallback rows": {query: 7, wantStatus: mysqlErrorAttrNoData},
+		"consumers":        {query: 3},
+		"columns":          {query: 4},
+		"rows":             {query: 5},
+		"fallback columns": {query: 6},
+		"fallback rows":    {query: 7},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -208,7 +209,7 @@ func TestFuncTopQueries_FailedErrorHistoryKeepsRows(t *testing.T) {
 			resp, _ := handleWithServer(t, topQueriesMethodID, queries)
 
 			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Equal(t, [][]any{{"digest1", int64(5), test.wantStatus, nil, nil, nil}}, resp.Data)
+			assert.Equal(t, [][]any{{"digest1", int64(5), mysqlErrorAttrUnavailable, nil, nil, nil}}, resp.Data)
 		})
 	}
 }
