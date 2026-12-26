@@ -55,7 +55,7 @@ func (p *serverProbe[T]) get(read func() (T, error)) (T, error) {
 }
 
 // queryQueryStoreSupported looks for sys.databases.is_query_store_on, which arrived in SQL Server 2016 (13.x). The
-// version cannot tell: Azure SQL reports 12.x and has Query Store, and a version string can be unreadable.
+// version cannot tell: Azure SQL Managed Instance reports 12.x and has Query Store, and a version can be unreadable.
 const queryQueryStoreSupported = `
 SELECT COUNT(*)
 FROM sys.all_columns AS c

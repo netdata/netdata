@@ -104,15 +104,15 @@ func (r *planHistoryReader) statementText(
 	db queryStoreDatabase,
 ) (planQueryText, error) {
 	id := r.query.statement.queryID
-	texts, err := r.readQueryTexts(ctx, conn, db, []int64{id}, false)
+	queries, err := r.readQueries(ctx, conn, db, []int64{id}, false)
 	if err != nil {
 		return "", err
 	}
-	text, ok := texts[id]
+	q, ok := queries[id]
 	if !ok {
 		return "", errStatementGone
 	}
-	return text.query, nil
+	return q.query, nil
 }
 
 // addDatabase returns the best changes of a database and those from the databases before it. It leaves the latter as
@@ -258,30 +258,31 @@ func (r *planHistoryReader) addQueryTexts(
 		return changes, nil
 	}
 
-	texts := make(map[int64]changedQuery, len(ids))
+	queries := make(map[int64]changedQuery, len(ids))
 	for batch := range slices.Chunk(ids, queryStoreIDBatch) {
-		found, err := r.readQueryTexts(ctx, conn, db, batch, len(ids) > len(batch))
+		found, err := r.readQueries(ctx, conn, db, batch, len(ids) > len(batch))
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(texts, found)
+		maps.Copy(queries, found)
 	}
 	kept := changes[:0]
 	for _, c := range changes {
 		if c.database == db.name && wanted[c.queryID] {
-			text, ok := texts[c.queryID]
+			q, ok := queries[c.queryID]
 			if !ok {
 				continue
 			}
-			c.changedQuery = text
+			c.changedQuery = q
 		}
 		kept = append(kept, c)
 	}
 	return kept, nil
 }
 
-// readQueryTexts returns the queries that Query Store still has, by ID. The batch can be one of several.
-func (r *planHistoryReader) readQueryTexts(
+// readQueries returns the queries of a batch that Query Store still has, by ID. With several batches it also looks at
+// the other queries with the same hash, so that equal texts get the same statement ID in every batch.
+func (r *planHistoryReader) readQueries(
 	ctx context.Context,
 	conn Queryer,
 	db queryStoreDatabase,
@@ -289,8 +290,6 @@ func (r *planHistoryReader) readQueryTexts(
 	several bool,
 ) (map[int64]changedQuery, error) {
 	params, args := queryStoreIDParams(batch)
-	// Compare only the shortlisted texts. When they span multiple batches,
-	// include hash peers to give equal statements the same ID in every batch.
 	scope := "q.query_id IN (" + params + ")"
 	if several && r.query.statement == nil {
 		scope = "q.query_hash IN (SELECT query_hash FROM " + db.prefix + "sys.query_store_query WHERE query_id IN (" + params + "))"
@@ -316,14 +315,14 @@ WHERE q.query_id IN (%[4]s);`,
 	}
 	defer rows.Close()
 
-	texts := make(map[int64]changedQuery, len(batch))
+	queries := make(map[int64]changedQuery, len(batch))
 	for rows.Next() {
 		var id int64
-		var text changedQuery
-		if err := rows.Scan(&id, &text.hash, &text.query, &text.procedure, &text.statementID); err != nil {
+		var q changedQuery
+		if err := rows.Scan(&id, &q.hash, &q.query, &q.procedure, &q.statementID); err != nil {
 			return nil, err
 		}
-		texts[id] = text
+		queries[id] = q
 	}
-	return texts, rows.Err()
+	return queries, rows.Err()
 }

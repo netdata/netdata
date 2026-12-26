@@ -62,7 +62,8 @@ func isPermissionError(err error) bool {
 		}
 	}
 
-	msg := strings.ToLower(err.Error())
+	// The driver hides the message of a fatal error behind a text of its own.
+	msg := strings.ToLower(serverMessage(err) + "\n" + err.Error())
 	return strings.Contains(msg, "view server state") ||
 		strings.Contains(msg, "permission") ||
 		strings.Contains(msg, "denied")

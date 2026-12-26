@@ -153,7 +153,7 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 		"managed instance uses named zones despite its version": {
 			metricsVersion: "15.0",
 			sessionVersion: "12.0",
-			edition:        8,
+			edition:        8, // Azure SQL Managed Instance
 			zoneSQL:        "CURRENT_TIMEZONE_ID",
 			permission:     "VIEW SERVER STATE",
 		},
@@ -222,7 +222,7 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 		message         string
 	}{
 		"permissions follow the function connection": {3, 403, "GRANT VIEW SERVER STATE"},
-		"edition follows the function connection":    {5, 503, "Azure SQL Database"},
+		"edition follows the function connection":    {5, 503, "Azure SQL Database"}, // the edition with this name
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, mock := newMockDB(t)
