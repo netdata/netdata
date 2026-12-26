@@ -45,20 +45,6 @@ func checkUnmarked(req protocol.AttachRequest) error {
 	return nil
 }
 
-// reserveLoad creates the marker before the final admission check. An
-// interruption after that point can only prevent a load, never repeat one. A
-// refusal removes the marker, because the worker was not told to load the agent.
-func reserveLoad(dir string, pid int, start uint64, admit func() error) error {
-	if err := createMarker(dir, pid, start); err != nil {
-		return err
-	}
-	if err := admit(); err != nil {
-		_ = os.Remove(filepath.Join(dir, markerName(pid, start)))
-		return err
-	}
-	return nil
-}
-
 func createMarker(dir string, pid int, start uint64) error {
 	f, err := os.OpenFile(filepath.Join(dir, markerName(pid, start)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil || f.Close() != nil {

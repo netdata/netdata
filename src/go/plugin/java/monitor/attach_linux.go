@@ -84,18 +84,20 @@ func restrictThread() error {
 	return nil
 }
 
+// grantStage creates the marker last, right before the load. Discovery can read
+// it at any time, so it must never exist for a JVM that is then refused. An
+// interruption after that point can only prevent a load, never repeat one.
 func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) error {
 	if err := checkBundle(); err != nil {
 		return err
 	}
-	admit := func() error { return checkAdmission(ctx, req) }
-	if stage != loadStage {
-		return admit()
+	if err := checkAdmission(ctx, req); err != nil || stage != loadStage {
+		return err
 	}
 	if err := checkUnmarked(req); err != nil {
 		return err
 	}
-	return reserveLoad(markersDir, req.PID, req.StartTime, admit)
+	return createMarker(markersDir, req.PID, req.StartTime)
 }
 
 func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {

@@ -3,7 +3,6 @@
 package monitor
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,45 +10,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/stretchr/testify/require"
 )
-
-func TestReserveLoad(t *testing.T) {
-	refused := errors.New("refused")
-	for name, test := range map[string]struct {
-		marked     bool
-		admission  error
-		wantErr    string
-		wantMarker bool
-	}{
-		"admitted":       {wantMarker: true},
-		"refused":        {admission: refused, wantErr: "refused"},
-		"already marked": {marked: true, wantErr: "Unable to reserve this JVM for loading", wantMarker: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			markers := t.TempDir()
-			marker := filepath.Join(markers, "42-1")
-			if test.marked {
-				require.NoError(t, createMarker(markers, 42, 1))
-			}
-			checked := false
-			err := reserveLoad(markers, 42, 1, func() error {
-				checked = true
-				require.FileExists(t, marker, "the marker must precede the final check")
-				return test.admission
-			})
-			if test.wantErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.EqualError(t, err, test.wantErr)
-			}
-			require.Equal(t, !test.marked, checked)
-			if test.wantMarker {
-				require.FileExists(t, marker)
-			} else {
-				require.NoFileExists(t, marker, "a JVM that was never loaded must not look loaded")
-			}
-		})
-	}
-}
 
 func TestLiveMarkers(t *testing.T) {
 	live := map[int]protocol.Process{42: {PID: 42, StartTime: 1, BootID: testBootID, PriorLoad: true}}
