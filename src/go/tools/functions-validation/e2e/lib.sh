@@ -95,7 +95,8 @@ compose_up() {
 }
 
 compose_run() {
-  run "${COMPOSE[@]}" run --rm "$@"
+  # Without input: clickhouse-client reads the data of an INSERT from stdin until it is closed.
+  run "${COMPOSE[@]}" run --rm "$@" < /dev/null
 }
 
 wait_healthy() {
