@@ -131,6 +131,9 @@ func TestLegacyHTTPMappings(t *testing.T) {
 		"signl4 global": {method: "signl4", settings: "SIGNL4_WEBHOOK_URL='https://example.test/signl4'\nSEND_SIGNL4='YES'", requests: []mappingRequest{
 			post("https://example.test/signl4", nil, map[string]any{"X-S4-ExternalID": "mapping-incident", "X-S4-Status": "new", "X-S4-SourceSystem": "Netdata"}),
 		}},
+		"teampager global": {method: "teampager", settings: "TEAMPAGER_WEBHOOK_URL='https://example.test/webhooks/org'\nTEAMPAGER_WEBHOOK_KEY='teampager-key'\nSEND_TEAMPAGER='YES'", code: 202, requests: []mappingRequest{
+			post("https://example.test/webhooks/org", map[string]string{"X-Webhook-Key": "teampager-key"}, map[string]any{"dedupKey": "netdata-mapping-incident", "status": "firing"}),
+		}},
 	}
 	for name, mode := range map[string]struct {
 		path            string
@@ -191,7 +194,7 @@ func TestLegacyHTTPMappings(t *testing.T) {
 				if endpoint != want.endpoint {
 					t.Error("request endpoint differs")
 				}
-				for _, h := range []string{"Authorization", "Access-Token", "X-Gotify-Key"} {
+				for _, h := range []string{"Authorization", "Access-Token", "X-Gotify-Key", "X-Webhook-Key"} {
 					if r.Header.Get(h) != want.headers[h] {
 						t.Errorf("request %s header differs", h)
 					}

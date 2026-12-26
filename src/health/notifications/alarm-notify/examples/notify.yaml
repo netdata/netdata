@@ -66,6 +66,10 @@ destinations:
   signl4:
     type: signl4
     url: ${env:NOTIFY_SIGNL4_URL}
+  teampager:
+    type: teampager
+    url: ${env:NOTIFY_TEAMPAGER_URL}
+    webhook_key: ${env:NOTIFY_TEAMPAGER_WEBHOOK_KEY}
   alerta:
     type: alerta
     api_url: ${env:NOTIFY_ALERTA_API_URL}
@@ -120,7 +124,7 @@ routing:
     messagebird_ops: [messagebird]
     push_ops: [gotify, ntfy]
     chat_webhooks: [rocketchat, flock, fleep]
-    incident_ops: [ilert, signl4]
+    incident_ops: [ilert, signl4, teampager]
     monitoring_ops: [alerta, dynatrace]
     form_ops: [prowl, kavenegar]
     appliance_ops: [smseagle]

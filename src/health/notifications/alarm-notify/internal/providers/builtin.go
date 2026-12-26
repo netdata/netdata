@@ -37,6 +37,7 @@ import (
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/smseagle"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/smstools3"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/syslog"
+	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/teampager"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/telegram"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/twilio"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/webhook"
@@ -59,6 +60,7 @@ func Builtin(client *http.Client, processes *commandexec.Runner) config.Registry
 		"fleep":       config.Factory(func(c fleep.Config) (notifier.Sender, error) { return fleep.New(c, client) }),
 		"ilert":       config.Factory(func(c ilert.Config) (notifier.Sender, error) { return ilert.New(c, client) }),
 		"signl4":      config.Factory(func(c signl4.Config) (notifier.Sender, error) { return signl4.New(c, client) }),
+		"teampager":   config.Factory(func(c teampager.Config) (notifier.Sender, error) { return teampager.New(c, client) }),
 		"alerta":      config.Factory(func(c alerta.Config) (notifier.Sender, error) { return alerta.New(c, client) }),
 		"dynatrace":   config.Factory(func(c dynatrace.Config) (notifier.Sender, error) { return dynatrace.New(c, client) }),
 		"prowl":       config.Factory(func(c prowl.Config) (notifier.Sender, error) { return prowl.New(c, client) }),
