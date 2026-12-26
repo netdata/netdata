@@ -27,9 +27,9 @@ const (
 	maxAttempts = 256
 )
 
-// attempt records a JVM that the helper was asked to attach to, or that a boot
-// marker proves was attached to earlier. It is saved before the helper contacts
-// the JVM, so an attachment is never repeated.
+// attempt records a JVM that the helper was asked to attach to, or whose boot
+// marker shows that it may have been loaded earlier. It is saved before the
+// helper contacts the JVM, so an attachment is never repeated.
 type attempt struct {
 	Process protocol.Process `json:"process"`
 	Token   string           `json:"token"`

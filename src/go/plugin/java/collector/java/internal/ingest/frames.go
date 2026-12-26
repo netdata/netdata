@@ -10,20 +10,22 @@ type frame struct {
 	interval  *Interval
 	pools     []Pool
 	poolStamp uint64
-	deferred  bool
+	// deferred is set once a collection has left the frame in the queue.
+	deferred bool
 }
 
 func (f frame) empty() bool { return f.interval == nil && len(f.pools) == 0 }
 
+// enqueue holds up to two exports until collection takes them.
 func (a *appState) enqueue(f frame, now time.Time) {
 	if f.empty() {
 		return
 	}
 	if !a.pending[1].empty() {
 		// An expired baseline must not displace a still-current first error.
-		if old := a.fresh(a.pop(), now, gap); !old.empty() {
+		if old := a.dropLate(a.pop(), now, exportWindow); !old.empty() {
 			// More than two fresh exports exceed the one-second cadence.
-			newer := a.fresh(a.pop(), now, gap)
+			newer := a.dropLate(a.pop(), now, exportWindow)
 			if old.interval != nil || newer.interval != nil {
 				a.http.reason = "HTTP backlog dropped"
 			}
@@ -45,7 +47,8 @@ func (a *appState) pop() frame {
 	return f
 }
 
-func (a *appState) fresh(f frame, now time.Time, maxAge time.Duration) frame {
+// dropLate removes the signals of a frame that are too old to publish.
+func (a *appState) dropLate(f frame, now time.Time, maxAge time.Duration) frame {
 	if f.interval != nil && !current(f.interval.stamp, now, maxAge) {
 		f.interval = nil
 		a.http.reason = "Late HTTP interval omitted"
@@ -57,6 +60,7 @@ func (a *appState) fresh(f frame, now time.Time, maxAge time.Duration) frame {
 	return f
 }
 
+// collectFrame moves the oldest publishable frame into app.
 func (a *appState) collectFrame(app *Application, now time.Time, maxAge time.Duration) {
 	// A restore boundary can hold both frames. Filter each signal before
 	// granting anything left in the queue one extra tick, just once.
@@ -64,11 +68,11 @@ func (a *appState) collectFrame(app *Application, now time.Time, maxAge time.Dur
 		if f.empty() {
 			break
 		}
-		limit := gap
+		limit := exportWindow
 		if f.deferred {
 			limit += time.Second
 		}
-		f = a.fresh(f, now, min(limit, maxAge))
+		f = a.dropLate(f, now, min(limit, maxAge))
 		f.deferred = true
 		a.pending[i] = f
 	}

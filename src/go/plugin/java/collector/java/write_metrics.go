@@ -25,7 +25,7 @@ func (m *collectorMetrics) writeCycle(apps []ingest.Application) {
 		exported[app.Instance] = app
 		if m.observed[app.Instance] == nil {
 			m.observed[app.Instance] = &observedSignals{
-				application: app.Application,
+				application: app.Name,
 			}
 		}
 	}
