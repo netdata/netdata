@@ -41,7 +41,11 @@ func buildExecutionBaselineEnv(workingDir string) map[string]string {
 func buildUnixExecutionBaselineEnv(workingDir string) map[string]string {
 	env := make(map[string]string)
 	setEnvFromProcess(env, "PATH", "PATH")
-	setEnvFromProcess(env, "TZ", "TZ")
+	// The daemon exports TZ=:/etc/localtime when TZ is not set. Both mean the system time zone, but Java and Node.js read
+	// this value as a fixed offset without daylight saving time.
+	if os.Getenv("TZ") != ":/etc/localtime" {
+		setEnvFromProcess(env, "TZ", "TZ")
+	}
 	setEnvFromProcess(env, "TZDIR", "TZDIR")
 	setWorkingDirEnv(env, workingDir)
 

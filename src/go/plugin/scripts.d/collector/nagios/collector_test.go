@@ -1092,6 +1092,50 @@ func TestBuildRunEnv(t *testing.T) {
 	}
 }
 
+func TestBuildRunEnv_TimeZone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the daemon does not export TZ on Windows")
+	}
+
+	tests := map[string]struct {
+		processTZ string
+		jobEnv    map[string]string
+		want      string
+		wantSet   bool
+	}{
+		"value the daemon exports by default is not passed": {
+			processTZ: ":/etc/localtime",
+		},
+		"zone is passed": {
+			processTZ: "Asia/Tokyo",
+			want:      "Asia/Tokyo",
+			wantSet:   true,
+		},
+		"zone with a leading colon is passed": {
+			processTZ: ":Asia/Tokyo",
+			want:      ":Asia/Tokyo",
+			wantSet:   true,
+		},
+		"job environment sets the zone": {
+			processTZ: ":/etc/localtime",
+			jobEnv:    map[string]string{"TZ": "Asia/Tokyo"},
+			want:      "Asia/Tokyo",
+			wantSet:   true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TZ", tc.processTZ)
+
+			got, ok := envSliceToMap(buildRunEnv("", tc.jobEnv, nil))["TZ"]
+
+			assert.Equal(t, tc.wantSet, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestSystemCheckRunner_EnvironmentContract(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh scripts")

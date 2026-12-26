@@ -30,9 +30,6 @@ import (
 
 func init() {
 	executable.Name = "ha"
-	if v := os.Getenv("TZ"); strings.HasPrefix(v, ":") {
-		_ = os.Unsetenv("TZ")
-	}
 }
 
 func main() {
