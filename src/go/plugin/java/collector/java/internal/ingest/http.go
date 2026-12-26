@@ -14,10 +14,17 @@ import (
 )
 
 const (
-	tomcat        = "io.opentelemetry.tomcat-10.0"
-	servlet       = "io.opentelemetry.servlet-5.0"
-	serverVersion = "2.34.0-alpha"
-	serverSchema  = "https://opentelemetry.io/schemas/1.41.0"
+	metricHTTPSummary = "netdata.http.summary"
+
+	tomcatScope        = "io.opentelemetry.tomcat-10.0"
+	servletScope       = "io.opentelemetry.servlet-5.0"
+	serverScopeVersion = "2.34.0-alpha"
+	serverSchemaURL    = "https://opentelemetry.io/schemas/1.41.0"
+
+	statusCodeAttribute = "http.response.status_code"
+
+	// maxExactCount keeps counts exact when chart values become float64.
+	maxExactCount = 1 << 53
 )
 
 // Fixed by HttpViews. No source can select the metrix descriptor for peers.
@@ -26,19 +33,24 @@ var bounds = [...]float64{.005, .01, .025, .05, .075, .1, .25, .5, .75, 1, 2.5, 
 // DurationBounds returns the finite upper bounds of the server duration histogram in seconds.
 func DurationBounds() []float64 { return slices.Clone(bounds[:]) }
 
+// stream identifies one source histogram.
 type stream struct {
 	servlet bool
 	status  int64 // 0 is absent
 }
 
+// cumulative is a histogram counted since start.
 type cumulative struct {
-	start, count uint64
-	sum          float64
-	buckets      [len(bounds) + 1]uint64
+	start   uint64
+	count   uint64
+	sum     float64
+	buckets [len(bounds) + 1]uint64
 }
 
 type httpTotals struct {
-	Requests, Errors, Unclassified uint64
+	Requests     uint64
+	Errors       uint64
+	Unclassified uint64
 }
 
 func (t *httpTotals) add(status int64, n uint64) {
@@ -54,18 +66,23 @@ func (t *httpTotals) add(status int64, n uint64) {
 // Interval describes one comparable pair of nominal one-second exports.
 type Interval struct {
 	httpTotals
+	// Duration is nil when it cannot cover every counted request.
 	Duration *metrix.HistogramPoint
 	stamp    uint64
 }
 
+// httpExport is the HTTP part of one export.
 type httpExport struct {
-	points        map[stream]cumulative
-	stamp         uint64
-	total         httpTotals
-	sum           float64
-	first         uint64
-	rows, unknown int
-	invalid       bool
+	points map[stream]cumulative
+	// stamp is the time shared by all points.
+	stamp       uint64
+	oldestStart uint64
+	total       httpTotals
+	sum         float64
+	rows        int
+	// unverifiedRows come from instrumentation other than Tomcat and Servlet.
+	unverifiedRows int
+	invalid        bool
 }
 
 type httpState struct {
@@ -74,54 +91,73 @@ type httpState struct {
 }
 
 func (e *httpExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now time.Time) {
-	source := scope.GetScope()
-	n := max(1, pointCount(m))
-	if source.GetName() != tomcat && source.GetName() != servlet {
-		e.unknown += n
+	source := scope.GetScope().GetName()
+	rows := max(1, pointCount(m))
+	if source != tomcatScope && source != servletScope {
+		e.unverifiedRows += rows
 		return
 	}
-	e.rows += n
-	h := m.GetHistogram()
-	if source.Version != serverVersion || scope.SchemaUrl != serverSchema || len(source.Attributes) != 0 ||
-		source.DroppedAttributesCount != 0 || m.Unit != "s" || len(h.GetDataPoints()) == 0 ||
-		h.AggregationTemporality != metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE {
+	e.rows += rows
+	if !validSummary(scope, m) {
 		e.invalid = true
 		return
 	}
-	if e.points == nil {
-		e.points = make(map[stream]cumulative)
-	}
-	for _, p := range h.DataPoints {
-		status, ok := responseStatus(p.GetAttributes())
-		k := stream{servlet: source.Name == servlet, status: status}
-		_, duplicate := e.points[k]
-		if !ok || duplicate || !current(p.GetTimeUnixNano(), now, gap) ||
-			e.stamp != 0 && p.TimeUnixNano != e.stamp || !validHistogram(p) {
+	for _, p := range m.GetHistogram().GetDataPoints() {
+		if !e.record(p, source == servletScope, now) {
 			e.invalid = true
 			return
 		}
-		// Keep counts exact up to the point where chart values become float64.
-		if p.Count > (1<<53)-e.total.Requests || math.IsInf(e.sum+p.GetSum(), 0) {
-			e.invalid = true
-			return
-		}
-		if e.first == 0 || p.StartTimeUnixNano < e.first {
-			e.first = p.StartTimeUnixNano
-		}
-		c := cumulative{start: p.StartTimeUnixNano, count: p.Count, sum: p.GetSum()}
-		copy(c.buckets[:], p.BucketCounts)
-		e.points[k] = c
-		e.total.add(status, c.count)
-		e.sum += c.sum
-		e.stamp = p.TimeUnixNano
 	}
 }
 
+func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
+	source, h := scope.GetScope(), m.GetHistogram()
+	return source.GetVersion() == serverScopeVersion && scope.GetSchemaUrl() == serverSchemaURL &&
+		len(source.GetAttributes()) == 0 && source.GetDroppedAttributesCount() == 0 &&
+		m.GetUnit() == "s" && len(h.GetDataPoints()) != 0 &&
+		h.GetAggregationTemporality() == metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE
+}
+
+func (e *httpExport) record(p *metricsv1.HistogramDataPoint, servlet bool, now time.Time) bool {
+	status, ok := responseStatus(p.GetAttributes())
+	if !ok || !current(p.GetTimeUnixNano(), now, exportWindow) || !validHistogram(p) {
+		return false
+	}
+	k := stream{
+		servlet: servlet,
+		status:  status,
+	}
+	if _, duplicate := e.points[k]; duplicate || e.stamp != 0 && p.TimeUnixNano != e.stamp {
+		return false
+	}
+	if p.Count > maxExactCount-e.total.Requests || math.IsInf(e.sum+p.GetSum(), 0) {
+		return false
+	}
+	c := cumulative{
+		start: p.StartTimeUnixNano,
+		count: p.Count,
+		sum:   p.GetSum(),
+	}
+	copy(c.buckets[:], p.BucketCounts)
+	if e.points == nil {
+		e.points = make(map[stream]cumulative)
+	}
+	e.points[k] = c
+	e.stamp = p.TimeUnixNano
+	if e.oldestStart == 0 || c.start < e.oldestStart {
+		e.oldestStart = c.start
+	}
+	e.total.add(status, c.count)
+	e.sum += c.sum
+	return true
+}
+
+// responseStatus returns 0 for a response without a status code.
 func responseStatus(attrs []*commonv1.KeyValue) (int64, bool) {
 	if len(attrs) == 0 {
 		return 0, true
 	}
-	if len(attrs) != 1 || attrs[0].GetKey() != "http.response.status_code" {
+	if len(attrs) != 1 || attrs[0].GetKey() != statusCodeAttribute {
 		return 0, false
 	}
 	v, ok := attrs[0].GetValue().GetValue().(*commonv1.AnyValue_IntValue)
@@ -148,9 +184,9 @@ func validHistogram(p *metricsv1.HistogramDataPoint) bool {
 }
 
 func (s *httpState) update(e httpExport, result *Result) *Interval {
-	result.Rejected += e.unknown
+	result.Rejected += e.unverifiedRows
 	if e.rows == 0 {
-		if e.unknown != 0 {
+		if e.unverifiedRows != 0 {
 			s.reason = "Unverified HTTP source"
 		}
 		return nil
@@ -168,14 +204,16 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 	}
 	result.Accepted += e.rows
 	s.last = e
-	if e.unknown != 0 {
+	if e.unverifiedRows != 0 {
 		reason += " (unverified source excluded)"
 	}
 	s.reason = reason
 	return next
 }
 
-func (e httpExport) compare(old httpExport) (*Interval, string, bool) {
+// compare returns what the export added to the previous one. Without an interval,
+// ok distinguishes a new baseline from an export to reject.
+func (e httpExport) compare(old httpExport) (interval *Interval, reason string, ok bool) {
 	if old.stamp == 0 {
 		return nil, "Baseline only", true
 	}
@@ -184,64 +222,96 @@ func (e httpExport) compare(old httpExport) (*Interval, string, bool) {
 			return nil, "Missing HTTP stream", false
 		}
 	}
-	var delta cumulative
-	var totals httpTotals
-	var partial, reset bool
+	var growth httpGrowth
+	reset := false
 	for k, p := range e.points {
 		prev, exists := old.points[k]
-		if exists && p.start != prev.start {
-			if p.start <= old.stamp {
-				return nil, "Overlapping HTTP epochs", false
-			}
-			reset = true
-			continue
+		restarted := exists && p.start != prev.start
+		if restarted && p.start <= old.stamp {
+			return nil, "Overlapping HTTP epochs", false
 		}
 		// A newly appearing status can be counted from zero only when its
 		// handle was created since the previous complete export.
-		if !exists && p.start < old.stamp {
+		if restarted || !exists && p.start < old.stamp {
 			reset = true
 			continue
 		}
-		if p.count < prev.count || p.sum < prev.sum || p.count == prev.count && p.sum != prev.sum {
-			return nil, "Regressing HTTP counter", false
+		if reason := growth.add(k, p, prev); reason != "" {
+			return nil, reason, false
 		}
-		for i, count := range p.buckets {
-			if count < prev.buckets[i] {
-				return nil, "Regressing HTTP bucket", false
-			}
-			delta.buckets[i] += count - prev.buckets[i]
-		}
-		delta.sum += p.sum - prev.sum
-		totals.add(k.status, p.count-prev.count)
-		partial = partial || k.servlet && p.count > prev.count
 	}
 	if reset {
 		return nil, "Changed HTTP history, baseline only", true
 	}
-	if math.IsInf(delta.sum, 0) {
+	if math.IsInf(growth.sum, 0) {
 		return nil, "Invalid HTTP duration sum", false
 	}
 	elapsed := time.Duration(e.stamp - old.stamp)
-	if elapsed >= gap || elapsed < time.Second/2 {
+	if elapsed >= exportWindow || elapsed < time.Second/2 {
 		return nil, "Irregular HTTP interval, baseline only", true
 	}
-	interval := &Interval{httpTotals: totals, stamp: e.stamp}
-	reason := "Collecting"
-	if totals.Unclassified != 0 {
+	interval, reason = growth.interval(e.stamp)
+	return interval, reason, true
+}
+
+// httpGrowth accumulates what every stream added between two exports.
+type httpGrowth struct {
+	totals  httpTotals
+	sum     float64
+	buckets [len(bounds) + 1]uint64
+	// servlet is set when requests observed by the Servlet instrumentation contribute.
+	servlet bool
+}
+
+// add returns a reason when the stream went backwards.
+func (g *httpGrowth) add(k stream, p, prev cumulative) (reason string) {
+	if p.count < prev.count || p.sum < prev.sum || p.count == prev.count && p.sum != prev.sum {
+		return "Regressing HTTP counter"
+	}
+	for i, count := range p.buckets {
+		if count < prev.buckets[i] {
+			return "Regressing HTTP bucket"
+		}
+		g.buckets[i] += count - prev.buckets[i]
+	}
+	g.sum += p.sum - prev.sum
+	g.totals.add(k.status, p.count-prev.count)
+	g.servlet = g.servlet || k.servlet && p.count > prev.count
+	return ""
+}
+
+func (g *httpGrowth) interval(stamp uint64) (interval *Interval, reason string) {
+	interval = &Interval{
+		httpTotals: g.totals,
+		stamp:      stamp,
+	}
+	reason = "Collecting"
+	if g.totals.Unclassified != 0 {
 		reason += " (incomplete status)"
 	}
-	if partial {
+	if g.servlet {
 		// A Servlet observation may have missed time before live attach.
-		return interval, reason + " (partial duration omitted)", true
+		return interval, reason + " (partial duration omitted)"
 	}
-	h := &metrix.HistogramPoint{Count: float64(totals.Requests), Sum: delta.sum, Buckets: make([]metrix.BucketPoint, len(bounds))}
-	var cumulativeCount uint64
-	for i, b := range bounds {
-		cumulativeCount += delta.buckets[i]
-		h.Buckets[i] = metrix.BucketPoint{UpperBound: b, CumulativeCount: float64(cumulativeCount)}
+	interval.Duration = g.histogram()
+	return interval, reason
+}
+
+func (g *httpGrowth) histogram() *metrix.HistogramPoint {
+	h := &metrix.HistogramPoint{
+		Count:   float64(g.totals.Requests),
+		Sum:     g.sum,
+		Buckets: make([]metrix.BucketPoint, len(bounds)),
 	}
-	interval.Duration = h
-	return interval, reason, true
+	var count uint64
+	for i, bound := range bounds {
+		count += g.buckets[i]
+		h.Buckets[i] = metrix.BucketPoint{
+			UpperBound:      bound,
+			CumulativeCount: float64(count),
+		}
+	}
+	return h
 }
 
 func (s *httpState) status(now time.Time, maxAge time.Duration) string {
@@ -257,5 +327,5 @@ func (s *httpState) status(now time.Time, maxAge time.Duration) string {
 	}
 	t := s.last.total
 	return fmt.Sprintf("%s · %d requests, %d 5xx, %d unclassified since %s", status,
-		t.Requests, t.Errors, t.Unclassified, time.Unix(0, int64(s.last.first)).UTC().Format(time.RFC3339Nano))
+		t.Requests, t.Errors, t.Unclassified, time.Unix(0, int64(s.last.oldestStart)).UTC().Format(time.RFC3339Nano))
 }

@@ -14,12 +14,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-type nativeHelper struct{}
+// The native supervisor owns a shorter deadline and reaps the same-UID child.
+const helperTimeout = 35 * time.Second
 
+// helper performs the operations that need root.
 type helper interface {
 	discover(context.Context) ([]protocol.Process, error)
 	attach(context.Context, protocol.AttachRequest) protocol.AttachResult
 }
+
+// nativeHelper runs nd-java-monitor through ndsudo.
+type nativeHelper struct{}
 
 func (nativeHelper) discover(ctx context.Context) ([]protocol.Process, error) {
 	var response protocol.Discovery
@@ -33,18 +38,25 @@ func (nativeHelper) discover(ctx context.Context) ([]protocol.Process, error) {
 func (nativeHelper) attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
 	var response protocol.AttachResult
 	if err := callHelper(ctx, protocol.AttachCommand, req, &response); err != nil {
-		return protocol.AttachResult{Status: protocol.Unknown, Detail: "Attachment could not be acknowledged; no automatic retry for this process"}
+		return protocol.AttachResult{
+			Status: protocol.Unknown,
+			Detail: "Attachment could not be acknowledged; no automatic retry for this process",
+		}
 	}
 	if !protocol.ValidOutcome(response.Status) {
-		return protocol.AttachResult{Status: protocol.Unknown, Detail: "Invalid helper outcome; no automatic retry for this process"}
+		return protocol.AttachResult{
+			Status: protocol.Unknown,
+			Detail: "Invalid helper outcome; no automatic retry for this process",
+		}
 	}
 	return response
 }
 
-// The native supervisor owns a shorter deadline and reaps the same-UID child.
-// ndsudo's caller cannot reliably signal root; no secret enters argv or logs.
+// callHelper exchanges JSON with the helper over pipes, so no secret enters argv
+// or logs. ndsudo's caller cannot reliably signal root. Closing the pipe is what
+// stops the helper.
 func callHelper(parent context.Context, command string, request, response any) error {
-	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
+	ctx, cancel := context.WithTimeout(parent, helperTimeout)
 	defer cancel()
 	input, inputWriter, err := os.Pipe()
 	if err != nil {
@@ -58,7 +70,12 @@ func callHelper(parent context.Context, command string, request, response any) e
 	}
 	defer output.Close()
 	defer outputWriter.Close()
-	process, err := ndexec.StartNDSudoProcess(ctx, ndexec.ProcessOptions{Stdin: input, Stdout: outputWriter, Stderr: os.Stderr}, command)
+	options := ndexec.ProcessOptions{
+		Stdin:  input,
+		Stdout: outputWriter,
+		Stderr: os.Stderr,
+	}
+	process, err := ndexec.StartNDSudoProcess(ctx, options, command)
 	if err != nil {
 		return err
 	}

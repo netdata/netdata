@@ -95,7 +95,7 @@ func TestIndependentStatusAndPublication(t *testing.T) {
 	snapshot := s.Snapshot(observed, maxAge)
 	require.Len(t, snapshot, 1)
 	assert.Equal(t, Application{
-		Application: "fixture-service", Instance: "fixture-instance", LastSeen: observed,
+		Name: "fixture-service", Instance: "fixture-instance", LastSeen: observed,
 		HTTP:  "Baseline only · 20 requests, 7 5xx, 0 unclassified since " + observed.Add(-time.Second).UTC().Format(time.RFC3339),
 		Pools: "1 observed", Fresh: true,
 	}, snapshot[0])

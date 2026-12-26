@@ -8,12 +8,19 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// Only the control loop writes the journal. Dispatch at most one candidate,
-// persisting uncertainty before allowing the helper to contact the JVM.
-func (c *Collector) dispatch(ctx context.Context, j *journal, pending []protocol.Process) (*protocol.AttachRequest, error) {
+// maxProducers bounds the JVMs on one host that are or may be instrumented.
+const maxProducers = 6
+
+// dispatch returns a request for at most one candidate, after persisting its
+// uncertain outcome. Only then may the helper contact the JVM.
+func (c *Collector) dispatch(
+	ctx context.Context,
+	j *journal,
+	pending []protocol.Process,
+) (*protocol.AttachRequest, error) {
 	producers := 0
 	for _, a := range j.state.Attempts {
-		if a.Status != protocol.Blocked {
+		if a.mayBeLoaded() {
 			producers++
 		}
 	}
@@ -25,50 +32,64 @@ func (c *Collector) dispatch(ctx context.Context, j *journal, pending []protocol
 			continue
 		}
 		if producers >= maxProducers || len(j.state.Attempts) >= maxAttempts {
-			c.setTarget(targetState{Process: p, Status: "Deferred", Detail: "Host monitoring limit reached"})
+			c.setTarget(targetState{
+				Process: p,
+				Status:  statusDeferred,
+				Detail:  detailDeferred,
+			})
 			continue
 		}
 		if !c.allows(p.UID) {
 			continue
 		}
-		token, err := newToken()
-		if err != nil {
-			return nil, err
-		}
-		a := attempt{
-			Process: p, Token: token, Status: protocol.Unknown,
-			Detail: "Load unconfirmed. No repeat attempt until application restart.",
-		}
-		j.state.Attempts[p.Instance()] = a
-		if err := j.save(); err != nil {
-			return nil, err
-		}
-		c.register(a, c.ingress.Admit)
-		c.setTarget(targetState{Process: p, Status: "Attaching", Detail: a.Detail, Residual: true})
-		return &protocol.AttachRequest{
-			Version: protocol.Version, PID: p.PID, UID: p.UID, GID: p.GID, StartTime: p.StartTime,
-			BootID: p.BootID, Application: p.Application, Token: a.Token,
-			Port: j.state.Port, Certificate: j.state.Receiver.Certificate,
-		}, nil
+		return c.beginAttempt(j, p)
 	}
 	return nil, nil
 }
 
-func (c *Collector) acknowledge(j *journal, key string, result protocol.AttachResult) error {
-	a := j.state.Attempts[key]
-	a.Status, a.Detail = result.Status, result.Detail
-	if a.Status == protocol.Blocked {
-		c.revoke(key)
+func (c *Collector) beginAttempt(j *journal, p protocol.Process) (*protocol.AttachRequest, error) {
+	token, err := newToken()
+	if err != nil {
+		return nil, err
 	}
-	j.state.Attempts[key] = a
-	c.mu.Lock()
-	if t, ok := c.targets[key]; ok {
-		t.Residual = a.Status != protocol.Blocked
-		if t.Status == "Attaching" {
-			t.Status, t.Detail = a.Status, a.Detail
-		}
-		c.targets[key] = t
+	a := attempt{
+		Process: p,
+		Token:   token,
+		Status:  protocol.Unknown,
+		Detail:  detailUnconfirmed,
 	}
-	c.mu.Unlock()
+	j.state.Attempts[p.Instance()] = a
+	if err := j.save(); err != nil {
+		return nil, err
+	}
+	c.admit(a)
+	c.setTarget(targetState{
+		Process:     p,
+		Status:      statusAttaching,
+		Detail:      a.Detail,
+		MayBeLoaded: true,
+	})
+	return &protocol.AttachRequest{
+		Version:     protocol.Version,
+		PID:         p.PID,
+		UID:         p.UID,
+		GID:         p.GID,
+		StartTime:   p.StartTime,
+		BootID:      p.BootID,
+		Application: p.Application,
+		Token:       a.Token,
+		Port:        j.state.Port,
+		Certificate: j.state.Receiver.Certificate,
+	}, nil
+}
+
+func (c *Collector) acknowledge(j *journal, instance string, outcome protocol.AttachResult) error {
+	a := j.state.Attempts[instance]
+	a.Status, a.Detail = outcome.Status, outcome.Detail
+	if !a.mayBeLoaded() {
+		c.revoke(instance)
+	}
+	j.state.Attempts[instance] = a
+	c.settleTarget(instance, a)
 	return j.save()
 }

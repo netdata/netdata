@@ -7,51 +7,75 @@ package ingest
 import (
 	"fmt"
 	"math"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 )
 
-// The SDK exports every second. Round elapsed time to the nearest tick.
-// A delayed export cannot be placed in a historical slot by a V2 job.
-const gap = 1500 * time.Millisecond
+// exportWindow is how long an export stays current, and the longest distance
+// between two comparable ones. The SDK exports every second. Round elapsed time
+// to the nearest tick. A delayed export cannot be placed in a historical slot by
+// a V2 job.
+const exportWindow = 1500 * time.Millisecond
 
-type Result struct{ Accepted, Rejected int }
+// Result counts the data points of one export.
+type Result struct {
+	Accepted int
+	Rejected int
+}
 
+// Application is one JVM. Snapshot describes what it reports and Collect
+// carries the samples to publish.
 type Application struct {
-	Application, Instance string
-	LastSeen              time.Time
-	HTTP, Pools           string
-	Fresh                 bool
+	Name     string
+	Instance string
 
+	// Set by Snapshot.
+	LastSeen time.Time
+	HTTP     string
+	Pools    string
+	Fresh    bool
+
+	// Set by Collect.
 	Interval    *Interval
 	PoolSamples []Pool
 	// An existing chart needs an explicit gap before measurements resume.
-	HTTPBoundary, PoolBoundary bool
+	HTTPBoundary bool
+	PoolBoundary bool
 }
 
 type appState struct {
-	name                    string
-	http                    httpState
-	pools                   poolState
-	pending                 [2]frame
-	resumeHTTP, resumePools bool
+	name    string
+	http    httpState
+	pools   poolState
+	pending [2]frame
+	// Set by Restore until the signal's first sample since then.
+	resumeHTTP  bool
+	resumePools bool
 }
 
+// Store holds the export state of the admitted JVMs. Its caller serializes access.
 type Store struct {
 	apps map[string]*appState
 }
 
-func New() *Store { return &Store{apps: make(map[string]*appState)} }
+func New() *Store {
+	return &Store{
+		apps: make(map[string]*appState),
+	}
+}
 
 func (s *Store) Admit(instance, application string) {
 	if instance == "" || application == "" {
 		return
 	}
 	if a := s.apps[instance]; a == nil || a.name != application {
-		s.apps[instance] = &appState{name: application}
+		s.apps[instance] = &appState{
+			name: application,
+		}
 	}
 }
 
@@ -75,10 +99,10 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 	var out []Application
 	for instance, a := range s.apps {
 		app := Application{
-			Application: a.name,
-			Instance:    instance,
-			HTTP:        a.http.status(now, maxAge),
-			Pools:       a.pools.status(now, maxAge),
+			Name:     a.name,
+			Instance: instance,
+			HTTP:     a.http.status(now, maxAge),
+			Pools:    a.pools.status(now, maxAge),
 		}
 		stamp := max(a.http.last.stamp, a.pools.stamp)
 		if stamp != 0 {
@@ -87,7 +111,7 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 		}
 		out = append(out, app)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Instance < out[j].Instance })
+	slices.SortFunc(out, func(a, b Application) int { return strings.Compare(a.Instance, b.Instance) })
 	return out
 }
 
@@ -96,7 +120,10 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 func (s *Store) Collect(now time.Time, maxAge time.Duration) []Application {
 	var out []Application
 	for instance, a := range s.apps {
-		app := Application{Application: a.name, Instance: instance}
+		app := Application{
+			Name:     a.name,
+			Instance: instance,
+		}
 		if a.resumeHTTP && a.http.last.stamp != 0 {
 			app.HTTPBoundary = true
 			a.resumeHTTP = false
@@ -113,6 +140,7 @@ func (s *Store) Collect(now time.Time, maxAge time.Duration) []Application {
 	return out
 }
 
+// current reports whether a source time lies within maxAge before now.
 func current(stamp uint64, now time.Time, maxAge time.Duration) bool {
 	if stamp == 0 || stamp > math.MaxInt64 {
 		return false
@@ -156,18 +184,17 @@ func (s *Store) Ingest(req *collectorv1.ExportMetricsServiceRequest, now time.Ti
 	for _, scope := range req.ResourceMetrics[0].GetScopeMetrics() {
 		for _, metric := range scope.GetMetrics() {
 			switch metric.GetName() {
-			case "netdata.http.summary":
+			case metricHTTPSummary:
 				http.add(scope, metric, now)
-			case "netdata.hikari.connections", "netdata.hikari.limit", "netdata.hikari.pending_requests":
+			case metricPoolConnections, metricPoolLimit, metricPoolPending:
 				pools.add(scope, metric, now)
 			}
 		}
 	}
 	// A new baseline governs later comparisons. It cannot retroactively
 	// invalidate a complete interval in a preceding export.
-	interval := app.http.update(http, &result)
 	app.enqueue(frame{
-		interval:  interval,
+		interval:  app.http.update(http, &result),
 		pools:     app.pools.update(pools, &result),
 		poolStamp: pools.stamp,
 	}, now)
@@ -177,6 +204,7 @@ func (s *Store) Ingest(req *collectorv1.ExportMetricsServiceRequest, now time.Ti
 	return result, nil
 }
 
+// pointCount also counts the points of metric types that are not accepted.
 func pointCount(m *metricsv1.Metric) int {
 	switch v := m.Data.(type) {
 	case *metricsv1.Metric_Gauge:

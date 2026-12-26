@@ -60,7 +60,7 @@ func TestCollectDeferredInterval(t *testing.T) {
 		"behind pool baseline":    {delay: 350 * time.Millisecond, limit: maxAge, wantFrames: 2},
 		"behind restore boundary": {restore: true, delay: 350 * time.Millisecond, limit: maxAge, wantFrames: 2},
 		"extra tick exhausted":    {delay: 1300 * time.Millisecond, limit: maxAge, wantFrames: 0},
-		"caller age limit":        {delay: 350 * time.Millisecond, limit: gap, wantFrames: 1},
+		"caller age limit":        {delay: 350 * time.Millisecond, limit: exportWindow, wantFrames: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
@@ -245,9 +245,9 @@ func TestFrameSignalExpiry(t *testing.T) {
 		httpAge, poolAge   time.Duration
 		wantHTTP, wantPool bool
 	}{
-		"late pool": {httpAge: time.Second, poolAge: gap, wantHTTP: true},
-		"late HTTP": {httpAge: gap, poolAge: time.Second, wantPool: true},
-		"both late": {httpAge: gap, poolAge: gap},
+		"late pool": {httpAge: time.Second, poolAge: exportWindow, wantHTTP: true},
+		"late HTTP": {httpAge: exportWindow, poolAge: time.Second, wantPool: true},
+		"both late": {httpAge: exportWindow, poolAge: exportWindow},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()

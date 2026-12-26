@@ -59,7 +59,7 @@ func TestReadOnlyProtocol(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := &fixture{}
 			args := strings.Fields(test.command)
-			response := New(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			response := NewRouter(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
 				Method:      args[0],
 				Args:        args[1:],
 				Permissions: test.access,
@@ -96,7 +96,7 @@ func TestReadOnlyProtocol(t *testing.T) {
 
 func TestRejectPayloadBeforeRefresh(t *testing.T) {
 	source := &fixture{}
-	handler := New(source)
+	handler := NewRouter(source)
 	req := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013", HasPayload: true}
 	for _, body := range [][]byte{nil, []byte(`{"last":200}`)} {
 		req.Payload = body

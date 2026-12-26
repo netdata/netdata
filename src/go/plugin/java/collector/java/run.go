@@ -7,13 +7,16 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
-	"time"
+
+	"golang.org/x/net/netutil"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
-	"golang.org/x/net/netutil"
 )
+
+const maxReceiverConns = 16
 
 func (c *Collector) run(ctx context.Context, ready func()) error {
 	if c.isTerminal() {
@@ -36,114 +39,57 @@ func (c *Collector) run(ctx context.Context, ready func()) error {
 		return err
 	}
 	defer j.close()
-	pair, err := j.state.Receiver.keyPair()
+	listener, err := c.listenReceiver(j.state)
 	if err != nil {
 		return err
-	}
-	listener, err := c.listen("tcp4", fmt.Sprintf("%s:%d", protocol.ReceiverHost, j.state.Port))
-	if err != nil {
-		return fmt.Errorf("bind persisted Java receiver: %w", err)
 	}
 	defer listener.Close()
 	// An existing producer can reconnect immediately. Restore ownership
 	// before serving even if the first privileged scan fails or stalls.
+	if err := c.restoreAdmissions(j); err != nil {
+		return err
+	}
+	return c.serve(ctx, j, listener, ready)
+}
+
+// listenReceiver binds the address and certificate that running producers already use.
+func (c *Collector) listenReceiver(s persistentState) (net.Listener, error) {
+	pair, err := s.Receiver.keyPair()
+	if err != nil {
+		return nil, err
+	}
+	listener, err := c.listen("tcp4", fmt.Sprintf("%s:%d", protocol.ReceiverHost, s.Port))
+	if err != nil {
+		return nil, fmt.Errorf("bind persisted Java receiver: %w", err)
+	}
+	return tls.NewListener(netutil.LimitListener(listener, maxReceiverConns), &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{pair},
+	}), nil
+}
+
+func (c *Collector) restoreAdmissions(j *journal) error {
 	if _, err := c.reconcile(j, nil, ""); err != nil {
 		return err
 	}
 	for _, a := range j.state.Attempts {
-		c.admit(a)
+		c.restore(a)
 	}
-	server := c.receiverServer()
-	tlsListener := tls.NewListener(netutil.LimitListener(listener, 16), &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{pair},
-	})
+	return nil
+}
+
+// serve receives exports while the control loop runs. Admissions end only
+// after the receiver has stopped.
+func (c *Collector) serve(ctx context.Context, j *journal, listener net.Listener, ready func()) error {
+	server := c.newReceiverServer()
 	serveErr := make(chan error, 1)
 	var serving sync.WaitGroup
-	serving.Go(func() { serveErr <- server.Serve(tlsListener) })
+	serving.Go(func() { serveErr <- server.Serve(listener) })
 	defer func() {
 		_ = server.Close()
 		serving.Wait()
-		c.mu.Lock()
-		for _, a := range c.credentials {
-			c.ingress.Remove(a.instance)
-		}
-		clear(c.credentials)
-		clear(c.metrics.observed)
-		clear(c.targets)
-		c.mu.Unlock()
+		c.release()
 	}()
 	ready()
-	return c.monitor(ctx, j, serveErr)
-}
-
-type scanResult struct {
-	processes []protocol.Process
-	err       error
-}
-
-// Slow JVM activation must never block status, exports or the next discovery.
-// The latest scan replaces the queue, while the journal serializes attempts.
-func (c *Collector) monitor(parent context.Context, j *journal, serveErr <-chan error) error {
-	ctx, cancel := context.WithCancel(parent)
-	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
-	scans := make(chan scanResult, 1)
-	results := make(chan protocol.AttachResult, 1)
-	scan := func() {
-		workers.Go(func() {
-			ps, err := c.helper.discover(ctx)
-			scans <- scanResult{ps, err}
-		})
-	}
-	nextScan := time.NewTimer(0)
-	defer nextScan.Stop()
-	var pending []protocol.Process
-	var active string
-
-	for {
-		select {
-		case <-parent.Done():
-			return nil
-		case err := <-serveErr:
-			return err
-		case <-nextScan.C:
-			if ctx.Err() == nil {
-				scan()
-			}
-		case report := <-scans:
-			nextScan.Reset(c.scanInterval)
-			if report.err != nil {
-				pending = nil
-				c.markDiscoveryUnavailable()
-				continue
-			}
-			var err error
-			pending, err = c.reconcile(j, report.processes, active)
-			if err != nil {
-				return err
-			}
-		case result := <-results:
-			if err := c.acknowledge(j, active, result); err != nil {
-				return err
-			}
-			active = ""
-		}
-		if active != "" || len(pending) == 0 || ctx.Err() != nil {
-			continue
-		}
-		req, err := c.dispatch(ctx, j, pending)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if req == nil {
-			pending = nil
-			continue
-		}
-		active = req.Instance()
-		workers.Go(func() { results <- c.helper.attach(ctx, *req) })
-	}
+	return c.control(ctx, j, serveErr)
 }
