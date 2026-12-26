@@ -14,8 +14,9 @@ Concretely (`src/daemon/status-file.c`):
 
 1. **During a session** -- the agent maintains its current
    status in memory and writes a snapshot to
-   `/var/lib/netdata/status-netdata.dat` periodically (see
-   "Disk save cadence" below).
+   `status-netdata.json` in the configured lib directory
+   (default `/var/lib/netdata`) periodically (see "Disk save
+   cadence" below for the fallbacks).
 2. **On exit / crash** -- a final snapshot is written if
    possible (signal-async-safe writer at
    `<repo>/src/daemon/status-file-io.c`). For SIGKILL / OOM-kill,
@@ -47,9 +48,13 @@ operator policy and whether the agent loops).
 > seconds)"
 
 The in-memory snapshot is refreshed at most every 10 minutes.
-Each refresh triggers a save to
-`/var/lib/netdata/status-netdata.dat` (atomic temp+rename via
-`<repo>/src/daemon/status-file-io.c`). Saves also happen on:
+Each refresh triggers a save of `status-netdata.json` (atomic
+temp+rename via `<repo>/src/daemon/status-file-io.c`) to the
+configured lib directory (default `/var/lib/netdata`); if that
+fails, to the configured cache directory (default
+`/var/cache/netdata`), then, on Linux, to `/tmp` when the
+`/tmp` fallback is enabled. The next start reads the newest
+eligible copy. Saves also happen on:
 
 - start-up (before claiming the new session);
 - exit (graceful shutdown writes the final state);
