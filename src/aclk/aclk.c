@@ -358,8 +358,8 @@ bool schedule_node_update = false;
 /* Keeps connection alive and handles all network communications.
  * Returns on error or when netdata is shutting down.
  * @param client instance of mqtt_wss_client
- * @returns  0 - Netdata Exits
- *          >0 - Error happened. Reconnect and start over.
+ * @returns  0 - Netdata Exits. The connection is still open.
+ *          >0 - Error happened. The connection is closed. Reconnect and start over.
  */
 static int handle_connection(mqtt_wss_client client)
 {
@@ -370,6 +370,10 @@ static int handle_connection(mqtt_wss_client client)
         if (rc < 0){
             worker_is_busy(WORKER_ACLK_DISCONNECTED);
             error_report("Connection Error or Dropped");
+
+            // Close it now: the reconnect logs in to the cloud before it opens a new socket, and the
+            // cloud refuses the login while it still sees this connection.
+            mqtt_wss_drop(client);
 
             aclk_status_set(aclk_status_from_mqtt_wss_rc(rc));
 
@@ -967,6 +971,7 @@ void aclk_main(void *ptr)
     netdata_log_info("ACLK: Starting ACLK query event loop");
     aclk_mqtt_client_set(mqttwss_client);
     bool client_to_reset = true;
+    bool link_is_down;
     do {
         worker_is_busy(WORKER_ACLK_CONNECT);
         if (aclk_attempt_to_connect(mqttwss_client))
@@ -979,7 +984,8 @@ void aclk_main(void *ptr)
         }
 
         worker_is_busy(WORKER_ACLK_HANDLE_CONNECTION);
-        if (handle_connection(mqttwss_client)) {
+        link_is_down = handle_connection(mqttwss_client) != 0;
+        if (link_is_down) {
             worker_is_busy(WORKER_ACLK_DISCONNECTED);
             __atomic_store_n(&last_disconnect_time, now_realtime_sec(), __ATOMIC_RELAXED);
             aclk_set_disconnected();
@@ -990,7 +996,8 @@ void aclk_main(void *ptr)
     // No need to reset the client again when exiting
     client_to_reset = false;
     worker_is_busy(WORKER_ACLK_DISCONNECTED);
-    aclk_graceful_disconnect(mqttwss_client);
+    if (!link_is_down)
+        aclk_graceful_disconnect(mqttwss_client);
 
 #ifdef MQTT_WSS_DEBUG
     if (ssl_log_file)

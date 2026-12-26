@@ -105,6 +105,11 @@ int mqtt_wss_service(mqtt_wss_client client, int t_ms);
  */
 void mqtt_wss_disconnect(mqtt_wss_client client, int timeout_ms);
 
+/* Close the socket of a failed connection right away, without sending an MQTT DISCONNECT or a
+ * WebSocket close. Only for the thread that services the client.
+ */
+void mqtt_wss_drop(mqtt_wss_client client);
+
 // we redefine this instead of using MQTT-C flags as in future
 // we want to support different MQTT implementations if needed
 enum mqtt_wss_publish_flags {
