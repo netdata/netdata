@@ -16,9 +16,7 @@ func TestExcludedJobSkipsPendingCandidate(t *testing.T) {
 	c := fixtureCollector(runtime, h)
 	c.ExcludeUIDs = []uint32{p.UID}
 	require.NoError(t, c.Init(t.Context()))
-	j, err := openJournal(runtime.StateDir, p.BootID)
-	require.NoError(t, err)
-	defer j.close()
+	j := openTestJournal(t, runtime)
 	req, err := c.dispatch(t.Context(), j, []protocol.Process{p})
 	require.NoError(t, err)
 	require.Nil(t, req)
@@ -32,17 +30,15 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			runtime, h := runtimeFixture(t)
-			c := New(runtime)
-			c.LiveInstrumentation = true
+			c := fixtureCollector(runtime, h)
 			p := h.processes[0]
-			j, err := openJournal(runtime.StateDir, p.BootID)
-			require.NoError(t, err)
-			defer j.close()
-			req, err := c.dispatch(t.Context(), j, h.processes)
-			require.NoError(t, err)
-			require.NotNil(t, req)
-			outcome := protocol.AttachResult{Status: protocol.Blocked, Detail: detail}
-			require.NoError(t, c.acknowledge(j, p.Instance(), outcome))
+			j := openTestJournal(t, runtime)
+			outcome := protocol.AttachResult{
+				Status: protocol.Blocked,
+				Detail: detail,
+			}
+			req := completeAttempt(t, c, j, h.processes, outcome)
+			require.Equal(t, p.Instance(), req.Instance())
 
 			pending, err := c.reconcile(j, h.processes, "")
 			require.NoError(t, err)
@@ -55,7 +51,10 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 			state, err := readJournal(runtime.StateDir)
 			require.NoError(t, err)
 			require.Equal(t, attempt{
-				Process: p, Token: req.Token, Status: outcome.Status, Detail: detail,
+				Process: p,
+				Token:   req.Token,
+				Status:  outcome.Status,
+				Detail:  detail,
 			}, state.Attempts[p.Instance()])
 		})
 	}

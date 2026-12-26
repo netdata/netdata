@@ -17,18 +17,15 @@ import (
 
 func TestMissingScanAndRetirement(t *testing.T) {
 	runtime, h := runtimeFixture(t)
-	c := New(runtime)
-	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	defer j.close()
+	c := fixtureCollector(runtime, h)
+	j := openTestJournal(t, runtime)
 	p := h.processes[0]
 	pending, err := c.reconcile(j, h.processes, "")
 	require.NoError(t, err)
-	req, err := c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	require.NotNil(t, req)
-	require.NoError(t, c.acknowledge(j, p.Instance(), protocol.AttachResult{Status: protocol.Attached}))
+	req := completeAttempt(t, c, j, pending, protocol.AttachResult{
+		Status: protocol.Attached,
+	})
+	require.Equal(t, p.Instance(), req.Instance())
 	dir := filepath.Join(runtime.ProcDir, "42")
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	for _, tc := range []struct {
@@ -51,9 +48,7 @@ func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := fixtureCollector(runtime, h)
 	old := h.processes[0]
-	j, err := openJournal(runtime.StateDir, old.BootID)
-	require.NoError(t, err)
-	defer j.close()
+	j := openTestJournal(t, runtime)
 
 	// Occupy all but one slot with existing loads, then admit the original JVM.
 	var peers []protocol.Process
@@ -81,7 +76,9 @@ func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
 	scan(next, old.Instance())
 	_, active := j.state.Attempts[old.Instance()]
 	require.True(t, active, "keep an in-flight attempt until acknowledgement")
-	require.NoError(t, c.acknowledge(j, old.Instance(), protocol.AttachResult{Status: protocol.Attached}))
+	require.NoError(t, c.acknowledge(j, old.Instance(), protocol.AttachResult{
+		Status: protocol.Attached,
+	}))
 
 	pending := scan(next, "")
 	_, retained := readState(t, runtime).Attempts[old.Instance()]
@@ -95,7 +92,7 @@ func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
 }
 
 func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
-	for name, observation := range map[string]struct {
+	for name, tc := range map[string]struct {
 		markerOnly bool
 	}{
 		"earlier scan":                         {},
@@ -105,22 +102,20 @@ func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
 			runtime, h := runtimeFixture(t)
 			c := fixtureCollector(runtime, h)
 			p := h.processes[0]
-			j, err := openJournal(runtime.StateDir, p.BootID)
-			require.NoError(t, err)
-			defer j.close()
-			req, err := c.dispatch(t.Context(), j, h.processes)
-			require.NoError(t, err)
-			require.NotNil(t, req)
-			require.NoError(t, c.acknowledge(j, p.Instance(), protocol.AttachResult{Status: protocol.Attached}))
+			j := openTestJournal(t, runtime)
+			req := completeAttempt(t, c, j, h.processes, protocol.AttachResult{
+				Status: protocol.Attached,
+			})
+			require.Equal(t, p.Instance(), req.Instance())
 			require.NoError(t, os.MkdirAll(filepath.Join(runtime.ProcDir, strconv.Itoa(p.PID), "stat"), 0700))
 			other := p
-			if observation.markerOnly {
+			if tc.markerOnly {
 				other.StartTime++
 				other.Application, other.PriorLoad = "", true
 			} else {
 				other.StartTime--
 			}
-			_, err = c.reconcile(j, []protocol.Process{other}, "")
+			_, err := c.reconcile(j, []protocol.Process{other}, "")
 			require.NoError(t, err)
 			require.Equal(t, protocol.Attached, j.state.Attempts[p.Instance()].Status)
 			require.Len(t, c.credentials, 1)
@@ -131,11 +126,8 @@ func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
 
 func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	runtime, h := runtimeFixture(t)
-	c := New(runtime)
-	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	defer j.close()
+	c := fixtureCollector(runtime, h)
+	j := openTestJournal(t, runtime)
 	// The first candidate has no marker. All prior attempts sort after it.
 	found := h.processes
 	for i := range maxProducers {
@@ -152,8 +144,8 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	require.NoError(t, err)
 	req, err := c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
-	assert.True(t, req == nil, "all producer slots are occupied by possible loads")
-	assert.Zero(t, len(c.credentials))
+	assert.Nil(t, req, "all producer slots are occupied by possible loads")
+	assert.Empty(t, c.credentials)
 	rows := applications(c)
 	require.Len(t, rows, maxProducers+1)
 	assert.Equal(t, "Deferred", rows[0].Status)
@@ -163,7 +155,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	}
 	s, err := readJournal(runtime.StateDir)
 	require.NoError(t, err)
-	require.Equal(t, maxProducers, len(s.Attempts))
+	require.Len(t, s.Attempts, maxProducers)
 	for _, a := range s.Attempts {
 		assert.Empty(t, a.Token)
 	}
@@ -172,8 +164,8 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	require.NoError(t, err)
 	req, err = c.dispatch(t.Context(), j, pending)
 	require.NoError(t, err)
-	assert.True(t, req == nil)
-	assert.Zero(t, len(c.credentials))
+	assert.Nil(t, req)
+	assert.Empty(t, c.credentials)
 	// A confirmed exit permits exactly the unmarked candidate.
 	writeProcessStat(t, runtime, found[1], "Z")
 	pending, err = c.reconcile(j, h.processes, "")
@@ -188,20 +180,21 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 	for _, outcome := range []string{protocol.Attached, protocol.Unknown} {
 		t.Run(outcome, func(t *testing.T) {
 			runtime, h := runtimeFixture(t)
-			c := New(runtime)
-			c.LiveInstrumentation = true
-			j, err := openJournal(runtime.StateDir, testBootID)
-			require.NoError(t, err)
-			defer j.close()
+			c := fixtureCollector(runtime, h)
+			j := openTestJournal(t, runtime)
 			pending, err := c.reconcile(j, h.processes, "")
 			require.NoError(t, err)
-			req, err := c.dispatch(t.Context(), j, pending)
-			require.NoError(t, err)
-			require.NotNil(t, req)
-			require.NoError(t, c.acknowledge(j, req.Instance(), protocol.AttachResult{Status: outcome}))
+			completeAttempt(t, c, j, pending, protocol.AttachResult{
+				Status: outcome,
+			})
 			p := h.processes[0]
 			p.PriorLoad = true
-			marker := protocol.Process{PID: p.PID, StartTime: p.StartTime, BootID: p.BootID, PriorLoad: true}
+			marker := protocol.Process{
+				PID:       p.PID,
+				StartTime: p.StartTime,
+				BootID:    p.BootID,
+				PriorLoad: true,
+			}
 			for _, scan := range []protocol.Process{marker, p} {
 				pending, err = c.reconcile(j, []protocol.Process{scan}, "")
 				require.NoError(t, err)
@@ -209,8 +202,8 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 				rows := applications(c)
 				require.Len(t, rows, 1)
 				assert.Equal(t, p.Application, rows[0].Name)
-				assert.Equal(t, outcome != protocol.Blocked, rows[0].Restart)
-				assert.Equal(t, outcome != protocol.Blocked, len(c.credentials) == 1)
+				assert.True(t, rows[0].Restart)
+				assert.Len(t, c.credentials, 1)
 				assert.Equal(t, outcome, j.state.Attempts[p.Instance()].Status)
 			}
 		})
@@ -218,57 +211,66 @@ func TestMarkerPreservesKnownOutcomes(t *testing.T) {
 }
 
 func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		runtime, h := runtimeFixture(t)
-		c := New(runtime)
-		c.LiveInstrumentation = true
-		j, err := openJournal(runtime.StateDir, testBootID)
-		require.NoError(t, err)
-		t.Cleanup(j.close)
-		p := h.processes[0]
-		req, err := c.dispatch(t.Context(), j, []protocol.Process{p})
-		require.NoError(t, err)
-		require.NotNil(t, req)
-		require.NoError(t, c.acknowledge(j, p.Instance(), protocol.AttachResult{Status: protocol.Blocked}))
-		// A second state directory loaded the JVM after our original refusal.
-		if partial {
-			p = protocol.Process{BootID: p.BootID, PID: p.PID, StartTime: p.StartTime}
-		}
-		p.PriorLoad = true
-		pending, err := c.reconcile(j, []protocol.Process{p}, "")
-		require.NoError(t, err)
-		require.Empty(t, pending)
-		after, err := readJournal(runtime.StateDir)
-		require.NoError(t, err)
-		a := after.Attempts[p.Instance()]
-		assert.Empty(t, a.Token)
-		assert.Equal(t, protocol.Unknown, a.Status)
-		assert.True(t, applications(c)[0].Restart)
-		assert.Empty(t, c.credentials)
+	for name, tc := range map[string]struct {
+		markerOnly bool
+	}{
+		"complete process details":       {},
+		"marker without process details": {markerOnly: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime, h := runtimeFixture(t)
+			c := fixtureCollector(runtime, h)
+			j := openTestJournal(t, runtime)
+			p := h.processes[0]
+			req := completeAttempt(t, c, j, h.processes, protocol.AttachResult{
+				Status: protocol.Blocked,
+			})
+			require.Equal(t, p.Instance(), req.Instance())
+			// A second state directory loaded the JVM after our original refusal.
+			if tc.markerOnly {
+				p = protocol.Process{
+					BootID:    p.BootID,
+					PID:       p.PID,
+					StartTime: p.StartTime,
+				}
+			}
+			p.PriorLoad = true
+			pending, err := c.reconcile(j, []protocol.Process{p}, "")
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			after, err := readJournal(runtime.StateDir)
+			require.NoError(t, err)
+			a := after.Attempts[p.Instance()]
+			assert.Empty(t, a.Token)
+			assert.Equal(t, protocol.Unknown, a.Status)
+			assert.True(t, applications(c)[0].Restart)
+			assert.Empty(t, c.credentials)
+		})
 	}
 }
 
 func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
 	runtime, h := runtimeFixture(t)
-	c := New(runtime)
-	c.LiveInstrumentation = true
-	j, err := openJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	defer j.close()
+	c := fixtureCollector(runtime, h)
+	j := openTestJournal(t, runtime)
 	var found []protocol.Process
 	for i := range maxAttempts {
 		p := h.processes[0]
 		p.PID += i
 		token, err := newToken()
 		require.NoError(t, err)
-		j.state.Attempts[p.Instance()] = attempt{Process: p, Token: token, Status: protocol.Blocked}
+		j.state.Attempts[p.Instance()] = attempt{
+			Process: p,
+			Token:   token,
+			Status:  protocol.Blocked,
+		}
 		found = append(found, p)
 	}
 	require.NoError(t, j.save())
 	extra := h.processes[0]
 	extra.PID += maxAttempts
 	extra.PriorLoad = true
-	_, err = c.reconcile(j, append(found, extra), "")
+	_, err := c.reconcile(j, append(found, extra), "")
 	require.NoError(t, err)
 	after, err := readJournal(runtime.StateDir)
 	require.NoError(t, err)

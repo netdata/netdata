@@ -3,17 +3,13 @@
 package java
 
 import (
-	"bytes"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -24,25 +20,27 @@ import (
 func TestExportThroughReceiverAndCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
 	c.LiveInstrumentation = true
-	c.ingress.Admit("fixture-instance", "fixture-service")
-	c.targets["fixture-instance"] = targetState{Process: protocol.Process{Application: "fixture-service", PID: 12, UID: 1001}, Status: protocol.Attached}
+	c.ingress.Admit(fixtureInstance, fixtureApplication)
+	c.targets[fixtureInstance] = targetState{
+		Process: protocol.Process{
+			Application: fixtureApplication,
+			PID:         12,
+			UID:         1001,
+		},
+		Status: protocol.Attached,
+	}
 	token := strings.Repeat("a", 64)
-	c.credentials[hashToken(token)] = admission{instance: "fixture-instance", application: "fixture-service"}
-	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
-	require.NoError(t, err)
-	var req collectorv1.ExportMetricsServiceRequest
-	require.NoError(t, protojson.Unmarshal(data, &req))
+	c.credentials[hashToken(token)] = admission{
+		instance:    fixtureInstance,
+		application: fixtureApplication,
+	}
+	export := readExport(t, fixtureInstance, fixtureApplication)
 	now := time.Unix(1791540100, 0)
 	c.now = func() time.Time { return now }
 	send := func() {
-		data, err := proto.Marshal(&req)
-		require.NoError(t, err)
-		r := httptest.NewRequest(http.MethodPost, "/v1/metrics", bytes.NewReader(data))
-		r.Header.Set("Content-Type", "application/x-protobuf")
-		r.Header.Set("x-netdata-java-token", token)
-		w := httptest.NewRecorder()
-		c.handleExport(w, r)
-		require.Equal(t, 200, w.Code)
+		t.Helper()
+		w := sendExport(t, c, token, encodeExport(t, export))
+		require.Equal(t, http.StatusOK, w.Code)
 		var response collectorv1.ExportMetricsServiceResponse
 		require.NoError(t, proto.Unmarshal(w.Body.Bytes(), &response))
 		require.Nil(t, response.PartialSuccess)
@@ -63,7 +61,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		created := make(map[string]bool)
 		for _, a := range plan.Plan().Actions {
 			if action, ok := a.(chartengine.CreateChartAction); ok {
-				require.Equal(t, "fixture-instance", action.Labels["instance"])
+				require.Equal(t, fixtureInstance, action.Labels["instance"])
 				created[action.Meta.Context] = true
 			}
 		}
@@ -73,13 +71,10 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	require.Equal(t, "Collecting", applications(c)[0].Status)
 	require.Len(t, collect(), 3, "pool gauges available before first HTTP interval")
 	now = now.Add(time.Second)
-	for _, s := range req.ResourceMetrics[0].ScopeMetrics {
+	stampExport(export, now)
+	for _, s := range export.ResourceMetrics[0].ScopeMetrics {
 		for _, m := range s.Metrics {
-			for _, p := range m.GetGauge().GetDataPoints() {
-				p.TimeUnixNano = uint64(now.UnixNano())
-			}
 			for _, p := range m.GetHistogram().GetDataPoints() {
-				p.TimeUnixNano = uint64(now.UnixNano())
 				p.Count++
 				p.BucketCounts[0]++
 				*p.Sum += 0.003

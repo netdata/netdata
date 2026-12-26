@@ -13,5 +13,7 @@ import (
 
 func TestMissingProcEntryIsNotProofOfExit(t *testing.T) {
 	// hidepid=2 can hide a live application's stat from the Netdata account.
-	assert.False(t, processGone(t.TempDir(), protocol.Process{PID: os.Getpid()}))
+	assert.False(t, processGone(t.TempDir(), protocol.Process{
+		PID: os.Getpid(),
+	}))
 }

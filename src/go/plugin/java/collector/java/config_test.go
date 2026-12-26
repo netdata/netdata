@@ -21,7 +21,9 @@ func TestJavaJobDefaultsAndChecks(t *testing.T) {
 		Jobs []Config `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(stock, &file))
-	off := Config{ExcludeUIDs: []uint32{}}
+	off := Config{
+		ExcludeUIDs: []uint32{},
+	}
 	require.Equal(t, []Config{off}, file.Jobs)
 	require.Equal(t, &off, creator.Config())
 	c := creator.CreateV2().(*Collector)

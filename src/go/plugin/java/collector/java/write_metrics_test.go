@@ -3,16 +3,13 @@
 package java
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -22,11 +19,8 @@ import (
 
 func TestIntervalCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
-	c.ingress.Admit("fixture-instance", "fixture-service")
-	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
-	require.NoError(t, err)
-	req := new(collectorv1.ExportMetricsServiceRequest)
-	require.NoError(t, protojson.Unmarshal(data, req))
+	c.ingress.Admit(fixtureInstance, fixtureApplication)
+	export := readExport(t, fixtureInstance, fixtureApplication)
 	now := time.Unix(1791540100, 0)
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
@@ -50,7 +44,7 @@ func TestIntervalCharts(t *testing.T) {
 		for _, action := range plan.Plan().Actions {
 			switch a := action.(type) {
 			case chartengine.CreateChartAction:
-				expected := map[string]string{"instance": "fixture-instance", "application": "fixture-service"}
+				expected := map[string]string{"instance": fixtureInstance, "application": fixtureApplication}
 				if strings.HasPrefix(a.Meta.Context, "java.pool_") {
 					expected["pool_id"] = poolID
 				}
@@ -86,17 +80,8 @@ func TestIntervalCharts(t *testing.T) {
 	}
 	send := func() {
 		t.Helper()
-		for _, scope := range req.ResourceMetrics[0].ScopeMetrics {
-			for _, m := range scope.Metrics {
-				for _, p := range m.GetHistogram().GetDataPoints() {
-					p.TimeUnixNano = uint64(now.UnixNano())
-				}
-				for _, p := range m.GetGauge().GetDataPoints() {
-					p.TimeUnixNano = uint64(now.UnixNano())
-				}
-			}
-		}
-		_, err := c.ingress.Ingest(req, now)
+		stampExport(export, now)
+		_, err := c.ingress.Ingest(export, now)
 		require.NoError(t, err)
 	}
 
@@ -107,7 +92,7 @@ func TestIntervalCharts(t *testing.T) {
 		"java.pool_connection_limit": {"limit": 10},
 	}
 	assert.Equal(t, expected, tick())
-	h := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram()
+	h := export.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram()
 	p := h.DataPoints[0]
 	p.Count++
 	p.BucketCounts[2]++
@@ -124,7 +109,27 @@ func TestIntervalCharts(t *testing.T) {
 	assert.Equal(t, expected, tick())
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 	require.Len(t, contexts, 7)
-	assert.Equal(t, []string{"0.005", "0.01", "0.025", "0.05", "0.075", "0.1", "0.25", "0.5", "0.75", "1", "2.5", "5", "7.5", "10", "+Inf"}, bucketNames)
+	assert.Equal(
+		t,
+		[]string{
+			"0.005",
+			"0.01",
+			"0.025",
+			"0.05",
+			"0.075",
+			"0.1",
+			"0.25",
+			"0.5",
+			"0.75",
+			"1",
+			"2.5",
+			"5",
+			"7.5",
+			"10",
+			"+Inf",
+		},
+		bucketNames,
+	)
 
 	missing := proto.CloneOf(p)
 	missing.Attributes = nil
@@ -157,7 +162,7 @@ func TestIntervalCharts(t *testing.T) {
 		assert.Empty(t, tick())
 		assert.Len(t, gaps, 7, "interpolation is possible even after a long outage")
 	}
-	c.revoke("fixture-instance")
+	c.revoke(fixtureInstance)
 	for range 12 {
 		now = now.Add(time.Second)
 		assert.Empty(t, tick())
@@ -168,12 +173,12 @@ func TestIntervalCharts(t *testing.T) {
 	assert.Zero(t, count, "retired series leave the store")
 
 	// On reconnection there is an observed pool snapshot but no HTTP rate.
-	c.ingress.Admit("fixture-instance", "fixture-service")
+	c.ingress.Admit(fixtureInstance, fixtureApplication)
 	send()
 	assert.Len(t, tick(), 3)
 	// With valid HTTP-only exports the last closed pool must retire, even
 	// when the application continues serving requests.
-	resource := req.ResourceMetrics[0]
+	resource := export.ResourceMetrics[0]
 	all := resource.ScopeMetrics
 	resource.ScopeMetrics = all[:1]
 	for range 14 {
@@ -190,7 +195,9 @@ func TestIntervalCharts(t *testing.T) {
 		for _, point := range metric.GetGauge().DataPoints {
 			for _, attr := range point.Attributes {
 				if attr.Key == "pool.id" {
-					attr.Value.Value = &commonv1.AnyValue_StringValue{StringValue: poolID}
+					attr.Value.Value = &commonv1.AnyValue_StringValue{
+						StringValue: poolID,
+					}
 				}
 			}
 		}
@@ -198,9 +205,9 @@ func TestIntervalCharts(t *testing.T) {
 	now = now.Add(time.Second)
 	send()
 	assert.Equal(t, expected["java.pool_connections"], tick()["java.pool_connections"])
-	c.revoke("fixture-instance")
+	c.revoke(fixtureInstance)
 	// Simulate re-admission to the same charts after a policy exclusion.
-	c.ingress.Restore("fixture-instance", "fixture-service")
+	c.ingress.Restore(fixtureInstance, fixtureApplication)
 	now = now.Add(8 * time.Second)
 	send()
 	assert.Empty(t, tick())
@@ -215,16 +222,15 @@ func TestIntervalCharts(t *testing.T) {
 
 func TestIndependentProducerCharts(t *testing.T) {
 	c := New(RuntimeConfig{})
-	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
-	require.NoError(t, err)
-	req := new(collectorv1.ExportMetricsServiceRequest)
-	require.NoError(t, protojson.Unmarshal(data, req))
+	export := readExport(t, fixtureInstance, fixtureApplication)
 	now := time.Unix(1791540100, 0)
 	for _, instance := range []string{"broken", "healthy", "replacement"} {
-		c.ingress.Admit(instance, "fixture-service")
-		payload := proto.CloneOf(req)
+		c.ingress.Admit(instance, fixtureApplication)
+		payload := proto.CloneOf(export)
 		resource := payload.ResourceMetrics[0]
-		resource.Resource.Attributes[0].Value.Value = &commonv1.AnyValue_StringValue{StringValue: instance}
+		resource.Resource.Attributes[0].Value.Value = &commonv1.AnyValue_StringValue{
+			StringValue: instance,
+		}
 		resource.ScopeMetrics = resource.ScopeMetrics[:1]
 		h := resource.ScopeMetrics[0].Metrics[0].GetHistogram()
 		if instance == "broken" {
@@ -234,10 +240,9 @@ func TestIndependentProducerCharts(t *testing.T) {
 			if instance == "replacement" && i == 0 {
 				continue
 			}
-			for _, p := range h.DataPoints {
-				p.TimeUnixNano = uint64(now.Add(time.Duration(i) * time.Second).UnixNano())
-			}
-			_, err := c.ingress.Ingest(payload, now.Add(time.Duration(i)*time.Second))
+			at := now.Add(time.Duration(i) * time.Second)
+			stampExport(payload, at)
+			_, err := c.ingress.Ingest(payload, at)
 			if instance == "broken" {
 				require.Error(t, err)
 			} else {
@@ -254,6 +259,11 @@ func TestIndependentProducerCharts(t *testing.T) {
 	assert.Equal(t, "healthy", apps[0].Instance)
 	c.metrics.writeCycle(apps)
 	require.NoError(t, cycle.CommitCycleSuccess())
-	_, ok = c.store.Read(metrix.ReadFlatten()).Value("http_requests", metrix.Labels{"measure_field": "requests", "instance": "healthy", "application": "fixture-service"})
+	_, ok = c.store.Read(metrix.ReadFlatten()).
+		Value("http_requests", metrix.Labels{
+			"measure_field": "requests",
+			"instance":      "healthy",
+			"application":   fixtureApplication,
+		})
 	assert.True(t, ok)
 }

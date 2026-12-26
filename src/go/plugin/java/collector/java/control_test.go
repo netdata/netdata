@@ -33,12 +33,16 @@ func (h *waitingHelper) attach(ctx context.Context, req protocol.AttachRequest) 
 	close(h.started)
 	<-ctx.Done()
 	close(h.stopped)
-	return protocol.AttachResult{Status: protocol.Unknown}
+	return protocol.AttachResult{
+		Status: protocol.Unknown,
+	}
 }
 
 func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := &waitingHelper{fixtureHelper: &fixtureHelper{}}
+		h := &waitingHelper{
+			fixtureHelper: &fixtureHelper{},
+		}
 		c := New(RuntimeConfig{})
 		c.helper = h
 		c.LiveInstrumentation = true
@@ -65,7 +69,11 @@ func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
 
 func TestWithdrawalWhileAttaching(t *testing.T) {
 	runtime, h := runtimeFixture(t)
-	helper := &waitingHelper{fixtureHelper: h, started: make(chan struct{}), stopped: make(chan struct{})}
+	helper := &waitingHelper{
+		fixtureHelper: h,
+		started:       make(chan struct{}),
+		stopped:       make(chan struct{}),
+	}
 	c := fixtureCollector(runtime, h)
 	c.helper = helper
 	c.scanInterval = 20 * time.Millisecond

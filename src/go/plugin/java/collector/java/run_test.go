@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -44,10 +44,9 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 			runtime, h := runtimeFixture(t)
 			h.outcome = outcome
 			c, stop := startFixture(t, runtime, h)
-			require.Eventually(t, func() bool {
-				rows := applications(c)
-				return len(rows) == 1 && rows[0].Status != "Attaching" && rows[0].Status != "Queued"
-			}, 5*time.Second, 10*time.Millisecond)
+			waitForRow(t, c, func(row javafunc.Application) bool {
+				return row.Status != "Attaching" && row.Status != "Queued"
+			})
 			stop()
 			before := readState(t, runtime)
 			require.Equal(t, 1, h.count())
@@ -60,10 +59,7 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 			require.NoError(t, candidate.Init(context.Background()))
 			require.Equal(t, before, readState(t, runtime), "Init must not mutate or load active ownership")
 			second, stopSecond := startFixture(t, runtime, h)
-			require.Eventually(t, func() bool {
-				rows := applications(second)
-				return len(rows) == 1 && rows[0].Status != "Unverified"
-			}, 5*time.Second, 10*time.Millisecond)
+			waitForRow(t, second, func(row javafunc.Application) bool { return row.Status != "Unverified" })
 			assert.Equal(t, 1, h.count(), "process identity must never be reinjected after restart")
 			assert.Equal(t, before, readState(t, runtime))
 			second.mu.Lock()
@@ -109,17 +105,22 @@ func TestRestartAcceptsRetainedExportBeforeDiscovery(t *testing.T) {
 	p := h.processes[0]
 	writeProcessStat(t, runtime, p, "S")
 	first, stop := startFixture(t, runtime, h)
-	require.Eventually(t, func() bool {
-		rows := applications(first)
-		return len(rows) == 1 && rows[0].Status == "Waiting for data"
-	}, 5*time.Second, 10*time.Millisecond)
+	waitForStatus(t, first, "Waiting for data")
 	stop()
 	s := readState(t, runtime)
 	roots := x509.NewCertPool()
 	require.True(t, roots.AppendCertsFromPEM([]byte(s.Receiver.Certificate)))
-	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	client := http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				RootCAs: roots,
+			},
+		},
+	}
 	defer client.CloseIdleConnections()
-	req := fixtureExport(t, p, s.Attempts[p.Instance()].Token)
+	body := encodeExport(t, readExport(t, p.Instance(), p.Application))
+	req := newExportRequest(t, s.Attempts[p.Instance()].Token, body)
 	req.URL.Host = h.address
 	c := fixtureCollector(runtime, h)
 	c.now = func() time.Time { return time.Unix(1791540100, 0) }
@@ -147,26 +148,17 @@ func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	p := h.processes[0]
 	writeProcessStat(t, runtime, p, "S")
 	first, stop := startFixture(t, runtime, h)
-	require.Eventually(t, func() bool {
-		rows := applications(first)
-		return len(rows) == 1 && rows[0].Status == "Waiting for data"
-	}, time.Second, time.Millisecond)
+	waitForStatus(t, first, "Waiting for data")
 	token := readState(t, runtime).Attempts[p.Instance()].Token
-	export := func(c *Collector) int {
-		w := httptest.NewRecorder()
-		c.handleExport(w, fixtureExport(t, p, token))
-		return w.Code
-	}
+	body := encodeExport(t, readExport(t, p.Instance(), p.Application))
+	export := func(c *Collector) int { return sendExport(t, c, token, body).Code }
 	require.Equal(t, http.StatusOK, export(first))
 	stop()
 	require.Equal(t, http.StatusUnauthorized, export(first))
 
 	excluded, stop := startFixture(t, runtime, h, p.UID)
 	require.Equal(t, http.StatusUnauthorized, export(excluded))
-	require.Eventually(t, func() bool {
-		rows := applications(excluded)
-		return len(rows) == 1 && rows[0].Status == "Excluded" && rows[0].Restart
-	}, time.Second, time.Millisecond)
+	waitForRow(t, excluded, func(row javafunc.Application) bool { return row.Status == "Excluded" && row.Restart })
 	stop()
 
 	restored, stop := startFixture(t, runtime, h)
