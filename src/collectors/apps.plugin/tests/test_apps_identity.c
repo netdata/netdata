@@ -12,7 +12,9 @@
 #undef main
 
 bool apps_jvm_enabled = false;
-void apps_jvm_scan_pid(struct pid_stat *p __maybe_unused) {}
+void apps_jvm_scan_pid(struct pid_stat *p __maybe_unused) {
+    // JVM discovery is outside these tests: only the cgroup refresh policy depends on apps_jvm_enabled.
+}
 
 static const char *os_cmdline;
 static size_t cmdline_reads;
