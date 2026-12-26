@@ -9,44 +9,51 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
 )
 
-type instruments struct {
-	meter                metrix.SnapshotMeter
-	http, duration, pool metrix.SnapshotMeasureSetGauge
-	bucketCount          int
-	observed             map[string]*observedSignals
+type collectorMetrics struct {
+	meter    metrix.SnapshotMeter
+	http     metrix.SnapshotMeasureSetGauge
+	duration metrix.SnapshotMeasureSetGauge
+	pool     metrix.SnapshotMeasureSetGauge
+	// durationFields counts the disjoint duration ranges, including the unbounded one.
+	durationFields int
+	// observed is keyed by JVM instance.
+	observed map[string]*observedSignals
 }
 
-// Remember only the chart identities, never previously collected values.
+// observedSignals remembers which charts of a JVM exist, never previously
+// collected values.
 type observedSignals struct {
-	application    string
-	http, duration bool
-	poolIDs        []string
-	httpOnly       int
-	retiredPools   []string
+	application string
+	http        bool
+	duration    bool
+	poolIDs     []string
+	// exportsWithoutPools counts successive HTTP exports that carried no pool.
+	exportsWithoutPools int
+	retiredPoolIDs      []string
 }
 
-func newInstruments(store metrix.CollectorStore) instruments {
-	m := store.Write().SnapshotMeter("")
-	var buckets []metrix.MeasureFieldSpec
+func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
+	meter := store.Write().SnapshotMeter("")
+	var ranges []string
 	for _, bound := range ingest.DurationBounds() {
-		buckets = append(buckets, metrix.MeasureFieldSpec{Name: "le_" + strconv.Itoa(int(bound*1000)) + "ms"})
+		ranges = append(ranges, "le_"+strconv.Itoa(int(bound*1000))+"ms")
 	}
-	buckets = append(buckets, metrix.MeasureFieldSpec{Name: "inf"})
-	return instruments{
-		meter:       m,
-		observed:    make(map[string]*observedSignals),
-		bucketCount: len(buckets),
-		http: m.MeasureSetGauge("http", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "requests"},
-			metrix.MeasureFieldSpec{Name: "server_errors"},
-			metrix.MeasureFieldSpec{Name: "unclassified_responses"},
-		)),
-		duration: m.MeasureSetGauge("duration", metrix.WithMeasureSetFields(buckets...), metrix.WithUnit("requests/s")),
-		pool: m.MeasureSetGauge("hikari", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "active_connections"},
-			metrix.MeasureFieldSpec{Name: "idle_connections"},
-			metrix.MeasureFieldSpec{Name: "pending_requests"},
-			metrix.MeasureFieldSpec{Name: "limit"},
-		)),
+	ranges = append(ranges, "inf")
+	return &collectorMetrics{
+		meter:          meter,
+		http:           meter.MeasureSetGauge("http", withFields("requests", "server_errors", "unclassified_responses")),
+		duration:       meter.MeasureSetGauge("duration", withFields(ranges...), metrix.WithUnit("requests/s")),
+		durationFields: len(ranges),
+		pool: meter.MeasureSetGauge("hikari",
+			withFields("active_connections", "idle_connections", "pending_requests", "limit")),
+		observed: make(map[string]*observedSignals),
 	}
+}
+
+func withFields(names ...string) metrix.InstrumentOption {
+	fields := make([]metrix.MeasureFieldSpec, 0, len(names))
+	for _, name := range names {
+		fields = append(fields, metrix.MeasureFieldSpec{Name: name})
+	}
+	return metrix.WithMeasureSetFields(fields...)
 }

@@ -5,7 +5,6 @@ package java
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +30,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	c.ingress.Admit("fixture-instance", "fixture-service")
 	c.targets["fixture-instance"] = targetState{Process: protocol.Process{Application: "fixture-service", PID: 12, UID: 1001}, Status: protocol.Attached}
 	token := strings.Repeat("a", 64)
-	c.credentials[sha256.Sum256([]byte(token))] = admission{instance: "fixture-instance", application: "fixture-service"}
+	c.credentials[hashToken(token)] = admission{instance: "fixture-instance", application: "fixture-service"}
 	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	var req collectorv1.ExportMetricsServiceRequest
@@ -45,7 +44,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		r.Header.Set("Content-Type", "application/x-protobuf")
 		r.Header.Set("x-netdata-java-token", token)
 		w := httptest.NewRecorder()
-		c.receiver()(w, r)
+		c.handleExport(w, r)
 		require.Equal(t, 200, w.Code)
 		var response collectorv1.ExportMetricsServiceResponse
 		require.NoError(t, proto.Unmarshal(w.Body.Bytes(), &response))
@@ -56,7 +55,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	cycle := managed.CycleController()
 	engine, err := chartengine.New()
 	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(charts), 1))
+	require.NoError(t, engine.LoadYAML([]byte(chartTemplateYAML), 1))
 	collect := func() map[string]bool {
 		cycle.BeginCycle()
 		require.NoError(t, c.Collect(t.Context()))
@@ -125,7 +124,7 @@ func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- c.monitor(ctx, &journal{}, nil) }()
+		go func() { done <- c.control(ctx, &journal{}, nil) }()
 
 		synctest.Wait()
 		require.EqualValues(t, 1, h.scans.Load())

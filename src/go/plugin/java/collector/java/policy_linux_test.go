@@ -24,7 +24,7 @@ func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	token := readState(t, runtime).Attempts[p.Instance()].Token
 	export := func(c *Collector) int {
 		w := httptest.NewRecorder()
-		c.receiver()(w, fixtureExport(t, p, token))
+		c.handleExport(w, fixtureExport(t, p, token))
 		return w.Code
 	}
 	require.Equal(t, http.StatusOK, export(first))

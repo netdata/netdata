@@ -5,7 +5,6 @@ package java
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -160,7 +159,7 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 			assert.Equal(t, 1, h.count(), "process identity must never be reinjected after restart")
 			assert.Equal(t, before, readState(t, runtime))
 			second.mu.Lock()
-			_, admitted := second.credentials[sha256.Sum256([]byte(a.Token))]
+			_, admitted := second.credentials[hashToken(a.Token)]
 			second.mu.Unlock()
 			assert.Equal(t, outcome != protocol.Blocked, admitted, "only acknowledged or uncertain attempts may export")
 			stopSecond()
@@ -233,13 +232,13 @@ func TestReceiverAuthenticatesBeforeDecodeAndBindsIdentity(t *testing.T) {
 	c := New(RuntimeConfig{})
 	c.LiveInstrumentation = true
 	a := attempt{Process: protocol.Process{PID: 42, StartTime: 1, BootID: "test", Application: "fixture-service"}, Token: strings.Repeat("a", 64)}
-	c.admit(a)
+	c.restore(a)
 	send := func(token string, data []byte) int {
 		r := httptest.NewRequest(http.MethodPost, "/v1/metrics", bytes.NewReader(data))
 		r.Header.Set("Content-Type", "application/x-protobuf")
 		r.Header.Set("x-netdata-java-token", token)
 		w := httptest.NewRecorder()
-		c.receiver()(w, r)
+		c.handleExport(w, r)
 		return w.Code
 	}
 	assert.Equal(t, http.StatusUnauthorized, send("", []byte("bad protobuf")))

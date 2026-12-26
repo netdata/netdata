@@ -10,20 +10,27 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
+// maxAttempts bounds the attachments recorded in one boot.
+const maxAttempts = 256
+
+// attempt is a JVM that an attachment or a boot marker shows may be loaded. An
+// attachment is saved before the helper contacts the JVM, so it is never repeated.
 type attempt struct {
 	Process protocol.Process `json:"process"`
 	Token   string           `json:"token"`
 	Status  string           `json:"status"`
 	Detail  string           `json:"detail"`
 }
+
+// mayBeLoaded holds until the helper confirms a refusal. A missing answer never
+// proves that the JVM is unchanged.
+func (a attempt) mayBeLoaded() bool { return a.Status != protocol.Blocked }
 
 type persistentState struct {
 	Receiver receiverIdentity   `json:"receiver"`
@@ -51,7 +58,10 @@ func openJournal(dir, bootID string) (*journal, error) {
 	if err := syncDirectory(filepath.Dir(dir)); err != nil {
 		return nil, err
 	}
-	j := &journal{dir: dir, lock: filelock.New(dir)}
+	j := &journal{
+		dir:  dir,
+		lock: filelock.New(dir),
+	}
 	locked, err := j.lock.Lock("java")
 	if err != nil {
 		return nil, err
@@ -75,7 +85,13 @@ func openJournal(dir, bootID string) (*journal, error) {
 		if err != nil {
 			return nil, err
 		}
-		j.state = persistentState{Version: protocol.Version, BootID: bootID, Port: protocol.ReceiverPort, Receiver: identity, Attempts: make(map[string]attempt)}
+		j.state = persistentState{
+			Version:  protocol.Version,
+			BootID:   bootID,
+			Port:     protocol.ReceiverPort,
+			Receiver: identity,
+			Attempts: make(map[string]attempt),
+		}
 		if err := j.save(); err != nil {
 			return nil, err
 		}
@@ -106,31 +122,6 @@ func readJournal(dir string) (persistentState, error) {
 	return s, s.validate()
 }
 
-// ResidualPIDs is available after withdrawal, without acquiring the job,
-// binding the port, running discovery, or opening an Attach connection.
-func ResidualPIDs(dir string) ([]int, error) {
-	s, err := readJournal(dir)
-	if err != nil {
-		return nil, err
-	}
-	var pids []int
-	if len(s.Attempts) > 0 {
-		boot, err := procfs.BootID(procfs.Root)
-		if err != nil {
-			return nil, err
-		}
-		if s.BootID == boot {
-			for _, a := range s.Attempts {
-				if a.Status != protocol.Blocked && !processGone(procfs.Root, a.Process) {
-					pids = append(pids, a.Process.PID)
-				}
-			}
-		}
-	}
-	sort.Ints(pids)
-	return pids, nil
-}
-
 func (s persistentState) validate() error {
 	if s.Version != protocol.Version || s.BootID == "" || s.Port != protocol.ReceiverPort || s.Attempts == nil {
 		return fmt.Errorf("invalid Java attachment state")
@@ -154,7 +145,8 @@ func (s persistentState) validate() error {
 			}
 			continue
 		}
-		if len(tokens) >= maxAttempts || !protocol.ValidToken(a.Token) || tokens[a.Token] || p.UID == 0 || p.GID == 0 || !p.Eligible {
+		if len(tokens) >= maxAttempts || !protocol.ValidToken(a.Token) || tokens[a.Token] || p.UID == 0 || p.GID == 0 ||
+			!p.Eligible {
 			return fmt.Errorf("invalid Java attachment identity or credential")
 		}
 		if !protocol.ValidOutcome(a.Status) {

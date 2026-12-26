@@ -4,11 +4,15 @@ package java
 
 import (
 	"context"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
 )
 
-func (c *Collector) Collect(ctx context.Context) error {
+// sourceMaxAge is how long after its export a JVM still counts as reporting.
+const sourceMaxAge = 5 * time.Second
+
+func (c *Collector) collect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

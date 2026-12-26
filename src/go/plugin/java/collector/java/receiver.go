@@ -4,21 +4,27 @@ package java
 
 import (
 	"compress/gzip"
-	"crypto/sha256"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-func (c *Collector) receiverServer() *http.Server {
+const (
+	contentTypeProtobuf = "application/x-protobuf"
+	maxExportSize       = 384 << 10
+)
+
+func (c *Collector) newReceiverServer() *http.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+protocol.MetricsPath, c.receiver())
+	mux.HandleFunc("POST "+protocol.MetricsPath, c.handleExport)
 	return &http.Server{
 		Handler:           mux,
 		MaxHeaderBytes:    8192,
@@ -30,72 +36,95 @@ func (c *Collector) receiverServer() *http.Server {
 	}
 }
 
-func (c *Collector) receiver() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		token := r.Header.Get(protocol.TokenHeader)
-		hash := sha256.Sum256([]byte(token))
-		c.mu.Lock()
-		admitted, ok := c.credentials[hash]
-		c.mu.Unlock()
-		if !protocol.ValidToken(token) || !ok {
-			http.Error(w, "unrecognized Java credential", http.StatusUnauthorized)
-			return
-		}
-
-		if r.Header.Get("Content-Type") != "application/x-protobuf" {
-			http.Error(w, "protobuf required", http.StatusUnsupportedMediaType)
-			return
-		}
-		const maxRequest = 384 << 10
-		var body io.Reader = http.MaxBytesReader(w, r.Body, maxRequest)
-		if encoding := r.Header.Get("Content-Encoding"); encoding != "" {
-			if encoding != "gzip" {
-				http.Error(w, "unsupported encoding", http.StatusUnsupportedMediaType)
-				return
-			}
-			gz, err := gzip.NewReader(body)
-			if err != nil {
-				http.Error(w, "invalid gzip", http.StatusBadRequest)
-				return
-			}
-			defer gz.Close()
-			body = gz
-		}
-		// Bound both compressed and decompressed exports before protobuf decoding.
-		data, err := io.ReadAll(io.LimitReader(body, maxRequest+1))
-		if err != nil || len(data) > maxRequest {
-			http.Error(w, "invalid or oversized payload", http.StatusBadRequest)
-			return
-		}
-		var req collectorv1.ExportMetricsServiceRequest
-		if err := proto.Unmarshal(data, &req); err != nil {
-			http.Error(w, "invalid protobuf", http.StatusBadRequest)
-			return
-		}
-		if !matchesAdmission(&req, admitted) {
-			http.Error(w, "Java resource does not match credential", http.StatusForbidden)
-			return
-		}
-		c.mu.Lock()
-		current, stillAdmitted := c.credentials[hash]
-		if !stillAdmitted || current != admitted || r.Context().Err() != nil {
-			c.mu.Unlock()
-			http.Error(w, "Java credential retired", http.StatusUnauthorized)
-			return
-		}
-		result, ingestErr := c.ingress.Ingest(&req, c.now())
-		c.mu.Unlock()
-		response := &collectorv1.ExportMetricsServiceResponse{}
-		if ingestErr != nil {
-			response.PartialSuccess = &collectorv1.ExportMetricsPartialSuccess{RejectedDataPoints: int64(result.Rejected), ErrorMessage: "Unsupported or invalid Java metric data"}
-		}
-		data, _ = proto.Marshal(response)
-		w.Header().Set("Content-Type", "application/x-protobuf")
-		_, _ = w.Write(data)
+func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
+	// Authenticate before reading anything the sender controls.
+	hash, admitted, ok := c.authenticate(r)
+	if !ok {
+		http.Error(w, "unrecognized Java credential", http.StatusUnauthorized)
+		return
 	}
+	export, status, err := decodeExport(w, r)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	if !admitted.matches(export) {
+		http.Error(w, "Java resource does not match credential", http.StatusForbidden)
+		return
+	}
+	response, ok := c.ingestExport(r, hash, admitted, export)
+	if !ok {
+		http.Error(w, "Java credential retired", http.StatusUnauthorized)
+		return
+	}
+	data, _ := proto.Marshal(response)
+	w.Header().Set("Content-Type", contentTypeProtobuf)
+	_, _ = w.Write(data)
 }
 
-func matchesAdmission(req *collectorv1.ExportMetricsServiceRequest, expected admission) bool {
-	instance, application, ok := ingest.Identity(req)
-	return ok && application == expected.application && instance == expected.instance
+func (c *Collector) authenticate(r *http.Request) (tokenHash, admission, bool) {
+	token := r.Header.Get(protocol.TokenHeader)
+	hash := hashToken(token)
+	c.mu.Lock()
+	admitted, ok := c.credentials[hash]
+	c.mu.Unlock()
+	return hash, admitted, ok && protocol.ValidToken(token)
+}
+
+// decodeExport returns the HTTP status to reply with when it refuses the request.
+func decodeExport(w http.ResponseWriter, r *http.Request) (*collectorv1.ExportMetricsServiceRequest, int, error) {
+	if r.Header.Get("Content-Type") != contentTypeProtobuf {
+		return nil, http.StatusUnsupportedMediaType, errors.New("protobuf required")
+	}
+	var body io.Reader = http.MaxBytesReader(w, r.Body, maxExportSize)
+	switch r.Header.Get("Content-Encoding") {
+	case "":
+	case "gzip":
+		gz, err := gzip.NewReader(body)
+		if err != nil {
+			return nil, http.StatusBadRequest, errors.New("invalid gzip")
+		}
+		defer gz.Close()
+		body = gz
+	default:
+		return nil, http.StatusUnsupportedMediaType, errors.New("unsupported encoding")
+	}
+	// Bound both compressed and decompressed exports before protobuf decoding.
+	data, err := io.ReadAll(io.LimitReader(body, maxExportSize+1))
+	if err != nil || len(data) > maxExportSize {
+		return nil, http.StatusBadRequest, errors.New("invalid or oversized payload")
+	}
+	export := new(collectorv1.ExportMetricsServiceRequest)
+	if err := proto.Unmarshal(data, export); err != nil {
+		return nil, http.StatusBadRequest, errors.New("invalid protobuf")
+	}
+	return export, http.StatusOK, nil
+}
+
+func (a admission) matches(export *collectorv1.ExportMetricsServiceRequest) bool {
+	instance, application, ok := ingest.Identity(export)
+	return ok && application == a.application && instance == a.instance
+}
+
+// ingestExport stores the export and prepares the reply. It fails when the
+// admission was revoked while the request was being read.
+func (c *Collector) ingestExport(
+	r *http.Request,
+	hash tokenHash,
+	admitted admission,
+	export *collectorv1.ExportMetricsServiceRequest,
+) (*collectorv1.ExportMetricsServiceResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if current, ok := c.credentials[hash]; !ok || current != admitted || r.Context().Err() != nil {
+		return nil, false
+	}
+	response := &collectorv1.ExportMetricsServiceResponse{}
+	if result, err := c.ingress.Ingest(export, c.now()); err != nil {
+		response.PartialSuccess = &collectorv1.ExportMetricsPartialSuccess{
+			RejectedDataPoints: int64(result.Rejected),
+			ErrorMessage:       "Unsupported or invalid Java metric data",
+		}
+	}
+	return response, true
 }

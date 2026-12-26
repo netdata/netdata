@@ -5,7 +5,6 @@ package java
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
 	"net"
 	"sync"
@@ -17,14 +16,16 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-//go:embed charts.yaml
-var charts string
+//go:embed "config_schema.json"
+var configSchema string
 
-//go:embed config_schema.json
-var schema string
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
+// Creator registers the collector. Its plugin supplies the runtime paths.
 func Creator(runtime RuntimeConfig) collectorapi.Creator {
 	return collectorapi.Creator{
 		InstancePolicy:  collectorapi.InstancePolicySingle,
@@ -32,53 +33,31 @@ func Creator(runtime RuntimeConfig) collectorapi.Creator {
 		UseTickTime:     true,
 		CreateV2:        func() collectorapi.CollectorV2 { return New(runtime) },
 		Config:          func() any { return defaultConfig() },
-		JobConfigSchema: schema,
+		JobConfigSchema: configSchema,
 		InputValidator:  configInput{},
 		SharedFunctions: javafunc.Methods,
 		MethodHandler:   javaFunctionHandler,
 	}
 }
 
-const sourceMaxAge = 5 * time.Second
-
-type Collector struct {
-	collectorapi.Base
-	Config       `yaml:",inline" json:""`
-	excluded     map[uint32]bool
-	runtime      RuntimeConfig
-	store        metrix.CollectorStore
-	funcRouter   funcapi.MethodHandler
-	metrics      instruments
-	now          func() time.Time
-	helper       helper
-	listen       func(network, address string) (net.Listener, error)
-	isTerminal   func() bool
-	scanInterval time.Duration
-
-	// Admission, removal, new observations and the coverage view share one commit boundary.
-	mu          sync.Mutex
-	ingress     *ingest.Store
-	credentials map[[sha256.Size]byte]admission
-	targets     map[string]targetState
-}
-
 func New(runtime RuntimeConfig) *Collector {
 	if runtime.ProcDir == "" {
-		runtime.ProcDir = "/proc"
+		runtime.ProcDir = procfs.Root
 	}
 	store := metrix.NewCollectorStore()
+
 	c := &Collector{
+		Config:       *defaultConfig(),
 		runtime:      runtime,
 		store:        store,
-		metrics:      newInstruments(store),
-		ingress:      ingest.New(),
 		now:          time.Now,
 		helper:       nativeHelper{},
 		listen:       net.Listen,
 		isTerminal:   terminal.IsTerminal,
-		Config:       *defaultConfig(),
 		scanInterval: time.Minute,
-		credentials:  make(map[[sha256.Size]byte]admission),
+		metrics:      newCollectorMetrics(store),
+		ingress:      ingest.New(),
+		credentials:  make(map[tokenHash]admission),
 		targets:      make(map[string]targetState),
 	}
 	c.funcRouter = javafunc.NewRouter(functionDeps{
@@ -87,12 +66,38 @@ func New(runtime RuntimeConfig) *Collector {
 	return c
 }
 
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	runtime      RuntimeConfig
+	excludedUIDs map[uint32]bool
+	store        metrix.CollectorStore
+	funcRouter   funcapi.MethodHandler
+
+	now          func() time.Time
+	helper       helper
+	listen       func(network, address string) (net.Listener, error)
+	isTerminal   func() bool
+	scanInterval time.Duration
+
+	// Admission, removal, new observations and the displayed state share one
+	// commit boundary. mu guards everything below.
+	mu          sync.Mutex
+	metrics     *collectorMetrics
+	ingress     *ingest.Store
+	credentials map[tokenHash]admission
+	targets     map[string]targetState
+}
+
+func (c *Collector) Configuration() any { return c.Config }
+
 func (c *Collector) Init(context.Context) error {
 	excluded, err := c.validate()
 	if err != nil {
 		return err
 	}
-	c.excluded = excluded
+	c.excludedUIDs = excluded
 	return nil
 }
 
@@ -101,8 +106,12 @@ func (c *Collector) Check(context.Context) error {
 	return err
 }
 
-func (c *Collector) Configuration() any                          { return c.Config }
 func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(ctx, ready) }
-func (c *Collector) Cleanup(ctx context.Context)                 { c.funcRouter.Cleanup(ctx) }
-func (c *Collector) MetricStore() metrix.CollectorStore          { return c.store }
-func (c *Collector) ChartTemplateYAML() string                   { return charts }
+
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
+
+func (c *Collector) Cleanup(ctx context.Context) { c.funcRouter.Cleanup(ctx) }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
