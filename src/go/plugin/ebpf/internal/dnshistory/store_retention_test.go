@@ -293,6 +293,39 @@ func TestStoreImportsLegacyPolicyWithoutHistoricalCoverage(t *testing.T) {
 	require.NotContains(t, string(saved), `"files"`)
 }
 
+func TestMissingArchiveBeforeFirstReceipt(t *testing.T) {
+	c := newClock()
+	s := storeWithJournal(testDir(t), c, 8)
+	policy := defaultPolicy()
+	policy.RotationDuration = time.Second
+	w := worker{store: s}
+	require.True(t, w.prepare(stateFor(s.Begin(policy))))
+	require.NotNil(t, w.writer)
+	defer w.lease.UnlockAll()
+	defer w.closeWriter()
+
+	// Rotate between inventories. The first file was never in the owner's
+	// baseline, so file identity alone cannot detect its disappearance.
+	first := c.afterWarmup()
+	second := c.step(2 * time.Second)
+	batch := w.applyRecord(&ownerRequest{kind: recordEvents, events: []dns.Event{
+		transaction(first, "missing.example"), transaction(second, "remaining.example"),
+	}})
+	require.NoError(t, batch.err)
+	require.Zero(t, batch.receipt.settled())
+	require.NoError(t, w.writer.(interface{ Flush() error }).Flush())
+	files, err := filepath.Glob(filepath.Join(s.Dir(), "*", "dns@*.journal"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.NoError(t, os.Rename(files[0], filepath.Join(t.TempDir(), "moved.journal")))
+
+	finish := w.applyRecord(&ownerRequest{kind: recordFinish})
+	require.NoError(t, finish.err)
+	require.Equal(t, uint64(1), w.retained.Rows)
+	require.Equal(t, uint64(2), finish.receipt.Uncertain)
+	require.Zero(t, finish.receipt.Synced)
+}
+
 func TestStoreDeletionRevokesProofEvenWhenAnAppendMaintainsRows(t *testing.T) {
 	dir := testDir(t)
 	c := newClock()

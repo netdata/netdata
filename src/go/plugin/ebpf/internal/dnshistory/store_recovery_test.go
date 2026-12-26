@@ -137,6 +137,67 @@ func TestStoreOpenStallAndRecoveryAreIsolatedFromCapture(t *testing.T) {
 	assert.Equal(t, StateVerified, s.Coverage(t.Context(), healthyStart, healthyEnd).State)
 }
 
+// Return the real writer's non-admission error before accepting the next event.
+type busyHistoryWriter struct {
+	streamWriter
+	full int
+}
+
+func (b *busyHistoryWriter) Write(e dns.Event) error {
+	if b.full > 0 {
+		b.full--
+		return eventjournal.ErrQueueFull
+	}
+	return b.streamWriter.Write(e)
+}
+
+func TestWriterPressurePreservesSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		full       int
+		failSync   bool
+		wantSynced uint64
+	}{
+		{name: "transient", full: 1},
+		{name: "persistent", full: 2, wantSynced: 1},
+		{name: "failed sync", full: 2, failSync: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock()
+			s := storeWithJournal(testDir(t), c, 8)
+			w := worker{store: s}
+			require.True(t, w.prepare(stateFor(s.Begin(defaultPolicy()))))
+			require.NotNil(t, w.writer)
+			defer w.lease.UnlockAll()
+			defer w.closeWriter()
+			at := c.afterWarmup()
+			if tc.failSync {
+				w.writer = &failInventoryAfterWrite{streamWriter: w.writer}
+			}
+			require.True(t, w.write(transaction(at, "before.example")))
+			busy := &busyHistoryWriter{streamWriter: w.writer, full: tc.full}
+			w.writer = busy
+			reply := w.applyRecord(&ownerRequest{kind: recordEvents, events: []dns.Event{transaction(at+1, "next.example")}})
+			require.NoError(t, reply.err)
+			require.Equal(t, tc.wantSynced, reply.receipt.Synced)
+			if tc.failSync {
+				// The first event may be durable. The second never entered the writer.
+				require.Equal(t, uint64(1), reply.receipt.Uncertain)
+				require.Equal(t, uint64(1), reply.receipt.Rejected)
+				require.Zero(t, reply.receipt.Ready)
+				require.Empty(t, s.Proof())
+				return
+			}
+			require.Zero(t, reply.receipt.Rejected+reply.receipt.Uncertain)
+			finish := w.applyRecord(&ownerRequest{kind: recordFinish})
+			require.NoError(t, finish.err)
+			require.Equal(t, uint64(2), finish.receipt.Synced)
+			require.Equal(t, uint64(2), w.retained.Rows)
+			require.Empty(t, s.Proof())
+		})
+	}
+}
+
 type failInventoryAfterWrite struct {
 	streamWriter
 	written bool
@@ -149,10 +210,73 @@ func (f *failInventoryAfterWrite) Write(e dns.Event) error {
 
 func (f *failInventoryAfterWrite) RetentionInventory() (eventjournal.RetentionInventory, error) {
 	if f.written {
-		_ = f.streamWriter.Flush()
+		_, _ = f.streamWriter.RetentionInventory()
 		return eventjournal.RetentionInventory{}, errors.New("test durability unconfirmed")
 	}
 	return f.streamWriter.RetentionInventory()
+}
+
+type failHistoryClose struct{ streamWriter }
+
+func (f failHistoryClose) Close() error {
+	return errors.Join(f.streamWriter.Close(), errors.New("test close failed"))
+}
+
+func TestHistoryOwnerFinalBarrier(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inventoryFails bool
+		closeFails     bool
+	}{
+		"success":          {},
+		"failed inventory": {inventoryFails: true},
+		"failed close":     {closeFails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClock()
+			s := storeWithJournal(testDir(t), c, 0)
+			open := s.open
+			s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+				writer, err := open(ctx, policy)
+				if err != nil {
+					return nil, err
+				}
+				if tc.inventoryFails {
+					return &failInventoryAfterWrite{streamWriter: writer}, nil
+				}
+				if tc.closeFails {
+					return failHistoryClose{writer}, nil
+				}
+				return writer, nil
+			}
+			s.incoming = make(chan *ownerRequest)
+			go s.work()
+			send := func(req ownerRequest) ownerReply {
+				req.reply = make(chan ownerReply, 1)
+				s.incoming <- &req
+				return <-req.reply
+			}
+			at := c.afterWarmup()
+			state := recordingState{Generation: 1, Start: at, Safe: at, Policy: defaultPolicy()}
+			prepared := send(ownerRequest{kind: recordPrepare, state: state})
+			require.NoError(t, prepared.err)
+			require.EqualValues(t, 1, prepared.receipt.Ready)
+			batch := send(ownerRequest{kind: recordEvents, events: []dns.Event{transaction(at, "pending.example")}})
+			require.NoError(t, batch.err)
+			require.Zero(t, batch.receipt.settled())
+			finish := send(ownerRequest{kind: recordFinish})
+			close(s.stop)
+			err := errors.Join(finish.err, s.Finalize(t.Context()))
+			switch {
+			case tc.inventoryFails:
+				require.ErrorContains(t, err, "test durability unconfirmed")
+			case tc.closeFails:
+				require.ErrorContains(t, err, "test close failed")
+			default:
+				require.NoError(t, err)
+				require.Equal(t, uint64(1), finish.receipt.Synced)
+			}
+		})
+	}
 }
 
 func TestStoreAmbiguousWriteIsNotRetried(t *testing.T) {
