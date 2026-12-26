@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -124,9 +125,7 @@ func (s errorServer) request(
 	timeframe ...time.Duration,
 ) *funcapi.FunctionResponse {
 	t.Helper()
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	router := newTestRouter(db)
 	router.deps.(*testDeps).info = ServerInfo{
 		MajorVersion: 16,
@@ -734,7 +733,8 @@ func TestErrorInfo_Failures(t *testing.T) {
 			want:       "functions.error_info.timeout",
 		},
 		"permission": {
-			server: errorServer{missingPermission: true,
+			server: errorServer{
+				missingPermission: true,
 				health: eventSessionState{
 					err: mssqlDriver.Error{
 						Number:  300,
@@ -755,10 +755,35 @@ func TestErrorInfo_Failures(t *testing.T) {
 	}
 }
 
-func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
-	db, mock, err := sqlmock.New()
+// The collation of the server decides which names are equal, so a name that Netdata does not know as system_health can
+// still select it. The answer goes by the name that the server returns.
+func TestErrorReader_NameThatServerResolvesToSystemHealth(t *testing.T) {
+	const wide = "ｓystem_health" // equal for a collation that ignores the width of letters
+	db, mock := newMockDB(t)
+	now := time.Now()
+	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs(wide, errorEventName).
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(now, 0, nil, true, false, now, 0, nil, healthSessionName))
+	mock.ExpectQuery("t.target_name = N'ring_buffer'").WithArgs(healthSessionName).
+		WillReturnRows(sqlmock.NewRows([]string{"target_data"}).AddRow(`<RingBufferTarget truncated="0"/>`))
+	reader := &errorReader{
+		db: db,
+		server: ServerInfo{
+			MajorVersion: majorVersion2022,
+		},
+		log:           logger.New(),
+		sessionName:   wide,
+		useRingBuffer: true,
+	}
+
+	history, err := reader.read(t.Context())
+
 	require.NoError(t, err)
-	defer db.Close()
+	assert.True(t, history.health)
+	assert.Empty(t, history.missing, "the actions of system_health are not read")
+}
+
+func TestErrorInfo_AzureSQLDatabase(t *testing.T) {
+	db, mock := newMockDB(t)
 	mock.ExpectQuery("FROM sys.database_event_sessions AS ses").WithArgs("netdata_errors", errorEventName).
 		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	router := newTestRouter(db)

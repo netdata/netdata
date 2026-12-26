@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,9 +26,7 @@ func TestQueryStoreSupported_AzureSQLDatabaseReportingVersion12(t *testing.T) {
 }
 
 func TestQueryStoreSupported_RespectsContextWhileAnotherProbeRuns(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	db.SetMaxOpenConns(1)
 	mock.MatchExpectationsInOrder(false)
 
@@ -58,13 +55,10 @@ func TestQueryStoreSupported_RespectsContextWhileAnotherProbeRuns(t *testing.T) 
 	assert.False(t, supported)
 	assert.Less(t, time.Since(started), 250*time.Millisecond)
 	assert.Equal(t, errPermissionDenied, <-discoveryDone)
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestQueryStoreColumns_RespectsContextWhileAnotherProbeRuns(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	db.SetMaxOpenConns(2)
 	mock.MatchExpectationsInOrder(false)
 
@@ -90,9 +84,8 @@ func TestQueryStoreColumns_RespectsContextWhileAnotherProbeRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err = store.databaseColumns(ctx, "")
+	_, err := store.databaseColumns(ctx, "")
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(started), 250*time.Millisecond)
 	assert.Equal(t, errPermissionDenied, <-firstDone)
-	require.NoError(t, mock.ExpectationsWereMet())
 }

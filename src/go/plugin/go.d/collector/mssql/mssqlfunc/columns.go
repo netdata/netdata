@@ -30,7 +30,7 @@ func buildTable[T any](columns []valueColumn[T], rows []T, severity func(T) stri
 	return built, data
 }
 
-// Severities that the dashboard has a row color for.
+// Severities of a row. The dashboard emphasizes the text of a notice or a warning.
 const (
 	severityNormal  = "normal"
 	severityNotice  = "notice"
@@ -45,7 +45,7 @@ func rowSeverity(severity string) map[string]any {
 
 const paramSort = "__sort"
 
-// Columns for row links and row colors. The dashboard does not show them.
+// Columns for row links and the severity of a row. The dashboard does not show them.
 const (
 	statementIDColumn = "statementId"
 	planIDColumn      = "planId"

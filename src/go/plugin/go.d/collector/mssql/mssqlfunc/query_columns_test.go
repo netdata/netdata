@@ -22,9 +22,7 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 	}
 
 	t.Run("Query Store without waits", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		expectQueryHistoryDatabases(mock, "it's ]")
 		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 		mock.ExpectQuery(`SELECT TOP 0 \* FROM \[it's \]\]\]\.sys\.query_store_runtime_stats`).
@@ -36,13 +34,10 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 		assert.Equal(t, []string{
 			"queryHash", "query", "totalTime", "calls", "database", "avgTime", "stdevTime", "avgDop",
 		}, ids(cols))
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("Azure SQL Database", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectQuery("sys.database_query_store_options").
 			WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("shop"))
 		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -58,13 +53,10 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"queryHash", "query", "totalLockWait", "calls", "database"}, ids(cols))
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("plan cache", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectQuery("dm_exec_query_stats").WillReturnRows(sqlmock.NewRows([]string{
 			"query_hash", "execution_count", "total_worker_time", "min_worker_time", "total_rows", "avg_duration",
 		}))
@@ -81,9 +73,7 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 }
 
 func TestScanQueryColumns(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	cols := []queryColumn{
 		queryColumns[queryColumnIndex(queryColumns, "query")],
 		queryColumns[queryColumnIndex(queryColumns, "totalTime")],

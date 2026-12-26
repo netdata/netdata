@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -149,7 +148,8 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 		assert.Equal(t, 1, got.blockedSessions)
 		// Between two tries nothing is blocked for some milliseconds, and a sample can hit that.
 		assert.InDelta(t, 12, got.blockingTime.Seconds(), 3)
-		assert.Less(t, got.longestWait, 4*time.Second, "every wait of the client is short")
+		// One try waits for 3 seconds, two would be 6. A busy server ends a try a little later.
+		assert.Less(t, got.longestWait, 5*time.Second, "every wait of the client is short")
 	})
 
 	t.Run("a gap filled from reports", func(t *testing.T) {
@@ -158,18 +158,10 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 		}
 		lab.requireNothingOpen(t)
 		h.last = nil
-		eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
 		testBlockedProcessThreshold(t, lab)
-		lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
-ADD EVENT sqlserver.blocked_process_report
+		eventSession := lab.newEventSession(t, `ADD EVENT sqlserver.blocked_process_report
 ADD TARGET package0.event_file (SET filename = N'%[1]s', max_file_size = (5), max_rollover_files = (2))
-WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, eventSession))
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
-			assert.NoError(t, err)
-		})
+WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`)
 		filler := NewGapFiller(h.login.db, h.serverInfo, eventSession)
 		gapOf := func(from, to *sessionhistory.Sample) sessionhistory.Gap {
 			return sessionhistory.Gap{

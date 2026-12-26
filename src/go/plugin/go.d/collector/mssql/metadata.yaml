@@ -3054,7 +3054,7 @@ modules:
                 description: "How long the session had waited when SQL Server found the deadlock."
               - name: Same Pattern
                 type: integer
-                unit: "deadlocks"
+                unit: ""
                 description: "Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified."
               - name: Batch
                 type: string
@@ -3073,7 +3073,7 @@ modules:
                 description: "Name of the transaction."
               - name: Open Transactions
                 type: integer
-                unit: "transactions"
+                unit: ""
                 visibility: hidden
                 description: "Transactions that the session had open."
               - name: Log Used
@@ -3107,11 +3107,11 @@ modules:
                 description: "Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name."
               - name: Deadlocks
                 type: integer
-                unit: "deadlocks"
+                unit: ""
                 description: "Repeated deadlocks: deadlocks in the timeframe with these queries and objects."
               - name: Victims
                 type: integer
-                unit: "sessions"
+                unit: ""
                 description: "Repeated deadlocks: sessions chosen as deadlock victims."
               - name: First
                 type: timestamp

@@ -83,9 +83,7 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 func TestCollector_CleanupClosesEveryPool(t *testing.T) {
 	c := New()
 	for _, pool := range []**sql.DB{&c.db, &c.functionDB, &c.sessionDB} {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectClose()
 		*pool = db
 		defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
@@ -99,13 +97,9 @@ func TestCollector_CleanupClosesEveryPool(t *testing.T) {
 // check too, so it answers while the connection of the other Functions is busy.
 func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T) {
 	c := New()
-	functions, functionsMock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer functions.Close()
+	functions, _ := newMockDB(t)
 	functions.SetMaxOpenConns(1)
-	sessions, sessionsMock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer sessions.Close()
+	sessions, sessionsMock := newMockDB(t)
 	c.functionDB, c.sessionDB = functions, sessions
 	handler := mssqlfunc.NewRouter(functionDeps{
 		collector: c,
@@ -132,8 +126,6 @@ func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T)
 
 	cancel()
 	assert.Equal(t, 499, (<-history).Status)
-	require.NoError(t, sessionsMock.ExpectationsWereMet())
-	require.NoError(t, functionsMock.ExpectationsWereMet())
 }
 
 func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
@@ -169,12 +161,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			metrics, metricsMock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer metrics.Close()
-			sessions, sessionsMock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer sessions.Close()
+			metrics, metricsMock := newMatchingMockDB(t, sqlmock.QueryMatcherEqual)
+			sessions, sessionsMock := newMockDB(t)
 			sessions.SetMaxOpenConns(1)
 			c.db, c.sessionDB = metrics, sessions
 			handler := mssqlfunc.NewRouter(functionDeps{
@@ -207,8 +195,6 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			assert.Contains(t, response.Message, "GRANT "+test.permission+" TO")
 			assert.Zero(t, sessions.Stats().InUse)
 			assert.Equal(t, snapshot, c.currentServerInfo())
-			require.NoError(t, metricsMock.ExpectationsWereMet())
-			require.NoError(t, sessionsMock.ExpectationsWereMet())
 		})
 	}
 }
@@ -237,9 +223,7 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 		"edition follows the function connection":    {engineEditionAzureSQLDatabase, 503, "Azure SQL Database"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			db.SetMaxOpenConns(1)
 			c := New()
 			c.functionDB = db
@@ -257,15 +241,12 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 			assert.Contains(t, resp.Message, tc.message)
 			assert.Equal(t, metrics, c.currentServerInfo())
 			assert.Zero(t, db.Stats().InUse)
-			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
 
 func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	db.SetMaxOpenConns(1)
 	c := New()
 	c.functionDB = db
@@ -280,7 +261,6 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	assert.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
 	assert.Zero(t, db.Stats().InUse)
-	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
@@ -308,9 +288,7 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			db.SetMaxOpenConns(1)
 			c := New()
 			c.functionDB = db
@@ -353,7 +331,6 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 				assert.Contains(t, fmt.Sprint(resp.Data), broken.Message)
 			}
 			assert.Zero(t, db.Stats().InUse)
-			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

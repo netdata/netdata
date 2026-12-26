@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,7 +21,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func callPlanHistory(ctx context.Context, db Queryer, cfg FunctionsConfig, args ...string) *funcapi.FunctionResponse {
@@ -94,43 +91,6 @@ func expectChangedQueries(mock sqlmock.Sqlmock, database string, queries ...[]dr
 	return mock.ExpectQuery(`FROM \[` + database + `\].+query_store_query_text`).WillReturnRows(rows)
 }
 
-func TestQueryPlanAndPlanHistory_MetadataDocumentsFunctions(t *testing.T) {
-	data, err := os.ReadFile("../metadata.yaml")
-	require.NoError(t, err)
-	module, err := collecttest.DecodeMetadataModule(data, "")
-	require.NoError(t, err)
-
-	implemented := map[string]*funcapi.FunctionResponse{
-		queryPlanMethodID: {
-			Columns: queryPlanColumnSet().BuildColumns(),
-		},
-		planHistoryMethodID: {
-			Columns: funcapi.Columns(planHistoryColumns, func(c planHistoryColumn) funcapi.ColumnMeta { return c.ColumnMeta }).
-				BuildColumns(),
-		},
-	}
-	var functions []collecttest.ImplementedFunction
-	for _, method := range Methods() {
-		response, ok := implemented[method.ID]
-		if !ok {
-			continue
-		}
-		columns, err := collecttest.FunctionResponseColumns(response)
-		require.NoError(t, err)
-		functions = append(functions, collecttest.ImplementedFunction{
-			ID:             method.ID,
-			PublicName:     funcapi.FunctionName("mssql", method),
-			Parameters:     method.RequiredParams,
-			AcceptedParams: method.AcceptedParams,
-			Columns:        columns,
-		})
-	}
-	documented := slices.DeleteFunc(module.Functions, func(f collecttest.MetadataFunction) bool {
-		return implemented[f.ID] == nil
-	})
-	assert.NoError(t, collecttest.CheckMetadataFunctionsMatch(documented, functions, true))
-}
-
 // Count attempts too. An unexpected optional read can fail without failing the Function.
 type planHistoryDB struct {
 	*sql.DB
@@ -159,12 +119,8 @@ func (d planHistoryLease) WithFunctionConnection(_ context.Context, read func(Qu
 }
 
 func TestPlanHistory_UnchangedQueryUsesSameConnection(t *testing.T) {
-	pool, discovery, err := sqlmock.New()
-	require.NoError(t, err)
-	defer pool.Close()
-	conn, reads, err := sqlmock.New()
-	require.NoError(t, err)
-	defer conn.Close()
+	pool, discovery := newMockDB(t)
+	conn, reads := newMockDB(t)
 	expectQueryHistoryDatabases(discovery, "shop")
 	reads.ExpectQuery("WHERE one.query_id = @query").WillReturnRows(sqlmock.NewRows(make([]string, 13)))
 	expectChangedQueries(reads, "shop", []driver.Value{7, "0xAA", "SELECT 1", ""}).WithArgs(7)
@@ -173,14 +129,10 @@ func TestPlanHistory_UnchangedQueryUsesSameConnection(t *testing.T) {
 		Method: planHistoryMethodID, Args: []string{"statement:" + statementID("shop", 7)},
 	})
 	assert.Equal(t, planHistoryUnchanged, planHistoryRows(t, response)[0]["Query"])
-	assert.NoError(t, discovery.ExpectationsWereMet())
-	assert.NoError(t, reads.ExpectationsWereMet())
 }
 
 func TestPlanHistory(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	expectQueryHistoryDatabases(mock, "sales", "secret", "shop")
 	const start = 1_749_990_000_000
@@ -289,9 +241,7 @@ func TestPlanHistory(t *testing.T) {
 
 // The runs of a plan that came back within an interval are not counted. Without them there is nothing to rank by.
 func TestPlanHistory_RowsWithoutAveragesComeLast(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "sales", "shop")
 	at := func(milliseconds int64) time.Time { return time.UnixMilli(milliseconds) }
 	expectPlanRuns(mock, "sales", planRunsRows{
@@ -343,9 +293,7 @@ func TestPlanFunctions_TruncatedQuery(t *testing.T) {
 				visible = query
 			}
 			xml := strings.ReplaceAll(testPlanXML(t), "=[@email]", "="+tc.constant)
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatementText(mock, 70, query)
 			expectPlanText(mock, 9, xml)
@@ -386,9 +334,7 @@ func TestPlanHistory_Sort(t *testing.T) {
 		"Last Change": {[]string{"__sort:Last Change"}, []any{"reads more", "waited", "lost its index"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "sales", "shop")
 			expectPlanRuns(mock, "sales", changed(1, 3000, 50, 50, 500), changed(2, 4000, 900, 1, 5))
 			expectChangedQueries(
@@ -412,7 +358,6 @@ func TestPlanHistory_Sort(t *testing.T) {
 			}
 			assert.Equal(t, tc.want, got)
 			assert.Empty(t, response.RowLinks, "Query Plan is turned off")
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -468,9 +413,7 @@ func TestPlanHistory_OneQuery(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(databaseRows(
 				databaseRow{
@@ -526,9 +469,7 @@ func TestPlanHistory_OneQuery(t *testing.T) {
 // The start of a run comes from its end and a duration in microseconds: the last one for the run that ended last, the
 // longest one for the run that ended first.
 func TestPlanHistory_StartOfRuns(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	at := func(seconds int64) time.Time { return time.Unix(seconds, 0) }
 	expectPlanRuns(mock, "shop", planRunsRows{
@@ -562,9 +503,7 @@ func TestPlanHistory_StartOfRuns(t *testing.T) {
 
 // The second statement can find a query gone, or fail. The changes from the other databases stay complete.
 func TestPlanHistory_MissingQueryTexts(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "sales", "secret")
 	expectPlanRuns(mock, "sales", changedPlan(1, 4000, 5, 2), changedPlan(2, 4000, 5, 3))
 	expectChangedQueries(mock, "sales", []driver.Value{1, "0xAA", "still there", ""})
@@ -689,9 +628,7 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 	} {
 		for _, order := range []string{planHistoryExtraTime, planHistoryLastChange} {
 			t.Run(name+"/"+order, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer db.Close()
+				db, mock := newMockDB(t)
 				expectQueryHistoryDatabases(mock, "sales", "shop")
 				expectPlanRuns(mock, "sales", changedPlan(1, 3000, 1, 2))
 				expectChangedQueries(mock, "sales", []driver.Value{1, "0xAA", "earlier database", ""})
@@ -713,9 +650,7 @@ func TestPlanHistory_DisappearingQuery(t *testing.T) {
 
 // The ranking keeps only the best changes while it reads.
 func TestPlanHistory_LimitOfManyQueries(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	const limit = 501
 	var queries []planRunsRows
@@ -766,9 +701,7 @@ func TestPlanHistory_RequestEndsAfterSQL(t *testing.T) {
 	for name, status := range map[string]int{"canceled": 499, "deadline": 504} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer db.Close()
+				db, mock := newMockDB(t)
 				expectQueryHistoryDatabases(mock, "shop")
 				expectPlanRuns(mock, "shop", changedPlan(1, 3000, 1, 2))
 				ctx, cancel := context.WithCancel(t.Context())
@@ -873,9 +806,7 @@ func TestPlanHistory_Errors(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			if tc.prepare != nil {
 				tc.prepare(mock)
 			}
@@ -886,7 +817,6 @@ func TestPlanHistory_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

@@ -526,6 +526,21 @@ func (l *sessionLab) exec(t *testing.T, batch string) {
 	require.NoError(t, err)
 }
 
+// newEventSession creates an event session, which does not run yet. It is dropped at the end of the test. The definition
+// has %[1]s where the name of its file belongs.
+func (l *sessionLab) newEventSession(t *testing.T, definition string) string {
+	t.Helper()
+	name := "nd_it_" + strings.TrimPrefix(l.database, "nd_sessions_")
+	l.exec(t, fmt.Sprintf("USE master; CREATE EVENT SESSION [%[1]s] ON SERVER\n"+definition, name))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := l.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", name))
+		assert.NoError(t, err)
+	})
+	return name
+}
+
 func (l *sessionLab) now(t *testing.T) time.Time {
 	t.Helper()
 	var now time.Time

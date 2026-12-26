@@ -9,7 +9,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
@@ -27,9 +26,7 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, loadedByMetrics := range []bool{false, true} {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer db.Close()
+				db, mock := newMockDB(t)
 
 				c := New()
 				c.functionDB = db
@@ -61,7 +58,6 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 				info := functionDeps{collector: c}.ServerInfo()
 				assert.Equal(t, tc.edition == 8, info.AzureSQLManagedInstance)
 				assert.Nil(t, c.db, "Functions must not open a metrics pool")
-				require.NoError(t, mock.ExpectationsWereMet())
 			}
 		})
 	}

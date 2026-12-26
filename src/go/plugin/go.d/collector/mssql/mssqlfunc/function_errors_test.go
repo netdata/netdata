@@ -12,7 +12,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 )
@@ -112,16 +111,13 @@ func TestRefusedResponse(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			tc.prepare(mock)
 
 			response := (functionTimeout{}).refusedResponse(t.Context(), db, tc.server, tc.permission, errPermissionDenied)
 
 			assert.Equal(t, 403, response.Status)
 			assert.Equal(t, tc.want, response.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -130,9 +126,7 @@ func TestPermissionProbe_Context(t *testing.T) {
 	for name, want := range map[string]int{"deadline": 504, "cancellation": 499} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer db.Close()
+				db, mock := newMockDB(t)
 				mock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errPermissionDenied)
 				mock.ExpectQuery("ORIGINAL_LOGIN").WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 1))
 				ctx, cancel := context.WithCancel(t.Context())
@@ -142,7 +136,6 @@ func TestPermissionProbe_Context(t *testing.T) {
 				}
 				response := callRunningQueries(ctx, &testDeps{db: db}, RunningQueriesConfig{Timeout: confopt.Duration(50 * time.Millisecond)}, "")
 				assert.Equal(t, want, response.Status, response.Message)
-				require.NoError(t, mock.ExpectationsWereMet())
 			})
 		})
 	}

@@ -48,9 +48,7 @@ func TestMSSQLMethods(t *testing.T) {
 // One database that cannot be read must not hide the queries of the others.
 func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 
 		expectTopQueriesHistory(mock,
 			databaseRow{
@@ -123,7 +121,6 @@ func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		assert.True(t, strings.HasSuffix(response.Help, "\n\nNo data from databases where Query Store is off: old."), response.Help)
 		assert.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
 		assert.Len(t, response.RowLinks, 1)
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 
@@ -175,9 +172,7 @@ func TestTopQueries_NamesItsPeriod(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer db.Close()
+				db, mock := newMockDB(t)
 
 				after := time.Unix(0, 0).UTC()
 				if tc.wantAfter > 0 {
@@ -199,7 +194,6 @@ func TestTopQueries_NamesItsPeriod(t *testing.T) {
 				option := response.RequiredParams[0].Options[0]
 				assert.Equal(t, "totalTime", option.ID)
 				assert.Equal(t, tc.wantSort, option.Name)
-				require.NoError(t, mock.ExpectationsWereMet())
 			})
 		})
 	}
@@ -263,9 +257,7 @@ func TestTopQueries_PlanCacheAnswersWithoutQueryStore(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			tc.prepare(mock)
 			// The columns of SQL Server 2008.
 			mock.ExpectQuery(`SELECT TOP 0 \* FROM sys\.dm_exec_query_stats`).WillReturnRows(sqlmock.NewRows([]string{
@@ -296,7 +288,6 @@ func TestTopQueries_PlanCacheAnswersWithoutQueryStore(t *testing.T) {
 			assert.NotContains(t, response.Columns, "Lock Wait", "the plan cache does not know waits")
 			assert.Empty(t, response.RowLinks, "Query Plan reads Query Store only")
 			assert.Equal(t, "Total Time, ran in the last 7 days", response.RequiredParams[0].Options[0].Name)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -311,9 +302,7 @@ func TestTopQueries_CacheFilter(t *testing.T) {
 		"unlimited": {days: -1, label: "all cached plans"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 			mock.ExpectQuery("SELECT TOP 0").WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count", "total_elapsed_time"}))
 			router := newRouter(&testDeps{db: db}, logger.New(), FunctionsConfig{TopQueries: TopQueriesConfig{TimeWindowDays: tc.days}})
@@ -323,7 +312,6 @@ func TestTopQueries_CacheFilter(t *testing.T) {
 			for _, choice := range info.RequiredParams[0].Options {
 				assert.Contains(t, choice.Name, tc.label)
 			}
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -331,9 +319,7 @@ func TestTopQueries_CacheFilter(t *testing.T) {
 // A saved sort can disappear before a refresh. Exercise the declared dispatch path:
 // structured methods would reject this selection before Handle runs.
 func TestTopQueries_SavedSort(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	require.True(t, topQueriesFunctionConfig().RawRequest)
 	require.True(t, topQueriesFunctionConfig().ManagedInfo)
 	router := newTestRouter(db)
@@ -355,14 +341,11 @@ func TestTopQueries_SavedSort(t *testing.T) {
 		invalid := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Args: []string{arg}})
 		assert.Equal(t, 400, invalid.Status)
 	}
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestTopQueries_OneDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectQuery("SELECT COUNT").WillDelayFor(700 * time.Millisecond).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 		mock.ExpectQuery("SELECT TOP 0").WillDelayFor(700 * time.Millisecond).WillReturnRows(sqlmock.NewRows([]string{"query_hash", "execution_count"}))
 		router := newRouter(&testDeps{db: db}, logger.New(), FunctionsConfig{TopQueries: TopQueriesConfig{Timeout: confopt.Duration(time.Second)}})
@@ -370,14 +353,11 @@ func TestTopQueries_OneDeadline(t *testing.T) {
 		response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID})
 		assert.Equal(t, 504, response.Status)
 		assert.Equal(t, time.Second, time.Since(start))
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 
 func TestTopQueries_SourceFollowsQueryStore(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	f := newFuncTopQueries(newTestRouter(db))
 
 	expectTopQueriesHistory(mock, databaseRow{
@@ -397,14 +377,11 @@ func TestTopQueries_SourceFollowsQueryStore(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, fromHistory, source.history != nil)
 	}
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // With the columns known from an earlier request, only the read of the statistics meets the refusal.
 func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	f := newFuncTopQueries(newTestRouter(db))
 	shop := databaseRow{
 		name: "shop",
@@ -436,7 +413,6 @@ func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
 		missingReplica.of("shop"),
 		"SELECT 1",
 	}, texts)
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestTopQueries_Errors(t *testing.T) {
@@ -519,9 +495,7 @@ func TestTopQueries_Errors(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			if tc.prepare != nil {
 				tc.prepare(mock)
 			}
@@ -532,7 +506,6 @@ func TestTopQueries_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -565,9 +538,7 @@ func TestTopQueries_Info(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			tc.prepare(mock)
 
 			response := newTestRouter(db).HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Info: true})
@@ -579,7 +550,6 @@ func TestTopQueries_Info(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tc.want, got)
-			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
