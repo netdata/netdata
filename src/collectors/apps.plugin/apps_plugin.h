@@ -976,10 +976,12 @@ bool OS_FUNCTION(apps_os_read_pid_io)(struct pid_stat *p, void *ptr);
 #if defined(OS_LINUX)
 bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr);
 
-// /proc/PID/cgroup feeds Functions and APPS_LOOKUP, not charts. It is read on every iteration while unknown, for
-// APPS_PID_CGROUP_BURST_READS iterations starting with the one that sees a new process instance or comm change, and
-// otherwise every APPS_PID_CGROUP_REFRESH_SECONDS / update_every iterations (at least one), spread over the PIDs.
-// Reads happen only on iterations whose stat and status reads succeed.
+// /proc/PID/cgroup feeds Functions, APPS_LOOKUP and JVM charts. It is read on every iteration:
+// - while it is unknown;
+// - for APPS_PID_CGROUP_BURST_READS iterations, starting with the one that sees a new process instance or comm change;
+// - for java and docker-init processes when JVM monitoring is enabled.
+// Otherwise it is read every APPS_PID_CGROUP_REFRESH_SECONDS / update_every iterations (at least one), spread over the
+// PIDs. Reads happen only on iterations whose stat and status reads succeed.
 #define APPS_PID_CGROUP_BURST_READS 3
 #define APPS_PID_CGROUP_REFRESH_SECONDS 30
 #endif

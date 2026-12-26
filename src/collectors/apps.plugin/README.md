@@ -290,7 +290,7 @@ You can use the Netdata `processes` function to verify that your `apps_groups.co
     - Current running processes with their `comm`, `cmdline`, and (on Windows) `name` fields
     - The **Category** column shows which group from `apps_groups.conf` each process has been assigned to
     - On Linux, cgroup/container/service enrichment columns show the cgroup status, container or service name, orchestrator, and Kubernetes/Docker/systemd details when available
-    - On Linux, a process's cgroup is read when the process is first seen and when its command name changes, and after that it is re-read at most 30 seconds apart at the configured `update_every` (every collection when `update_every` is longer). Failed or slow collections can delay that refresh. A process moved to another cgroup without changing its command name can show its previous cgroup until that refresh
+    - On Linux, a process's cgroup is read when the process is first seen and when its command name changes, and after that it is re-read at most 30 seconds apart at the configured `update_every` (every collection when `update_every` is longer). When JVM monitoring is enabled, `java` and `docker-init` processes are re-read on every collection. Failed or slow collections can delay a refresh. A process moved to another cgroup without changing its command name can show its previous cgroup until that refresh
     - Resource utilization for each process
 
 3. **Troubleshooting tips**:

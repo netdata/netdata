@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#define NETDATA_APPS_JVM
 #include "../apps_pid.c"
 #include "../apps_pid_match.c"
 #include "../apps_targets.c"
@@ -9,6 +10,9 @@
 #define main apps_plugin_main
 #include "../apps_plugin.c"
 #undef main
+
+bool apps_jvm_enabled = false;
+void apps_jvm_scan_pid(struct pid_stat *p __maybe_unused) {}
 
 static const char *os_cmdline;
 static size_t cmdline_reads;
@@ -397,6 +401,36 @@ static bool test_cgroup_refresh_spread(void) {
     return true;
 }
 
+// JVM charts select their history from these cgroups, so JVM candidates and docker-init are never stale.
+static bool test_cgroup_refresh_jvm(void) {
+    struct {
+        const char *comm;
+        size_t reads; // over 20 iterations without a periodic read, JVM monitoring enabled
+    } cases[] = {{"java", 20}, {"docker-init", 20}, {"javac", 0}, {"systemd", 0}};
+    update_every = 1;
+
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct pid_stat p = {.pid = 65};
+        os_cgroup = "/system.slice/d.service";
+        global_iterations_counter = 100;
+        update_pid_comm(&p, cases[i].comm);
+        CHECK(cgroup_reads_between(&p, 100, 102) == 3);
+        CHECK(cgroup_reads_between(&p, 103, 122) == 0);
+
+        apps_jvm_enabled = true;
+        CHECK(cgroup_reads_between(&p, 103, 122) == cases[i].reads);
+        os_cgroup = "/system.slice/e.service";
+        (void)cgroup_reads_between(&p, 123, 123);
+        CHECK((strcmp(string2str(p.cgroup_path), os_cgroup) == 0) == (cases[i].reads != 0));
+        apps_jvm_enabled = false;
+
+        string_freez(p.cgroup_path);
+        clear_identity(&p);
+    }
+    os_cgroup = NULL;
+    return true;
+}
+
 static bool collect_at(struct pid_stat *p, size_t iteration) {
     global_iterations_counter = iteration;
     p->read = false;
@@ -436,7 +470,8 @@ static bool test_cgroup_refresh_collection(void) {
 
 int main(void) {
     apps_managers_and_aggregators_init();
-    if(!test_cgroup_refresh_schedule() || !test_cgroup_refresh_spread() || !test_cgroup_refresh_collection())
+    if(!test_cgroup_refresh_schedule() || !test_cgroup_refresh_spread() ||
+       !test_cgroup_refresh_jvm() || !test_cgroup_refresh_collection())
         return 1;
 
     if(!test_refresh_schedule() || !test_staggering_and_initial_failure() ||

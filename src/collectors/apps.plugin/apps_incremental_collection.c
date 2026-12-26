@@ -112,6 +112,12 @@ static inline int incrementally_read_pid_io(struct pid_stat *p, void *ptr) {
 
 #if defined(OS_LINUX)
 static bool apps_pid_cgroup_read_due(const struct pid_stat *p) {
+#ifdef NETDATA_APPS_JVM
+    // JVM charts pick their history from the cgroups of the JVM and its docker-init parent, read in the same scan.
+    if(unlikely(apps_jvm_enabled) && p->comm_orig &&
+       (!string_strcmp(p->comm_orig, "java") || !string_strcmp(p->comm_orig, "docker-init")))
+        return true;
+#endif
     return !p->cgroup_path || p->cgroup_burst_reads || global_iterations_counter >= p->cgroup_next_read_iteration;
 }
 
