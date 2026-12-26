@@ -6,6 +6,8 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,12 +18,10 @@ import (
 )
 
 func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	createQueryStoreDatabase(t, openAdmin(t))
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
-			c := New()
-			c.DSN = getDSN(t)
-			require.NoError(t, c.Init(context.Background()))
-			defer c.Cleanup(context.Background())
+			c := newServerCollector(t)
 			require.NoError(t, c.Check(context.Background()))
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -38,46 +38,37 @@ func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
 	}
 }
 
-func TestIntegration_RunningQueriesUsesOneConnection(t *testing.T) {
-	checkOneConnection(t, "running-queries")
+// The other Functions take a connection from the pool for each read.
+func TestIntegration_FunctionsUseOneConnection(t *testing.T) {
+	for _, method := range []string{"running-queries", "deadlock-info", "error-info"} {
+		t.Run(method, func(t *testing.T) {
+			c := newServerCollector(t)
+			require.NoError(t, c.Check(t.Context()))
+
+			// Any return to the pool between the version probe and the last read forces a new connection.
+			pool := functionPool(c, method)
+			pool.SetMaxIdleConns(0)
+			for calls := int64(1); calls <= 2; calls++ {
+				response := callFunction(t.Context(), c.funcRouter, method)
+				require.Equal(t, 200, response.Status, response.Message)
+				stats := pool.Stats()
+				assert.Zero(t, stats.InUse)
+				assert.Equal(t, calls, stats.MaxIdleClosed)
+			}
+		})
+	}
 }
 
-func TestIntegration_DeadlockInfoUsesOneConnection(t *testing.T) {
-	checkOneConnection(t, "deadlock-info")
-}
-
-func TestIntegration_ErrorInfoUsesOneConnection(t *testing.T) {
-	checkOneConnection(t, "error-info")
-}
-
-func checkOneConnection(t *testing.T, method string) {
-	t.Helper()
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(t.Context())
-	require.NoError(t, c.Check(t.Context()))
-
-	// Any return to the pool between the version probe and the last read forces a new connection.
-	pool := c.functionDB
+// functionPool returns the connections that a Function uses.
+func functionPool(c *Collector, method string) *sql.DB {
 	if method == "running-queries" {
-		pool = c.sessionDB
+		return c.sessionDB
 	}
-	pool.SetMaxIdleConns(0)
-	for calls := int64(1); calls <= 2; calls++ {
-		response := callFunction(t.Context(), c.funcRouter, method)
-		require.Equal(t, 200, response.Status, response.Message)
-		stats := pool.Stats()
-		assert.Zero(t, stats.InUse)
-		assert.Equal(t, calls, stats.MaxIdleClosed)
-	}
+	return c.functionDB
 }
 
 func TestIntegration_MetricsDoNotWaitForFunctions(t *testing.T) {
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(context.Background()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, c.Check(context.Background()))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -108,23 +99,22 @@ func TestIntegration_MetricsDoNotWaitForFunctions(t *testing.T) {
 }
 
 func TestIntegration_FunctionPoolConcurrentFirstUse(t *testing.T) {
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(context.Background()))
-	defer c.Cleanup(context.Background())
+	createQueryStoreDatabase(t, openAdmin(t))
+	c := newServerCollector(t)
 	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Init must not dial")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	start := make(chan struct{})
-	done := make(chan *funcapi.FunctionResponse, 3)
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	methods := slices.DeleteFunc(functionIDs(), func(method string) bool { return method == "running-queries" })
+	done := make(chan *funcapi.FunctionResponse, len(methods))
+	for _, method := range methods {
 		go func() {
 			<-start
 			done <- callFunction(ctx, c.funcRouter, method)
 		}()
 	}
 	close(start)
-	for range 3 {
+	for range methods {
 		response := <-done
 		assert.Equal(t, 200, response.Status, response.Message)
 	}
@@ -134,18 +124,12 @@ func TestIntegration_FunctionPoolConcurrentFirstUse(t *testing.T) {
 }
 
 func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
-			c := New()
-			c.DSN = getDSN(t)
-			require.NoError(t, c.Init(context.Background()))
-			defer c.Cleanup(context.Background())
+			c := newServerCollector(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			pool := c.functionDB
-			if method == "running-queries" {
-				pool = c.sessionDB
-			}
+			pool := functionPool(c, method)
 			busy, err := pool.Conn(ctx)
 			require.NoError(t, err)
 			defer busy.Close()
@@ -169,19 +153,14 @@ func TestIntegration_FunctionPoolWaitCancellation(t *testing.T) {
 // A request can wait for another Function longer than the metrics timeout,
 // without exhausting its own budget or borrowing the metrics connection.
 func TestIntegration_FunctionTimeoutIndependentOfMetrics(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	createQueryStoreDatabase(t, openAdmin(t))
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
-			c := New()
-			c.DSN = getDSN(t)
-			require.NoError(t, c.Init(context.Background()))
-			defer c.Cleanup(context.Background())
+			c := newServerCollector(t)
 			c.Timeout = confopt.Duration(10 * time.Millisecond)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			pool := c.functionDB
-			if method == "running-queries" {
-				pool = c.sessionDB
-			}
+			pool := functionPool(c, method)
 			busy, err := pool.Conn(ctx)
 			require.NoError(t, err)
 			done := make(chan error, 1)

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	topologyv1 "github.com/netdata/netdata/go/plugins/pkg/topology/v1"
 )
 
@@ -235,4 +238,48 @@ func decodeTestJSON(t *testing.T, input string) any {
 		t.Fatalf("decode test JSON: %v", err)
 	}
 	return payload
+}
+
+func TestCheckSuccess(t *testing.T) {
+	tests := map[string]struct {
+		response string
+		wantErr  bool
+	}{
+		"rows": {
+			response: `{"status":200,"type":"table","columns":{},"data":[[1]]}`,
+		},
+		"no rows": {
+			response: `{"status":200,"type":"table","columns":{},"data":[]}`,
+		},
+		"error status": {
+			response: `{"status":500,"errorMessage":"query failed"}`,
+			wantErr:  true,
+		},
+		"error message with status 200": {
+			response: `{"status":200,"errorMessage":"query failed"}`,
+			wantErr:  true,
+		},
+		"no status": {
+			response: `{"data":[]}`,
+			wantErr:  true,
+		},
+		"no object": {
+			response: `[]`,
+			wantErr:  true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var payload any
+			require.NoError(t, json.Unmarshal([]byte(test.response), &payload))
+
+			err := checkSuccess(payload)
+
+			if test.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
 }

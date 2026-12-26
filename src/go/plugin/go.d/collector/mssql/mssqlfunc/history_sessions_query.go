@@ -198,6 +198,40 @@ func (q sessionQuery) read(
 	return scans, nil
 }
 
+// The SDK pads facet options with values from the entire file. When
+// several filters are present it also ignores a facet's own filter while
+// counting it. Neither source proves that a sample was committed.
+func filterSessionFacets(raw map[string]any, committed map[string]bool) bool {
+	facets, _ := raw["facets"].([]any)
+	chart, _ := raw["histogram"].(map[string]any)
+	if facets == nil {
+		facets, _ = raw["facets_delta"].([]any)
+		chart, _ = raw["histogram_delta"].(map[string]any)
+	}
+	histogram, _ := chart["id"].(string)
+	var refresh bool
+	for _, item := range facets {
+		facet := item.(map[string]any)
+		key := facet["id"].(string)
+		options := facet["options"].([]any)
+		kept := options[:0]
+		for _, entry := range options {
+			option := entry.(map[string]any)
+			count := option["count"].(uint64)
+			id := option["id"].(string)
+			if count == 0 || key == sessionhistory.FieldSampleID && !committed[id] {
+				refresh = refresh || key == histogram || count > 0
+				continue
+			}
+			option["order"] = len(kept) + 1
+			kept = append(kept, option)
+		}
+		clear(options[len(kept):])
+		facet["options"] = kept
+	}
+	return refresh
+}
+
 // Delta analysis uses only matching rows. Full SDK charts also include the
 // file vocabulary and every selected value, even internal sample IDs. For
 // a full window use a tail from the epoch so the row limit cannot stop the

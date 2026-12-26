@@ -28,6 +28,8 @@ if [ -z "$PROXYSQL_CID" ]; then
   exit 1
 fi
 
+# call_function in lib.sh uses PLUGIN.
+# shellcheck disable=SC2034
 PLUGIN=(
   docker run --rm -i
   --network "container:${PROXYSQL_CID}"

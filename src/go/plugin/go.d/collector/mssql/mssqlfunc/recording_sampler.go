@@ -27,16 +27,14 @@ const (
 // SessionSampler reads samples for the session history: what runs, what is blocked, and by whom. It uses the reads and
 // rules of Running Queries, so both agree on who blocks whom.
 type SessionSampler struct {
-	db         *sql.DB
-	serverInfo ServerInfoFunc
+	db *sql.DB
 }
 
 // NewSessionSampler returns a sampler. The server behind an address can change between two statements when db connects
 // again. So every sample uses one connection and reads the version of its server.
-func NewSessionSampler(db *sql.DB, serverInfo ServerInfoFunc) *SessionSampler {
+func NewSessionSampler(db *sql.DB) *SessionSampler {
 	return &SessionSampler{
-		db:         db,
-		serverInfo: serverInfo,
+		db: db,
 	}
 }
 
@@ -70,7 +68,7 @@ type sampledServer struct {
 	parallelWorkers int // of these, the workers of parallel queries
 }
 
-func readSampledServer(ctx context.Context, db Queryer, serverInfo ServerInfoFunc) (sampledServer, error) {
+func readSampledServer(ctx context.Context, db Queryer) (sampledServer, error) {
 	var server sampledServer
 	var name, version sql.NullString
 	var threshold sql.NullInt64
@@ -88,7 +86,7 @@ func readSampledServer(ctx context.Context, db Queryer, serverInfo ServerInfoFun
 		Duration: time.Duration(threshold.Int64) * time.Second,
 		Known:    threshold.Valid,
 	}
-	server.info = serverInfo(version.String, edition)
+	server.info = NewServerInfo(version.String, edition)
 	return server, nil
 }
 
@@ -103,7 +101,7 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 		return fail(fmt.Errorf("connecting: %w", err))
 	}
 	defer func() { _ = conn.Close() }()
-	server, err := readSampledServer(ctx, conn, s.serverInfo)
+	server, err := readSampledServer(ctx, conn)
 	if err != nil {
 		return fail(fmt.Errorf("reading the state of the server: %w", err))
 	}

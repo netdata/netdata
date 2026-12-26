@@ -174,7 +174,7 @@ func TestCollector_Check(t *testing.T) {
 			require.NoError(t, err)
 
 			// Collection refreshes the version with session counts, without a separate probe.
-			assert.Equal(t, 16, c.currentServerInfo().majorVersion)
+			assert.Equal(t, 16, c.currentServerInfo().MajorVersion)
 			expectHadrEnabled(m, 1)
 			expectAllMetrics(m)
 			require.NoError(t, collectCycle(t, c, t.Context()))

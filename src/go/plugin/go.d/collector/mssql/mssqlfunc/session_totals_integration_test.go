@@ -57,7 +57,7 @@ func TestIntegration_SessionTotals(t *testing.T) {
 	// SQL Server 2022 takes a second or more for the first use of a named time zone, also after this command.
 	t.Run("a transaction on a server that has just started", func(t *testing.T) {
 		lab.open(t, "idle").exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
-		lab.exec(t, "DBCC FREESYSTEMCACHE('ALL') WITH NO_INFOMSGS")
+		lab.run(t, "DBCC FREESYSTEMCACHE('ALL') WITH NO_INFOMSGS")
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 		defer cancel()
 		var seconds int64

@@ -183,7 +183,7 @@ else:
         if field:
             field_to_idx[field] = idx
 
-for required in ("row_id", "deadlock_id", "process_id", "is_victim", "lock_mode", "lock_status", "query_text", "wait_resource", "database"):
+for required in ("Row ID", "Deadlock ID", "Process ID", "Victim", "Lock Mode", "Lock Status", "Query", "Wait Resource", "Database"):
     if required not in field_to_idx:
         raise SystemExit("missing expected column: {}".format(required))
 
@@ -198,40 +198,40 @@ def get_value(row, field):
 def norm(val):
     return "" if val is None else str(val).strip()
 
-has_waiting = any(str(get_value(row, "lock_status")).upper() == "WAITING" for row in data)
+has_waiting = any(str(get_value(row, "Lock Status")).upper() == "WAITING" for row in data)
 if not has_waiting:
     raise SystemExit("no WAITING lock_status found in deadlock-info output")
 
 table_pattern = re.compile(r"deadlock_(a|b)", re.IGNORECASE)
-has_expected_query = any(table_pattern.search(str(get_value(row, "query_text"))) for row in data)
+has_expected_query = any(table_pattern.search(str(get_value(row, "Query"))) for row in data)
 if not has_expected_query:
     raise SystemExit("query_text does not reference deadlock tables")
 
-waiting_rows = [row for row in data if norm(get_value(row, "lock_status")).upper() == "WAITING"]
-if any(norm(get_value(row, "wait_resource")) == "" for row in waiting_rows):
+waiting_rows = [row for row in data if norm(get_value(row, "Lock Status")).upper() == "WAITING"]
+if any(norm(get_value(row, "Wait Resource")) == "" for row in waiting_rows):
     raise SystemExit("WAITING rows must include wait_resource")
 
 lock_mode_re = re.compile(r"^((Exclusive|Shared|Intent Exclusive|Intent Shared) \((X|S|IX|IS)\)|[A-Z0-9_-]+)$")
-if any(norm(get_value(row, "lock_mode")) != "" and not lock_mode_re.match(norm(get_value(row, "lock_mode"))) for row in waiting_rows):
+if any(norm(get_value(row, "Lock Mode")) != "" and not lock_mode_re.match(norm(get_value(row, "Lock Mode"))) for row in waiting_rows):
     raise SystemExit("WAITING rows must include a valid lock_mode")
 
 victim_counts = {}
 expected_db = "netdata"
 has_database = False
 for row in data:
-    deadlock_id = norm(get_value(row, "deadlock_id"))
+    deadlock_id = norm(get_value(row, "Deadlock ID"))
     if deadlock_id == "":
         raise SystemExit("deadlock_id missing from deadlock-info output")
-    process_id = norm(get_value(row, "process_id"))
+    process_id = norm(get_value(row, "Process ID"))
     if process_id == "":
         raise SystemExit("process_id missing from deadlock-info output")
-    row_id = norm(get_value(row, "row_id"))
+    row_id = norm(get_value(row, "Row ID"))
     if row_id != "{}:{}".format(deadlock_id, process_id):
         raise SystemExit("row_id {} does not match deadlock_id/process_id".format(row_id))
     victim_counts.setdefault(deadlock_id, 0)
-    if norm(get_value(row, "is_victim")).lower() == "true":
+    if norm(get_value(row, "Victim")).lower() == "true":
         victim_counts[deadlock_id] += 1
-    db_val = norm(get_value(row, "database")).lower()
+    db_val = norm(get_value(row, "Database")).lower()
     if db_val:
         has_database = True
         if db_val != expected_db:
@@ -341,7 +341,7 @@ else:
         if field:
             field_to_idx[field] = idx
 
-for required in ("errorNumber", "errorMessage"):
+for required in ("Error Number", "Error Message"):
     if required not in field_to_idx:
         raise SystemExit("missing expected column: {}".format(required))
 
@@ -349,8 +349,8 @@ data = doc.get("data") or []
 if not data:
     raise SystemExit("error-info returned no rows")
 
-err_idx = field_to_idx["errorMessage"]
-num_idx = field_to_idx["errorNumber"]
+err_idx = field_to_idx["Error Message"]
+num_idx = field_to_idx["Error Number"]
 def normalize(val):
     return "" if val is None else str(val)
 
@@ -565,7 +565,10 @@ verify_deadlock_info
 capture_statement_history_states
 disable_statement_history_consumers
 
-error_output="$(run_function mysql error-info '__job:local' 'false')"
+# Without the consumers the Function must answer with an error, which run_function does not accept.
+error_output="$WORKDIR/mysql-error-info.json"
+call_function mysql error-info '__job:local' > "$error_output"
+validate "$error_output"
 assert_error_info_not_enabled "$error_output"
 
 run_top_queries mysql

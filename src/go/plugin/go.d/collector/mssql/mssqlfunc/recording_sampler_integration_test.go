@@ -23,7 +23,7 @@ func TestIntegration_SessionSampler(t *testing.T) {
 	permission := lab.info.serverStatePermission()
 	granted, refused := lab.newLogin(t), lab.newLogin(t)
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
-	sampler := NewSessionSampler(granted.db, func(string, int) ServerInfo { return lab.info })
+	sampler := NewSessionSampler(granted.db)
 
 	byApp := func(sessions []sessionhistory.Session) map[string]sessionhistory.Session {
 		out := make(map[string]sessionhistory.Session)
@@ -121,7 +121,7 @@ OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 	})
 
 	t.Run("a login without the grant", func(t *testing.T) {
-		_, _, err := NewSessionSampler(refused.db, func(string, int) ServerInfo { return lab.info }).Read(t.Context())
+		_, _, err := NewSessionSampler(refused.db).Read(t.Context())
 		require.Error(t, err)
 		reason, _ := ReadFailure(err)
 		assert.Equal(t, "the login has no permission", reason)

@@ -306,7 +306,7 @@ func TestSessionHistory(t *testing.T) {
 				"selections": map[string]any{"server": []string{"prod"}},
 			})
 			require.Equal(t, 200, response.Status, response.Message)
-			return blockingHistoryRows(t, response)
+			return rowsByColumn(t, response)
 		}
 		want := blockers()
 		require.NotEmpty(t, want)

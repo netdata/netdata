@@ -60,15 +60,20 @@ func (u *planUse) add(other planUse) {
 
 // planChange is one or more changes of a query from one plan to another.
 type planChange struct {
-	database    string
-	queryID     int64
-	statementID int64 // group of queries with the same hash and full SQL text
-	hash        string
+	database string
+	queryID  int64
+	changedQuery
+	changes  int64
+	last     time.Time // when the first run after the latest change ended
+	old, new planUse   // the uses before and after the changes, added up
+}
+
+// changedQuery tells what a query is. It is read only for the best changes.
+type changedQuery struct {
+	statementID int64  // group of queries with the same hash and full SQL text
+	hash        string // empty until the query is read
 	query       planQueryText
 	procedure   string
-	changes     int64
-	last        time.Time // when the first run after the latest change ended
-	old, new    planUse   // the uses before and after the changes, added up
 }
 
 func (c planChange) statement() queryStoreStatement {

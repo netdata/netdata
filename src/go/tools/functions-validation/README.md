@@ -118,6 +118,9 @@ Save the JSON body of a successful data response as `/tmp/pg.json`, then run fro
 (cd src/go && go run ./tools/functions-validation/validate --input /tmp/pg.json --min-rows 1)
 ```
 
+An error response matches the schema, too. `--min-rows` rejects it, and so does `--require-success` when a response may
+have no rows.
+
 ## MSSQL SQL and timeout checks
 
 Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read permissions, then run from
@@ -207,8 +210,8 @@ A script also runs on its own. The matrix scripts repeat one database for severa
 - Ports are free ports of `127.0.0.1`, selected for each run. The databases have fixed test passwords, so do not publish
   their ports on other interfaces.
 - The plugin uses state and stock configuration directories in the workspace, not those of an installed Netdata Agent.
-- The scripts validate the schema and check that Functions return rows. The MySQL and SQL Server scripts also cause
-  deadlocks and errors and check what the Functions report about them.
+- The scripts validate the schema, require a success status and check that Functions return rows. The MySQL and SQL
+  Server scripts also cause deadlocks and errors and check what the Functions report about them.
 - The containers and volumes are removed at the end. The workspace is removed on success and kept after a failure. The
   images stay.
 

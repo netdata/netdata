@@ -204,7 +204,7 @@ run_info_method() {
   local method="$2"
   local output="$WORKDIR/${module}-${method}-info.json"
   call_function "$module" "$method" info > "$output" || return
-  validate "$output"
+  validate "$output" --require-success
 }
 
 run_info() {
@@ -212,7 +212,7 @@ run_info() {
   run_info_method "$module" "top-queries"
 }
 
-# Call a Function, validate its response and print the path of the saved response.
+# Call a Function that must succeed, validate its response and print the path of the saved response.
 run_function() {
   local module="$1"
   local method="$2"
@@ -222,9 +222,9 @@ run_function() {
 
   call_function "$module" "$method" "$args" > "$output" || return
   if [ "$require_rows" = "true" ]; then
-    validate "$output" --min-rows 1 || return
+    validate "$output" --require-success --min-rows 1 || return
   else
-    validate "$output" || return
+    validate "$output" --require-success || return
   fi
 
   echo "$output"
@@ -240,7 +240,7 @@ run_running_queries() {
   local min_rows="${2:-1}"
   local output="$WORKDIR/${module}-running-queries.json"
   call_function "$module" running-queries __job:local > "$output" || return
-  validate "$output" --min-rows "$min_rows"
+  validate "$output" --require-success --min-rows "$min_rows"
 }
 
 has_min_rows() {

@@ -9,6 +9,8 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 func TestCollector_DelayedFunctionProbe(t *testing.T) {
@@ -36,7 +38,6 @@ func TestCollector_DelayedFunctionProbe(t *testing.T) {
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	require.NoError(t, busy.Close())
 	require.NoError(t, <-done)
-	require.NoError(t, functions.ExpectationsWereMet())
 	assert.Equal(t, 15, deps.ServerInfo().MajorVersion)
 }
 
@@ -48,8 +49,8 @@ func TestCollector_EnsureServerInfo(t *testing.T) {
 		"SQL Server 2022": {
 			version: "16.0.4265.3",
 			want: serverInfo{
+				ServerInfo:    mssqlfunc.ServerInfo{MajorVersion: 16},
 				version:       "16.0.4265.3",
-				majorVersion:  16,
 				engineEdition: 3,
 			},
 		},

@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -150,73 +151,6 @@ func TestCollector_ActiveSessions(t *testing.T) {
 	}
 }
 
-func TestCollector_OptionalFailureOmitsMeasurements(t *testing.T) {
-	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
-	expectRequired(m)
-	m.ExpectQuery(queryActiveSessions).
-		WillReturnRows(activeSessionRows().AddRow(51, true, "").RowError(0, errors.New("connection reset")))
-	m.ExpectQuery(querySchedulers).WillReturnError(errors.New("permission denied"))
-	m.ExpectQuery(queryTempdbSpace).WillReturnError(errors.New("permission denied"))
-	expectBackupAccess(m, 0)
-	expectJobInventory(m).WillReturnRows(jobRows())
-	expectReplication(m)
-	expectLocks(m)
-	require.NoError(t, collectCycle(t, c, t.Context()))
-
-	reader := c.MetricStore().Read()
-	for _, name := range []string{"active_sessions", "worker_threads", "tasks_waiting", "tempdb_space"} {
-		_, ok := reader.MeasureSet(name, nil)
-		assert.False(t, ok, name)
-	}
-	_, hasCPU := reader.Value("cpu_user_ms", nil)
-	assert.False(t, hasCPU)
-	_, ok := reader.Value("user_connections", nil)
-	assert.True(t, ok)
-}
-
-func TestCollector_OptionalChartsGapAfterFirstSample(t *testing.T) {
-	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
-	engine := collecttest.NewChartEngine(t, c)
-	for i, available := range []bool{false, true, false, false, true} {
-		expectRequired(m)
-		if available {
-			expectOptional(m)
-		} else {
-			for _, q := range []string{queryActiveSessions, querySchedulers, queryTempdbSpace, queryBackupAccess} {
-				m.ExpectQuery(q).WillReturnError(errors.New("permission denied"))
-			}
-		}
-		expectJobInventory(m).WillReturnRows(jobRows())
-		expectReplication(m)
-		expectLocks(m)
-		plan := collecttest.CollectPlan(t, c, engine)
-		for _, chart := range []string{"active_sessions", "tasks_waiting", "worker_threads", "worker_thread_utilization", "tempdb_space"} {
-			seen := false
-			for _, action := range plan.Actions {
-				update, ok := action.(chartengine.UpdateChartAction)
-				if !ok || !strings.Contains(update.ChartID, chart) {
-					continue
-				}
-				seen = true
-				require.NotEmpty(t, update.Values)
-				if available && chart == "worker_thread_utilization" {
-					require.Len(t, update.Values, 1)
-					used := update.Values[0]
-					assert.Equal(t, "used", used.Name)
-					assert.True(t, used.IsFloat)
-					assert.Equal(t, 100.0*95/576, used.Float64)
-				}
-				for _, v := range update.Values {
-					assert.Equal(t, !available, v.IsEmpty, "sample %d, chart %s dimension %s", i, chart, v.Name)
-				}
-			}
-			assert.Equal(t, i > 0, seen, "sample %d, chart %s", i, chart)
-		}
-	}
-}
-
 func TestCollector_WorkerUtilization(t *testing.T) {
 	c, m := mockCollector(t)
 	for _, sample := range []struct {
@@ -325,6 +259,82 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			assert.Equal(t, want, got.Values, name)
+		}
+	}
+}
+
+func TestCollector_OptionalQuerySamples(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+	for i, sec := range []int64{100, 110, 120, 130, 165, 175} {
+		expectRequired(m)
+		available := i == 1 || i == 5
+		if available {
+			expectOptional(m)
+		} else {
+			if i == 3 {
+				m.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows())
+			} else {
+				m.ExpectQuery(queryActiveSessions).WillReturnError(errors.New("absent"))
+			}
+			for _, q := range []string{querySchedulers, queryTempdbSpace, queryBackupAccess} {
+				m.ExpectQuery(q).WillReturnError(errors.New("absent"))
+			}
+		}
+		expectJobInventory(m).WillReturnRows(jobRows())
+		expectReplication(m)
+		expectLocks(m)
+		frames := chartSamples(t, collecttest.CollectPlan(t, c, engine), sec)
+		require.NotEmpty(t, frames["user_connections"])
+		require.Equal(t, available, frames["cpu_usage"] != "")
+		switch {
+		case i == 0:
+			for _, id := range []string{"worker_threads", "worker_thread_utilization", "tasks_waiting", "active_sessions", "tempdb_space"} {
+				require.NotContains(t, frames, id)
+			}
+		case available:
+			require.Contains(t, frames["worker_threads"], "SET 'active' = 95\n")
+		default:
+			require.Equal(t, "SET 'active' = \n", frames["worker_threads"])
+			require.Equal(t, "SET 'used' = \n", frames["worker_thread_utilization"])
+			require.Equal(t, "SET 'cpu' = \nSET 'worker_thread' = \n", frames["tasks_waiting"])
+			require.Equal(t, 5, strings.Count(frames["tempdb_space"], " = \n"))
+			ending := " = \n"
+			if i == 3 {
+				ending = " = 0\n"
+			}
+			require.Equal(t, len(activities), strings.Count(frames["active_sessions"], ending))
+		}
+	}
+}
+
+func TestCollector_WorkerCountsAdmitUnavailableUtilization(t *testing.T) {
+	c, m := mockCollector(t)
+	e := collecttest.NewChartEngine(t, c)
+	for i, limit := range []int{0, -1, 576} {
+		if limit < 0 {
+			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("scheduler unavailable"))
+		} else {
+			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(100, 200, 1, 1, 2, 95, limit, serverStart))
+		}
+		require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+			c.metrics.instance.userConnections.Observe(5)
+			err := c.collectSchedulers(ctx)
+			if limit >= 0 {
+				return err
+			}
+			require.Error(t, err)
+			return nil
+		}))
+		plan, err := e.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+		require.NoError(t, err)
+		frames := chartSamples(t, plan.Plan(), 100+int64(i)*10)
+		require.NoError(t, plan.Commit())
+		if limit > 0 {
+			require.Contains(t, frames["worker_thread_utilization"], "SET 'used' = 16")
+		} else {
+			require.Equal(t, "SET 'used' = \n", frames["worker_thread_utilization"])
 		}
 	}
 }

@@ -26,6 +26,9 @@ const (
 
 const errorInfoMethodID = "error-info"
 
+// errorInfoColNumber is the default sort column.
+const errorInfoColNumber = "Error Number"
+
 // errorInfoColumn defines a column for the error-info function.
 type errorInfoColumn struct {
 	funcapi.ColumnMeta
@@ -39,7 +42,7 @@ func errorInfoColumnSet(cols []errorInfoColumn) funcapi.ColumnSet[errorInfoColum
 var errorInfoColumns = []errorInfoColumn{
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "digest",
+			Name:      "Digest",
 			Tooltip:   "Normalized hash of the query for grouping similar statements",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  true,
@@ -50,7 +53,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "query",
+			Name:      "Query",
 			Tooltip:   "The SQL statement that caused the error",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  true,
@@ -63,7 +66,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "schema",
+			Name:     "Schema",
 			Tooltip:  "Database/schema where the error occurred",
 			Type:     funcapi.FieldTypeString,
 			Sortable: true,
@@ -73,7 +76,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "errorNumber",
+			Name:      errorInfoColNumber,
 			Tooltip:   "MySQL error number (MYSQL_ERRNO)",
 			Type:      funcapi.FieldTypeInteger,
 			Sortable:  true,
@@ -89,7 +92,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "sqlState",
+			Name:     "SQL State",
 			Tooltip:  "5-character SQLSTATE error code",
 			Type:     funcapi.FieldTypeString,
 			Sortable: true,
@@ -99,7 +102,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "errorMessage",
+			Name:      "Error Message",
 			Tooltip:   "The error message text",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  false,
@@ -197,7 +200,7 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 		Help:              "Recent SQL errors from performance_schema statement history tables",
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: "errorNumber",
+		DefaultSortColumn: errorInfoColNumber,
 	}
 }
 
@@ -223,7 +226,7 @@ func mysqlErrorAttributionColumns() []topQueriesColumn {
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "errorAttribution",
-				Tooltip:   "Source of error data (enabled, not_enabled, no_data)",
+				Tooltip:   "Error Attribution",
 				Type:      funcapi.FieldTypeString,
 				Visible:   true,
 				Transform: funcapi.FieldTransformNone,

@@ -23,6 +23,9 @@ import (
 const deadlockInfoMethodID = "deadlock-info"
 const queryShowEngineInnoDBStatus = "SHOW ENGINE INNODB STATUS;"
 
+// deadlockColTimestamp is the default sort column.
+const deadlockColTimestamp = "Timestamp"
+
 const (
 	deadlockSectionWaiting = "waiting"
 	deadlockSectionHolds   = "holds"
@@ -77,7 +80,7 @@ func deadlockColumnSet(cols []deadlockColumn) funcapi.ColumnSet[deadlockColumn] 
 var deadlockColumns = []deadlockColumn{
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "row_id",
+			Name:      "Row ID",
 			Tooltip:   "Unique identifier for this row",
 			Type:      funcapi.FieldTypeString,
 			Sort:      funcapi.FieldSortAscending,
@@ -91,7 +94,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "timestamp",
+			Name:      deadlockColTimestamp,
 			Tooltip:   "When the deadlock occurred",
 			Type:      funcapi.FieldTypeTimestamp,
 			Sort:      funcapi.FieldSortDescending,
@@ -105,7 +108,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:          "is_victim",
+			Name:          "Victim",
 			Tooltip:       "Whether this transaction was rolled back to resolve the deadlock",
 			Type:          funcapi.FieldTypeString,
 			Visualization: funcapi.FieldVisualPill,
@@ -119,7 +122,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "query_text",
+			Name:      "Query",
 			Tooltip:   "The SQL statement being executed",
 			Type:      funcapi.FieldTypeString,
 			Transform: funcapi.FieldTransformSQL,
@@ -136,7 +139,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "database",
+			Name:     "Database",
 			Tooltip:  "Database where the deadlock occurred",
 			Type:     funcapi.FieldTypeString,
 			Sort:     funcapi.FieldSortAscending,
@@ -149,7 +152,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "lock_mode",
+			Name:     "Lock Mode",
 			Tooltip:  "Type of lock (S=Shared, X=Exclusive, IS/IX=Intent locks)",
 			Type:     funcapi.FieldTypeString,
 			Sort:     funcapi.FieldSortAscending,
@@ -162,7 +165,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:          "lock_status",
+			Name:          "Lock Status",
 			Tooltip:       "Whether the lock was granted or still waiting",
 			Type:          funcapi.FieldTypeString,
 			Visualization: funcapi.FieldVisualPill,
@@ -176,7 +179,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "wait_resource",
+			Name:     "Wait Resource",
 			Tooltip:  "The resource this transaction was waiting to acquire",
 			Type:     funcapi.FieldTypeString,
 			Sort:     funcapi.FieldSortAscending,
@@ -189,7 +192,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "spid",
+			Name:      "Connection ID",
 			Tooltip:   "MySQL thread/connection ID",
 			Type:      funcapi.FieldTypeInteger,
 			Sort:      funcapi.FieldSortAscending,
@@ -203,8 +206,8 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "process_id",
-			Tooltip:  "Transaction identifier from InnoDB",
+			Name:     "Process ID",
+			Tooltip:  "MySQL thread ID of the transaction, or its number in the deadlock when InnoDB reports no thread",
 			Type:     funcapi.FieldTypeString,
 			Sort:     funcapi.FieldSortAscending,
 			Sortable: true,
@@ -216,7 +219,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "deadlock_id",
+			Name:     "Deadlock ID",
 			Tooltip:  "Unique identifier for this deadlock event",
 			Type:     funcapi.FieldTypeString,
 			Sort:     funcapi.FieldSortAscending,
@@ -229,7 +232,7 @@ var deadlockColumns = []deadlockColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "ecid",
+			Name:      "ECID",
 			Tooltip:   "Execution Context ID (SQL Server concept, not used in MySQL)",
 			Type:      funcapi.FieldTypeInteger,
 			Sort:      funcapi.FieldSortAscending,
@@ -342,7 +345,7 @@ func (f *funcDeadlockInfo) buildResponse(status int, message string, rowsData []
 		Message:           message,
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: "timestamp",
+		DefaultSortColumn: deadlockColTimestamp,
 	}
 }
 

@@ -334,7 +334,7 @@ func TestBlockingHistory(t *testing.T) {
 			require.Equal(t, 200, response.Status, response.Message)
 			got := make([]string, 0)
 			ids := make(map[string]bool)
-			for _, row := range blockingHistoryRows(t, response) {
+			for _, row := range rowsByColumn(t, response) {
 				id := row["Row ID"].(string)
 				assert.NotContains(t, ids, id, "the table needs a unique key for each row")
 				ids[id] = true
@@ -494,20 +494,6 @@ func callBlockingHistory(t *testing.T, store *sessionhistory.Store, payload map[
 		Method:  blockingHistoryMethodID,
 		Payload: body,
 	})
-}
-
-func blockingHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
-	t.Helper()
-	var rows []map[string]any
-	for _, values := range response.Data.([][]any) {
-		row := make(map[string]any)
-		require.Len(t, values, len(response.Columns))
-		for name, column := range response.Columns {
-			row[name] = values[column.(map[string]any)["index"].(int)]
-		}
-		rows = append(rows, row)
-	}
-	return rows
 }
 
 func TestBlockingHistory_ReportWindow(t *testing.T) {

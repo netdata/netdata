@@ -20,9 +20,7 @@ import (
 // controlled rows. SQLmock cannot validate aggregation, window ordering or unit conversion.
 // Run with MSSQL_DSN and go test -tags=integration -run TestIntegration_TopQueriesSQL.
 func TestIntegration_TopQueriesSQL(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	defer db.Close()
+	db := openAdmin(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, db.PingContext(ctx))

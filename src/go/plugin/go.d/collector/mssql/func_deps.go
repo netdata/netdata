@@ -26,7 +26,10 @@ func (d functionDeps) WithSession(ctx context.Context, read func(mssqlfunc.Query
 	return withServerConnection(ctx, d.collector.sessionDB, read)
 }
 
-func (d functionDeps) WithFunctionConnection(ctx context.Context, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
+func (d functionDeps) WithFunctionConnection(
+	ctx context.Context,
+	read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo),
+) error {
 	return withServerConnection(ctx, d.collector.functionDB, read)
 }
 
@@ -46,12 +49,12 @@ func withServerConnection(ctx context.Context, db *sql.DB, read func(mssqlfunc.Q
 	if err != nil {
 		return err
 	}
-	read(conn, info.forDiagnostics())
+	read(conn, info.ServerInfo)
 	return nil
 }
 
 func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
-	return d.collector.currentServerInfo().forDiagnostics()
+	return d.collector.currentServerInfo().ServerInfo
 }
 
 func (d functionDeps) EnsureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {

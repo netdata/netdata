@@ -323,7 +323,7 @@ func attributeValue(text, name string) string {
 	return value
 }
 
-func (b *ringBuffer) source(name string, session *eventSession, events recordedEvents) *recordingSource {
+func (b *ringBuffer) coverage(name string, session *eventSession, events eventKind) *eventCoverage {
 	var oldest time.Time
 	for _, event := range b.events {
 		if !event.at.IsZero() && (oldest.IsZero() || event.at.Before(oldest)) {
@@ -333,12 +333,12 @@ func (b *ringBuffer) source(name string, session *eventSession, events recordedE
 	if b.wholeRun || oldest.IsZero() {
 		oldest = session.started
 	}
-	source := newRecordingSource(name, session, oldest, events)
+	coverage := newEventCoverage(name, session, oldest, events)
 	if b.truncated {
-		source.coveredFrom = time.Time{}
-		source.doubt = "SQL Server returned only a part of the ring buffer of its event session."
+		coverage.coveredFrom = time.Time{}
+		coverage.doubt = "SQL Server returned only a part of the ring buffer of its event session."
 	}
-	return source
+	return coverage
 }
 
 // eventSessionSQL returns a query of event sessions for this server. Azure SQL Database has them per database, in views
@@ -402,22 +402,4 @@ func withoutElement(text, name string) string {
 	}
 	out.WriteString(text)
 	return out.String()
-}
-
-// recordedTimeRange returns the timeframe of a request that lists events. A zero time means no limit.
-func recordedTimeRange(params funcapi.RawParams, now time.Time) (after, before time.Time, err error) {
-	after, before, err = requestedTimeRange(params, now, 0)
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	if !params.Has(funcapi.ParamAfter) {
-		after = time.Time{}
-	}
-	// Only an omitted or zero bound means through now. A continuation can name this second or a
-	// later one when the SQL Server clock is ahead. Keep that explicit bound exclusive.
-	raw, _ := params.Text(funcapi.ParamBefore) // requestedTimeRange already validated the integer
-	if raw == "" || raw == "0" {
-		before = time.Time{}
-	}
-	return after, before, nil
 }

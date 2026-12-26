@@ -34,15 +34,13 @@ func queryTableResponse(
 	data := make([][]any, 0, len(notices)+len(rows))
 	text := queryColumnIndex(cols, queryColumnText)
 	for i, notice := range notices {
-		values := make([]any, len(cols), len(cols)+4)
+		values := make([]any, len(cols), len(cols)+queryRowColumns)
 		values[text] = notice
-		data = append(
-			data,
-			append(values, rowSeverity(severityWarning), fmt.Sprintf("warning:%d", i), noStatementID, nil),
-		)
+		id := fmt.Sprintf("warning:%d", i)
+		data = append(data, appendQueryRowValues(values, severityWarning, id, noStatementID, nil))
 	}
 	for _, row := range rows {
-		data = append(data, append(row.values, rowSeverity(severityNormal), row.id, row.statement, row.plan))
+		data = append(data, appendQueryRowValues(row.values, severityNormal, row.id, row.statement, row.plan))
 	}
 	return &funcapi.FunctionResponse{
 		Status:            200,

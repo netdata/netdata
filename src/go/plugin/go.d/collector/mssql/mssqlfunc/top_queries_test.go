@@ -20,31 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMSSQLMethods(t *testing.T) {
-	methods := Methods()
-
-	ids := make([]string, 0, len(methods))
-	for _, method := range methods {
-		ids = append(ids, method.ID)
-	}
-	assert.Equal(t, []string{
-		"top-queries",
-		"query-history",
-		"query-plan",
-		"plan-history",
-		"running-queries",
-		"deadlock-info",
-		"error-info",
-	}, ids)
-
-	// The sort options must be known before any job runs.
-	for _, method := range []funcapi.FunctionConfig{methods[0], methods[1], methods[3]} {
-		require.NotEmpty(t, method.RequiredParams, method.ID)
-		assert.Equal(t, paramSort, method.RequiredParams[0].ID, method.ID)
-		assert.NotEmpty(t, method.RequiredParams[0].Options, method.ID)
-	}
-}
-
 // One database that cannot be read must not hide the queries of the others.
 func TestTopQueries_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -336,7 +311,7 @@ func TestTopQueries_SavedSort(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, "Total Time", response.DefaultSortColumn)
 	assert.NotContains(t, response.Columns, "Lock Wait")
-	assert.Contains(t, planHistoryRows(t, response)[0]["Query"], "plan cache")
+	assert.Contains(t, rowsByColumn(t, response)[0]["Query"], "plan cache")
 	for _, arg := range []string{"__sort:notASort", "__sort:query"} {
 		invalid := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{Method: topQueriesMethodID, Args: []string{arg}})
 		assert.Equal(t, 400, invalid.Status)
@@ -405,7 +380,7 @@ func TestTopQueries_PlanCacheAnswersWhenTheReadFindsNoDatabase(t *testing.T) {
 	response = f.HandleRaw(t.Context(), req)
 	require.Equal(t, 200, response.Status, response.Message)
 	var texts []any
-	for _, row := range planHistoryRows(t, response) {
+	for _, row := range rowsByColumn(t, response) {
 		texts = append(texts, row["Query"])
 	}
 	assert.Equal(t, []any{

@@ -142,7 +142,7 @@ func (c FunctionsConfig) errorInfoPermission(server ServerInfo) string {
 // errorInfoRow is an error, or a notice.
 type errorInfoRow struct {
 	*reportedError
-	notice *historyNotice
+	notice *listNotice
 }
 
 func (h *errorHistory) rows() []*errorInfoRow {
@@ -162,10 +162,10 @@ func (h *errorHistory) rows() []*errorInfoRow {
 }
 
 // notices are what the reader of the list must know. They come first.
-func (h *errorHistory) notices() []historyNotice {
-	var notices []historyNotice
+func (h *errorHistory) notices() []listNotice {
+	var notices []listNotice
 	if h.health {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			text: strings.TrimSpace(
 				h.fallback + " This result comes from system_health, which records only errors of " +
 					"severity 20 and higher and a few others.",
@@ -173,7 +173,7 @@ func (h *errorHistory) notices() []historyNotice {
 		})
 	}
 	if len(h.missing) > 0 {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			text: "This event session does not record " + joinNames(h.missing) + ". Run the upgrade command on the " +
 				"integration page.",
 			info: true,
@@ -181,7 +181,7 @@ func (h *errorHistory) notices() []historyNotice {
 	}
 	notices = append(notices, gapNotices(h.gaps)...)
 	if h.unreadable > 0 {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			name: noticeIncomplete,
 			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "error record")),
 		})
@@ -197,7 +197,7 @@ func (h *errorHistory) notices() []historyNotice {
 			hint = "These errors fill the list in one second. Other errors in that second cannot be shown. " +
 				"End the next timeframe at this time to see earlier seconds."
 		}
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			name: "More errors",
 			at:   before,
 			text: fmt.Sprintf("The list shows the newest %s. %s", counted(len(h.errors), "error"), hint),

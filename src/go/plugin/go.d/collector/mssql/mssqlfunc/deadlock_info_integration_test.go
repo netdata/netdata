@@ -51,9 +51,9 @@ WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON)`)
 	// The API accepts whole seconds. Start in the first full second
 	// covered by the new session, before triggering the deadlock.
 	start := lab.now(t).Truncate(time.Second).Add(time.Second)
-	lab.exec(t, "CREATE TABLE dbo.first (id int CONSTRAINT pk_first PRIMARY KEY, v int); INSERT dbo.first VALUES (1, 0)")
-	lab.exec(t, "CREATE TABLE dbo.second (id int CONSTRAINT pk_second PRIMARY KEY, v int); INSERT dbo.second VALUES (1, 0)")
-	lab.exec(t, "CREATE PROCEDURE dbo.change_first @id int AS UPDATE dbo.first SET v = v + 1 WHERE id = @id")
+	lab.run(t, "CREATE TABLE dbo.first (id int CONSTRAINT pk_first PRIMARY KEY, v int); INSERT dbo.first VALUES (1, 0)")
+	lab.run(t, "CREATE TABLE dbo.second (id int CONSTRAINT pk_second PRIMARY KEY, v int); INSERT dbo.second VALUES (1, 0)")
+	lab.run(t, "CREATE PROCEDURE dbo.change_first @id int AS UPDATE dbo.first SET v = v + 1 WHERE id = @id")
 	survivor, victim := lab.open(t, "survivor"), lab.open(t, "victim")
 	survivor.exec("BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
 	victim.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
@@ -213,17 +213,11 @@ WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON)`)
 // whole second. Use a graph larger than the old HASHBYTES limit and differing
 // event envelopes. No SQL objects are created.
 func TestIntegration_DeadlockInfoWindow(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	defer db.Close()
+	lab := newServerLab(t)
+	db := lab.admin
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	var server ServerInfo
-	var edition int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int),
-		CAST(SERVERPROPERTY('EngineEdition') AS int)`).Scan(&server.MajorVersion, &edition))
-	server.AzureSQLManagedInstance = edition == 8
-	if !server.supportsLargeHashInputs() {
+	if !lab.info.supportsLargeHashInputs() {
 		t.Skip("older servers compare full graphs in Go")
 	}
 	const cut = "2026-01-01T00:00:01.000Z"

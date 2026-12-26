@@ -55,13 +55,34 @@ func TestStatePermission(t *testing.T) {
 	assert.Equal(t, "VIEW DATABASE STATE", ringBuffer.errorInfoPermission(azure))
 }
 
-func TestIsPermissionError_MissingServerState(t *testing.T) {
-	err := mssqlDriver.Error{
-		Number:  297,
-		Message: "VIEW SERVER STATE permission was denied",
+func TestIsPermissionError(t *testing.T) {
+	denied := mssqlDriver.Error{
+		Number:  823,
+		Message: "The operating system returned error 5(Access is denied.) to SQL Server",
 	}
-	assert.True(t, isPermissionError(err))
+	tests := map[string]struct {
+		err  error
+		want bool
+	}{
+		"number of a missing right": {err: mssqlDriver.Error{Number: 916}, want: true},
+		"message about a right":     {err: mssqlDriver.Error{Number: 300, Message: "VIEW SERVER STATE permission was denied"}, want: true},
+		"fatal error":               {err: fatalServerError{denied}, want: true},
+		"another error":             {err: mssqlDriver.Error{Number: 1205, Message: "deadlocked"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isPermissionError(tc.err))
+		})
+	}
 }
+
+// fatalServerError has the message of a ServerError of the driver, which only the driver can create.
+type fatalServerError struct {
+	err mssqlDriver.Error
+}
+
+func (e fatalServerError) Error() string { return mssqlDriver.ServerError{}.Error() }
+func (e fatalServerError) Unwrap() error { return e.err }
 
 func TestRefusedResponse(t *testing.T) {
 	azure := ServerInfo{

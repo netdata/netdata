@@ -7,6 +7,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 )
 
 // ErrNotInitialized indicates that the collector has not created its pools yet.
@@ -34,6 +36,19 @@ func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, sta
 	return rows.Err()
 }
 
+// lowerColumnNames returns the names of the columns of a result, in lower case.
+func lowerColumnNames(rows *sql.Rows) (map[string]bool, error) {
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(columns))
+	for _, name := range columns {
+		names[strings.ToLower(name)] = true
+	}
+	return names, nil
+}
+
 // Major versions of SQL Server.
 const (
 	majorVersion2016 = 13
@@ -41,15 +56,31 @@ const (
 	majorVersion2022 = 16
 )
 
+// Values of the server property EngineEdition.
+const (
+	engineEditionAzureSQLDatabase        = 5
+	engineEditionAzureSQLManagedInstance = 8
+)
+
 // ServerInfo is the server information needed to select diagnostic SQL and permissions.
 type ServerInfo struct {
-	MajorVersion            int
+	MajorVersion            int // zero when the version cannot be parsed
 	AzureSQLDatabase        bool
 	AzureSQLManagedInstance bool
 }
 
-// ServerInfoFunc interprets the properties of a server.
-type ServerInfoFunc func(version string, edition int) ServerInfo
+// NewServerInfo interprets the server properties ProductVersion, like "16.0.4175.1", and EngineEdition.
+func NewServerInfo(version string, edition int) ServerInfo {
+	major, _, _ := strings.Cut(version, ".")
+	info := ServerInfo{
+		AzureSQLDatabase:        edition == engineEditionAzureSQLDatabase,
+		AzureSQLManagedInstance: edition == engineEditionAzureSQLManagedInstance,
+	}
+	if n, err := strconv.Atoi(major); err == nil {
+		info.MajorVersion = n
+	}
+	return info
+}
 
 // Deps provides access to collector-owned pools. DB returns nil before
 // initialization. Unpinned reads share the metrics server snapshot.

@@ -19,11 +19,13 @@ func main() {
 	var inputPath string
 	var minRows int
 	var requireRows bool
+	var requireSuccess bool
 
 	flag.StringVar(&schemaPath, "schema", "", "schema file path (optional)")
 	flag.StringVar(&inputPath, "input", "", "input JSON file (default: stdin)")
 	flag.IntVar(&minRows, "min-rows", 0, "minimum rows required in data responses (0 disables row check)")
 	flag.BoolVar(&requireRows, "require-rows", false, "require at least one row in data responses")
+	flag.BoolVar(&requireSuccess, "require-success", false, "require status 200 and no error message")
 	flag.Parse()
 
 	schemaBytes, err := loadSchema(schemaPath)
@@ -39,6 +41,12 @@ func main() {
 	payload, err := validateJSON(schemaBytes, inputBytes)
 	if err != nil {
 		exitErr("%v", err)
+	}
+
+	if requireSuccess {
+		if err := checkSuccess(payload); err != nil {
+			exitErr("success check failed: %v", err)
+		}
 	}
 
 	if requireRows && minRows == 0 {
@@ -88,6 +96,18 @@ func validateJSON(schemaBytes, inputBytes []byte) (any, error) {
 	}
 
 	return payload, nil
+}
+
+func checkSuccess(payload any) error {
+	obj, ok := payload.(map[string]any)
+	if !ok {
+		return fmt.Errorf("expected JSON object")
+	}
+	errMsg, hasErrMsg := obj["errorMessage"]
+	if status, _ := obj["status"].(float64); status != 200 || hasErrMsg {
+		return fmt.Errorf("status %v, error message: %v", obj["status"], errMsg)
+	}
+	return nil
 }
 
 func countRows(payload any) (int, error) {

@@ -56,7 +56,7 @@ WITH (STARTUP_STATE = ON)`)
 		return b.String()
 	}
 
-	client, err := sql.Open("sqlserver", lab.sessionDSN("nd-errors", lab.database))
+	client, err := sql.Open("sqlserver", labDSN(t, "nd-errors", lab.database).String())
 	require.NoError(t, err)
 	defer client.Close()
 	client.SetMaxOpenConns(1)
@@ -71,8 +71,7 @@ WITH (STARTUP_STATE = ON)`)
 	}
 	failedLogin := func(t *testing.T, name string) {
 		t.Helper()
-		dsn, err := url.Parse(lab.sessionDSN("nd-login", "master"))
-		require.NoError(t, err)
+		dsn := labDSN(t, "nd-login", "master")
 		dsn.User = url.UserPassword(name, "wrong")
 		db, err := sql.Open("sqlserver", dsn.String())
 		require.NoError(t, err)

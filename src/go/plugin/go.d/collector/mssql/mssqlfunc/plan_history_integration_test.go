@@ -7,7 +7,6 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,24 +27,13 @@ func (m madeUpQueryStore) QueryContext(ctx context.Context, query string, args .
 // Creates a database and drops it. Run with MSSQL_DSN of a login that may create it and
 // go test -tags=integration -run TestIntegration_PlanHistorySQL.
 func TestIntegration_PlanHistorySQL(t *testing.T) {
-	admin, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	defer admin.Close()
-	database := fmt.Sprintf("nd_made_up_%d", time.Now().UnixNano())
+	lab := newServerLab(t)
+	database := lab.createDatabase(t, "made_up")
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		_, err := admin.ExecContext(t.Context(), "USE "+database+"; "+statement, args...)
+		_, err := lab.admin.ExecContext(t.Context(), "USE "+database+"; "+statement, args...)
 		require.NoError(t, err)
 	}
-	_, err = admin.ExecContext(t.Context(), "CREATE DATABASE "+database)
-	require.NoError(t, err)
-	defer func() {
-		_, err := admin.ExecContext(
-			context.Background(),
-			"USE master; ALTER DATABASE "+database+" SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE "+database,
-		)
-		assert.NoError(t, err)
-	}()
 	// The first and the third plan of each query have the same operators.
 	exec(`
 CREATE TABLE dbo.query_store_query_text (query_text_id BIGINT, query_sql_text NVARCHAR(MAX));
@@ -121,7 +109,7 @@ FROM dbo.query_store_query CROSS JOIN (VALUES (1), (2), (3)) AS numbers (n);`)
 		queryStoreReader: &queryStoreReader{
 			store: &queryStore{
 				deps: &testDeps{
-					db: madeUpQueryStore{admin},
+					db: madeUpQueryStore{lab.admin},
 				},
 			},
 			databases: []queryStoreDatabase{
@@ -225,7 +213,7 @@ FROM (VALUES (21), (22)) AS queries (query_id) CROSS JOIN (VALUES (1), (2)) AS n
 	assert.Len(t, planHistoryOptions(changes), 2, "All queries and one choice for the identical statements")
 
 	// A single shortlist compares only its own texts, even if many other statements share their hash.
-	shortlist, err := reader.addQueryTexts(t.Context(), madeUpQueryStore{admin}, reader.databases[0], []planChange{
+	shortlist, err := reader.addQueryTexts(t.Context(), madeUpQueryStore{lab.admin}, reader.databases[0], []planChange{
 		{database: database, queryID: 21},
 	})
 	require.NoError(t, err)

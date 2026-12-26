@@ -49,8 +49,7 @@ type backupDatabase struct {
 func (c *Collector) collectBackups(ctx context.Context) {
 	info := c.currentServerInfo()
 	// Managed Instance doesn't expose a complete history. replica_id requires 2012.
-	if info.engineEdition == engineEditionAzureSQLManagedInstance ||
-		(info.majorVersion != 0 && info.majorVersion < majorVersion2012) {
+	if info.AzureSQLManagedInstance || (info.MajorVersion != 0 && info.MajorVersion < majorVersion2012) {
 		return
 	}
 

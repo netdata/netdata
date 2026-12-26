@@ -35,11 +35,7 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 				}, c.Logger, c.Functions)
 				if loadedByMetrics {
 					// The router must observe properties populated after its construction.
-					c.serverInfo.Store(&serverInfo{
-						version:       tc.version,
-						majorVersion:  parseMajorVersion(tc.version),
-						engineEdition: tc.edition,
-					})
+					c.refreshServerInfo(tc.version, tc.edition)
 				} else {
 					mock.ExpectQuery("ProductVersion.*EngineEdition").
 						WillReturnRows(sqlmock.NewRows([]string{"version", "engine_edition"}).AddRow(tc.version, tc.edition))
