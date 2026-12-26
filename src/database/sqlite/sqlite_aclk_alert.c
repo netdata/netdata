@@ -3,6 +3,7 @@
 #include "sqlite_functions.h"
 #include "sqlite_aclk_alert.h"
 #include "health/health-alert-entry.h"
+#include "health/health_internals.h"
 
 #include "../../aclk/aclk_alarm_api.h"
 
@@ -2079,15 +2080,15 @@ int alert_queue_unittest(void)
     }
 
     // --- an entry saved while its notification ran is loaded without EXEC_IN_PROGRESS, so the retention cleanup can
-    // free it once it is superseded and old: no notification survives a restart. The load first appends a REMOVED
-    // transition that copies the flags of the one it follows, and that is the entry it loads.
+    // free it once it is superseded and old: no notification survives a restart. The entry is a REMOVED, as older
+    // versions saved it at startup with the flags of the one it follows: the load appends one after any other status.
     {
         RRDHOST *h = callocz(1, sizeof(*h));
         uuid_generate(h->host_id.uuid);
         h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
         health_alarm_entry_aral_init();
 
-        ALARM_ENTRY *ae = aq_test_ae(8, 8001, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "reload");
+        ALARM_ENTRY *ae = aq_test_ae(8, 8001, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, "reload");
         ae->name = string_strdupz("reload_alert");
         ae->chart = string_strdupz("reload.chart");
         ae->flags = HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS;
@@ -2124,6 +2125,99 @@ int alert_queue_unittest(void)
         string_freez(ae->name);
         string_freez(ae->chart);
         aq_test_ae_free(ae);
+        (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
+        freez(h->aclk_host_config);
+        freez(h);
+    }
+
+    // --- a raised alert that was notified before a restart is not notified again after it, and its CLEAR still is, even
+    // once the retention has deleted the transition that was notified.
+    {
+        RRDHOST *h = callocz(1, sizeof(*h));
+        uuid_generate(h->host_id.uuid);
+        h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
+        h->health_log.health_log_retention_s = 3600;
+        health_alarm_entry_aral_init();
+
+        ALARM_ENTRY *notified = aq_test_ae(9, 9001, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "renotify");
+        notified->name = string_strdupz("renotify_alert");
+        notified->chart = string_strdupz("renotify.chart");
+        notified->flags = HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_FAILED |
+                          HEALTH_ENTRY_FLAG_SILENCED;
+        notified->exec_run_timestamp = notified->when;
+        notified->exec_code = 1;
+        sql_health_alarm_log_save(h, notified);
+
+        // the restart: the load appends the missing REMOVED
+        sql_health_alarm_log_load(h);
+        ALARM_ENTRY *removed = h->health_log.alarms;
+        while (removed && removed->alarm_id != 9)
+            removed = removed->next;
+        uint32_t removed_flags = removed ? atomic_flags_get(&removed->flags) : 0;
+        AQ_CHECK(
+            removed && removed->new_status == RRDCALC_STATUS_REMOVED && removed->unique_id == 9002 &&
+                !(removed_flags & (HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_FAILED)) &&
+                (removed_flags & HEALTH_ENTRY_FLAG_SILENCED) && !removed->exec_run_timestamp && !removed->exec_code,
+            "renotify: the REMOVED added at startup keeps the flags of the entry before it, but not its notification "
+            "(loaded=%d flags=0x%x)", removed ? 1 : 0, removed_flags);
+
+        // the first evaluation after the restart
+        ALARM_ENTRY *again = aq_test_ae(9, 9010, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_WARNING, "renotify");
+        again->name = string_dup(notified->name);
+        again->chart = string_dup(notified->chart);
+        sql_health_alarm_log_save(h, again);
+
+        RRDCALC_STATUS last = RRDCALC_STATUS_UNDEFINED;
+        int found = sql_health_get_last_executed_event(h, again, &last);
+        AQ_CHECK(
+            found == 1 && last == RRDCALC_STATUS_WARNING,
+            "renotify: the last notified status is still found after a restart (found=%d status=%d)", found, (int)last);
+
+        AQ_SQL(
+            db_execute(db_meta, "UPDATE health_log_detail SET flags = flags | 4 WHERE unique_id = 9002", NULL),
+            "mark the REMOVED as notified, as older versions did");
+        last = RRDCALC_STATUS_UNDEFINED;
+        found = sql_health_get_last_executed_event(h, again, &last);
+        bool will_suppress = found == 1 && last == RRDCALC_STATUS_WARNING;
+        AQ_CHECK(
+            will_suppress, "renotify: a REMOVED saved as notified by an older version is skipped (found=%d status=%d)",
+            found, (int)last);
+
+        // it would run the notification program if it did not suppress the notification
+        if (will_suppress)
+            health_send_notification(h, again, NULL);
+
+        uint32_t flags = 0;
+        int64_t exec_run_timestamp = 0;
+        int exec_code = 0;
+        rows = aq_test_detail_rows(again, &flags, &exec_run_timestamp, &exec_code);
+        AQ_CHECK(
+            rows == 1 && (flags & HEALTH_ENTRY_FLAG_ALREADY_NOTIFIED) && !(flags & HEALTH_ENTRY_FLAG_EXEC_RUN),
+            "renotify: the suppressed transition is saved as already notified (rows=%d flags=0x%x)", rows, flags);
+
+        // the retention deletes the transition that was notified
+        AQ_SQL(
+            db_execute(db_meta, "UPDATE health_log_detail SET when_key = when_key - 7200 WHERE unique_id = 9001", NULL),
+            "age the notified transition");
+        sql_health_alarm_log_cleanup(h);
+        rows = aq_test_detail_rows(notified, &flags, &exec_run_timestamp, &exec_code);
+
+        ALARM_ENTRY *clear = aq_test_ae(9, 9011, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_CLEAR, "renotify");
+        last = RRDCALC_STATUS_UNDEFINED;
+        found = sql_health_get_last_executed_event(h, clear, &last);
+        AQ_CHECK(
+            rows == 0 && found == 1 && last == RRDCALC_STATUS_WARNING,
+            "renotify: the alert's CLEAR finds the notified status after the retention cleanup "
+            "(old rows=%d found=%d status=%d)", rows, found, (int)last);
+
+        health_alarm_log_free(h);
+        string_freez(notified->name);
+        string_freez(notified->chart);
+        string_freez(again->name);
+        string_freez(again->chart);
+        aq_test_ae_free(notified);
+        aq_test_ae_free(again);
+        aq_test_ae_free(clear);
         (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
         freez(h->aclk_host_config);
         freez(h);

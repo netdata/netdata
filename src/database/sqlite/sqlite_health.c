@@ -500,12 +500,17 @@ done:
     return (param == 0 && rc == SQLITE_DONE);
 }
 
+// The notification state of an entry: it belongs to the transition that was notified, not to the ones that follow it
+#define HEALTH_ENTRY_FLAGS_NOTIFICATION_STATE                                                                          \
+    (HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_FAILED | HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS |                 \
+     HEALTH_ENTRY_FLAG_ALREADY_NOTIFIED)
+
 #define SQL_INJECT_REMOVED                                                                                                      \
     "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, "  \
     "duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, " \
     "delay, new_value, old_value, last_repeat, transition_id, global_id, summary) "                                             \
-    "SELECT health_log_id, @max_unique_id, @alarm_id, @alarm_event_id, 0, @unique_id, UNIXEPOCH(), 0, 0, flags, "               \
-    " exec_run_timestamp, UNIXEPOCH(), info, exec_code, -2, "                                                                   \
+    "SELECT health_log_id, @max_unique_id, @alarm_id, @alarm_event_id, 0, @unique_id, UNIXEPOCH(), 0, 0, "                      \
+    " flags & ~@notified_flags, 0, UNIXEPOCH(), info, 0, -2, "                                                                  \
     " new_status, delay, NULL, new_value, 0, @transition_id, NOW_USEC(0), summary FROM health_log_detail "                      \
     " WHERE unique_id = @unique_id AND transition_id = @last_transition_id RETURNING health_log_id, old_status"
 
@@ -533,6 +538,7 @@ static void sql_inject_removed_status(
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) alarm_id));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) alarm_event_id + 1));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) unique_id));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) HEALTH_ENTRY_FLAGS_NOTIFICATION_STATE));
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &transition_id, sizeof(transition_id), SQLITE_STATIC));
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, last_transition, sizeof(*last_transition), SQLITE_STATIC));
 
@@ -1063,9 +1069,12 @@ void sql_alert_store_config(RRD_ALERT_PROTOTYPE *ap)
     metadata_execute_store_statement(alert_config_bind(ap));
 }
 
+// Only CLEAR and above are ever notified. Older versions gave the REMOVED they add at startup the EXEC_RUN of the
+// entry before it, so internal statuses are skipped.
 #define SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT                                                                          \
     "SELECT hld.new_status FROM health_log hl, health_log_detail hld "                                                 \
     "WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags "  \
+    "AND hld.new_status >= @clear "                                                                                    \
     "AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1"
 
 int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *last_executed_status)
@@ -1084,7 +1093,9 @@ int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_S
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) ae->alarm_id));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64) ae->unique_id));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, (uint32_t) HEALTH_ENTRY_FLAG_EXEC_RUN));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param,
+        (sqlite3_int64) (HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_ALREADY_NOTIFIED)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, RRDCALC_STATUS_CLEAR));
 
     param = 0;
     ret = 0;
