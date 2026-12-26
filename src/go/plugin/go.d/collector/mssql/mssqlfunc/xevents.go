@@ -403,21 +403,3 @@ func withoutElement(text, name string) string {
 	out.WriteString(text)
 	return out.String()
 }
-
-// recordedTimeRange returns the timeframe of a request that lists events. A zero time means no limit.
-func recordedTimeRange(params funcapi.RawParams, now time.Time) (after, before time.Time, err error) {
-	after, before, err = requestedTimeRange(params, now, 0)
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	if !params.Has(funcapi.ParamAfter) {
-		after = time.Time{}
-	}
-	// Only an omitted or zero bound means through now. A continuation can name this second or a
-	// later one when the SQL Server clock is ahead. Keep that explicit bound exclusive.
-	raw, _ := params.Text(funcapi.ParamBefore) // requestedTimeRange already validated the integer
-	if raw == "" || raw == "0" {
-		before = time.Time{}
-	}
-	return after, before, nil
-}

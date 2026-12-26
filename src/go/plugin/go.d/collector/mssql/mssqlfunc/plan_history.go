@@ -239,14 +239,6 @@ func nullable(value sql.Null[float64]) any {
 	return value.V
 }
 
-// average returns the average per run of one of the totals. There is none without runs.
-func (t planTotals) average(total float64) any {
-	if t.runs == 0 {
-		return nil
-	}
-	return total / float64(t.runs)
-}
-
 func planHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             planHistoryMethodID,
