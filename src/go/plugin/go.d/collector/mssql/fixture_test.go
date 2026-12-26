@@ -50,6 +50,7 @@ func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 	t.Cleanup(func() {
 		mock.ExpectClose()
 		c.Cleanup(t.Context())
+		assert.Nil(t, c.db)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	return c, mock

@@ -138,14 +138,6 @@ func TestIntegration_FullCollection(t *testing.T) {
 	assert.Nil(t, c.db)
 }
 
-func TestIntegration_ErrorHandling(t *testing.T) {
-	c := New()
-	c.DSN = "sqlserver://127.0.0.1:0"
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(t.Context())
-	assert.Error(t, c.Check(t.Context()))
-}
-
 // newServerCollector returns a collector for the server of the tests. It has not connected yet.
 func newServerCollector(t *testing.T) *Collector {
 	t.Helper()

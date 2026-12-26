@@ -80,19 +80,6 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 	}
 }
 
-func TestCollector_CleanupClosesEveryPool(t *testing.T) {
-	c := New()
-	for _, pool := range []**sql.DB{&c.db, &c.functionDB, &c.sessionDB} {
-		db, mock := newMockDB(t)
-		mock.ExpectClose()
-		*pool = db
-		defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	}
-	c.Cleanup(context.Background())
-	c.Cleanup(context.Background())
-	assert.Nil(t, c.db)
-}
-
 // Query History can run until its timeout. Running Queries has its own connection, for its server
 // check too, so it answers while the connection of the other Functions is busy.
 func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T) {

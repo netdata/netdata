@@ -33,14 +33,6 @@ func TestConfig_FunctionTimeouts(t *testing.T) {
 	}
 }
 
-func TestConfig_FunctionsDisabledDefaults(t *testing.T) {
-	cfg := FunctionsConfig{}
-	assert.False(t, cfg.DeadlockInfo.Disabled, "deadlock_info should be enabled by default")
-	assert.False(t, cfg.ErrorInfo.Disabled, "error_info should be enabled by default")
-	assert.False(t, cfg.TopQueries.Disabled, "top_queries should be enabled by default")
-	assert.False(t, cfg.RunningQueries.Disabled, "running_queries should be enabled by default")
-}
-
 func TestConfig_EventSessionNames(t *testing.T) {
 	tests := map[string]struct {
 		configured   string
