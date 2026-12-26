@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -325,6 +326,82 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 			got, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			assert.Equal(t, want, got.Values, name)
+		}
+	}
+}
+
+func TestCollector_OptionalQuerySamples(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	engine := collecttest.NewChartEngine(t, c)
+	for i, sec := range []int64{100, 110, 120, 130, 165, 175} {
+		expectRequired(m)
+		available := i == 1 || i == 5
+		if available {
+			expectOptional(m)
+		} else {
+			if i == 3 {
+				m.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows())
+			} else {
+				m.ExpectQuery(queryActiveSessions).WillReturnError(errors.New("absent"))
+			}
+			for _, q := range []string{querySchedulers, queryTempdbSpace, queryBackupAccess} {
+				m.ExpectQuery(q).WillReturnError(errors.New("absent"))
+			}
+		}
+		expectJobInventory(m).WillReturnRows(jobRows())
+		expectReplication(m)
+		expectLocks(m)
+		frames := chartSamples(t, collecttest.CollectPlan(t, c, engine), sec)
+		require.NotEmpty(t, frames["user_connections"])
+		require.Equal(t, available, frames["cpu_usage"] != "")
+		switch {
+		case i == 0:
+			for _, id := range []string{"worker_threads", "worker_thread_utilization", "tasks_waiting", "active_sessions", "tempdb_space"} {
+				require.NotContains(t, frames, id)
+			}
+		case available:
+			require.Contains(t, frames["worker_threads"], "SET 'active' = 95\n")
+		default:
+			require.Equal(t, "SET 'active' = \n", frames["worker_threads"])
+			require.Equal(t, "SET 'used' = \n", frames["worker_thread_utilization"])
+			require.Equal(t, "SET 'cpu' = \nSET 'worker_thread' = \n", frames["tasks_waiting"])
+			require.Equal(t, 5, strings.Count(frames["tempdb_space"], " = \n"))
+			ending := " = \n"
+			if i == 3 {
+				ending = " = 0\n"
+			}
+			require.Equal(t, len(activities), strings.Count(frames["active_sessions"], ending))
+		}
+	}
+}
+
+func TestCollector_WorkerCountsAdmitUnavailableUtilization(t *testing.T) {
+	c, m := mockCollector(t)
+	e := collecttest.NewChartEngine(t, c)
+	for i, limit := range []int{0, -1, 576} {
+		if limit < 0 {
+			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("scheduler unavailable"))
+		} else {
+			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(100, 200, 1, 1, 2, 95, limit, serverStart))
+		}
+		require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+			c.metrics.instance.userConnections.Observe(5)
+			err := c.collectSchedulers(ctx)
+			if limit >= 0 {
+				return err
+			}
+			require.Error(t, err)
+			return nil
+		}))
+		plan, err := e.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+		require.NoError(t, err)
+		frames := chartSamples(t, plan.Plan(), 100+int64(i)*10)
+		require.NoError(t, plan.Commit())
+		if limit > 0 {
+			require.Contains(t, frames["worker_thread_utilization"], "SET 'used' = 16")
+		} else {
+			require.Equal(t, "SET 'used' = \n", frames["worker_thread_utilization"])
 		}
 	}
 }

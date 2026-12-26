@@ -4,6 +4,8 @@ package mssqlfunc
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,4 +90,37 @@ func TestQueryStoreColumns_RespectsContextWhileAnotherProbeRuns(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(started), 250*time.Millisecond)
 	assert.Equal(t, errPermissionDenied, <-firstDone)
+}
+
+func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
+	var many []string
+	for i := range 23 {
+		many = append(many, fmt.Sprintf("db%02d", i))
+	}
+	for name, tc := range map[string]struct {
+		off  []string
+		want string
+	}{
+		"none": {},
+		"some": {
+			off:  []string{"archive", "sales"},
+			want: "No data from databases where Query Store is off: archive, sales.",
+		},
+		"many": {
+			off:  many,
+			want: "No data from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
+			expectPlanRuns(mock, "shop")
+
+			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
+
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.Equal(t, strings.TrimSpace(planHistoryHelp+"\n\n"+tc.want), response.Help)
+			assert.Empty(t, response.Data)
+		})
+	}
 }

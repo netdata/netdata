@@ -5,11 +5,9 @@
 package mssqlfunc
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,130 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
-
-// planLab has a database with recorded plans, and one that a restricted login cannot open.
-type planLab struct {
-	*sessionLab
-	shop, hidden string
-}
-
-func newPlanLab(t *testing.T) *planLab {
-	t.Helper()
-	dsn, err := url.Parse(getDSN(t))
-	require.NoError(t, err)
-	suffix := time.Now().UnixNano()
-	lab := &planLab{
-		sessionLab: &sessionLab{
-			dsn: dsn,
-		},
-		shop:   fmt.Sprintf("nd_plans ]'%d", suffix),
-		hidden: fmt.Sprintf("nd_hidden_%d", suffix),
-	}
-	lab.admin, err = sql.Open("sqlserver", dsn.String())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lab.admin.Close() })
-	require.NoError(t, lab.admin.QueryRowContext(
-		t.Context(),
-		"SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))",
-	).Scan(&lab.info.MajorVersion))
-
-	for _, name := range []string{lab.shop, lab.hidden} {
-		quoted := strings.TrimSuffix(databasePrefix(name), ".")
-		lab.exec(t, "USE master; CREATE DATABASE "+quoted)
-		t.Cleanup(func() {
-			_, err := lab.admin.ExecContext(
-				context.Background(),
-				"USE master; ALTER DATABASE "+quoted+" SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE "+quoted,
-			)
-			assert.NoError(t, err)
-		})
-		lab.exec(t, "USE master; ALTER DATABASE "+quoted+" SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
-	}
-	// Customer 1 has nearly all orders. Customers 2 to 1001 have one each.
-	lab.run(t, `
-CREATE TABLE dbo.orders (id INT IDENTITY PRIMARY KEY, customer INT NOT NULL, status INT NOT NULL, pad CHAR(100) NOT NULL DEFAULT 'x');
-INSERT dbo.orders (customer, status)
-SELECT TOP 201000 CASE WHEN n <= 1000 THEN n + 1 ELSE 1 END, n % 3
-FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b) AS numbers;
-CREATE INDEX ix_customer ON dbo.orders (customer);
-CREATE TABLE dbo.customers (id INT PRIMARY KEY, email VARCHAR(100) NOT NULL);
-INSERT dbo.customers SELECT id, CONCAT('user', id, '@example.com') FROM dbo.orders WHERE id <= 2000;`)
-	lab.run(t, `CREATE PROCEDURE dbo.customer_orders @customer INT AS
-SELECT COUNT(pad) AS changed_plan FROM dbo.orders WHERE customer = @customer AND status = 1`)
-	return lab
-}
-
-// run runs a batch in the shop database.
-func (l *planLab) run(t *testing.T, batch string) {
-	t.Helper()
-	_, err := l.admin.ExecContext(
-		t.Context(),
-		"EXEC "+databasePrefix(l.shop)+"sys.sp_executesql @batch",
-		sql.Named("batch", batch),
-	)
-	require.NoError(t, err)
-}
-
-func (l *planLab) call(
-	t *testing.T,
-	db Queryer,
-	cfg FunctionsConfig,
-	method string,
-	selections map[string]string,
-) *funcapi.FunctionResponse {
-	t.Helper()
-	values := make(map[string][]string)
-	for name, value := range selections {
-		values[name] = []string{value}
-	}
-	payload, err := json.Marshal(map[string]any{
-		"selections": values,
-	})
-	require.NoError(t, err)
-	router := newRouter(&testDeps{
-		db:   db,
-		info: l.info,
-	}, logger.New(), cfg)
-	if method == runningQueriesMethodID {
-		return router.Handle(t.Context(), method, funcapi.ResolvedParams{})
-	}
-	return router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
-		Method:  method,
-		Payload: payload,
-	})
-}
-
-// find returns the row of the query whose text has the marker. It waits, because SQL Server records runs with a delay.
-func (l *planLab) find(t *testing.T, db Queryer, method, marker string) map[string]any {
-	t.Helper()
-	var found map[string]any
-	waitFor(t, func() bool {
-		for _, row := range planHistoryRows(t, l.call(t, db, FunctionsConfig{}, method, nil)) {
-			if text, _ := row["Query"].(string); strings.Contains(text, marker) {
-				found = row
-				return true
-			}
-		}
-		return false
-	}, "%s has no query with %s", method, marker)
-	return found
-}
-
-// waitFor calls ready until it returns true. Unlike require.Eventually it stays on the goroutine of the test, so ready
-// can use require, and never runs after the test has ended.
-func waitFor(t *testing.T, ready func() bool, format string, args ...any) {
-	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if ready() {
-			return
-		}
-	}
-	require.Failf(t, "timeout", format, args...)
-}
 
 // Creates its own databases and a login, and drops them. Run with MSSQL_DSN of a login that may create them and
 // go test -tags=integration -run TestIntegration_QueryPlans.

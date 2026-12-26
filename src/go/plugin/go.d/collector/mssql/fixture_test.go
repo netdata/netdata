@@ -3,15 +3,20 @@
 package mssql
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -387,4 +392,23 @@ func clusterMemberRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"member
 
 func pageRepairRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"database", "successful", "failed"})
+}
+
+// Read back the emitted SET lines. Every chart must have one update at the poll's sample time.
+func chartSamples(t *testing.T, plan chartengine.Plan, sec int64) map[string]string {
+	t.Helper()
+	var buf bytes.Buffer
+	env := chartemit.EmitEnv{TypeID: "test", UpdateEvery: 10, CollectedAt: netdataapi.NewSampleTime(time.Unix(sec, 123456000))}
+	require.NoError(t, chartemit.ApplyPlan(netdataapi.New(&buf), plan, env))
+	require.NotContains(t, buf.String(), metrix.MeasureSetFieldLabel)
+	frames := map[string]string{}
+	for _, section := range strings.Split(buf.String(), "BEGIN 'test.mssql_")[1:] {
+		id, values, ok := strings.Cut(section, "'\n")
+		require.True(t, ok)
+		data, _, ok := strings.Cut(values, fmt.Sprintf("END %d 123456 1\n", sec))
+		require.True(t, ok, id)
+		require.NotContains(t, frames, id)
+		frames[id] = data
+	}
+	return frames
 }

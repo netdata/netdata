@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -625,28 +624,6 @@ func TestQueryHistory_Errors(t *testing.T) {
 	}
 }
 
-// Warnings have no hash, and distinct queries can have the same hash even
-// within one database. Exercise the key the response actually advertises.
-func assertQueryRowKeys(t *testing.T, response *funcapi.FunctionResponse) {
-	t.Helper()
-	var keys []string
-	for name, column := range response.Columns {
-		if column.(map[string]any)["unique_key"] == true {
-			keys = append(keys, name)
-		}
-	}
-	require.Len(t, keys, 1)
-	index := response.Columns[keys[0]].(map[string]any)["index"].(int)
-	seen := make(map[string]bool)
-	for _, row := range response.Data.([][]any) {
-		require.Len(t, row, len(response.Columns))
-		id, _ := row[index].(string)
-		require.NotEmpty(t, id)
-		require.False(t, seen[id], "duplicate row key %v", id)
-		seen[id] = true
-	}
-}
-
 // callQueryHistory sends the request through the router, as the framework does.
 func callQueryHistory(
 	ctx context.Context,
@@ -661,55 +638,4 @@ func callQueryHistory(
 	})
 	request.Method = "query-history"
 	return handler.(funcapi.RawMethodHandler).HandleRaw(ctx, request)
-}
-
-var (
-	errPermissionDenied = mssqlDriver.Error{
-		Number:  297,
-		Message: "The user does not have permission to perform this action.",
-	}
-	errReplica = mssqlDriver.Error{
-		Number:  976,
-		Message: "The target database, 'x', is participating in an availability group",
-	}
-	errNoUser = mssqlDriver.Error{
-		Number:  916,
-		Message: `The server principal "netdata" is not able to access the database "x" under the current security context.`,
-	}
-)
-
-// expectQueryHistoryDatabases expects the reads that find databases, which are online and free.
-func expectQueryHistoryDatabases(mock sqlmock.Sqlmock, names ...string) {
-	expectQueryStoreDatabases(mock, names, nil)
-}
-
-// expectQueryStoreDatabases is expectQueryHistoryDatabases with databases where Query Store is off.
-func expectQueryStoreDatabases(mock sqlmock.Sqlmock, on, off []string) {
-	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	var databases []databaseRow
-	for _, name := range on {
-		databases = append(databases, databaseRow{
-			name: name,
-		})
-	}
-	for _, name := range off {
-		databases = append(databases, databaseRow{
-			name: name,
-			off:  true,
-		})
-	}
-	mock.ExpectQuery(`HAS_DBACCESS\(name\) = 0`).WillReturnRows(databaseRows(databases...))
-}
-
-// expectQueryStoreActivity expects the question whether the database ran a query in the timeframe.
-func expectQueryStoreActivity(mock sqlmock.Sqlmock, database string, active bool) *sqlmock.ExpectedQuery {
-	return mock.ExpectQuery(
-		"EXISTS .+ FROM " + regexp.QuoteMeta(databasePrefix(database)) + "sys.query_store_runtime_stats WHERE last_execution_time >= @after",
-	).WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(active))
-}
-
-// expectQueryHistoryColumns expects the reads that find the columns, on a server with wait statistics.
-func expectQueryHistoryColumns(mock sqlmock.Sqlmock, columns ...string) {
-	mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("SELECT TOP 0").WillReturnRows(sqlmock.NewRows(columns))
 }

@@ -5,6 +5,8 @@
 package mssql
 
 import (
+	"database/sql"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -141,4 +143,29 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	defer c.Cleanup(t.Context())
 	assert.Error(t, c.Check(t.Context()))
+}
+
+func openAdmin(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlserver", getDSN(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func mustExec(t *testing.T, db *sql.DB, query string) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), query)
+	require.NoError(t, err, query)
+}
+
+func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
+	t.Helper()
+	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
+	mustExec(t, db, "CREATE DATABASE "+name)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP DATABASE " + name)
+		assert.NoError(t, err)
+	})
+	return name
 }

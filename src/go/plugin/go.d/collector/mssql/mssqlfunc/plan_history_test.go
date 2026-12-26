@@ -32,23 +32,6 @@ func callPlanHistory(ctx context.Context, db Queryer, cfg FunctionsConfig, args 
 	})
 }
 
-// planHistoryRows returns the rows by column name.
-func planHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
-	t.Helper()
-	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
-	rows := make([]map[string]any, 0)
-	for _, values := range response.Data.([][]any) {
-		require.Len(t, values, len(response.Columns))
-		row := make(map[string]any)
-		for name, column := range response.Columns {
-			row[name] = values[column.(map[string]any)["index"].(int)]
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
-
 // expectPlanRuns expects the statement for the runs of a database. Each element is a query that changed its plan.
 func expectPlanRuns(mock sqlmock.Sqlmock, database string, queries ...planRunsRows) {
 	rows := sqlmock.NewRows([]string{

@@ -32,41 +32,6 @@ type deadlockServer struct {
 	ring              any // XML, a query error, or nil when nobody asks for it
 }
 
-// eventSessionState is an event session. The zero value is a server without it.
-type eventSessionState struct {
-	exists            bool
-	noFile            bool
-	noEvent           bool
-	filtered          bool
-	stopped           bool
-	started           time.Duration
-	dropped           int
-	files             []time.Duration // when each was created, the oldest first
-	deadlocks         []deadlockEvent // in the last file, or in the first one with firstDeleted
-	firstDeleted      bool            // SQL Server deletes the first file after the read of the deadlocks
-	err, filesErr     error
-	oldestErr, rowErr error
-}
-
-type deadlockEvent struct {
-	at     time.Duration
-	text   string // empty for one outside of the timeframe
-	digest []byte
-}
-
-func runningSession(age time.Duration, deadlocks ...deadlockEvent) eventSessionState {
-	return eventSessionState{
-		exists:    true,
-		started:   -age,
-		files:     []time.Duration{-age},
-		deadlocks: deadlocks,
-	}
-}
-
-var deadlockTestNow = time.Now().Truncate(time.Second)
-
-func deadlockTime(at time.Duration) time.Time { return deadlockTestNow.Add(at) }
-
 func eventText(t *testing.T, at time.Duration, graph string) string {
 	t.Helper()
 	text, err := os.ReadFile("internal/deadlock/testdata/" + graph + ".xml")
@@ -101,33 +66,6 @@ func (s deadlockServer) expect(mock sqlmock.Sqlmock, useRingBuffer bool) {
 		}
 	}
 	s.extra.expectFiles(mock, "netdata_deadlocks", false)
-}
-
-func deadlockFileName(name string, created time.Duration) string {
-	return fmt.Sprintf("/log/%s_0_%d.xel", name, deadlockTime(created).UnixNano()/100+116_444_736_000_000_000)
-}
-
-func (s eventSessionState) expectSession(mock sqlmock.Sqlmock, name, event string) {
-	query := mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs(name, event)
-	if s.err != nil {
-		query.WillReturnError(s.err)
-		return
-	}
-	rows := sqlmock.NewRows(make([]string, 9))
-	if s.exists {
-		file, started, target := any("/log/"+name+".xel"), any(nil), any(nil)
-		if s.noFile {
-			file = nil
-		}
-		if !s.stopped {
-			started = deadlockTime(s.started)
-			if len(s.files) > 0 {
-				target = `<EventFileTarget><File name="` + deadlockFileName(name, s.files[len(s.files)-1]) + `"/></EventFileTarget>`
-			}
-		}
-		rows.AddRow(deadlockTime(s.started), 5000, file, !s.noEvent, s.filtered, started, s.dropped, target, name)
-	}
-	query.WillReturnRows(rows)
 }
 
 // expectFiles reports whether the reader needs to try the ring buffer.
@@ -218,21 +156,6 @@ func (s deadlockServer) request(
 	response := router.HandleRaw(t.Context(), req)
 	assert.NoError(t, mock.ExpectationsWereMet())
 	return response
-}
-
-// tableRows returns the visible values of each row by column name.
-func tableRows(t *testing.T, response *funcapi.FunctionResponse, columns ...string) [][]any {
-	t.Helper()
-	require.Equal(t, 200, response.Status, response.Message)
-	data := response.Data.([][]any)
-	rows := make([][]any, len(data))
-	for i := range data {
-		for _, name := range columns {
-			require.Contains(t, response.Columns, name)
-			rows[i] = append(rows[i], data[i][response.Columns[name].(map[string]any)["index"].(int)])
-		}
-	}
-	return rows
 }
 
 func TestDeadlockInfo_ListsDeadlocksWithTheirSessions(t *testing.T) {

@@ -176,31 +176,6 @@ func TestIntegration_RestoringDatabase(t *testing.T) {
 	assert.Equal(t, "restoring", activeDatabaseState(c, name))
 }
 
-func openAdmin(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
-func mustExec(t *testing.T, db *sql.DB, query string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), query)
-	require.NoError(t, err, query)
-}
-
-func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
-	t.Helper()
-	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
-	mustExec(t, db, "CREATE DATABASE "+name)
-	t.Cleanup(func() {
-		_, err := db.Exec("DROP DATABASE " + name)
-		assert.NoError(t, err)
-	})
-	return name
-}
-
 // holdCreateDatabase starts a CREATE DATABASE that waits, for up to 20 seconds, until the session that uses the model
 // database is gone. Meanwhile it holds the locks of a CREATE DATABASE that writes large files.
 func holdCreateDatabase(t *testing.T, db *sql.DB) (name string, running func() bool) {

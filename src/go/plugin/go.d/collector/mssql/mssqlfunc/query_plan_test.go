@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -501,39 +500,6 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-		})
-	}
-}
-
-func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
-	var many []string
-	for i := range 23 {
-		many = append(many, fmt.Sprintf("db%02d", i))
-	}
-	for name, tc := range map[string]struct {
-		off  []string
-		want string
-	}{
-		"none": {},
-		"some": {
-			off:  []string{"archive", "sales"},
-			want: "No data from databases where Query Store is off: archive, sales.",
-		},
-		"many": {
-			off:  many,
-			want: "No data from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock := newMockDB(t)
-			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
-			expectPlanRuns(mock, "shop")
-
-			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
-
-			require.Equal(t, 200, response.Status, response.Message)
-			assert.Equal(t, strings.TrimSpace(planHistoryHelp+"\n\n"+tc.want), response.Help)
-			assert.Empty(t, response.Data)
 		})
 	}
 }

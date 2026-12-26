@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,28 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// Query Store may report ON before it captures the first execution. Wait
-// for a separate marker so measured statements run exactly the requested times.
-func waitForQueryCapture(t *testing.T, db *sql.DB, database string) {
-	t.Helper()
-	const marker = "SELECT COUNT(*) AS netdata_capture_probe FROM sys.objects"
-	prefix := databasePrefix(database)
-	waitFor(t, func() bool {
-		_, err := db.ExecContext(t.Context(), "EXEC "+prefix+"sys.sp_executesql @batch", sql.Named("batch", marker))
-		require.NoError(t, err)
-		var count int
-		err = db.QueryRowContext(t.Context(), fmt.Sprintf(`
-SELECT COUNT(*)
-FROM %[1]ssys.query_store_query_text t
-JOIN %[1]ssys.query_store_query q ON q.query_text_id = t.query_text_id
-JOIN %[1]ssys.query_store_plan p ON p.query_id = q.query_id
-JOIN %[1]ssys.query_store_runtime_stats s ON s.plan_id = p.plan_id
-WHERE t.query_sql_text = @marker`, prefix), sql.Named("marker", marker)).Scan(&count)
-		require.NoError(t, err)
-		return count > 0
-	}, "Query Store did not capture the probe in %s", database)
-}
 
 // Creates its own databases and drops them. Run with MSSQL_DSN of a login that may create databases and
 // go test -tags=integration -run TestIntegration_QueryHistory.
@@ -424,13 +401,4 @@ FROM [`+shop+`].sys.query_store_wait_stats s`+from).Scan(&wait, &lockWait))
 	for _, col := range []string{"Total Time", "Total CPU"} {
 		assert.InDelta(t, flushed[shop]["blocked_query"][col], split[shop]["blocked_query"][col], 0.001, col)
 	}
-}
-
-// hasNotice reports whether a notice names the database for this reason. The server can have more databases, which are
-// then in the same notice.
-func hasNotice(notices []string, reason missingReason, database string) bool {
-	beginning, _, _ := strings.Cut(reason.text, "\x00")
-	return slices.ContainsFunc(notices, func(notice string) bool {
-		return strings.HasPrefix(notice, beginning) && strings.Contains(notice, database)
-	})
 }
