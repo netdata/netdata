@@ -15,6 +15,8 @@ directory. Set `live_instrumentation` to `true` to inspect and instrument eligib
 Set `exclude_uids` first to skip specific Linux service accounts. Loading can stall requests for
 a second or longer. Each instrumented JVM uses additional memory and CPU.
 
+The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its module.
+
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file
 and replaces the whole job, including exclusions. Check the effective settings in the UI.
 The plugin requires an Agent that restores saved choices before starting a job. Earlier development
@@ -27,8 +29,10 @@ enabled with live instrumentation on.
 ## From discovery to charts
 
 1. The [runner](collector/java/run.go) opens the per-host journal, restores previously admitted JVMs
-   and starts the local HTTPS receiver. Discovery runs immediately and one minute after each scan finishes.
-2. The [collector](collector/java/helper.go) invokes `nd-java-monitor` through the fixed `ndsudo`
+   and starts the local HTTPS receiver. The [control loop](collector/java/control.go) starts discovery immediately
+   and one minute after each scan finishes. It [reconciles](collector/java/reconcile.go) every scan with the journal
+   and [dispatches](collector/java/dispatch.go) one attachment at a time.
+2. The [helper client](collector/java/helper.go) invokes `nd-java-monitor` through the fixed `ndsudo`
    commands `java-discover-v1` and `java-attach-v1`. Both executables use the same [protocol](internal/protocol/).
    The [monitor](monitor/) checks eligibility and supervises the
    [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application user.
@@ -51,7 +55,7 @@ application user.
 Save `live_instrumentation: false` to withdraw the opt-in. Disabling the job pauses it and retains
 the setting. Both actions stop new dispatches and close the receiver. A load already handed to a JVM
 may finish. Restart affected applications to unload the Java agent.
-The [journal](collector/java/state.go) tracks attachment attempts across plugin restarts, including
+The [journal](collector/java/journal.go) tracks attachment attempts across plugin restarts, including
 attempts whose outcome is unknown. This prevents a second load into the same JVM.
 
 Run `java.plugin --status` as the Netdata account to list recorded live JVMs that may need a restart.

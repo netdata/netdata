@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -28,9 +27,6 @@ import (
 
 func init() {
 	executable.Name = "java"
-	if v := os.Getenv("TZ"); strings.HasPrefix(v, ":") {
-		_ = os.Unsetenv("TZ")
-	}
 }
 
 func main() {
