@@ -172,10 +172,16 @@ func (a *Agent) Terminate(ctx context.Context) error {
 }
 
 func normalizeProcessControlError(err error) error {
-	if composition.ContainsOnlyProcessControlErrors(err, composition.ErrProcessStopped) {
-		return ErrNotRunning
+	if !composition.ContainsOnlyProcessControlErrors(err, composition.ErrProcessStopped, ErrProcessRestartRequired) ||
+		!errors.Is(err, composition.ErrProcessStopped) {
+		return err
 	}
-	return err
+	// QUIT can add a stopped marker to the restart result. The host must
+	// see the same need for a fresh process whichever result it reads first.
+	if errors.Is(err, ErrProcessRestartRequired) {
+		return ErrProcessRestartRequired
+	}
+	return ErrNotRunning
 }
 
 func ContainsOnlyProcessControlErrors(err error, allowed ...error) bool {

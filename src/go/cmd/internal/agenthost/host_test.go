@@ -287,10 +287,22 @@ func TestCompletedRunResultDoesNotDependOnReadOrder(t *testing.T) {
 			wantErr: failed,
 		},
 	}
-	// The Agent delivers the restart result and the run error independently.
+	// After QUIT interrupts a restart that needs a fresh process, the Agent
+	// reports that requirement through both calls. Either call may return first.
 	orders := map[string]func(*testing.T, error) Result{
-		"restart result first": func(_ *testing.T, runErr error) Result {
+		"run already complete at recovery": func(_ *testing.T, runErr error) Result {
 			return recoveryResult(completedRun(runErr))
+		},
+		"restart result first": func(_ *testing.T, runErr error) Result {
+			hosted := newRestartResultAgent(runErr)
+			hosted.runResult = runErr
+			signals := make(chan os.Signal, 1)
+			signals <- syscall.SIGHUP
+			result := runSignals(hosted, signals)
+			if !hosted.terminated.Load() {
+				close(hosted.stopRun)
+			}
+			return result
 		},
 		"run error first": func(t *testing.T, runErr error) Result {
 			hosted, _, done := startBlockedRestart(t, runErr)
@@ -364,7 +376,7 @@ func (agent *blockingRestartAgent) RunContext(context.Context) error {
 func (agent *blockingRestartAgent) Restart(context.Context) error {
 	close(agent.restartEntered)
 	<-agent.releaseRestart
-	return nil
+	return agent.runResult
 }
 
 func (agent *blockingRestartAgent) Terminate(context.Context) error {

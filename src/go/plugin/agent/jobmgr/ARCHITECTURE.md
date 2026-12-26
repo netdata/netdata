@@ -1837,6 +1837,11 @@ requests a fresh process instead of bypassing the quarantine with an epoch-speci
 The process command receiver exists during initial startup and rotation. `Terminate` can cancel an active transition
 instead of waiting behind its startup barrier.
 
+If stdin `QUIT` interrupts a rotation that requires a fresh process, the job manager adds a stopped marker to the
+restart result. The Agent removes that marker when the only other error is the restart requirement. The host then
+exits with status 0 whichever result arrives first. A separate failure, such as a service finalizer error, still
+produces exit status 1.
+
 **Termination** (SIGINT/SIGTERM) follows the same retirement path with no successor, then begins process-authority
 shutdown:
 
