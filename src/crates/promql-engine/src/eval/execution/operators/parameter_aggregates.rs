@@ -1,0 +1,515 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Current-tick adapters for value-dependent aggregate kernels.
+use super::graph::{NodeClock, TickSample, TickVector};
+use super::*;
+use crate::{
+    histogram::work::HistogramWork,
+    model::result::{OwnedLabels, OwnedValue},
+    storage::LabelRef,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Operator {
+    Selection(TokenKind),
+    Quantile,
+    CountValues,
+}
+
+pub(super) struct Spec {
+    operator: Operator,
+    pub(super) parameter: NodeId,
+    literal: Option<f64>,
+    pub(super) operand: Option<scalar::OperandPlan>,
+    count: Option<crate::functions::aggregate::count_values::Plan>,
+}
+
+impl Spec {
+    pub(super) fn bind_count(
+        &mut self,
+        root: NodeId,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if self.dynamic() && self.count.is_none() {
+            self.count = Some(crate::functions::aggregate::count_values::Plan::prepare(
+                &query.expression,
+                root,
+                prepared,
+                account,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Whether the aggregation returns rows of its input instead of a row for each group.
+    pub(super) fn selects(&self) -> bool {
+        matches!(self.operator, Operator::Selection(_))
+    }
+
+    pub(super) fn dynamic(&self) -> bool {
+        matches!(self.operator, Operator::CountValues)
+    }
+
+    pub(super) fn prepare(
+        root: NodeId,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        account: &QueryAccounting,
+    ) -> Result<Option<Self>, ExecutionError> {
+        let Expr::Aggregate {
+            operator,
+            parameter: Some(parameter),
+            ..
+        } = &query.expression.arena[root].expression
+        else {
+            return Ok(None);
+        };
+        let operator = match operator {
+            TokenKind::TOPK | TokenKind::BOTTOMK | TokenKind::LIMITK | TokenKind::LIMIT_RATIO => {
+                Operator::Selection(*operator)
+            }
+            TokenKind::QUANTILE => Operator::Quantile,
+            TokenKind::COUNT_VALUES => {
+                return Ok(Some(Self {
+                    operator: Operator::CountValues,
+                    parameter: *parameter,
+                    literal: None,
+                    operand: None,
+                    count: None,
+                }));
+            }
+            _ => return Ok(None),
+        };
+        let parameter = prepared
+            .preprocessing
+            .child(&query.expression, root, *parameter, account);
+        let literal = scalar::parameter(query, prepared, parameter, account)?;
+        let operand = if literal.is_some() {
+            None
+        } else {
+            scalar::graph_operand(query, prepared, parameter, account)
+        };
+        if literal.is_none() && operand.is_none() {
+            return Err(EvaluationError::Unsupported(
+                "streaming evaluator does not cover this expression",
+            )
+            .into());
+        }
+        Ok(Some(Self {
+            operator,
+            parameter,
+            literal,
+            operand,
+            count: None,
+        }))
+    }
+}
+
+enum Kind {
+    Selection(crate::functions::aggregate::topk::Plan),
+    Quantile {
+        plan: crate::functions::aggregate::quantile_aggregate::Plan,
+        descriptors: Vec<crate::plan::descriptors::GroupDescriptor>,
+    },
+    CountValues {
+        plan: crate::functions::aggregate::count_values::Plan,
+        cache: std::cell::RefCell<crate::functions::aggregate::count_values::Cache>,
+        inputs: Vec<OwnedLabels>,
+    },
+}
+
+pub(super) struct State {
+    kind: Kind,
+    operator: Operator,
+    parameter_node: NodeId,
+    parameter: Option<f64>,
+    summary: crate::functions::aggregate::topk::Parameters,
+    summarized_literal: bool,
+    positions: Vec<usize>,
+    pub(super) output: Option<TickVector>,
+    fixed: bool,
+    // On one step the groups follow the present inputs.
+    clock: NodeClock,
+    pub(super) first: super::graph::FirstMembers,
+    fixed_complete: bool,
+}
+
+impl State {
+    pub(super) fn quantile_group(&self, ordinal: usize) -> usize {
+        let Kind::Quantile { plan, .. } = &self.kind else {
+            unreachable!("quantile group")
+        };
+        plan.input_group(ordinal)
+    }
+
+    pub(super) fn ordered_input<'a>(
+        &'a self,
+        input: &'a TickVector,
+    ) -> impl Iterator<Item = &'a TickSample> {
+        self.positions
+            .iter()
+            .filter_map(|&position| input.samples.get(position))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        spec: Spec,
+        rows: Vec<crate::plan::descriptors::Descriptor>,
+        fixed: bool,
+        clock: NodeClock,
+        first: super::graph::FirstMembers,
+        account: &QueryAccounting,
+        expression: &ParsedExpression,
+        node: NodeId,
+    ) -> Self {
+        let mut positions = Vec::with_capacity(rows.len());
+        for _ in 0..rows.len() {
+            positions.push(usize::MAX);
+        }
+        let count = rows.len();
+        let kind = match spec.operator {
+            Operator::Selection(operator) => {
+                let mut plan = crate::functions::aggregate::topk::Plan::new(operator);
+                plan.prepare_current_rows(rows, expression, node, account);
+                Kind::Selection(plan)
+            }
+            Operator::Quantile => {
+                let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new();
+                let descriptors = plan.prepare_rows(rows, expression, node, account);
+                Kind::Quantile { plan, descriptors }
+            }
+            Operator::CountValues => {
+                let mut inputs = Vec::with_capacity(rows.len());
+                for row in rows {
+                    inputs.push(row.labels);
+                }
+                Kind::CountValues {
+                    plan: spec.count.expect("prepared count_values"),
+                    cache: std::cell::RefCell::new(
+                        crate::functions::aggregate::count_values::Cache::new(),
+                    ),
+                    inputs,
+                }
+            }
+        };
+        let mut summary =
+            crate::functions::aggregate::topk::Parameters::new(spec.literal.is_some());
+        if let Some(value) = spec.literal {
+            summary.push(value, account);
+        }
+        Self {
+            kind,
+            operator: spec.operator,
+            parameter_node: spec.parameter,
+            parameter: spec.literal,
+            summary,
+            summarized_literal: spec.literal.is_some(),
+            positions,
+            output: Some(TickVector::with_capacity(0, count)),
+            fixed,
+            clock,
+            first,
+            fixed_complete: false,
+        }
+    }
+
+    pub(super) fn rebind(
+        &mut self,
+        rows: Vec<crate::plan::descriptors::Descriptor>,
+        account: &QueryAccounting,
+        expression: &ParsedExpression,
+        node: NodeId,
+    ) {
+        self.positions
+            .resize(self.positions.len() + rows.len(), usize::MAX);
+        match &mut self.kind {
+            Kind::Selection(plan) => {
+                plan.append_current_rows(rows, expression, node, account);
+            }
+            Kind::Quantile { plan, descriptors } => {
+                plan.append_current_rows(rows, expression, node, descriptors, account);
+            }
+            Kind::CountValues { inputs, .. } => {
+                for row in rows {
+                    inputs.push(row.labels);
+                }
+            }
+        }
+        self.fixed_complete = false;
+    }
+
+    pub(super) fn set_parameter(&mut self, value: f64, account: &QueryAccounting) {
+        self.parameter = Some(value);
+        if !self.summarized_literal {
+            self.summary.push(value, account);
+        }
+    }
+
+    pub(super) fn cardinality(&self) -> usize {
+        match &self.kind {
+            Kind::Selection(plan) => plan.input_count(),
+            Kind::Quantile { descriptors, .. } => descriptors.len(),
+            Kind::CountValues { cache, .. } => cache.borrow().binding_count(),
+        }
+    }
+
+    pub(super) fn forwards_ordinals(&self) -> bool {
+        matches!(self.kind, Kind::Selection(_))
+    }
+
+    /// The bindings of `count_values` are in a cell.
+    pub(super) fn lends_labels(&self) -> bool {
+        !matches!(self.kind, Kind::CountValues { .. })
+    }
+
+    pub(super) fn kept_labels(&self, ordinal: usize) -> &OwnedLabels {
+        match &self.kind {
+            Kind::Selection(plan) => plan.input_labels(ordinal),
+            Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
+            Kind::CountValues { .. } => None,
+        }
+        .expect("rule label ordinal")
+    }
+
+    pub(super) fn binding_labels(
+        &mut self,
+        ordinal: usize,
+        account: &QueryAccounting,
+    ) -> Vec<LabelRef<'_>> {
+        let Kind::CountValues { cache, .. } = &mut self.kind else {
+            unreachable!("other rules lend their labels")
+        };
+        let labels = cache.get_mut().binding_labels(ordinal);
+        labels
+            .expect("emitted count_values binding")
+            .views_checked(account)
+    }
+
+    fn feed<'a>(
+        positions: &[usize],
+        input: &TickVector,
+        ordinal: &usize,
+        labels: impl Fn(usize) -> Result<&'a OwnedLabels, ExecutionError>,
+        mut receive: impl FnMut(crate::plan::rules::EvaluatedSample<'a>) -> Result<(), ExecutionError>,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let feed_one = |position: usize,
+                        receive: &mut dyn FnMut(
+            crate::plan::rules::EvaluatedSample<'a>,
+        ) -> Result<(), ExecutionError>|
+         -> Result<(), ExecutionError> {
+            let sample = &input.samples[position];
+            let value =
+                OwnedValue::from_sample_with(sample.value.as_ref(), HistogramWork::new(account));
+            receive(crate::plan::rules::EvaluatedSample {
+                ordinal: sample.ordinal,
+                labels: crate::model::sample_labels::SampleLabels::Borrowed(labels(
+                    sample.ordinal,
+                )?),
+                float_samples: crate::base::statistics::hold_float(account, value.as_ref()),
+                value,
+                source_time_ms: sample.source_time_ms,
+                source_start_time_ms: sample.value.start_ms(),
+                drop_name: sample.drop_name,
+            })
+        };
+        let position = positions[*ordinal];
+        if position != usize::MAX {
+            feed_one(position, &mut receive)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        node: NodeId,
+        input: Option<&TickVector>,
+        key: impl Fn(usize) -> usize,
+        time: i64,
+        run: &mut FoldRun<'_>,
+    ) -> Result<&mut TickVector, ExecutionError> {
+        if self.fixed && self.fixed_complete {
+            let output = self.output.as_mut().expect("rule output");
+            output.set_computed_time(time);
+            return Ok(output);
+        }
+        let account = run.account;
+        if let Operator::Selection(operator) = self.operator
+            && !crate::functions::aggregate::topk::Parameters::productive_tick(
+                operator,
+                self.parameter.expect("evaluated selection parameter"),
+            )
+        {
+            // Go validates the whole parameter series after the vector argument.
+            if self.fixed || run.plan.first == run.plan.last {
+                self.summary.validate(operator, account)?;
+            }
+            let output = self.output.as_mut().expect("rule output");
+            output.samples.clear();
+            output.set_computed_time(time);
+            self.fixed_complete = self.fixed;
+            return Ok(output);
+        }
+        self.positions.fill(usize::MAX);
+        if let Some(input) = input {
+            for (position, sample) in input.samples.iter().enumerate() {
+                self.positions[sample.ordinal] = position;
+                if let Kind::Quantile { plan, .. } = &self.kind {
+                    let group = plan.input_group(sample.ordinal);
+                    self.first
+                        .reach(group, sample.ordinal, || key(sample.ordinal));
+                }
+            }
+        }
+        self.first.settle(&key);
+        let options = self.clock.options(run, time);
+        let parameter = self.parameter.unwrap_or(0.0);
+        let present = input.map_or(&[][..], |input| &input.samples);
+        let ordinal = |index: usize| present[index].ordinal;
+        let output = self.output.as_mut().expect("rule output");
+        output.samples.clear();
+        match &mut self.kind {
+            Kind::Selection(plan) => {
+                let mut step = crate::functions::aggregate::topk::Step::new_current(
+                    plan, options, parameter, account,
+                );
+                if self.clock.one_step() {
+                    step.follow_presence();
+                }
+                loop {
+                    let action = step.advance_in_order(present.len(), ordinal, account)?;
+                    match action {
+                        crate::functions::aggregate::topk::Action::Continue => {}
+                        crate::functions::aggregate::topk::Action::Child { ordinal } => {
+                            if let Some(input) = input {
+                                Self::feed(
+                                    &self.positions,
+                                    input,
+                                    ordinal,
+                                    |ordinal| {
+                                        plan.input_labels(ordinal).ok_or_else(|| {
+                                            EvaluationError::Invalid("selection input is missing")
+                                                .into()
+                                        })
+                                    },
+                                    |sample| {
+                                        step.receive(sample, account);
+                                        Ok(())
+                                    },
+                                    account,
+                                )?;
+                            }
+                        }
+                        crate::functions::aggregate::topk::Action::Sample(sample) => {
+                            output.samples.push(TickSample::computed(sample));
+                        }
+                        crate::functions::aggregate::topk::Action::Done(annotation) => {
+                            if let Some(kind) = annotation {
+                                run.notes.add(
+                                    kind,
+                                    b"",
+                                    run.compiled.expression.arena[node].span,
+                                    &run.compiled.expression.source,
+                                    account,
+                                );
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            Kind::Quantile { plan, descriptors } => {
+                let note = plan.evaluate(
+                    descriptors,
+                    parameter,
+                    options.time_ms,
+                    self.clock.one_step(),
+                    present.iter().map(|sample| {
+                        crate::functions::aggregate::quantile_aggregate::Input {
+                            ordinal: sample.ordinal,
+                            value: sample.value.as_ref(),
+                            drop_name: sample.drop_name,
+                        }
+                    }),
+                    account,
+                    |sample| output.samples.push(TickSample::computed(sample)),
+                );
+                if let Some(kind) = note {
+                    run.group_annotation(node, kind, b"");
+                }
+            }
+            Kind::CountValues {
+                plan,
+                cache,
+                inputs,
+            } => {
+                let mut step = crate::functions::aggregate::count_values::Step::new(plan);
+                let stride = crate::storage::ControlStride::new(run.control);
+                if let Some(input) = input {
+                    for sample in &input.samples {
+                        stride.step()?;
+                        let value = OwnedValue::from_sample_with(
+                            sample.value.as_ref(),
+                            HistogramWork::new(account),
+                        );
+                        step.receive(
+                            crate::plan::rules::EvaluatedSample {
+                                ordinal: sample.ordinal,
+                                labels: crate::model::sample_labels::SampleLabels::Borrowed(
+                                    &inputs[sample.ordinal],
+                                ),
+                                float_samples: crate::base::statistics::hold_float(
+                                    account,
+                                    value.as_ref(),
+                                ),
+                                value,
+                                source_time_ms: sample.source_time_ms,
+                                source_start_time_ms: sample.value.start_ms(),
+                                drop_name: sample.drop_name,
+                            },
+                            account,
+                        )?;
+                    }
+                }
+                step.finish_in_order(
+                    options,
+                    crate::functions::aggregate::count_values::Preparation { cache },
+                    account,
+                )?;
+                run.control.check()?;
+                while let Some(sample) = step.next(time, account) {
+                    output.samples.push(TickSample::computed(sample));
+                }
+            }
+        }
+        output.set_computed_time(time);
+        self.fixed_complete = self.fixed;
+        Ok(output)
+    }
+
+    pub(super) fn finish(&self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        let span = run.compiled.expression.arena[self.parameter_node].span;
+        match self.operator {
+            Operator::Selection(operator) => {
+                let productive = self.summary.validate(operator, run.account)?;
+                self.summary.add_selection_annotations(
+                    operator,
+                    productive,
+                    run.notes,
+                    span,
+                    &run.compiled.expression.source,
+                    run.account,
+                );
+            }
+            Operator::Quantile => self.summary.add_quantile_annotations(
+                run.notes,
+                span,
+                &run.compiled.expression.source,
+                run.account,
+            ),
+            Operator::CountValues => {}
+        }
+        Ok(())
+    }
+}

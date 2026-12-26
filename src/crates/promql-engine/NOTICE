@@ -1,0 +1,115 @@
+This standalone expression engine is distributed under GPL-3.0-or-later.
+
+Frontend lexer, parser and ordered validation algorithms are derived from prometheus/prometheus, commit
+5241a27fe3c6983549fccc32f6e65917408c63cd (Prometheus v3.15.0),
+promql/parser/lex.go, generated_parser.y, generated_parser.y.go, ast.go, functions.go, parse.go
+and util/strutil/quote.go.
+Copyright The Prometheus Authors. Licensed under Apache-2.0;
+see LICENSE-APACHE-2.0.
+
+Histogram value, traversal, comparison, arithmetic and trimming algorithms derive from the same
+Prometheus commit, model/histogram/histogram.go, float_histogram.go and generic.go.
+Compensated summation derives from util/kahansum/kahansum.go.
+Query grouping and full-label hash encodings derive from model/labels/labels_stringlabels.go.
+Native fraction/quantile interpolation derives from promql/quantile.go;
+their diagnostic identities/formatting derive from util/annotations/annotations.go
+and promql/parser/posrange/posrange.go.
+Native histogram statistic algorithms derive from promql/functions.go.
+Median absolute deviation and median interpolation derive from promql/functions.go:1438-1471
+and promql/quantile.go:717-738.
+Paged evaluator, range reducers, scalar conversion and metadata/duplicate cleanup algorithms
+derive from promql/engine.go and promql/functions.go. Logical diagnostic ownership,
+deduplication and occurrence formatting derive from util/annotations/annotations.go.
+Selection parameter summaries, TOPK/BOTTOMK/LIMIT grouping, comparisons, heap and output semantics
+derive from promql/value.go:598-650 and promql/engine.go:1645-1753,4032-4261.
+Unsigned label-hash ratio normalization and membership derive from promql/engine.go:4835-4885.
+Request-context duration evaluation derives from promql/durations.go and engine.go's preprocessing.
+INFO reference inference, identifying-label selection, signatures and enrichment derive from promql/info.go.
+A selector without an expression uses the parser's metric-selector start rule, as web/api/v1/api.go does.
+Statistics-only histogram decoding, memoized selection and buffered access epochs derive from
+promql/histogram_stats_iterator.go, storage/memoized_iterator.go and storage/buffer.go.
+Classic bucket interpolation, coalescing and monotonicity derive from promql/quantile.go;
+numeric near-equality derives from util/almost/almost.go.
+Copyright The Prometheus Authors. Licensed under Apache-2.0;
+see LICENSE-APACHE-2.0.
+
+The last mixing step of XXH64 and the test values of the digest derive from
+github.com/cespare/xxhash/v2 v2.3.0, xxhash.go and xxhash_test.go. Copyright (c) 2016 Caleb Spare.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Histogram exponential-bound scaling derives from Go 1.27.1 math/ldexp.go.
+Copyright 2009 The Go Authors. All rights reserved. Licensed under the
+Go BSD license; see LICENSE-GO-BSD.
+
+Binary search derives from Go 1.27.1 sort/search.go. Precise request timestamp projection, UTC wall-clock comparison and duration subtraction
+follow Go 1.27.1 time/time.go's Unix, UnixMilli, UnixNano, Before, Add and Sub algorithms.
+Copyright 2009, 2022 The Go Authors. Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+Integer duration parsing is derived from prometheus/common v0.71.0,
+model/time.go. Copyright 2013 The Prometheus Authors. Licensed under
+Apache-2.0; see LICENSE-APACHE-2.0.
+
+The seconds of a duration are derived from Go 1.27.1, time.Duration.Seconds.
+Copyright 2009 The Go Authors. Licensed under the Go BSD license;
+see LICENSE-GO-BSD.
+
+The byte literal decoder also derives from the historical Go strconv code
+adapted in Prometheus util/strutil/quote.go. Its retained 2009 Go copyright,
+conditions and disclaimer follow the current Go notice in LICENSE-GO-BSD.
+
+The regexes, the label matcher and quoted text (crate go-regex) and Go's math, number text, sorting
+and dates (crate go-std) are in src/crates/go-compat; the NOTICE there states what they
+derive from. The Prometheus HTTP API over this engine, with its parsing of times and its JSON numbers, is in
+src/crates/netdata-promql, which has a NOTICE of its own.
+
+Natural label comparison derives from github.com/facette/natsort,
+v0.0.0-20181210072756-2cd4dd1e2dcb, natsort.go.
+Copyright (c) 2015, Vincent Batoufflet and Marc Falzon
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ * Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+ * Neither the name of the authors nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

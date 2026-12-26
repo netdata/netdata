@@ -1,0 +1,2491 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ordinary range reducers derive from pinned promql/functions.go; see NOTICE.
+use crate::{
+    base::accounting::QueryAccounting,
+    functions::range::float::{Point, RateKind, start_timestamp_reset},
+    functions::range::numeric::NumericRangeFunction,
+    functions::range::rates::RateFunction,
+    histogram::accumulator::{Finalization, NativeAccumulator},
+    histogram::counter::detect_reset_with,
+    histogram::work::{HistogramEvaluationError, HistogramWork},
+    histogram::{FloatHistogramRef, HistogramError},
+    model::annotations::{AnnotationKind, HistogramOperation},
+    model::result::{OwnedHistogram, OwnedValue},
+    model::value::{SampleRef, SampleValueRef},
+    storage::{Interrupted, StorageError},
+    support::numerical::compensated_add,
+};
+use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RangeFunction {
+    Rate(RateFunction),
+    Fold(FoldKind),
+    Numeric(NumericRangeFunction),
+}
+
+impl RangeFunction {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        use FoldKind::*;
+        Some(match name {
+            "rate" => Self::Rate(RateFunction::Extrapolated(RateKind::Rate)),
+            "increase" => Self::Rate(RateFunction::Extrapolated(RateKind::Increase)),
+            "delta" => Self::Rate(RateFunction::Extrapolated(RateKind::Delta)),
+            "irate" => Self::Rate(RateFunction::Instant { counter: true }),
+            "idelta" => Self::Rate(RateFunction::Instant { counter: false }),
+            "deriv" => Self::Numeric(NumericRangeFunction::Deriv),
+            "predict_linear" => Self::Numeric(NumericRangeFunction::PredictLinear),
+            "double_exponential_smoothing" => Self::Numeric(NumericRangeFunction::Smoothing),
+            "mad_over_time" => Self::Numeric(NumericRangeFunction::Mad),
+            "quantile_over_time" => Self::Numeric(NumericRangeFunction::Quantile),
+            "count_over_time" => Self::Fold(Count),
+            "present_over_time" | "absent_over_time" => Self::Fold(Present),
+            "first_over_time" => Self::Fold(First),
+            "last_over_time" => Self::Fold(Last),
+            "min_over_time" => Self::Fold(Min),
+            "max_over_time" => Self::Fold(Max),
+            "sum_over_time" => Self::Fold(Sum),
+            "avg_over_time" => Self::Fold(Avg),
+            "stdvar_over_time" => Self::Fold(Stdvar),
+            "stddev_over_time" => Self::Fold(Stddev),
+            "ts_of_first_over_time" => Self::Fold(TsFirst),
+            "ts_of_last_over_time" => Self::Fold(TsLast),
+            "ts_of_min_over_time" => Self::Fold(TsMin),
+            "ts_of_max_over_time" => Self::Fold(TsMax),
+            "changes" => Self::Fold(Changes),
+            "resets" => Self::Fold(Resets),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FoldKind {
+    Count,
+    Present,
+    First,
+    Last,
+    Min,
+    Max,
+    Sum,
+    Avg,
+    Stdvar,
+    Stddev,
+    TsFirst,
+    TsLast,
+    TsMin,
+    TsMax,
+    Changes,
+    Resets,
+}
+
+/// Prometheus uses zero for either missing sample kind, including before the epoch.
+pub(crate) fn last_timestamp_seconds(float: Option<i64>, histogram: Option<i64>) -> f64 {
+    float.unwrap_or(0).max(histogram.unwrap_or(0)) as f64 / 1000.0
+}
+
+impl FoldKind {
+    pub(crate) fn preserves_name(self) -> bool {
+        matches!(self, Self::First | Self::Last)
+    }
+
+    fn extrema(self) -> bool {
+        matches!(self, Self::Min | Self::Max | Self::TsMin | Self::TsMax)
+    }
+
+    pub(crate) fn replaces_extremum(self, current: f64, next: f64) -> bool {
+        current.is_nan()
+            || match self {
+                Self::Min => next < current,
+                Self::Max => next > current,
+                Self::TsMin => next <= current,
+                Self::TsMax => next >= current,
+                _ => unreachable!("extrema comparison"),
+            }
+    }
+
+    pub(crate) fn float_transition(self, previous: Point, current: Point) -> bool {
+        match self {
+            Self::Changes => {
+                current.value != previous.value
+                    && !(current.value.is_nan() && previous.value.is_nan())
+            }
+            Self::Resets => {
+                current.value < previous.value
+                    || start_timestamp_reset(
+                        previous.start,
+                        previous.time,
+                        current.start,
+                        current.time,
+                    )
+            }
+            _ => unreachable!("float transition requires changes or resets"),
+        }
+    }
+
+    fn previous(self) -> bool {
+        matches!(self, Self::Changes | Self::Resets)
+    }
+
+    fn variance(self) -> bool {
+        matches!(self, Self::Stdvar | Self::Stddev)
+    }
+}
+
+pub(crate) struct FoldResult {
+    pub(crate) float_samples: Option<crate::base::statistics::OwnedSamples>,
+    pub(crate) value: Option<OwnedValue>,
+    pub(crate) annotations: [Option<AnnotationKind>; 2],
+    pub(crate) nonempty: bool,
+}
+
+struct NativeFold {
+    accumulator: NativeAccumulator,
+    count: u64,
+}
+
+impl NativeFold {
+    fn new(kind: FoldKind, sum: OwnedHistogram) -> Self {
+        Self {
+            accumulator: NativeAccumulator::new(kind == FoldKind::Avg, sum),
+            count: 1,
+        }
+    }
+
+    #[cfg(test)]
+    fn add(
+        &mut self,
+        value: FloatHistogramRef<'_>,
+        account: &QueryAccounting,
+    ) -> Result<(), HistogramEvaluationError> {
+        self.add_with(value, HistogramWork::new(account))
+    }
+
+    fn add_with(
+        &mut self,
+        value: FloatHistogramRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Result<(), HistogramEvaluationError> {
+        self.count += 1;
+        self.accumulator
+            .add_with(value, self.count as f64, work)
+            .map(|_| ())
+    }
+
+    fn finish(self, account: &QueryAccounting) -> Result<FoldResult, HistogramEvaluationError> {
+        let result = self
+            .accumulator
+            .finish(self.count as f64, Finalization::Range, account)?;
+        Ok(FoldResult {
+            float_samples: None,
+            value: Some(OwnedValue::Histogram(result.value)),
+            nonempty: true,
+            annotations: [
+                result
+                    .reset_collision
+                    .then_some(AnnotationKind::HistogramCounterResetCollision(
+                        HistogramOperation::Aggregation,
+                    )),
+                result
+                    .reconciled
+                    .then_some(AnnotationKind::MismatchedCustomBuckets(
+                        HistogramOperation::Aggregation,
+                    )),
+            ],
+        })
+    }
+}
+
+#[derive(Default)]
+struct HistogramFold {
+    fold: Option<NativeFold>,
+    error: Option<HistogramError>,
+}
+
+impl HistogramFold {
+    fn receive_with(
+        &mut self,
+        kind: FoldKind,
+        value: SampleValueRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Result<(), FoldError> {
+        if self.error.is_some() {
+            return Ok(());
+        }
+        let Some(native) = &mut self.fold else {
+            self.fold = Some(NativeFold::new(kind, retain_histogram_with(value, work)));
+            return Ok(());
+        };
+        let converted;
+        let value = match value {
+            SampleValueRef::FloatHistogram(value) => value,
+            SampleValueRef::IntegerHistogram(_) => {
+                converted = retain_histogram_with(value, work);
+                converted.as_ref()
+            }
+            SampleValueRef::Float(_) => unreachable!("classified histogram window"),
+        };
+        match native.add_with(value, work) {
+            Ok(()) => Ok(()),
+            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                self.error = Some(error);
+                Ok(())
+            }
+            Err(HistogramEvaluationError::Source(error)) => Err(FoldError::Storage(error)),
+        }
+    }
+
+    fn finish(&mut self, account: &QueryAccounting) -> Result<FoldResult, FoldError> {
+        let result = match self.error.take() {
+            Some(error) => Err(HistogramEvaluationError::Arithmetic(error)),
+            None => self
+                .fold
+                .take()
+                .expect("nonempty histogram window")
+                .finish(account),
+        };
+        Ok(match result {
+            Ok(result) => result,
+            Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
+                FoldResult {
+                    float_samples: None,
+                    value: None,
+                    nonempty: true,
+                    annotations: [Some(AnnotationKind::MixedExponentialCustomHistograms), None],
+                }
+            }
+            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                return Err(HistogramWork::new(account)
+                    .source(format_args!("{error}"), false)
+                    .into());
+            }
+            Err(HistogramEvaluationError::Source(error)) => {
+                return Err(FoldError::Storage(error));
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HistogramCandidate {
+    fold: HistogramFold,
+    fault: Option<FoldError>,
+}
+
+impl HistogramCandidate {
+    pub(crate) fn receive(
+        &mut self,
+        kind: FoldKind,
+        value: SampleValueRef<'_>,
+        work: HistogramWork<'_>,
+    ) {
+        if self.fault.is_none() {
+            self.fault = self.fold.receive_with(kind, value, work).err();
+        }
+    }
+
+    pub(crate) fn finish(&mut self, account: &QueryAccounting) -> Result<FoldResult, FoldError> {
+        if let Some(error) = self.fault.take() {
+            return Err(error);
+        }
+        self.fold.finish(account)
+    }
+}
+
+#[cfg(test)]
+fn retain_histogram(value: SampleValueRef<'_>, account: &QueryAccounting) -> OwnedHistogram {
+    retain_histogram_with(value, HistogramWork::new(account))
+}
+
+fn retain_histogram_with(value: SampleValueRef<'_>, work: HistogramWork<'_>) -> OwnedHistogram {
+    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(value, work) else {
+        unreachable!("classified histogram window")
+    };
+    value
+}
+
+#[derive(Default)]
+pub(crate) struct CompensatedSum {
+    sum: f64,
+    compensation: f64,
+}
+
+impl CompensatedSum {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self { sum, compensation } = self;
+        (*sum, *compensation) = compensated_add(value, *sum, *compensation);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Average {
+    sum: f64,
+    compensation: f64,
+    mean: f64,
+    count: u64,
+    incremental: bool,
+}
+
+impl Average {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self {
+            sum,
+            compensation,
+            mean,
+            count,
+            incremental,
+        } = self;
+        *count += 1;
+        if *count == 1 {
+            *sum = value;
+            return;
+        }
+        let count = *count as f64;
+        if !*incremental {
+            let (new_sum, new_compensation) = compensated_add(value, *sum, *compensation);
+            if !new_sum.is_infinite() {
+                (*sum, *compensation) = (new_sum, new_compensation);
+                return;
+            }
+            // Discard the overflowing trial before switching algorithms.
+            *incremental = true;
+            *mean = source_div(*sum, count - 1.0);
+            *compensation = source_div(*compensation, count - 1.0);
+        }
+        let q = source_div(count - 1.0, count);
+        (*mean, *compensation) = compensated_add(
+            source_div(value, count),
+            source_mul(*mean, q),
+            source_mul(*compensation, q),
+        );
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Variance {
+    count: f64,
+    mean: f64,
+    mean_compensation: f64,
+    auxiliary: f64,
+    auxiliary_compensation: f64,
+}
+
+impl Variance {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self {
+            count,
+            mean,
+            mean_compensation,
+            auxiliary,
+            auxiliary_compensation,
+        } = self;
+        *count += 1.0;
+        let delta = source_sub(value, source_add(*mean, *mean_compensation));
+        (*mean, *mean_compensation) =
+            compensated_add(source_div(delta, *count), *mean, *mean_compensation);
+        (*auxiliary, *auxiliary_compensation) = compensated_add(
+            source_mul(
+                delta,
+                source_sub(value, source_add(*mean, *mean_compensation)),
+            ),
+            *auxiliary,
+            *auxiliary_compensation,
+        );
+    }
+}
+
+pub(crate) enum NumericalFold {
+    Sum(CompensatedSum),
+    Average(Average),
+    Variance(Variance),
+}
+
+impl NumericalFold {
+    pub(crate) fn new(kind: FoldKind) -> Option<Self> {
+        Some(match kind {
+            FoldKind::Sum => Self::Sum(CompensatedSum::default()),
+            FoldKind::Avg => Self::Average(Average::default()),
+            FoldKind::Stdvar | FoldKind::Stddev => Self::Variance(Variance::default()),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn add(&mut self, value: f64) {
+        match self {
+            Self::Sum(sum) => sum.add(value),
+            Self::Average(avg) => avg.add(value),
+            Self::Variance(variance) => variance.add(value),
+        }
+    }
+
+    pub(crate) fn finish(self, kind: FoldKind) -> f64 {
+        match self {
+            Self::Sum(CompensatedSum { sum, compensation }) => {
+                if sum.is_infinite() {
+                    sum
+                } else {
+                    source_add(sum, compensation)
+                }
+            }
+            Self::Average(Average {
+                sum,
+                compensation,
+                mean,
+                count,
+                incremental,
+            }) => {
+                if incremental {
+                    source_add(mean, compensation)
+                } else {
+                    source_add(
+                        source_div(sum, count as f64),
+                        source_div(compensation, count as f64),
+                    )
+                }
+            }
+            Self::Variance(Variance {
+                count,
+                auxiliary,
+                auxiliary_compensation,
+                ..
+            }) => {
+                let variance = source_div(source_add(auxiliary, auxiliary_compensation), count);
+                if kind == FoldKind::Stddev {
+                    sqrt(variance)
+                } else {
+                    variance
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct Previous {
+    value: OwnedValue,
+    time_ms: i64,
+    start_time_ms: i64,
+    float_samples: Option<crate::base::statistics::OwnedSamples>,
+}
+
+impl Previous {
+    pub(crate) fn time_ms(&self) -> i64 {
+        self.time_ms
+    }
+
+    pub(crate) fn replace_with(
+        slot: &mut Option<Self>,
+        sample: SampleRef<'_>,
+        use_start: bool,
+        work: HistogramWork<'_>,
+    ) {
+        let current = Self::copy_with(sample, use_start, work, slot.as_mut());
+        Self::install(slot, current);
+    }
+
+    pub(crate) fn advance_with(
+        slot: &mut Option<Self>,
+        sample: SampleRef<'_>,
+        kind: FoldKind,
+        start_timestamps: bool,
+        work: HistogramWork<'_>,
+    ) -> Result<bool, FoldError> {
+        let current = Self::copy_with(
+            sample,
+            kind == FoldKind::Resets && start_timestamps,
+            work,
+            slot.as_mut(),
+        );
+        let changed = if let Some(previous) = slot.as_ref() {
+            match (current.value.as_ref(), previous.value.as_ref()) {
+                (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
+                    .float_transition(
+                        Point {
+                            time: previous.time_ms,
+                            start: previous.start_time_ms,
+                            value: old,
+                        },
+                        Point {
+                            time: current.time_ms,
+                            start: current.start_time_ms,
+                            value,
+                        },
+                    ),
+                (SampleValueRef::FloatHistogram(value), SampleValueRef::FloatHistogram(old)) => {
+                    if kind == FoldKind::Changes {
+                        !value.equals_with(old, work)
+                    } else {
+                        start_timestamp_reset(
+                            previous.start_time_ms,
+                            previous.time_ms,
+                            current.start_time_ms,
+                            current.time_ms,
+                        ) || detect_reset_with(value, old, work)?
+                    }
+                }
+                _ => true,
+            }
+        } else {
+            false
+        };
+        Self::install(slot, current);
+        Ok(changed)
+    }
+
+    fn install(slot: &mut Option<Self>, current: Self) {
+        let retained = slot.insert(current);
+        if let Some(samples) = &mut retained.float_samples {
+            samples.resize(1);
+        }
+    }
+
+    fn copy_with(
+        sample: SampleRef<'_>,
+        use_start: bool,
+        work: HistogramWork<'_>,
+        previous: Option<&mut Self>,
+    ) -> Self {
+        let account = work.account();
+        let value = OwnedValue::from_sample_with(sample.value, work);
+        let reused_samples = previous
+            .filter(|previous| {
+                matches!(value, OwnedValue::Float(_))
+                    && matches!(previous.value, OwnedValue::Float(_))
+            })
+            .and_then(|previous| {
+                previous
+                    .float_samples
+                    .take_if(|samples| samples.units() == 1)
+            });
+        let value = if let Some(mut samples) = reused_samples {
+            samples.resize(2);
+            crate::base::statistics::ValueParts {
+                value,
+                float_samples: Some(samples),
+            }
+        } else {
+            crate::base::statistics::ValueParts::new(value, account)
+        };
+        Self {
+            float_samples: value.float_samples,
+            value: value.value,
+            time_ms: sample.time_ms,
+            start_time_ms: if use_start { sample.start_time_ms } else { 0 },
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum FoldError {
+    Interrupted(Interrupted),
+    Storage(StorageError),
+    NonAdvancingMerge { kind: FoldKind, time_ms: i64 },
+}
+
+impl From<Interrupted> for FoldError {
+    fn from(value: Interrupted) -> Self {
+        Self::Interrupted(value)
+    }
+}
+
+impl From<HistogramEvaluationError> for FoldError {
+    fn from(error: HistogramEvaluationError) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+#[cfg(test)]
+impl FoldError {
+    fn storage(self) -> StorageError {
+        match self {
+            Self::Interrupted(error) => error.into(),
+            Self::Storage(error) => error,
+            Self::NonAdvancingMerge { kind, .. } => StorageError::Invalid(match kind {
+                FoldKind::Changes => {
+                    "changes() cannot advance past equal float and histogram timestamps"
+                }
+                FoldKind::Resets => {
+                    "resets() cannot advance past equal float and histogram timestamps"
+                }
+                _ => unreachable!("mixed merge consumer"),
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SelectedEndpoint {
+    value: Option<OwnedValue>,
+    time: Option<i64>,
+    samples: Option<crate::base::statistics::OwnedSamples>,
+}
+
+impl SelectedEndpoint {
+    pub(crate) fn time_ms(&self) -> Option<i64> {
+        self.time
+    }
+
+    pub(crate) fn value(&self) -> Option<SampleValueRef<'_>> {
+        self.value.as_ref().map(OwnedValue::as_ref)
+    }
+
+    pub(crate) fn take_value(&mut self) -> Option<crate::base::statistics::ValueParts> {
+        self.time = None;
+        self.value
+            .take()
+            .map(|value| crate::base::statistics::ValueParts {
+                value,
+                float_samples: self.samples.take(),
+            })
+    }
+
+    pub(crate) fn update_with(
+        &mut self,
+        kind: FoldKind,
+        sample: SampleRef<'_>,
+        work: HistogramWork<'_>,
+    ) {
+        let account = work.account();
+        let is_float = matches!(sample.value, SampleValueRef::Float(_));
+        let was_float = matches!(self.value, Some(OwnedValue::Float(_)));
+        let same_time = self.time == Some(sample.time_ms);
+        let replace = match kind {
+            FoldKind::First => self.time.is_none() || (same_time && !is_float && was_float),
+            FoldKind::Last => !same_time || !is_float || was_float,
+            _ => unreachable!("first or last endpoint"),
+        };
+        if replace {
+            let value = OwnedValue::copy_from_with(sample.value, work);
+            if let Some(samples) = self.samples.as_mut().filter(|_| is_float && was_float) {
+                samples.resize(2);
+                self.value = Some(value);
+                samples.resize(1);
+            } else {
+                let parts = crate::base::statistics::ValueParts::new(value, account);
+                self.value = Some(parts.value);
+                self.samples = parts.float_samples;
+            }
+            self.time = Some(sample.time_ms);
+        }
+    }
+}
+
+/// One owned window accumulator; None from finish_pass requests native replay.
+pub(crate) struct FoldStep {
+    selected: SelectedEndpoint,
+    extrema_samples: Option<crate::base::statistics::OwnedSamples>,
+    kind: FoldKind,
+    start_timestamps: bool,
+    count: u64,
+    changes: i64,
+    previous: Option<Previous>,
+    float: Option<(f64, i64)>,
+    float_last: Option<i64>,
+    histogram_last: Option<i64>,
+    first_time: Option<i64>,
+    pub(crate) numerical: Option<NumericalFold>,
+    native_pass: bool,
+    native: HistogramCandidate,
+    forward_native: bool,
+}
+
+impl FoldStep {
+    pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
+        Self {
+            selected: SelectedEndpoint::default(),
+            extrema_samples: None,
+            kind,
+            start_timestamps,
+            count: 0,
+            changes: 0,
+            previous: None,
+            float: None,
+            float_last: None,
+            histogram_last: None,
+            first_time: None,
+            numerical: NumericalFold::new(kind),
+            native_pass: false,
+            native: HistogramCandidate::default(),
+            forward_native: false,
+        }
+    }
+
+    pub(crate) fn consume_native(&mut self) {
+        self.forward_native = matches!(self.kind, FoldKind::Sum | FoldKind::Avg);
+    }
+
+    pub(crate) fn replace_transition_anchor_with(
+        &mut self,
+        sample: SampleRef<'_>,
+        work: HistogramWork<'_>,
+    ) {
+        debug_assert!(self.kind.previous() && self.count == 0);
+        self.previous = None;
+        Previous::replace_with(
+            &mut self.previous,
+            sample,
+            self.kind == FoldKind::Resets && self.start_timestamps,
+            work,
+        )
+    }
+
+    // The forward scan checks bounds and staleness before offering a live member.
+    #[inline(always)]
+    pub(crate) fn observe_live(
+        &mut self,
+        sample: &SampleRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Option<f64> {
+        self.count += 1;
+        if let SampleValueRef::Float(value) = sample.value {
+            if self.forward_native && self.float_last.is_none() && self.histogram_last.is_some() {
+                self.native = HistogramCandidate::default();
+            }
+            self.float_last = Some(sample.time_ms);
+            Some(value)
+        } else {
+            if self.forward_native && self.float_last.is_none() {
+                self.native.receive(self.kind, sample.value, work);
+            }
+            self.histogram_last = Some(sample.time_ms);
+            None
+        }
+    }
+
+    pub(crate) fn receive_with(
+        &mut self,
+        sample: SampleRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Result<(), FoldError> {
+        use FoldKind::*;
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        if self.native_pass {
+            return self.receive_native_with(sample.value, work);
+        }
+        let kind = self.kind;
+        let is_float = matches!(sample.value, SampleValueRef::Float(_));
+        let other_last = if is_float {
+            self.histogram_last
+        } else {
+            self.float_last
+        };
+        if kind.previous() && other_last == Some(sample.time_ms) {
+            return Err(FoldError::NonAdvancingMerge {
+                kind,
+                time_ms: sample.time_ms,
+            });
+        }
+        self.first_time.get_or_insert(sample.time_ms);
+        if let Some(value) = self.observe_live(&sample, work) {
+            if let Some(numerical) = &mut self.numerical {
+                numerical.add(value);
+            }
+            if kind.extrema() {
+                let replace = self
+                    .float
+                    .is_none_or(|(old, _)| kind.replaces_extremum(old, value));
+                if replace {
+                    self.float = Some((value, sample.time_ms));
+                    if self.extrema_samples.is_none() {
+                        self.extrema_samples =
+                            crate::base::statistics::hold_float(work.account(), sample.value);
+                    }
+                }
+            }
+        }
+        if matches!(kind, First | Last) {
+            self.selected.update_with(kind, sample, work);
+        }
+        if kind.previous()
+            && Previous::advance_with(
+                &mut self.previous,
+                sample,
+                kind,
+                self.start_timestamps,
+                work,
+            )?
+        {
+            self.changes = self.changes.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        account: &QueryAccounting,
+    ) -> Result<(), FoldError> {
+        self.receive_with(sample, HistogramWork::new(account))
+    }
+
+    fn receive_native_with(
+        &mut self,
+        value: SampleValueRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Result<(), FoldError> {
+        self.native.fold.receive_with(self.kind, value, work)
+    }
+
+    pub(crate) fn finish_pass(
+        &mut self,
+        account: &QueryAccounting,
+    ) -> Result<Option<FoldResult>, FoldError> {
+        use FoldKind::*;
+        let kind = self.kind;
+        let mixed = self.float_last.is_some() && self.histogram_last.is_some();
+        if self.native_pass {
+            return self.native.finish(account).map(Some);
+        }
+        if matches!(kind, Sum | Avg) && self.histogram_last.is_some() {
+            if mixed {
+                return Ok(Some(FoldResult {
+                    float_samples: None,
+                    value: None,
+                    nonempty: true,
+                    annotations: [Some(AnnotationKind::MixedFloatsHistograms), None],
+                }));
+            }
+            if self.forward_native {
+                return self.native.finish(account).map(Some);
+            }
+            // Complete membership precedes native arithmetic and its diagnostics.
+            self.native_pass = true;
+            return Ok(None);
+        }
+        let value = if self.count == 0 {
+            None
+        } else {
+            match kind {
+                Count => Some(OwnedValue::Float(self.count as f64)),
+                Present => Some(OwnedValue::Float(1.0)),
+                First | Last => self.selected.value.take(),
+                Min | Max => self.float.map(|(value, _)| OwnedValue::Float(value)),
+                Sum | Avg | Stdvar | Stddev => self.float_last.map(|_| {
+                    OwnedValue::Float(
+                        self.numerical
+                            .take()
+                            .expect("numerical fold state")
+                            .finish(kind),
+                    )
+                }),
+                TsMin | TsMax => self
+                    .float
+                    .map(|(_, time)| OwnedValue::Float(time as f64 / 1000.0)),
+                TsFirst => Some(OwnedValue::Float(
+                    self.first_time.expect("nonempty range") as f64 / 1000.0,
+                )),
+                TsLast => Some(OwnedValue::Float(last_timestamp_seconds(
+                    self.float_last,
+                    self.histogram_last,
+                ))),
+                Changes | Resets => Some(OwnedValue::Float(self.changes as f64)),
+            }
+        };
+        let float_samples = if matches!(kind, First | Last) {
+            self.selected.samples.take()
+        } else {
+            value
+                .as_ref()
+                .and_then(|value| crate::base::statistics::hold_float(account, value.as_ref()))
+        };
+        Ok(Some(FoldResult {
+            float_samples,
+            value,
+            nonempty: self.count != 0,
+            annotations: [
+                (mixed && (kind.extrema() || kind.variance()))
+                    .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+                None,
+            ],
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Control;
+
+    fn selected_float_bits(value: Option<&OwnedValue>) -> Option<u64> {
+        value.map(|value| {
+            let OwnedValue::Float(value) = value else {
+                panic!("selected Float fixture")
+            };
+            value.to_bits()
+        })
+    }
+
+    #[test]
+    fn previous_float_owners_preserve_complete_results() {
+        let mut guarded = Vec::new();
+        for page in [1, 17, 1024] {
+            for kind in [FoldKind::Changes, FoldKind::Resets] {
+                for start_timestamps in [false, true] {
+                    for count in [0, 1, 2, 64, 4096] {
+                        let account = QueryAccounting::default();
+                        let control = Control::default();
+                        let source = GeneratedSeries::new(count, page, average_pair);
+                        let end_ms = count.max(1) as i64 * 1000;
+                        let bounds = TimeBounds {
+                            start_ms: 1,
+                            end_ms,
+                        };
+                        let (result, owners) =
+                            crate::testing::test_storage::observe_sample_owners(&account, || {
+                                fold(&source, bounds, kind, start_timestamps, &control, &account)
+                            });
+                        let output = result.unwrap();
+                        let expected = (count != 0).then(|| {
+                            let value = if kind == FoldKind::Changes {
+                                (count - 1) as f64
+                            } else {
+                                0.0
+                            };
+                            value.to_bits()
+                        });
+                        assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                        assert!(output.annotations.iter().all(Option::is_none));
+                        assert_eq!(output.nonempty, count != 0);
+                        assert_eq!(
+                            account.snapshot().statistics.samples.peak_samples,
+                            if count == 0 { 0 } else { 2 }
+                        );
+                        assert_eq!(account.current_samples(), u64::from(count != 0));
+                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                        assert_eq!(
+                            source.counters.opened.load(Ordering::Relaxed),
+                            source.counters.closed.load(Ordering::Relaxed)
+                        );
+                        drop(output);
+                        assert_eq!(account.current_samples(), 0);
+                        guarded.push((count, page, kind, start_timestamps, owners.created));
+                    }
+                }
+            }
+        }
+        assert_eq!(guarded.len(), 60);
+        for (count, page, kind, start, created) in guarded {
+            assert_eq!(
+                created,
+                if count == 0 { 0 } else { 2 },
+                "repeated Float predecessor ownership: count={count} page={page} kind={kind:?} start={start}"
+            );
+        }
+    }
+
+    #[test]
+    fn previous_float_owners_are_reused_and_keep_output() {
+        for (kind, changes) in [(FoldKind::Changes, 4), (FoldKind::Resets, 0)] {
+            let account = QueryAccounting::default();
+            let mut step = FoldStep::new(kind, false);
+            for index in 0..5 {
+                let (result, owners) =
+                    crate::testing::test_storage::observe_sample_owners(&account, || {
+                        step.receive(average_pair(index).as_ref(), &account)
+                    });
+                result.unwrap();
+                assert_eq!(owners.created, u64::from(index == 0), "{kind:?}/{index}");
+                assert_eq!(account.current_samples(), 1);
+            }
+            assert_eq!(step.previous.as_ref().unwrap().time_ms, 5000);
+            let expected = Some((changes as f64).to_bits());
+            let output = step.finish_pass(&account).unwrap().unwrap();
+            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+            assert!(output.annotations.iter().all(Option::is_none));
+            assert!(output.nonempty);
+            assert_eq!(account.current_samples(), 2);
+            step.receive(average_pair(5).as_ref(), &account).unwrap();
+            assert_eq!(step.previous.as_ref().unwrap().time_ms, 6000);
+            assert_eq!(step.changes, if kind == FoldKind::Changes { 5 } else { 0 });
+            assert_eq!(account.current_samples(), 2);
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, 3);
+            drop(step);
+            assert_eq!(account.current_samples(), 1);
+            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+            drop(output);
+            assert_eq!(account.current_samples(), 0);
+        }
+    }
+
+    #[test]
+    fn previous_float_owners_preserve_special_values_and_saturation() {
+        let nan = f64::from_bits(0x7ff8_0000_0000_1234);
+        let other_nan = f64::from_bits(0x7ff8_0000_0000_4321);
+        for kind in [FoldKind::Changes, FoldKind::Resets] {
+            for start_timestamps in [false, true] {
+                for (first, last, changed, reset) in [
+                    (-0.0, 0.0, false, false),
+                    (nan, other_nan, false, false),
+                    (1.0, nan, true, false),
+                    (nan, 1.0, true, false),
+                    (f64::INFINITY, f64::NEG_INFINITY, true, true),
+                    (f64::NEG_INFINITY, f64::INFINITY, true, false),
+                ] {
+                    let account = QueryAccounting::default();
+                    let mut step = FoldStep::new(kind, start_timestamps);
+                    for (time_ms, start_time_ms, value) in [
+                        (1000, 100, first),
+                        (2000, 1500, last),
+                        (
+                            3000,
+                            2500,
+                            f64::from_bits(crate::model::value::STALE_NAN_BITS),
+                        ),
+                    ] {
+                        step.receive(
+                            SampleRef {
+                                time_ms,
+                                start_time_ms,
+                                value: SampleValueRef::Float(value),
+                            },
+                            &account,
+                        )
+                        .unwrap();
+                    }
+                    let previous = step.previous.as_ref().unwrap();
+                    assert_eq!(
+                        selected_float_bits(Some(&previous.value)),
+                        Some(last.to_bits())
+                    );
+                    assert_eq!(previous.time_ms, 2000);
+                    assert_eq!(
+                        previous.start_time_ms,
+                        if kind == FoldKind::Resets && start_timestamps {
+                            1500
+                        } else {
+                            0
+                        }
+                    );
+                    assert_eq!(step.count, 2);
+                    let expected = if kind == FoldKind::Changes {
+                        changed
+                    } else {
+                        reset || start_timestamps
+                    };
+                    let output = step.finish_pass(&account).unwrap().unwrap();
+                    assert_eq!(
+                        selected_float_bits(output.value.as_ref()),
+                        Some(f64::from(u8::from(expected)).to_bits())
+                    );
+                    assert!(output.annotations.iter().all(Option::is_none));
+                    assert!(output.nonempty);
+                    assert_eq!(account.current_samples(), 2);
+                    assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
+                    drop(step);
+                    assert_eq!(account.current_samples(), 1);
+                    drop(output);
+                    assert_eq!(account.current_samples(), 0);
+                }
+            }
+
+            let account = QueryAccounting::default();
+            let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
+            let mut step = FoldStep::new(kind, false);
+            step.receive(average_pair(0).as_ref(), &account).unwrap();
+            assert_eq!(account.current_samples(), u64::MAX);
+            assert!(!account.snapshot().counter_overflowed);
+            step.receive(average_pair(1).as_ref(), &account).unwrap();
+            assert_eq!(account.current_samples(), u64::MAX - 1);
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, u64::MAX);
+            assert!(account.snapshot().counter_overflowed);
+            assert_eq!(
+                selected_float_bits(Some(&step.previous.as_ref().unwrap().value)),
+                Some(2.0f64.to_bits())
+            );
+            drop((step, held));
+            assert_eq!(account.current_samples(), 0);
+        }
+    }
+
+    #[test]
+    fn first_and_last_float_owners_preserve_complete_results() {
+        let mut guarded = Vec::new();
+        for page in [1, 17, 1024] {
+            for kind in [FoldKind::First, FoldKind::Last] {
+                for start_timestamps in [false, true] {
+                    for count in [0, 1, 2, 64, 4096] {
+                        let account = QueryAccounting::default();
+                        let control = Control::default();
+                        let source = GeneratedSeries::new(count, page, average_pair);
+                        let end_ms = count.max(1) as i64 * 1000;
+                        let bounds = TimeBounds {
+                            start_ms: 1,
+                            end_ms,
+                        };
+                        let (result, owners) =
+                            crate::testing::test_storage::observe_sample_owners(&account, || {
+                                fold(&source, bounds, kind, start_timestamps, &control, &account)
+                            });
+                        let output = result.unwrap();
+                        let expected = (count != 0).then(|| {
+                            if kind == FoldKind::First {
+                                1.0f64.to_bits()
+                            } else {
+                                (count as f64).to_bits()
+                            }
+                        });
+                        assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                        assert!(output.annotations.iter().all(Option::is_none));
+                        assert_eq!(output.nonempty, count != 0);
+                        let peak = if kind == FoldKind::First {
+                            u64::from(count != 0)
+                        } else {
+                            count.min(2) as u64
+                        };
+                        assert_eq!(account.snapshot().statistics.samples.peak_samples, peak);
+                        assert_eq!(account.current_samples(), u64::from(count != 0));
+                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                        assert_eq!(
+                            source.counters.opened.load(Ordering::Relaxed),
+                            source.counters.closed.load(Ordering::Relaxed)
+                        );
+                        drop(output);
+                        assert_eq!(account.current_samples(), 0);
+                        guarded.push((count, page, kind, start_timestamps, owners.created));
+                    }
+                }
+            }
+        }
+        assert_eq!(guarded.len(), 60);
+        for (count, page, kind, start, created) in guarded {
+            assert_eq!(
+                created,
+                u64::from(count != 0),
+                "repeated selected Float ownership: count={count} page={page} kind={kind:?} start={start}"
+            );
+        }
+    }
+
+    #[test]
+    fn last_float_owners_are_reused_and_become_the_output() {
+        let account = QueryAccounting::default();
+        let mut step = FoldStep::new(FoldKind::Last, false);
+        for index in 0..5 {
+            let (result, owners) =
+                crate::testing::test_storage::observe_sample_owners(&account, || {
+                    step.receive(average_pair(index).as_ref(), &account)
+                });
+            result.unwrap();
+            assert_eq!(owners.created, u64::from(index == 0), "{index}");
+            assert_eq!(account.current_samples(), 1);
+        }
+        assert_eq!(step.selected.time, Some(5000));
+        let output = step.finish_pass(&account).unwrap().unwrap();
+        assert_eq!(
+            selected_float_bits(output.value.as_ref()),
+            Some(5.0f64.to_bits())
+        );
+        assert!(output.annotations.iter().all(Option::is_none));
+        drop(step);
+        assert_eq!(account.current_samples(), 1);
+        assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
+        drop(output);
+        assert_eq!(account.current_samples(), 0);
+    }
+
+    #[test]
+    fn selected_float_owners_preserve_special_values_and_saturation() {
+        let nan = f64::from_bits(0x7ff8_0000_0000_1234);
+        for kind in [FoldKind::First, FoldKind::Last] {
+            for (first, last) in [
+                (1.0, -0.0),
+                (nan, f64::INFINITY),
+                (f64::INFINITY, f64::NEG_INFINITY),
+                (-0.0, nan),
+            ] {
+                let account = QueryAccounting::default();
+                let mut step = FoldStep::new(kind, false);
+                for (time_ms, value) in [
+                    (1000, first),
+                    (2000, last),
+                    (3000, f64::from_bits(crate::model::value::STALE_NAN_BITS)),
+                ] {
+                    step.receive(
+                        SampleRef {
+                            time_ms,
+                            start_time_ms: 0,
+                            value: SampleValueRef::Float(value),
+                        },
+                        &account,
+                    )
+                    .unwrap();
+                }
+                let (expected, time) = if kind == FoldKind::First {
+                    (first, 1000)
+                } else {
+                    (last, 2000)
+                };
+                assert_eq!(step.selected.time, Some(time));
+                assert_eq!(step.count, 2);
+                let output = step.finish_pass(&account).unwrap().unwrap();
+                assert_eq!(
+                    selected_float_bits(output.value.as_ref()),
+                    Some(expected.to_bits())
+                );
+                assert!(output.annotations.iter().all(Option::is_none));
+                assert!(output.nonempty);
+                drop(step);
+                assert_eq!(account.current_samples(), 1);
+                assert_eq!(
+                    account.snapshot().statistics.samples.peak_samples,
+                    if kind == FoldKind::First { 1 } else { 2 }
+                );
+                drop(output);
+                assert_eq!(account.current_samples(), 0);
+            }
+        }
+
+        let account = QueryAccounting::default();
+        let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
+        let mut step = FoldStep::new(FoldKind::Last, false);
+        step.receive(average_pair(0).as_ref(), &account).unwrap();
+        assert_eq!(account.current_samples(), u64::MAX);
+        assert!(!account.snapshot().counter_overflowed);
+        step.receive(average_pair(1).as_ref(), &account).unwrap();
+        assert_eq!(account.current_samples(), u64::MAX - 1);
+        assert_eq!(account.snapshot().statistics.samples.peak_samples, u64::MAX);
+        assert!(account.snapshot().counter_overflowed);
+        assert_eq!(
+            selected_float_bits(step.selected.value.as_ref()),
+            Some(2.0f64.to_bits())
+        );
+        drop((step, held));
+        assert_eq!(account.current_samples(), 0);
+    }
+
+    #[test]
+    fn selected_value_replacement_counts_both_initialized_owners() {
+        let histogram = crate::histogram::FloatHistogram::default();
+        for (first, last, expected) in [
+            (SampleValueRef::Float(1.0), SampleValueRef::Float(2.0), 2),
+            (
+                SampleValueRef::Float(1.0),
+                SampleValueRef::FloatHistogram(histogram.as_ref()),
+                12,
+            ),
+            (
+                SampleValueRef::FloatHistogram(histogram.as_ref()),
+                SampleValueRef::Float(2.0),
+                12,
+            ),
+            (
+                SampleValueRef::FloatHistogram(histogram.as_ref()),
+                SampleValueRef::FloatHistogram(histogram.as_ref()),
+                22,
+            ),
+        ] {
+            let account = crate::base::accounting::QueryAccounting::default();
+            let mut step = FoldStep::new(FoldKind::Last, false);
+            for (time, value) in [(1000, first), (2000, last)] {
+                step.receive(
+                    SampleRef {
+                        time_ms: time,
+                        start_time_ms: 0,
+                        value,
+                    },
+                    &account,
+                )
+                .unwrap();
+            }
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, expected);
+            let output = step.finish_pass(&account).unwrap().unwrap();
+            drop((output, step));
+            assert_eq!(account.current_samples(), 0);
+        }
+    }
+
+    use crate::testing::samples::{Sample, SampleValue};
+    use crate::{
+        base::accounting::QueryAccounting,
+        histogram::FloatHistogram,
+        storage::{Series, TimeBounds},
+        testing::{
+            live_window,
+            test_storage::{GeneratedSeries, ScriptedSeries, VectorOperation},
+        },
+    };
+    use std::sync::atomic::Ordering;
+
+    impl live_window::WindowKernel for FoldStep {
+        type Output = FoldResult;
+
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            FoldStep::receive(self, sample, account).map_err(FoldError::storage)
+        }
+
+        fn finish_pass(
+            &mut self,
+            account: &QueryAccounting,
+        ) -> Result<Option<FoldResult>, StorageError> {
+            FoldStep::finish_pass(self, account).map_err(FoldError::storage)
+        }
+    }
+
+    fn fold<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        kind: FoldKind,
+        start_timestamps: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<FoldResult, StorageError> {
+        let mut step = FoldStep::new(kind, start_timestamps);
+        live_window::evaluate(series, bounds, &mut step, control, account)
+    }
+
+    fn average_pair(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+
+    fn average_native(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count: (index + 1) as f64,
+                sum: (index + 1) as f64,
+                ..FloatHistogram::default()
+            }),
+            ..average_pair(index)
+        }
+    }
+
+    fn average_mixed(index: usize) -> Sample {
+        if index == 0 {
+            average_pair(index)
+        } else {
+            average_native(index)
+        }
+    }
+
+    fn average_stale_histogram(index: usize) -> Sample {
+        if index == 0 {
+            average_pair(index)
+        } else {
+            let mut sample = average_native(index);
+            let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+                unreachable!()
+            };
+            histogram.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
+            sample
+        }
+    }
+
+    fn assert_average_closed(source: &GeneratedSeries, account: &QueryAccounting) {
+        assert_eq!(
+            source.counters.opened.load(Ordering::Relaxed),
+            source.counters.closed.load(Ordering::Relaxed)
+        );
+        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+        assert_eq!(account.current_samples(), 0);
+    }
+
+    #[test]
+    fn extrema_preserve_results_and_value_order() {
+        for kind in [FoldKind::Min, FoldKind::Max] {
+            check_fold_complete_results(kind);
+            check_entirely_stale_histograms(kind);
+            check_extrema_and_changes_special_values(kind);
+        }
+    }
+
+    // Original Prometheus outcomes for ascending 1..=count inputs, including final sqrt bits.
+    fn expected_counter_variance(kind: FoldKind, count: usize) -> f64 {
+        let (variance, deviation): (u64, u64) = match count {
+            0 => (0, 0),
+            1 => (0x0000000000000000, 0x0000000000000000),
+            2 => (0x3fd0000000000000, 0x3fe0000000000000),
+            128 => (0x4095550000000000, 0x40427982521cb463),
+            1024 => (0x40f5555400000000, 0x407279a6b1c2f6a1),
+            2048 => (0x4115555500000000, 0x408279a7209ce46c),
+            100000 => (0x41c8d5d42aa00000, 0x40dc30e0dc7f1a2d),
+            _ => panic!("uncaptured counter extent"),
+        };
+        f64::from_bits(if kind == FoldKind::Stdvar {
+            variance
+        } else {
+            assert_eq!(kind, FoldKind::Stddev);
+            deviation
+        })
+    }
+
+    #[test]
+    fn variance_preserves_complete_results() {
+        for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
+            check_fold_complete_results(kind);
+            check_entirely_stale_histograms(kind);
+        }
+    }
+
+    #[test]
+    fn variance_failures_and_cancellation_close_the_cursor() {
+        for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
+            check_fold_failures(kind);
+        }
+    }
+
+    #[test]
+    fn variance_handles_float_mixed_and_native_windows() {
+        for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
+            check_fold_fallbacks(kind);
+        }
+    }
+
+    #[test]
+    fn variance_long_histories_keep_constant_workspace_and_interrupt() {
+        for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
+            check_fold_long_history(kind);
+        }
+    }
+
+    fn check_endpoint_value(value: Option<&OwnedValue>, histogram: bool, expected: f64) {
+        match (histogram, value) {
+            (false, Some(OwnedValue::Float(value))) => {
+                assert_eq!(value.to_bits(), expected.to_bits());
+            }
+            (true, Some(OwnedValue::Histogram(value))) => {
+                assert_eq!(value.as_ref().count.to_bits(), expected.to_bits());
+                assert_eq!(value.as_ref().sum.to_bits(), expected.to_bits());
+            }
+            _ => panic!("endpoint output kind"),
+        }
+    }
+
+    #[test]
+    fn endpoint_preserves_complete_results() {
+        for kind in [FoldKind::First, FoldKind::Last] {
+            check_fold_complete_results(kind);
+            check_entirely_stale_histograms(kind);
+        }
+    }
+
+    #[test]
+    fn endpoint_failures_and_cancellation_close_the_cursor() {
+        for kind in [FoldKind::First, FoldKind::Last] {
+            check_fold_failures(kind);
+        }
+    }
+
+    #[test]
+    fn endpoint_handles_float_mixed_and_native_windows() {
+        for kind in [FoldKind::First, FoldKind::Last] {
+            check_fold_fallbacks(kind);
+        }
+    }
+
+    #[test]
+    fn endpoint_long_histories_keep_constant_workspace_and_interrupt() {
+        for kind in [FoldKind::First, FoldKind::Last] {
+            check_fold_long_history(kind);
+        }
+    }
+
+    #[test]
+    fn endpoint_reports_a_late_failure() {
+        for kind in [FoldKind::First, FoldKind::Last] {
+            let account = QueryAccounting::default();
+            let control = Control::default();
+            let source = ScriptedSeries {
+                failure: Some(VectorOperation::Next(1, 1)),
+                cancel_at: None,
+                ..ScriptedSeries::new(
+                    GeneratedSeries::new(2, 1, average_native),
+                    &control,
+                    b"average operation failed",
+                )
+            };
+            let result = fold(
+                &source,
+                TimeBounds {
+                    start_ms: 1,
+                    end_ms: 2000,
+                },
+                kind,
+                false,
+                &control,
+                &account,
+            );
+            assert!(matches!(&result, Err(StorageError::Provider(message))
+                if message.as_slice() == b"average operation failed"));
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
+            drop(result);
+            assert_average_closed(&source.source, &account);
+        }
+    }
+
+    #[test]
+    fn changes_preserves_complete_results_and_special_values() {
+        check_fold_complete_results(FoldKind::Changes);
+        check_entirely_stale_histograms(FoldKind::Changes);
+        check_extrema_and_changes_special_values(FoldKind::Changes);
+    }
+
+    #[test]
+    fn changes_failures_and_cancellation_close_the_cursor() {
+        check_fold_failures(FoldKind::Changes);
+    }
+
+    #[test]
+    fn changes_handles_float_mixed_and_native_windows() {
+        check_fold_fallbacks(FoldKind::Changes);
+    }
+
+    #[test]
+    fn changes_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Changes);
+    }
+
+    #[test]
+    fn changes_reports_a_late_failure() {
+        let account = QueryAccounting::default();
+        let control = Control::default();
+        let source = ScriptedSeries {
+            failure: Some(VectorOperation::Next(1, 1)),
+            cancel_at: None,
+            ..ScriptedSeries::new(
+                GeneratedSeries::new(2, 1, average_native),
+                &control,
+                b"average operation failed",
+            )
+        };
+        let result = fold(
+            &source,
+            TimeBounds {
+                start_ms: 1,
+                end_ms: 2000,
+            },
+            FoldKind::Changes,
+            false,
+            &control,
+            &account,
+        );
+        assert!(matches!(&result, Err(StorageError::Provider(message))
+            if message.as_slice() == b"average operation failed"));
+        assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
+        drop(result);
+        assert_average_closed(&source.source, &account);
+    }
+
+    fn check_extrema_and_changes_special_values(kind: FoldKind) {
+        const STALE: u64 = crate::model::value::STALE_NAN_BITS;
+        const NAN1: u64 = 0x7ff8_0000_0000_1234;
+        const NAN2: u64 = 0x7ff8_0000_0000_5678;
+
+        const INPUTS: [[u64; 2]; 12] = [
+            [f64::MAX.to_bits(), f64::MAX.to_bits()],
+            [(-0.0f64).to_bits(), (-0.0f64).to_bits()],
+            [0.0f64.to_bits(), (-0.0f64).to_bits()],
+            [(-0.0f64).to_bits(), 0.0f64.to_bits()],
+            [NAN1, 1.0f64.to_bits()],
+            [1.0f64.to_bits(), NAN2],
+            [NAN1, NAN2],
+            [f64::INFINITY.to_bits(), f64::NEG_INFINITY.to_bits()],
+            [STALE, 1.0f64.to_bits()],
+            [STALE, STALE],
+            [0x7ff0_0000_0000_1234, 1.0f64.to_bits()],
+            [(-1.0f64).to_bits(), 1.0f64.to_bits()],
+        ];
+
+        fn sample<const CASE: usize>(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(f64::from_bits(INPUTS[CASE][index])),
+                ..average_pair(index)
+            }
+        }
+
+        let samples: [fn(usize) -> Sample; 12] = [
+            sample::<0>,
+            sample::<1>,
+            sample::<2>,
+            sample::<3>,
+            sample::<4>,
+            sample::<5>,
+            sample::<6>,
+            sample::<7>,
+            sample::<8>,
+            sample::<9>,
+            sample::<10>,
+            sample::<11>,
+        ];
+        let expected = if kind == FoldKind::Changes {
+            [
+                Some(0.0f64),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(1.0),
+                Some(1.0),
+                Some(0.0),
+                Some(1.0),
+                Some(0.0),
+                None,
+                Some(1.0),
+                Some(1.0),
+            ]
+            .map(|value| value.map(f64::to_bits))
+        } else {
+            [
+                Some(f64::MAX.to_bits()),
+                Some((-0.0f64).to_bits()),
+                Some(0.0f64.to_bits()),
+                Some((-0.0f64).to_bits()),
+                Some(1.0f64.to_bits()),
+                Some(1.0f64.to_bits()),
+                Some(NAN2),
+                Some(
+                    if kind == FoldKind::Min {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    }
+                    .to_bits(),
+                ),
+                Some(1.0f64.to_bits()),
+                None,
+                Some(1.0f64.to_bits()),
+                Some(
+                    if kind == FoldKind::Min {
+                        -1.0f64
+                    } else {
+                        1.0f64
+                    }
+                    .to_bits(),
+                ),
+            ]
+        };
+        for page in [1, 17, 1024] {
+            for (index, sample) in samples.into_iter().enumerate() {
+                let source = GeneratedSeries::new(2, page, sample);
+                let account = QueryAccounting::default();
+                let output = fold(
+                    &source,
+                    TimeBounds {
+                        start_ms: 1,
+                        end_ms: 2000,
+                    },
+                    kind,
+                    false,
+                    &Control::default(),
+                    &account,
+                )
+                .unwrap();
+                assert_eq!(selected_float_bits(output.value.as_ref()), expected[index]);
+                assert_eq!(output.nonempty, expected[index].is_some());
+                assert_eq!(output.annotations, [None, None]);
+                assert_eq!(
+                    account.current_samples(),
+                    u64::from(expected[index].is_some())
+                );
+                drop(output);
+                assert_average_closed(&source, &account);
+            }
+        }
+    }
+
+    #[test]
+    fn extrema_failures_cancel_and_release_early_values() {
+        for kind in [FoldKind::Min, FoldKind::Max] {
+            check_fold_failures(kind);
+            let control = Control::default();
+            let source = ScriptedSeries {
+                failure: Some(VectorOperation::Next(1, 1)),
+                cancel_at: None,
+                ..ScriptedSeries::new(
+                    GeneratedSeries::new(2, 1, average_pair),
+                    &control,
+                    b"average operation failed",
+                )
+            };
+            let account = QueryAccounting::default();
+            let output = fold(
+                &source,
+                TimeBounds {
+                    start_ms: 1,
+                    end_ms: 2000,
+                },
+                kind,
+                false,
+                &control,
+                &account,
+            );
+            assert!(matches!(&output, Err(StorageError::Provider(message))
+                if message.as_slice() == b"average operation failed"));
+            // The first value was held before the read of the second failed.
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
+            drop(output);
+            assert_average_closed(&source.source, &account);
+        }
+    }
+
+    #[test]
+    fn extrema_handle_float_mixed_and_native_windows() {
+        for kind in [FoldKind::Min, FoldKind::Max] {
+            check_fold_fallbacks(kind);
+        }
+    }
+
+    #[test]
+    fn extrema_long_histories_keep_constant_workspace_and_interrupt() {
+        for kind in [FoldKind::Min, FoldKind::Max] {
+            check_fold_long_history(kind);
+        }
+    }
+
+    #[test]
+    fn sum_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Sum);
+    }
+
+    #[test]
+    fn present_entirely_stale_histograms_do_not_force_consumption() {
+        check_entirely_stale_histograms(FoldKind::Present);
+    }
+
+    #[test]
+    fn count_entirely_stale_histograms_do_not_force_consumption() {
+        check_entirely_stale_histograms(FoldKind::Count);
+    }
+
+    fn check_entirely_stale_histograms(kind: FoldKind) {
+        fn stale(index: usize) -> Sample {
+            let mut sample = average_native(index);
+            let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+                unreachable!()
+            };
+            histogram.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
+            sample
+        }
+
+        for page in [1, 17, 1024] {
+            let source = GeneratedSeries::new(2, page, stale);
+            let account = QueryAccounting::default();
+            let output = fold(
+                &source,
+                TimeBounds {
+                    start_ms: 1,
+                    end_ms: 2000,
+                },
+                kind,
+                false,
+                &Control::default(),
+                &account,
+            )
+            .unwrap();
+            assert!(output.value.is_none() && !output.nonempty);
+            assert_eq!(output.annotations, [None, None]);
+            assert_eq!(account.current_samples(), 0);
+            drop(output);
+            assert_average_closed(&source, &account);
+        }
+    }
+
+    #[test]
+    fn present_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Present);
+    }
+
+    #[test]
+    fn count_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Count);
+    }
+
+    #[test]
+    fn count_handles_float_mixed_and_native_windows() {
+        check_fold_fallbacks(FoldKind::Count);
+    }
+
+    fn check_fold_fallbacks(kind: FoldKind) {
+        for page in [1, 17, 1024] {
+            // Float-only, mixed and native windows; the matrix fallback variants of the
+            // float window are one window to the streaming reader.
+            for mode in 2..5 {
+                let sample = match mode {
+                    3 => average_mixed as fn(usize) -> Sample,
+                    4 => average_native,
+                    _ => average_pair,
+                };
+                let source = GeneratedSeries::new(2, page, sample);
+                let account = QueryAccounting::default();
+                let output = fold(
+                    &source,
+                    TimeBounds {
+                        start_ms: 1,
+                        end_ms: 2000,
+                    },
+                    kind,
+                    false,
+                    &Control::default(),
+                    &account,
+                )
+                .unwrap();
+                let float_only = matches!(
+                    kind,
+                    FoldKind::Min | FoldKind::Max | FoldKind::Stdvar | FoldKind::Stddev
+                );
+                let native_endpoint = matches!(kind, FoldKind::First | FoldKind::Last)
+                    && (mode == 4 || mode == 3 && kind == FoldKind::Last);
+                let expected = if native_endpoint || float_only && mode == 4 {
+                    None
+                } else {
+                    Some(
+                        (match kind {
+                            FoldKind::Stdvar | FoldKind::Stddev if mode == 3 => 0.0f64,
+                            FoldKind::Stdvar => 0.25,
+                            FoldKind::Stddev => 0.5,
+                            FoldKind::Min | FoldKind::First | FoldKind::Changes => 1.0,
+                            FoldKind::Max if mode == 3 => 1.0,
+                            _ => 2.0,
+                        })
+                        .to_bits(),
+                    )
+                };
+                if native_endpoint {
+                    check_endpoint_value(
+                        output.value.as_ref(),
+                        true,
+                        if kind == FoldKind::First { 1.0 } else { 2.0 },
+                    );
+                } else {
+                    assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                }
+                assert!(output.nonempty);
+                assert_eq!(
+                    output.annotations,
+                    [
+                        (float_only && mode == 3)
+                            .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+                        None,
+                    ]
+                );
+                assert_eq!(
+                    account.current_samples(),
+                    if native_endpoint {
+                        11
+                    } else {
+                        u64::from(expected.is_some())
+                    }
+                );
+                drop(output);
+                assert_average_closed(&source, &account);
+            }
+        }
+    }
+
+    fn check_fold_complete_results(kind: FoldKind) {
+        for page in [1, 17, 1024] {
+            for count in [0, 1, 2, 128, 1024] {
+                for start_timestamps in [false, true] {
+                    let bounds = TimeBounds {
+                        start_ms: 1,
+                        end_ms: (count.max(1) as i64) * 1000,
+                    };
+                    let source = GeneratedSeries::new(count, page, average_pair);
+                    let account = QueryAccounting::default();
+                    let result = fold(
+                        &source,
+                        bounds,
+                        kind,
+                        start_timestamps,
+                        &Control::default(),
+                        &account,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        selected_float_bits(result.value.as_ref()),
+                        (count != 0).then_some(
+                            (match kind {
+                                FoldKind::Sum => (count * (count + 1) / 2) as f64,
+                                FoldKind::Present => 1.0,
+                                FoldKind::Count => count as f64,
+                                FoldKind::Changes => count.saturating_sub(1) as f64,
+                                FoldKind::Min | FoldKind::First => 1.0,
+                                FoldKind::Max | FoldKind::Last => count as f64,
+                                FoldKind::Stdvar | FoldKind::Stddev => {
+                                    expected_counter_variance(kind, count)
+                                }
+                                _ => unreachable!(),
+                            })
+                            .to_bits()
+                        )
+                    );
+                    assert_eq!(result.nonempty, count != 0);
+                    assert_eq!(result.annotations, [None, None]);
+                    assert_eq!(account.current_samples(), u64::from(count != 0));
+                    drop(result);
+                    assert_eq!(account.current_samples(), 0);
+                    assert_average_closed(&source, &account);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn average_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Avg);
+    }
+
+    #[test]
+    fn sum_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Sum);
+    }
+
+    #[test]
+    fn present_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Present);
+    }
+
+    #[test]
+    fn count_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Count);
+    }
+
+    fn check_fold_failures(kind: FoldKind) {
+        let mut failures = 0;
+        for page in [1, 17, 1024] {
+            for (sample, expected_kind) in [
+                (average_pair as fn(usize) -> Sample, 0),
+                (average_stale_histogram, 1),
+                (average_mixed, 2),
+                (average_native, 3),
+            ] {
+                let control = Control::default();
+                let normal = ScriptedSeries {
+                    failure: None,
+                    cancel_at: None,
+                    ..ScriptedSeries::new(
+                        GeneratedSeries::new(2, page, sample),
+                        &control,
+                        b"average operation failed",
+                    )
+                };
+                let account = QueryAccounting::default();
+                let output = fold(
+                    &normal,
+                    TimeBounds {
+                        start_ms: 1,
+                        end_ms: 2000,
+                    },
+                    kind,
+                    false,
+                    &control,
+                    &account,
+                )
+                .unwrap();
+                assert!(output.nonempty);
+                if kind == FoldKind::Changes {
+                    assert_eq!(
+                        selected_float_bits(output.value.as_ref()),
+                        Some((if expected_kind == 1 { 0.0f64 } else { 1.0f64 }).to_bits())
+                    );
+                    assert_eq!(output.annotations, [None, None]);
+                } else if matches!(kind, FoldKind::First | FoldKind::Last) {
+                    let native = expected_kind == 3 || expected_kind == 2 && kind == FoldKind::Last;
+                    let expected = if kind == FoldKind::First || expected_kind == 1 {
+                        1.0
+                    } else {
+                        2.0
+                    };
+                    check_endpoint_value(output.value.as_ref(), native, expected);
+                    assert_eq!(output.annotations, [None, None]);
+                } else if matches!(
+                    kind,
+                    FoldKind::Min | FoldKind::Max | FoldKind::Stdvar | FoldKind::Stddev
+                ) {
+                    let expected = (expected_kind != 3).then_some(
+                        (match kind {
+                            FoldKind::Stdvar | FoldKind::Stddev if expected_kind != 0 => 0.0f64,
+                            FoldKind::Stdvar => 0.25,
+                            FoldKind::Stddev => 0.5,
+                            FoldKind::Max if expected_kind == 0 => 2.0,
+                            _ => 1.0,
+                        })
+                        .to_bits(),
+                    );
+                    assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                    assert_eq!(
+                        output.annotations,
+                        [
+                            (expected_kind == 2)
+                                .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+                            None,
+                        ]
+                    );
+                } else if matches!(kind, FoldKind::Count | FoldKind::Present) {
+                    assert_eq!(
+                        selected_float_bits(output.value.as_ref()),
+                        Some(
+                            (if kind == FoldKind::Present || expected_kind == 1 {
+                                1.0f64
+                            } else {
+                                2.0f64
+                            })
+                            .to_bits()
+                        )
+                    );
+                    assert_eq!(output.annotations, [None, None]);
+                } else {
+                    match (expected_kind, &output.value) {
+                        (0, Some(OwnedValue::Float(value))) => {
+                            assert_eq!(
+                                value.to_bits(),
+                                (if kind == FoldKind::Sum {
+                                    3.0f64
+                                } else {
+                                    1.5f64
+                                })
+                                .to_bits()
+                            )
+                        }
+                        (1, Some(OwnedValue::Float(value))) => {
+                            assert_eq!(value.to_bits(), 1.0f64.to_bits())
+                        }
+                        (2, None) => assert_eq!(
+                            output.annotations,
+                            [Some(AnnotationKind::MixedFloatsHistograms), None]
+                        ),
+                        (3, Some(OwnedValue::Histogram(value))) => {
+                            assert_eq!(
+                                value.as_ref().count.to_bits(),
+                                (if kind == FoldKind::Sum {
+                                    3.0f64
+                                } else {
+                                    1.5f64
+                                })
+                                .to_bits()
+                            );
+                            assert_eq!(
+                                value.as_ref().sum.to_bits(),
+                                (if kind == FoldKind::Sum {
+                                    3.0f64
+                                } else {
+                                    1.5f64
+                                })
+                                .to_bits()
+                            );
+                        }
+                        _ => panic!("complete fold output kind"),
+                    }
+                }
+                if expected_kind != 2 {
+                    assert_eq!(output.annotations, [None, None]);
+                }
+                drop(output);
+                assert_average_closed(&normal.source, &account);
+                let operations = normal.operations.into_inner();
+                for operation in operations
+                    .into_iter()
+                    .filter(|op| !matches!(op, VectorOperation::Close(_)))
+                {
+                    let control = Control::default();
+                    let source = ScriptedSeries {
+                        failure: Some(operation),
+                        cancel_at: None,
+                        ..ScriptedSeries::new(
+                            GeneratedSeries::new(2, page, sample),
+                            &control,
+                            b"average operation failed",
+                        )
+                    };
+                    let account = QueryAccounting::default();
+                    let output = fold(
+                        &source,
+                        TimeBounds {
+                            start_ms: 1,
+                            end_ms: 2000,
+                        },
+                        kind,
+                        false,
+                        &control,
+                        &account,
+                    );
+                    assert!(
+                        matches!(&output, Err(StorageError::Provider(message)) if message.as_slice() == b"average operation failed"),
+                        "{operation:?}"
+                    );
+                    drop(output);
+                    assert_average_closed(&source.source, &account);
+                    failures += 1;
+                }
+            }
+        }
+        // Each recorded Seek and Next of the driver's cursor fails once; how many there are is the
+        // driver's sequence, not a figure of the kernel. Every page size and input shape has some.
+        assert!(failures >= 3 * 4);
+    }
+
+    #[test]
+    fn average_preserves_overflow_nan_zero_and_stale_values() {
+        check_fold_special_values(FoldKind::Avg);
+    }
+
+    #[test]
+    fn sum_preserves_overflow_nan_zero_and_stale_values() {
+        check_fold_special_values(FoldKind::Sum);
+    }
+
+    #[test]
+    fn present_counts_special_values_and_excludes_staleness() {
+        check_fold_special_values(FoldKind::Present);
+    }
+
+    #[test]
+    fn count_counts_special_values_and_excludes_staleness() {
+        check_fold_special_values(FoldKind::Count);
+    }
+
+    fn check_fold_special_values(kind: FoldKind) {
+        fn overflow(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(f64::MAX),
+                ..average_pair(index)
+            }
+        }
+
+        fn negative_zero(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(-0.0),
+                ..average_pair(index)
+            }
+        }
+
+        fn nan(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(if index == 0 {
+                    f64::from_bits(0x7ff8_0000_0000_1234)
+                } else {
+                    1.0
+                }),
+                ..average_pair(index)
+            }
+        }
+
+        fn stale(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(if index == 0 {
+                    1.0
+                } else {
+                    f64::from_bits(crate::model::value::STALE_NAN_BITS)
+                }),
+                ..average_pair(index)
+            }
+        }
+
+        fn empty(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(f64::from_bits(crate::model::value::STALE_NAN_BITS)),
+                ..average_pair(index)
+            }
+        }
+
+        for page in [1, 17, 1024] {
+            for (sample, expected, live) in [
+                (
+                    overflow as fn(usize) -> Sample,
+                    Some(if kind == FoldKind::Sum {
+                        f64::INFINITY.to_bits()
+                    } else {
+                        f64::MAX.to_bits()
+                    }),
+                    2,
+                ),
+                (negative_zero, Some(0.0f64.to_bits()), 2),
+                (nan, Some(0x7ff8_0000_0000_1234), 2),
+                (stale, Some(1.0f64.to_bits()), 1),
+                (empty, None, 0),
+            ] {
+                let expected = if kind == FoldKind::Present {
+                    (live != 0).then_some(1.0f64.to_bits())
+                } else if kind == FoldKind::Count {
+                    (live != 0).then_some((live as f64).to_bits())
+                } else {
+                    expected
+                };
+                let source = GeneratedSeries::new(2, page, sample);
+                let account = QueryAccounting::default();
+                let output = fold(
+                    &source,
+                    TimeBounds {
+                        start_ms: 1,
+                        end_ms: 2000,
+                    },
+                    kind,
+                    false,
+                    &Control::default(),
+                    &account,
+                )
+                .unwrap();
+                assert_eq!(output.nonempty, expected.is_some());
+                assert_eq!(output.annotations, [None, None]);
+                assert_eq!(
+                    output.value.as_ref().map(|value| match value {
+                        OwnedValue::Float(value) => value.to_bits(),
+                        _ => panic!("float average"),
+                    }),
+                    expected
+                );
+                drop(output);
+                assert_average_closed(&source, &account);
+            }
+        }
+    }
+
+    #[test]
+    fn average_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Avg);
+    }
+
+    #[test]
+    fn present_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Present);
+    }
+
+    #[test]
+    fn count_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Count);
+    }
+
+    fn check_fold_long_history(kind: FoldKind) {
+        for page in [1, 17, 1024] {
+            let mut previous_peaks = None;
+            for count in [2048, 100_000] {
+                let source =
+                    GeneratedSeries::new(count, page, crate::testing::test_storage::counter);
+                let bounds = TimeBounds {
+                    start_ms: 1,
+                    end_ms: count as i64 * 1000,
+                };
+                let account = QueryAccounting::default();
+                let output =
+                    fold(&source, bounds, kind, false, &Control::default(), &account).unwrap();
+                let Some(OwnedValue::Float(value)) = &output.value else {
+                    panic!("float average")
+                };
+                assert_eq!(
+                    value.to_bits(),
+                    (if matches!(kind, FoldKind::Stdvar | FoldKind::Stddev) {
+                        expected_counter_variance(kind, count)
+                    } else if kind == FoldKind::Changes {
+                        (count - 1) as f64
+                    } else if kind == FoldKind::Present {
+                        1.0f64
+                    } else if matches!(kind, FoldKind::Count | FoldKind::Max | FoldKind::Last) {
+                        count as f64
+                    } else if matches!(kind, FoldKind::Min | FoldKind::First) {
+                        1.0f64
+                    } else {
+                        (count as f64 + 1.0) / 2.0
+                    })
+                    .to_bits()
+                );
+                assert_eq!(output.annotations, [None, None]);
+                drop(output);
+                assert_average_closed(&source, &account);
+                // The samples the kernel holds do not grow with the history.
+                let peak = account.snapshot().statistics.samples.peak_samples;
+                assert_eq!(*previous_peaks.get_or_insert(peak), peak);
+            }
+            let source = GeneratedSeries::new(100_000, page, crate::testing::test_storage::counter);
+            let account = QueryAccounting::default();
+            let control = Control::default();
+            let bounds = TimeBounds {
+                start_ms: 1,
+                end_ms: 100_000_000,
+            };
+            // The streaming reader charges its row work as units observed while the row
+            // runs; the query work counter sees it only when the row ends.
+            let (output, _) =
+                crate::testing::test_storage::interrupt_after_units(&control, 8192, || {
+                    fold(&source, bounds, kind, false, &control, &account)
+                });
+            assert!(matches!(
+                output,
+                Err(StorageError::Interrupted(Interrupted::Cancelled))
+            ));
+            assert!(source.counters.samples_returned.load(Ordering::Relaxed) > 0);
+            drop(output);
+            assert_average_closed(&source, &account);
+        }
+    }
+
+    #[test]
+    fn streamed_membership_and_average_counts_preserve_u32_rollover() {
+        let account = QueryAccounting::default();
+        let prefix = u64::from(u32::MAX);
+        let sample = SampleRef {
+            time_ms: (prefix + 1) as i64,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(1.0),
+        };
+        let mut count = FoldStep::new(FoldKind::Count, false);
+        count.count = prefix;
+        count.receive(sample, &account).unwrap();
+        let result = count.finish_pass(&account).unwrap().unwrap();
+        assert!(result.nonempty);
+        let Some(OwnedValue::Float(value)) = result.value else {
+            panic!("count result");
+        };
+        assert_eq!(value.to_bits(), 4_294_967_296.0f64.to_bits());
+
+        let mut average = NumericalFold::new(FoldKind::Avg).unwrap();
+        if let NumericalFold::Average(Average { count, sum, .. }) = &mut average {
+            // Compress a prefix of identical values into its sufficient state.
+            *count = prefix;
+            *sum = prefix as f64;
+        }
+        average.add(1.0);
+        assert_eq!(average.finish(FoldKind::Avg).to_bits(), 1.0f64.to_bits());
+
+        let histogram = FloatHistogram {
+            count: prefix as f64,
+            sum: prefix as f64,
+            zero_count: prefix as f64,
+            ..FloatHistogram::default()
+        };
+        let mut average = NativeFold::new(
+            FoldKind::Avg,
+            retain_histogram(SampleValueRef::FloatHistogram(histogram.as_ref()), &account),
+        );
+        average.count = prefix;
+        let next = FloatHistogram {
+            count: 1.0,
+            sum: 1.0,
+            zero_count: 1.0,
+            ..FloatHistogram::default()
+        };
+        average.add(next.as_ref(), &account).unwrap();
+        let result = average.finish(&account).unwrap();
+        let Some(OwnedValue::Histogram(value)) = result.value else {
+            panic!("native average");
+        };
+        assert_eq!(value.as_ref().count.to_bits(), 1.0f64.to_bits());
+        assert_eq!(value.as_ref().sum.to_bits(), 1.0f64.to_bits());
+        assert_eq!(value.as_ref().zero_count.to_bits(), 1.0f64.to_bits());
+    }
+
+    #[test]
+    fn owned_fold_ties_preserve_finite_consumers_and_reject_only_nonadvancing_merges() {
+        let account = QueryAccounting::default();
+        let histogram = FloatHistogram {
+            count: 7.0,
+            ..FloatHistogram::default()
+        };
+        let points = [
+            SampleRef {
+                time_ms: 1000,
+                start_time_ms: 0,
+                value: SampleValueRef::Float(2.0),
+            },
+            SampleRef {
+                time_ms: 1000,
+                start_time_ms: 0,
+                value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+            },
+        ];
+        for kind in [
+            FoldKind::First,
+            FoldKind::Last,
+            FoldKind::Count,
+            FoldKind::Changes,
+            FoldKind::Resets,
+        ] {
+            let mut step = FoldStep::new(kind, true);
+            step.receive(points[0], &account).unwrap();
+            let received = step.receive(points[1], &account);
+            if matches!(kind, FoldKind::Changes | FoldKind::Resets) {
+                assert_eq!(
+                    received,
+                    Err(FoldError::NonAdvancingMerge {
+                        kind,
+                        time_ms: 1000
+                    })
+                );
+            } else {
+                received.unwrap();
+                let result = step.finish_pass(&account).unwrap().unwrap();
+                match (kind, result.value.unwrap()) {
+                    (FoldKind::First | FoldKind::Last, OwnedValue::Histogram(value)) => {
+                        assert_eq!(value.as_ref().count, 7.0)
+                    }
+                    (FoldKind::Count, OwnedValue::Float(value)) => assert_eq!(value, 2.0),
+                    _ => panic!("typed fold output"),
+                }
+            }
+        }
+        for kind in [FoldKind::Changes, FoldKind::Resets] {
+            let mut step = FoldStep::new(kind, false);
+            step.receive(points[0], &account).unwrap();
+            step.receive(points[0], &account).unwrap();
+            let result = step.finish_pass(&account).unwrap().unwrap();
+            assert!(matches!(result.value, Some(OwnedValue::Float(0.0))));
+        }
+    }
+
+    #[test]
+    fn owned_native_fold_waits_for_complete_membership_before_requesting_arithmetic() {
+        let account = QueryAccounting::default();
+        let histogram = FloatHistogram {
+            count: 2.0,
+            sum: 3.0,
+            ..FloatHistogram::default()
+        };
+        let sample = SampleRef {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+        };
+        for kind in [FoldKind::Sum, FoldKind::Avg] {
+            {
+                let mut step = FoldStep::new(kind, false);
+                step.receive(sample, &account).unwrap();
+                step.receive(
+                    SampleRef {
+                        time_ms: 2000,
+                        value: SampleValueRef::Float(1.0),
+                        ..sample
+                    },
+                    &account,
+                )
+                .unwrap();
+                assert!(step.native.fold.fold.is_none());
+                let result = step.finish_pass(&account).unwrap().unwrap();
+                assert!(result.value.is_none());
+                assert_eq!(
+                    result.annotations,
+                    [Some(AnnotationKind::MixedFloatsHistograms), None]
+                );
+            }
+            {
+                let mut step = FoldStep::new(kind, false);
+                step.receive(sample, &account).unwrap();
+                step.receive(
+                    SampleRef {
+                        time_ms: 2000,
+                        ..sample
+                    },
+                    &account,
+                )
+                .unwrap();
+                assert!(step.finish_pass(&account).unwrap().is_none());
+                for time_ms in [1000, 2000] {
+                    step.receive(SampleRef { time_ms, ..sample }, &account)
+                        .unwrap();
+                }
+                let result = step.finish_pass(&account).unwrap().unwrap();
+                let Some(OwnedValue::Histogram(value)) = result.value else {
+                    panic!("native fold result")
+                };
+                let factor = if kind == FoldKind::Sum { 2.0 } else { 1.0 };
+                assert_eq!(value.as_ref().count, 2.0 * factor);
+                assert_eq!(value.as_ref().sum, 3.0 * factor);
+            }
+        }
+    }
+}

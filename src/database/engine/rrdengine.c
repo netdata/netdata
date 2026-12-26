@@ -713,6 +713,15 @@ extent_flush_to_open(struct rrdengine_instance *ctx, struct extent_io_descriptor
         if (likely(!have_error))
             stored_slots += descr->slots;
 
+        if(likely(!have_error) && descr->provenance) {
+            rrdeng_page_publish_location(descr->provenance, (RRDENG_PAGE_LOCATION){
+                .file = datafile->fileno,
+                .block = OFFSET_TO_BLOCK(xt_io_descr->pos),
+                .bytes = xt_io_descr->bytes,
+                .slot = i,
+            });
+        }
+
         if (likely(still_running && !have_error)) {
             pgc_open_add_hot_page(
                 (Word_t)ctx,
@@ -984,7 +993,11 @@ datafile_extent_build(struct rrdengine_instance *ctx, struct page_descr_with_dat
         header->descr[i].page_length = descr->page_length;
         header->descr[i].start_time_ut = descr->start_time_ut;
 
-        switch (descr->type) {
+        if(rrdeng_page_type_is_counter(descr->type)) {
+            header->descr[i].counter.entries = pgd_slots_used(descr->pgd);
+            header->descr[i].counter.update_every_s = descr->update_every_s;
+        }
+        else switch (rrdeng_page_type_base(descr->type)) {
             case RRDENG_PAGE_TYPE_ARRAY_32BIT:
             case RRDENG_PAGE_TYPE_ARRAY_TIER1:
                 header->descr[i].end_time_ut = descr->end_time_ut;
@@ -2140,7 +2153,7 @@ static void *extent_read_tp_worker(struct rrdengine_instance *ctx __maybe_unused
     return data;
 }
 
-static NOT_INLINE_HOT void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, STORAGE_PRIORITY priority) {
+NOT_INLINE_HOT void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, STORAGE_PRIORITY priority) {
     rrdeng_enq_cmd(ctx, RRDENG_OPCODE_EXTENT_READ, epdl, NULL, priority);
 }
 

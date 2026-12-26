@@ -1,0 +1,91 @@
+"""Capture and qualify public parser regressions in all sixteen option combinations."""
+import reference_json
+import base64
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from build import directory, oracle_environment, run
+import layout
+from parser import difference
+from upstream_capture import make_facade, verify_facade
+from upstream_inventory import inventory
+from verdict import Verdict
+
+REQUESTS = layout.DATA / "parser-requests.json"
+
+
+def capture(cache, *, output):
+    """Capture into a new directory below `output`; return the capture file (refresh.py parser-cases stores it)."""
+    cache = directory(cache)
+    source = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
+    inventory(source)
+    task = directory(tempfile.mkdtemp(prefix="parser-cases-", dir=output))
+    facade = task / "reference"
+    hashes = make_facade(source, facade)
+    hook = facade / "promql/parser/netdata_capture_test.go"
+    if hook.exists():
+        raise ValueError("additional hook would replace a reference source")
+    raw = (layout.GO_CAPTURE / "parser_test.go").read_bytes()
+    hook.write_bytes(raw)
+    env = oracle_environment(cache)
+    destination = task / "parser-cases.json"
+    env.update(NETDATA_PROMQL_CAPTURE_PARSER_CASES=str(destination), NETDATA_PROMQL_PARSER_REQUESTS=str(REQUESTS))
+    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run",
+         "^TestNetdataCaptureParserCases$", "./promql/parser"], facade, env)
+    if verify_facade(source, facade) != hashes or hook.read_bytes() != raw:
+        raise ValueError("reference or hook changed during parser capture")
+    load(destination)
+    return destination
+
+
+def load(path):
+    data = reference_json.load(path)
+    requests = json.loads(REQUESTS.read_bytes())
+    if (data["schema_version"] != 1 or data["commit"] != "5241a27fe3c6983549fccc32f6e65917408c63cd"
+            or data["go_version"] != "go1.27.1" or data["unicode_version"] != "17.0.0" or data["go_arch"] != "amd64"
+            or data["requests_sha256"] != hashlib.sha256(REQUESTS.read_bytes()).hexdigest()):
+        raise ValueError("additional parser capture changed")
+    expected = [(flags, index, query.encode()) for flags in range(16) for index, query in enumerate(requests)]
+    if len(data["cases"]) != len(expected):
+        raise ValueError("incomplete parser profile coverage")
+    for case, (flags, index, query) in zip(data["cases"], expected, strict=True):
+        if (case["id"] != f"additional:{flags:02d}:{index:03d}" or case["flags"] != flags
+                or base64.b64decode(case["input"], validate=True) != query):
+            raise ValueError("parser case identity or input changed")
+        options = case["parser_options"]
+        if any(options[field] is not bool(flags & bit) for field, bit in (
+                ("EnableExperimentalFunctions", 1), ("EnableBinopFillModifiers", 2),
+                ("EnableExtendedRangeSelectors", 4), ("ExperimentalDurationExpr", 8))):
+            raise ValueError("effective parser options changed")
+    return data
+
+
+def check(binary, *, output):
+    """Replay the stored regressions through the frontend helper; differences go to
+    output/parser-additional-differences.json."""
+    data = load(reference_json.fixture_path("parser-cases.json.gz"))
+    requests = [f'{case["id"]}\tp\t{case["flags"]}\t' + base64.b64decode(case["input"], validate=True).hex()
+                for case in data["cases"]]
+    candidate = Path(binary).expanduser().resolve(strict=True)
+    result = subprocess.run([candidate], input=("\n".join(requests)+"\n").encode(), capture_output=True, timeout=600)
+    if result.returncode:
+        raise RuntimeError(f"parser candidate failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
+    actual = {}
+    for line in result.stdout.splitlines():
+        item = json.loads(line)
+        if item["id"] in actual:
+            raise ValueError("duplicate additional parser result")
+        actual[item["id"]] = item
+    if set(actual) != {case["id"] for case in data["cases"]}:
+        raise ValueError("missing or extra additional parser result")
+    failures = []
+    for case in data["cases"]:
+        diff = difference({key: case[key] for key in ("ast", "errors")},
+                          {key: actual[case["id"]][key] for key in ("ast", "errors")})
+        if diff:
+            failures.append({"id": case["id"], "input": case["input"], "difference": diff})
+    (output / "parser-additional-differences.json").write_text(json.dumps(failures, indent=2)+"\n")
+    return Verdict(cases=len(data["cases"]), failing=tuple(item["id"] for item in failures), evidence=output)

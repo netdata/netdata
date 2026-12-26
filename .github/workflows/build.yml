@@ -62,7 +62,6 @@ jobs:
       skip-pr-build: ${{ github.event_name == 'pull_request' && steps.check-run.outputs.run == 'false' }}
       early-source: ${{ github.event_name == 'pull_request' && steps.check-source-files.outputs.any_modified == 'true' && steps.check-build-files.outputs.any_modified != 'true' }}
       skip-go: ${{ steps.check-go.outputs.skip-go }}
-      static-native: ${{ steps.check-static.outputs.static-native }}
     steps:
       - name: Checkout
         id: checkout
@@ -129,28 +128,6 @@ jobs:
             packaging/repoconfig/
             src/go/tools/topology-ip-intel-downloader/README.md
             src/go/tools/topology-ip-intel-downloader/stock/README.md
-      - name: Check static build files
-        id: check-static-build-files
-        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
-        with:
-          since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
-          output_renamed_files_as_deleted_and_added: true
-          files: |
-            .github/data/distros.yml
-            .github/workflows/build.yml
-            .github/scripts/build-static.sh
-            .github/scripts/get-static-cache-key.sh
-            .github/scripts/gen-matrix-static.py
-            .github/scripts/prepare-topology-ip-intel-stock.sh
-            src/go/tools/topology-ip-intel-downloader/
-            src/go/go.mod
-            src/go/go.sum
-            packaging/makeself/
-          files_ignore: |
-            packaging/**/*.md
-            packaging/repoconfig/
-            src/go/tools/topology-ip-intel-downloader/README.md
-            src/go/tools/topology-ip-intel-downloader/stock/README.md
       - name: List all changed files in pattern
         continue-on-error: true
         if: github.event_name != 'workflow_dispatch'
@@ -180,18 +157,6 @@ jobs:
             fi
           else
             echo 'skip-go=' >> "${GITHUB_OUTPUT}"
-          fi
-      - name: Check Static
-        id: check-static
-        run: |
-          if [ '${{ github.event_name }}' == 'pull_request' ]; then
-            if [ "${{ steps.check-static-build-files.outputs.any_modified }}" == "true" ] || [ "${{ !contains(github.event.pull_request.labels.*.name, 'run-ci/non-native') }}" = "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-              echo 'static-native=1' >> "${GITHUB_OUTPUT}"
-            else
-              echo 'static-native=0' >> "${GITHUB_OUTPUT}"
-            fi
-          else
-            echo 'static-native=0' >> "${GITHUB_OUTPUT}"
           fi
 
   build-dist: # Build the distribution tarball and store it as an artifact.
@@ -308,7 +273,8 @@ jobs:
       - name: Read build matrix
         id: set-matrix
         run: |
-          matrix="$(.github/scripts/gen-matrix-static.py "${{ needs.file-check.outputs.static-native }}")"
+          # Older source_sha snapshots require 0 to include every architecture.
+          matrix="$(.github/scripts/gen-matrix-static.py 0)"
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
@@ -450,6 +416,13 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.type != 'nightly' && needs.file-check.outputs.run == 'true'
         run: |
           sed -i 's/^RELEASE_CHANNEL="nightly"/RELEASE_CHANNEL="stable"/' netdata-installer.sh packaging/makeself/install-or-update.sh
+      # The cache key runs apk in the target image before the build.
+      - name: Set up QEMU
+        id: qemu
+        if: matrix.qemu && needs.file-check.outputs.run == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm
       - name: Get Cache Key
         if: (github.event_name != 'pull_request' || ! contains(github.event.pull_request.labels.*.name, 'run-ci/no-cache')) && needs.file-check.outputs.run == 'true'
         id: cache-key
@@ -461,13 +434,6 @@ jobs:
         with:
           path: artifacts/cache
           key: ${{ steps.cache-key.outputs.key }}
-      - name: Set up QEMU
-        id: qemu
-        if: matrix.qemu && needs.file-check.outputs.run == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get upgrade -y
-          sudo apt-get install -y qemu-user-static
       - name: Download topology-ip-intel stock payload
         id: fetch-topology-stock
         if: needs.file-check.outputs.run == 'true'
@@ -1593,6 +1559,7 @@ jobs:
           file: .github/dockerfiles/Dockerfile.build_test
           build-args: |
             BASE=${{ matrix.distro }}
+            RUST_VARIANT=${{ startsWith(matrix.distro, 'alpine:') && 'alpine' || 'slim-bookworm' }}
             PRE=${{ matrix.env_prep }}
             RMJSONC=${{ matrix.jsonc_removal }}
           tags: test:${{ matrix.artifact_key }}

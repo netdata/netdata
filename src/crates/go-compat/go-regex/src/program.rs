@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Go-compatible simplification, flat program and one-pass analysis; see NOTICE.
+use super::{
+    runes::{self, Class},
+    syntax::{FOLD_CASE, Id, NON_GREEDY, Node, Op, Tree},
+};
+
+const BEGIN_LINE: usize = 1;
+const END_LINE: usize = 2;
+pub const BEGIN_TEXT: usize = 4;
+pub const END_TEXT: usize = 8;
+const WORD: usize = 16;
+const NO_WORD: usize = 32;
+
+fn add(tree: &mut Tree, node: Node) -> Id {
+    let id = tree.nodes.len();
+    tree.nodes.push(node);
+    id
+}
+
+fn unary(tree: &mut Tree, op: Op, flags: u16, sub: Id, original: Option<Id>) -> Id {
+    let node = &tree.nodes[sub];
+    if node.op == Op::Empty || node.op == op && node.flags & NON_GREEDY == flags & NON_GREEDY {
+        return sub;
+    }
+    if let Some(original) = original.filter(|&id| tree.nodes[id].children[0] == sub) {
+        return original;
+    }
+    let mut node = Node::new(op, flags);
+    node.children.push(sub);
+    add(tree, node)
+}
+
+fn concatenation(tree: &mut Tree, children: Vec<Id>) -> Id {
+    let mut node = Node::new(Op::Concat, 0);
+    node.children = children;
+    add(tree, node)
+}
+
+fn simplify(tree: &mut Tree) {
+    let mut frames = vec![(tree.root, false)];
+    let mut values = Vec::new();
+    while let Some((id, finish)) = frames.pop() {
+        let op = tree.nodes[id].op;
+        if !finish {
+            if op == Op::Repeat && tree.nodes[id].min == 0 && tree.nodes[id].max == Some(0) {
+                values.push(add(tree, Node::new(Op::Empty, 0)));
+                continue;
+            }
+            if matches!(
+                op,
+                Op::Capture
+                    | Op::Concat
+                    | Op::Alternate
+                    | Op::Star
+                    | Op::Plus
+                    | Op::Quest
+                    | Op::Repeat
+            ) {
+                frames.push((id, true));
+                frames.extend(tree.nodes[id].children.iter().rev().map(|&id| (id, false)));
+            } else {
+                values.push(id);
+            }
+            continue;
+        }
+        let node = tree.nodes[id].clone();
+        let begin = values.len() - node.children.len();
+        let children = values.split_off(begin);
+        let result = match op {
+            Op::Star | Op::Plus | Op::Quest => unary(tree, op, node.flags, children[0], Some(id)),
+            Op::Repeat => {
+                let sub = children[0];
+                match node.max {
+                    None if node.min <= 1 => unary(
+                        tree,
+                        if node.min == 0 { Op::Star } else { Op::Plus },
+                        node.flags,
+                        sub,
+                        None,
+                    ),
+                    None => {
+                        let last = unary(tree, Op::Plus, node.flags, sub, None);
+                        let mut children = vec![sub; node.min as usize - 1];
+                        children.push(last);
+                        concatenation(tree, children)
+                    }
+                    Some(1) if node.min == 1 => sub,
+                    Some(max) => {
+                        let mut children = vec![sub; node.min as usize];
+                        if max > node.min {
+                            let mut suffix = unary(tree, Op::Quest, node.flags, sub, None);
+                            for _ in node.min + 1..max {
+                                let concat = concatenation(tree, vec![sub, suffix]);
+                                suffix = unary(tree, Op::Quest, node.flags, concat, None);
+                            }
+                            if node.min == 0 {
+                                values.push(suffix);
+                                continue;
+                            }
+                            children.push(suffix);
+                        }
+                        if node.min == 0 {
+                            add(tree, Node::new(Op::NoMatch, 0))
+                        } else {
+                            concatenation(tree, children)
+                        }
+                    }
+                }
+            }
+            _ if children == node.children => id,
+            _ => {
+                let mut node = node;
+                node.children = children;
+                node.runes.clear();
+                add(tree, node)
+            }
+        };
+        values.push(result);
+    }
+    tree.root = values.pop().unwrap();
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Code {
+    Fail,
+    Nop,
+    Match,
+    Capture,
+    Empty,
+    Alt,
+    Rune,
+    Rune1,
+    Any,
+    AnyNotNL,
+}
+
+#[derive(Clone, Debug)]
+pub struct Instruction {
+    pub code: Code,
+    pub out: usize,
+    pub arg: usize,
+    pub runes: Vec<u32>,
+}
+
+#[derive(Debug)]
+pub struct Program {
+    pub instructions: Vec<Instruction>,
+    pub start: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Link {
+    head: usize,
+    tail: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Fragment {
+    start: usize,
+    exits: Link,
+    nullable: bool,
+}
+
+enum Frame {
+    Visit(Id),
+    Concat(usize),
+    Alternate {
+        id: Id,
+        index: usize,
+        head: Fragment,
+    },
+    CaptureEnd(Fragment, u32),
+    Unary(Op, u16),
+}
+
+impl Program {
+    fn instruction(&mut self, code: Code) -> Fragment {
+        let start = self.instructions.len();
+        self.instructions.push(Instruction {
+            code,
+            out: 0,
+            arg: 0,
+            runes: Vec::new(),
+        });
+        Fragment {
+            start,
+            exits: Link::default(),
+            nullable: true,
+        }
+    }
+
+    fn edge(&self, edge: usize) -> usize {
+        if edge & 1 == 0 {
+            self.instructions[edge / 2].out
+        } else {
+            self.instructions[edge / 2].arg
+        }
+    }
+
+    fn set_edge(&mut self, edge: usize, value: usize) {
+        if edge & 1 == 0 {
+            self.instructions[edge / 2].out = value;
+        } else {
+            self.instructions[edge / 2].arg = value;
+        }
+    }
+
+    fn patch(&mut self, mut exits: Link, destination: usize) {
+        while exits.head != 0 {
+            let next = self.edge(exits.head);
+            self.set_edge(exits.head, destination);
+            exits.head = next;
+        }
+    }
+
+    fn append(&mut self, left: Link, right: Link) -> Link {
+        if left.head == 0 {
+            return right;
+        }
+        if right.head == 0 {
+            return left;
+        }
+        self.set_edge(left.tail, right.head);
+        Link {
+            head: left.head,
+            tail: right.tail,
+        }
+    }
+
+    fn outgoing(&mut self, code: Code, arg: usize) -> Fragment {
+        let mut fragment = self.instruction(code);
+        self.instructions[fragment.start].arg = arg;
+        fragment.exits = Link {
+            head: fragment.start * 2,
+            tail: fragment.start * 2,
+        };
+        fragment
+    }
+
+    fn concat(&mut self, left: Fragment, right: Fragment) -> Fragment {
+        if left.start == 0 || right.start == 0 {
+            return Fragment::default();
+        }
+        self.patch(left.exits, right.start);
+        Fragment {
+            start: left.start,
+            exits: right.exits,
+            nullable: left.nullable && right.nullable,
+        }
+    }
+
+    fn alternate(&mut self, left: Fragment, right: Fragment) -> Fragment {
+        if left.start == 0 {
+            return right;
+        }
+        if right.start == 0 {
+            return left;
+        }
+        let mut result = self.instruction(Code::Alt);
+        self.instructions[result.start].out = left.start;
+        self.instructions[result.start].arg = right.start;
+        result.exits = self.append(left.exits, right.exits);
+        result.nullable = left.nullable || right.nullable;
+        result
+    }
+
+    fn question(&mut self, body: Fragment, lazy: bool) -> Fragment {
+        let mut result = self.instruction(Code::Alt);
+        let exit = result.start * 2 + usize::from(!lazy);
+        self.set_edge(result.start * 2 + usize::from(lazy), body.start);
+        result.exits = self.append(
+            Link {
+                head: exit,
+                tail: exit,
+            },
+            body.exits,
+        );
+        result
+    }
+
+    fn plus(&mut self, body: Fragment, lazy: bool) -> Fragment {
+        let choice = self.loop_fragment(body, lazy);
+        Fragment {
+            start: body.start,
+            exits: choice.exits,
+            nullable: body.nullable,
+        }
+    }
+
+    fn loop_fragment(&mut self, body: Fragment, lazy: bool) -> Fragment {
+        let mut result = self.instruction(Code::Alt);
+        let exit = result.start * 2 + usize::from(!lazy);
+        self.set_edge(result.start * 2 + usize::from(lazy), body.start);
+        self.patch(body.exits, result.start);
+        result.exits = Link {
+            head: exit,
+            tail: exit,
+        };
+        result
+    }
+
+    fn rune(&mut self, runes: Vec<u32>, flags: u16) -> Fragment {
+        let fold = flags & FOLD_CASE != 0 && runes.len() == 1 && runes::fold(runes[0]) != runes[0];
+        let code = if !fold && (runes.len() == 1 || runes.len() == 2 && runes[0] == runes[1]) {
+            Code::Rune1
+        } else if runes == [0, runes::MAX_RUNE] {
+            Code::Any
+        } else if runes == [0, 9, 11, runes::MAX_RUNE] {
+            Code::AnyNotNL
+        } else {
+            Code::Rune
+        };
+        let mut result = self.outgoing(code, usize::from(fold));
+        result.nullable = false;
+        self.instructions[result.start].runes = runes;
+        result
+    }
+
+    pub fn compile(tree: &mut Tree) -> Self {
+        simplify(tree);
+        let mut program = Self {
+            instructions: Vec::new(),
+            start: 0,
+        };
+        program.instruction(Code::Fail);
+        let mut frames = vec![Frame::Visit(tree.root)];
+        let mut values = Vec::<Fragment>::new();
+        while let Some(frame) = frames.pop() {
+            let result = match frame {
+                Frame::Visit(id) => {
+                    let node = &tree.nodes[id];
+                    match node.op {
+                        Op::NoMatch => Fragment::default(),
+                        Op::Empty => program.outgoing(Code::Nop, 0),
+                        Op::Literal => {
+                            let mut value = None;
+                            for &rune in &node.runes {
+                                let next = program.rune(vec![rune], node.flags);
+                                value = Some(match value {
+                                    Some(previous) => program.concat(previous, next),
+                                    None => next,
+                                });
+                            }
+                            value.unwrap_or_else(|| program.outgoing(Code::Nop, 0))
+                        }
+                        Op::Class => program.rune(
+                            node.class
+                                .iter()
+                                .flat_map(|&(lo, hi)| [lo, hi])
+                                .collect::<Vec<_>>(),
+                            node.flags,
+                        ),
+                        Op::Any => program.rune(vec![0, runes::MAX_RUNE], 0),
+                        Op::AnyNotNL => program.rune(vec![0, 9, 11, runes::MAX_RUNE], 0),
+                        Op::BeginText => program.outgoing(Code::Empty, BEGIN_TEXT),
+                        Op::EndText => program.outgoing(Code::Empty, END_TEXT),
+                        Op::BeginLine => program.outgoing(Code::Empty, BEGIN_LINE),
+                        Op::EndLine => program.outgoing(Code::Empty, END_LINE),
+                        Op::WordBoundary => program.outgoing(Code::Empty, WORD),
+                        Op::NoWordBoundary => program.outgoing(Code::Empty, NO_WORD),
+                        Op::Capture => {
+                            let begin = program.outgoing(Code::Capture, node.capture as usize * 2);
+                            frames.push(Frame::CaptureEnd(begin, node.capture));
+                            frames.push(Frame::Visit(node.children[0]));
+                            continue;
+                        }
+                        Op::Star | Op::Plus | Op::Quest => {
+                            frames.push(Frame::Unary(node.op, node.flags));
+                            frames.push(Frame::Visit(node.children[0]));
+                            continue;
+                        }
+                        Op::Alternate if !node.children.is_empty() => {
+                            frames.push(Frame::Alternate {
+                                id,
+                                index: 0,
+                                head: Fragment::default(),
+                            });
+                            frames.push(Frame::Visit(node.children[0]));
+                            continue;
+                        }
+                        Op::Alternate => Fragment::default(),
+                        Op::Concat => {
+                            frames.push(Frame::Concat(node.children.len()));
+                            frames.extend(node.children.iter().rev().copied().map(Frame::Visit));
+                            continue;
+                        }
+                        _ => unreachable!("simplified regex tree"),
+                    }
+                }
+                Frame::Concat(count) => {
+                    let begin = values.len() - count;
+                    let mut result = if matches!(frame, Frame::Concat(0)) {
+                        program.outgoing(Code::Nop, 0)
+                    } else {
+                        Fragment::default()
+                    };
+                    for (index, &fragment) in values[begin..].iter().enumerate() {
+                        result = if index == 0 {
+                            fragment
+                        } else {
+                            program.concat(result, fragment)
+                        };
+                    }
+                    values.truncate(begin);
+                    result
+                }
+                Frame::Alternate { id, index, head } => {
+                    let child = values.pop().unwrap();
+                    let result = program.alternate(head, child);
+                    let children = &tree.nodes[id].children;
+                    if index + 1 < children.len() {
+                        frames.push(Frame::Alternate {
+                            id,
+                            index: index + 1,
+                            head: result,
+                        });
+                        frames.push(Frame::Visit(children[index + 1]));
+                        continue;
+                    }
+                    result
+                }
+                Frame::CaptureEnd(begin, capture) => {
+                    let sub = values.pop().unwrap();
+                    let end = program.outgoing(Code::Capture, capture as usize * 2 + 1);
+                    let head = program.concat(begin, sub);
+                    program.concat(head, end)
+                }
+                Frame::Unary(op, flags) => {
+                    let body = values.pop().unwrap();
+                    let lazy = flags & NON_GREEDY != 0;
+                    match op {
+                        Op::Quest => program.question(body, lazy),
+                        Op::Plus => program.plus(body, lazy),
+                        _ if body.nullable => {
+                            let plus = program.plus(body, lazy);
+                            program.question(plus, lazy)
+                        }
+                        _ => program.loop_fragment(body, lazy),
+                    }
+                }
+            };
+            values.push(result);
+        }
+        let root = values.pop().unwrap();
+        let matched = program.instruction(Code::Match);
+        program.patch(root.exits, matched.start);
+        program.start = root.start;
+        program
+    }
+
+    fn one_pass(&self) -> bool {
+        if self.start == 0 || self.instructions.len() >= 1000 {
+            return false;
+        }
+        let first = &self.instructions[self.start];
+        if first.code != Code::Empty || first.arg & BEGIN_TEXT == 0 {
+            return false;
+        }
+        let has_alt = self
+            .instructions
+            .iter()
+            .any(|instruction| instruction.code == Code::Alt);
+        for instruction in &self.instructions {
+            let matched = self.instructions[instruction.out].code == Code::Match;
+            match instruction.code {
+                Code::Alt if matched || self.instructions[instruction.arg].code == Code::Match => {
+                    return false;
+                }
+                Code::Empty if matched && instruction.arg & END_TEXT == 0 => return false,
+                Code::Alt | Code::Empty => {}
+                _ if matched && has_alt => return false,
+                _ => {}
+            }
+        }
+        let mut instructions = Vec::new();
+        for instruction in &self.instructions {
+            instructions.push(instruction.clone());
+        }
+        let mut program = Self {
+            instructions,
+            start: self.start,
+        };
+        for pc in 0..program.instructions.len() {
+            if program.instructions[pc].code != Code::Alt {
+                continue;
+            }
+            let mut a_alt = pc * 2 + 1;
+            let mut a_other = pc * 2;
+            if program.instructions[program.edge(a_alt)].code != Code::Alt {
+                std::mem::swap(&mut a_alt, &mut a_other);
+                if program.instructions[program.edge(a_alt)].code != Code::Alt {
+                    continue;
+                }
+            }
+            if program.instructions[program.edge(a_other)].code == Code::Alt {
+                continue;
+            }
+            let b = program.edge(a_alt);
+            let mut b_alt = b * 2;
+            let mut b_other = b * 2 + 1;
+            if program.edge(b_alt) == pc {
+                let value = program.edge(a_other);
+                program.set_edge(b_alt, value);
+            } else if program.edge(b_other) == pc {
+                std::mem::swap(&mut b_alt, &mut b_other);
+                let value = program.edge(a_other);
+                program.set_edge(b_alt, value);
+            }
+            if program.edge(a_other) == program.edge(b_alt) {
+                let value = program.edge(b_other);
+                program.set_edge(a_alt, value);
+            }
+        }
+        let count = program.instructions.len();
+        let mut queue = vec![self.start];
+        let mut queued = vec![false; count];
+        queued[self.start] = true;
+        let mut initialized = vec![false; count];
+        let mut nullable = vec![false; count];
+        let mut sets = vec![Class::default(); count];
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let mut visited = vec![false; count];
+            let mut frames = vec![(queue[cursor], false)];
+            cursor += 1;
+            while let Some((pc, finish)) = frames.pop() {
+                let instruction = &program.instructions[pc];
+                if !finish {
+                    if visited[pc] {
+                        continue;
+                    }
+                    visited[pc] = true;
+                    match instruction.code {
+                        Code::Alt => {
+                            frames.push((pc, true));
+                            frames.push((instruction.arg, false));
+                            frames.push((instruction.out, false));
+                        }
+                        Code::Capture | Code::Nop | Code::Empty => {
+                            frames.push((pc, true));
+                            frames.push((instruction.out, false));
+                        }
+                        Code::Match | Code::Fail => nullable[pc] = instruction.code == Code::Match,
+                        _ => {
+                            nullable[pc] = false;
+                            if initialized[pc] {
+                                continue;
+                            }
+                            initialized[pc] = true;
+                            if !queued[instruction.out] {
+                                queued[instruction.out] = true;
+                                queue.push(instruction.out);
+                            }
+                            sets[pc] = if instruction.runes.len() == 1
+                                || instruction.code == Code::Rune1
+                            {
+                                let rune = instruction.runes[0];
+                                if instruction.arg & FOLD_CASE as usize != 0 {
+                                    runes::folded(vec![(rune, rune)])
+                                } else {
+                                    vec![(rune, rune)]
+                                }
+                            } else {
+                                instruction
+                                    .runes
+                                    .chunks_exact(2)
+                                    .map(|pair| (pair[0], pair[1]))
+                                    .collect()
+                            };
+                        }
+                    }
+                } else if instruction.code == Code::Alt {
+                    let (a, b) = (instruction.out, instruction.arg);
+                    if nullable[a] && nullable[b] {
+                        return false;
+                    }
+                    let mut ranges = sets[a].to_vec();
+                    ranges.extend(sets[b].iter().copied());
+                    ranges.sort_unstable();
+                    if ranges.windows(2).any(|pair| pair[1].0 <= pair[0].1) {
+                        return false;
+                    }
+                    sets[pc] = ranges;
+                    nullable[pc] = nullable[a] || nullable[b];
+                } else {
+                    nullable[pc] = nullable[instruction.out];
+                    sets[pc] = sets[instruction.out].to_vec();
+                }
+            }
+        }
+        true
+    }
+
+    pub fn prefix(&self) -> (Vec<u8>, Vec<usize>) {
+        let mut selected = Vec::new();
+        if !self.one_pass() {
+            return (Vec::new(), selected);
+        }
+        let mut pc = self.instructions[self.start].out;
+        while self.instructions[pc].code == Code::Nop {
+            pc = self.instructions[pc].out;
+        }
+        let mut prefix = Vec::new();
+        loop {
+            let instruction = &self.instructions[pc];
+            if !matches!(
+                instruction.code,
+                Code::Rune | Code::Rune1 | Code::Any | Code::AnyNotNL
+            ) || instruction.runes.len() != 1
+                || instruction.arg & FOLD_CASE as usize != 0
+                || instruction.runes[0] == 0xfffd
+            {
+                break;
+            }
+            prefix.extend_from_slice(&runes::text(&instruction.runes));
+            selected.push(pc);
+            pc = instruction.out;
+        }
+        (prefix, selected)
+    }
+}
+
+#[cfg(feature = "fixtures")]
+pub struct Inspection {
+    pub instructions: Vec<Instruction>,
+    pub start: usize,
+    pub num_cap: usize,
+    pub one_pass: bool,
+    pub prefix: Vec<u8>,
+    pub prefix_end: usize,
+    pub complete: bool,
+}
+
+#[cfg(feature = "fixtures")]
+impl Instruction {
+    pub fn rune_field(&self) -> Option<&[u32]> {
+        matches!(
+            self.code,
+            Code::Rune | Code::Rune1 | Code::Any | Code::AnyNotNL
+        )
+        .then_some(&self.runes)
+    }
+}
+
+#[cfg(feature = "fixtures")]
+impl Code {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fail => "InstFail",
+            Self::Nop => "InstNop",
+            Self::Match => "InstMatch",
+            Self::Capture => "InstCapture",
+            Self::Empty => "InstEmptyWidth",
+            Self::Alt => "InstAlt",
+            Self::Rune => "InstRune",
+            Self::Rune1 => "InstRune1",
+            Self::Any => "InstRuneAny",
+            Self::AnyNotNL => "InstRuneAnyNotNL",
+        }
+    }
+}
+
+#[cfg(feature = "fixtures")]
+impl Program {
+    pub fn inspect(&self) -> Inspection {
+        let one_pass = self.one_pass();
+        let (mut prefix, selected) = self.prefix();
+        let mut pc = self.start;
+        let prefix_end;
+        let complete;
+        if one_pass {
+            pc = self.instructions[pc].out;
+            while self.instructions[pc].code == Code::Nop {
+                pc = self.instructions[pc].out;
+            }
+            if !matches!(
+                self.instructions[pc].code,
+                Code::Rune | Code::Rune1 | Code::Any | Code::AnyNotNL
+            ) || self.instructions[pc].runes.len() != 1
+            {
+                complete = self.instructions[pc].code == Code::Match;
+                prefix_end = self.start;
+            } else {
+                if let Some(&last) = selected.last() {
+                    pc = self.instructions[last].out;
+                }
+                complete = self.instructions[pc].code == Code::Empty
+                    && self.instructions[pc].arg & END_TEXT != 0
+                    && self.instructions[self.instructions[pc].out].code == Code::Match;
+                prefix_end = pc;
+            }
+        } else {
+            let skip = |mut pc: usize| {
+                while matches!(self.instructions[pc].code, Code::Nop | Code::Capture) {
+                    pc = self.instructions[pc].out;
+                }
+                pc
+            };
+            pc = skip(pc);
+            loop {
+                let instruction = &self.instructions[pc];
+                if !matches!(
+                    instruction.code,
+                    Code::Rune | Code::Rune1 | Code::Any | Code::AnyNotNL
+                ) || instruction.runes.len() != 1
+                    || instruction.arg & 1 != 0
+                    || instruction.runes[0] == 0xfffd
+                {
+                    break;
+                }
+                prefix.extend(runes::text(&instruction.runes));
+                pc = skip(instruction.out);
+            }
+            complete = self.instructions[pc].code == Code::Match;
+            prefix_end = 0;
+        }
+        Inspection {
+            instructions: self.instructions.clone(),
+            start: self.start,
+            one_pass,
+            prefix,
+            prefix_end,
+            complete,
+            num_cap: self
+                .instructions
+                .iter()
+                .filter(|i| i.code == Code::Capture)
+                .map(|i| i.arg + 1)
+                .max()
+                .unwrap_or(2)
+                .max(2),
+        }
+    }
+}

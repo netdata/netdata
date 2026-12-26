@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Aggregation operators.
+
+pub(crate) mod aggregation;
+pub(crate) mod count_values;
+pub(crate) mod quantile_aggregate;
+pub(crate) mod topk;
+pub(crate) mod vector_sort;
+
+use crate::base::accounting::QueryAccounting;
+
+/// What one step of a ranking or a quantile keeps for each group that has a sample. A query can know
+/// many more groups than have a sample at one step, so the step does not visit the others.
+pub(crate) struct StepGroups<T> {
+    /// By group: its place in `reached` (`usize::MAX`: no sample yet).
+    places: Vec<usize>,
+    /// In the order of the first samples, each with its group.
+    reached: Vec<(usize, T)>,
+}
+
+impl<T> StepGroups<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            places: Vec::new(),
+            reached: Vec::new(),
+        }
+    }
+
+    /// `group` has a sample. Gives its place.
+    pub(crate) fn reach(&mut self, group: usize, empty: impl FnOnce() -> T) -> usize {
+        if self.places.len() <= group {
+            self.places.resize(group + 1, usize::MAX);
+        }
+        if self.places[group] == usize::MAX {
+            self.places[group] = self.reached.len();
+            self.reached.push((group, empty()));
+        }
+        self.places[group]
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.reached.len()
+    }
+
+    /// Each group with what the step kept for it: in the order of the first samples if
+    /// `follow_presence`, as a one-step evaluation must, or else in the order of the groups.
+    pub(crate) fn finish(
+        mut self,
+        follow_presence: bool,
+        account: &QueryAccounting,
+    ) -> Vec<(usize, T)> {
+        if !follow_presence && !self.reached.is_sorted_by_key(|(group, _)| *group) {
+            account.work(self.reached.len() as u64);
+            self.reached.sort_unstable_by_key(|(group, _)| *group);
+        }
+        self.reached
+    }
+}
+
+impl<T> std::ops::Index<usize> for StepGroups<T> {
+    type Output = T;
+
+    fn index(&self, place: usize) -> &T {
+        &self.reached[place].1
+    }
+}
+
+impl<T> std::ops::IndexMut<usize> for StepGroups<T> {
+    fn index_mut(&mut self, place: usize) -> &mut T {
+        &mut self.reached[place].1
+    }
+}

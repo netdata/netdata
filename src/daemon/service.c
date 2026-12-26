@@ -2,6 +2,13 @@
 
 #include "common.h"
 
+// Call it when nothing can stop a chart or a dimension from being freed any more. Its destroy_lock then stays locked until
+// the delete callback clears the object, in whichever thread that runs. So this thread stops counting the lock as its own.
+// Only builds with internal checks count.
+static void svc_hand_over_destroy_lock(void) {
+    nd_thread_spinlock_unlocked();
+}
+
 // chart_obsolete: the whole chart is being torn down (RRDSET_FLAG_OBSOLETE), so
 // every dimension must be archived/freed even though chart-level obsoletion does
 // not set RRDDIM_FLAG_OBSOLETE on the dimensions. Without this authorization the
@@ -30,6 +37,7 @@ static bool svc_rrddim_obsolete_to_archive(RRDDIM *rd, bool chart_obsolete) {
     }
 
     worker_is_busy(UV_EVENT_FREE_DIMENSION);
+    svc_hand_over_destroy_lock();
     rrddim_free(st, rd);
     return true;
 }
@@ -158,7 +166,7 @@ static inline size_t svc_rrdhost_cleanup_charts_marked_obsolete(RRDHOST *host) {
                 // dimension reaper does above: 1 == only this traversal holds the item.
                 // rrdset_free() -> dict_item_del() only flags a referenced item ITEM_FLAG_DELETED
                 // and defers rrdset_delete_callback() - the only place st->destroy_lock is
-                // unlocked - so freeing a chart somebody else holds (any rrdset_find_and_acquire()
+                // cleared - so freeing a chart somebody else holds (any rrdset_find_and_acquire()
                 // caller: health, web, ML, contexts, backfill) leaves an unindexed, still-OBSOLETE
                 // chart with destroy_lock held for as long as that reference lives; any collector
                 // still holding a pointer to it then fatal()s in rrdset_timed_done() with "is being
@@ -184,6 +192,7 @@ static inline size_t svc_rrdhost_cleanup_charts_marked_obsolete(RRDHOST *host) {
 
                     worker_is_busy(UV_EVENT_FREE_CHART);
                     rrdset_flag_set(st, RRDSET_FLAG_DELETE_COMMITTED);
+                    svc_hand_over_destroy_lock();
                     rrdset_free(st);
                 }
                 else

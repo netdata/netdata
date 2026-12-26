@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "mrg-internals.h"
+#include "demand.h"
 
 struct aral_statistics mrg_aral_statistics;
 
@@ -275,7 +276,270 @@ Word_t mrg_metric_section(MRG *mrg __maybe_unused, METRIC *metric) {
 }
 
 ALWAYS_INLINE
-bool mrg_metric_set_first_time_s(MRG *mrg __maybe_unused, METRIC *metric, time_t first_time_s) {
+static SPINLOCK *metric_promise_lock(MRG *mrg, METRIC *metric) {
+    if(mrg != main_mrg)
+        return NULL;
+    return &((struct rrdengine_instance *)metric->section)->read_promises.lock;
+}
+
+bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)metric->section;
+    mrg_metric_get_first_time_s_smart(main_mrg, metric);
+    rw_spinlock_read_lock(&ctx->njfv2idx.spinlock);
+    spinlock_lock(&ctx->read_promises.lock);
+    *promise = (RRDENG_READ_PROMISE){
+        .metric = metric,
+        .first = __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED),
+        .last = MAX(__atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED),
+                    __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED)),
+        .cadence = __atomic_load_n(&metric->latest_update_every_s, __ATOMIC_RELAXED),
+    };
+    time_t required_first = MAX(first, promise->first), required_last = MIN(last, promise->last);
+    if(required_first <= required_last && promise->first > 0) {
+        promise->required[0] = (RRDENG_READ_INTERVAL){ .first = required_first, .last = required_last };
+        promise->required_count = 1;
+    }
+    nd_uuid_copy(promise->uuid, *mrg_metric_uuid(main_mrg, metric));
+    if(promise->required_count)
+        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ctx->read_promises.head, promise, prev, next);
+    spinlock_unlock(&ctx->read_promises.lock);
+    rw_spinlock_read_unlock(&ctx->njfv2idx.spinlock);
+    return promise->first > 0 && promise->last >= promise->first;
+}
+
+bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t last,
+                          RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
+    *count = 0;
+    if(tiers > RRD_STORAGE_TIERS || first > last) return false;
+    for(uint32_t tier = 0; tier < tiers; tier++) promises[tier].required_count = 0;
+    for(time_t next = MAX(first, 1); next <= last;) {
+        uint32_t owner = tiers;
+        time_t following = last;
+        bool have_following = false;
+        for(uint32_t tier = 0; tier < tiers; tier++) {
+            const RRDENG_READ_PROMISE *p = &promises[tier];
+            if(p->first <= 0 || p->last < p->first) continue;
+            if(p->first <= next && next <= p->last) { owner = tier; break; }
+            if(p->first > next && p->first <= last && (!have_following || p->first < following)) {
+                following = p->first;
+                have_following = true;
+            }
+        }
+        if(owner == tiers) {
+            if(!have_following) break;
+            next = following;
+            continue;
+        }
+        time_t end = MIN(last, promises[owner].last);
+        for(uint32_t tier = 0; tier < owner; tier++)
+            if(promises[tier].first > next && promises[tier].first <= end &&
+               promises[tier].last >= promises[tier].first)
+                end = promises[tier].first - 1;
+        fatal_assert(*count < RRDENG_READ_MAX_SPANS);
+        spans[(*count)++] = (RRDENG_READ_TIER_SPAN){ .first = next, .last = end, .tier = owner };
+        RRDENG_READ_PROMISE *p = &promises[owner];
+        p->required[p->required_count++] = (RRDENG_READ_INTERVAL){ .first = next, .last = end };
+        if(end == last) break;
+        next = end + 1;
+    }
+    return true;
+}
+
+static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tiers,
+                                     const RRDENG_READ_RESOLUTION *resolution,
+                                     RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
+    if(!resolution || !resolution->max_cadence || !*count) return;
+    time_t first = spans[0].first;
+    time_t last = MIN(resolution->last_evaluation, spans[*count - 1].last);
+    uint32_t best = tiers, cadence = 0;
+    for(uint32_t tier = 0; tier < tiers; tier++) {
+        const RRDENG_READ_PROMISE *p = &promises[tier];
+        if(first > last || p->first <= 0 || p->last < p->first || p->last < first || p->first > last ||
+           p->cadence <= cadence || p->cadence > resolution->max_cadence)
+            continue;
+        int64_t interval = p->cadence;
+        // A completed bucket can wait until the first collection after the next bucket's end.
+        int64_t source_step = MIN(interval, (int64_t)MAX(promises[0].cadence, 1u));
+        int64_t collected = MAX(INT64_C(0), (int64_t)last - source_step);
+        if(p->last < collected - collected % interval - interval)
+            continue;
+        best = tier;
+        cadence = p->cadence;
+    }
+    if(best == tiers || best == 0) return;
+
+    RRDENG_READ_TIER_SPAN selected[RRDENG_READ_MAX_SPANS];
+    uint32_t n = 0;
+    // The first record represents (lower, first record]. Preserve older retained inputs once.
+    int64_t lower = (int64_t)promises[best].first - cadence;
+    if(lower > first) {
+        for(uint32_t i = 0; i < *count && spans[i].first <= lower; i++) {
+            RRDENG_READ_TIER_SPAN span = spans[i];
+            span.last = MIN(span.last, lower);
+            selected[n++] = span;
+        }
+    }
+    time_t end = MIN(last, promises[best].last);
+    fatal_assert(n < RRDENG_READ_MAX_SPANS);
+    selected[n++] = (RRDENG_READ_TIER_SPAN){ .first = MAX(first, promises[best].first), .last = end, .tier = best };
+    promises[best].check_cadence = true;
+    if(resolution->fine_tail && end < last) {
+        for(uint32_t i = 0; i < *count; i++) {
+            RRDENG_READ_TIER_SPAN span = spans[i];
+            if(span.last <= end || span.first > last || !promises[span.tier].cadence || promises[span.tier].cadence >= cadence)
+                continue;
+            span.first = MAX(end + 1, span.first);
+            span.last = MIN(last, span.last);
+            fatal_assert(n < RRDENG_READ_MAX_SPANS);
+            selected[n++] = span;
+        }
+    }
+    for(uint32_t tier = 0; tier < tiers; tier++) promises[tier].required_count = 0;
+    for(uint32_t i = 0; i < n; i++) {
+        RRDENG_READ_TIER_SPAN span = selected[i];
+        spans[i] = span;
+        RRDENG_READ_PROMISE *p = &promises[span.tier];
+        p->required[p->required_count++] = (RRDENG_READ_INTERVAL){ span.first, span.last };
+    }
+    *count = n;
+}
+
+static void set_promised_end(RRDENG_READ_PROMISE *promise, time_t first, time_t end) {
+    for(uint32_t i = 0; i < promise->required_count; i++)
+        if(promise->required[i].first == first) {
+            promise->required[i].last = end;
+            return;
+        }
+    fatal("Missing promised interval for a counter retention boundary");
+}
+
+// The first fine increment may leave a hole after the last coarse endpoint.
+// Reserve the crossing bucket on the coarse tier and retain the original fine span for an empty bucket.
+static void reserve_counter_boundaries(RRDENG_READ_PROMISE *promises, RRDENG_READ_TIER_SPAN *spans, uint32_t count) {
+    for(uint32_t i = 1; i < count; i++) {
+        RRDENG_READ_TIER_SPAN *old = &spans[i - 1], *recent = &spans[i];
+        RRDENG_READ_PROMISE *coarse = &promises[old->tier], *fine = &promises[recent->tier];
+        if(old->tier <= recent->tier || recent->first != fine->first || !fine->cadence ||
+           coarse->cadence <= fine->cadence || coarse->cadence % fine->cadence ||
+           recent->first % fine->cadence)
+            continue;
+        time_t lower = recent->first - (time_t)fine->cadence;
+        if(lower <= 0 || lower % coarse->cadence == 0 || old->last < lower) continue;
+        time_t end = nd_time_t_add_saturating(lower, coarse->cadence - lower % coarse->cadence);
+        if(end < recent->first || end <= old->last || end > recent->last || end > coarse->last) continue;
+
+        old->counter_boundary_s = (uint32_t)(end - old->last);
+        set_promised_end(coarse, old->first, end);
+    }
+}
+
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+                            time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
+                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
+    *count = 0;
+    if(tiers > RRD_STORAGE_TIERS || first > last) return false;
+    memset(promises, 0, tiers * sizeof(*promises));
+    struct rrdengine_instance *contexts[RRD_STORAGE_TIERS];
+    uint32_t context_count = 0;
+    for(uint32_t tier = 0; tier < tiers; tier++) {
+        if(!metrics[tier]) continue;
+        mrg_metric_get_first_time_s_smart(main_mrg, metrics[tier]);
+        struct rrdengine_instance *ctx = (struct rrdengine_instance *)metrics[tier]->section;
+        uint32_t at = 0;
+        while(at < context_count && (uintptr_t)contexts[at] < (uintptr_t)ctx) at++;
+        if(at < context_count && contexts[at] == ctx) continue;
+        memmove(contexts + at + 1, contexts + at, (context_count - at) * sizeof(*contexts));
+        contexts[at] = ctx;
+        context_count++;
+    }
+    for(uint32_t i = 0; i < context_count; i++) rw_spinlock_read_lock(&contexts[i]->njfv2idx.spinlock);
+    for(uint32_t i = 0; i < context_count; i++) spinlock_lock(&contexts[i]->read_promises.lock);
+    for(uint32_t tier = 0; tier < tiers; tier++) {
+        METRIC *metric = metrics[tier];
+        if(!metric) continue;
+        RRDENG_READ_PROMISE *promise = &promises[tier];
+        promise->metric = metric;
+        promise->first = __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED);
+        promise->last = MAX(__atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED),
+                            __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED));
+        promise->cadence = __atomic_load_n(&metric->latest_update_every_s, __ATOMIC_RELAXED);
+        nd_uuid_copy(promise->uuid, *mrg_metric_uuid(main_mrg, metric));
+    }
+    (void)rrdeng_read_plan_tiers(promises, tiers, first, last, spans, count);
+    select_stored_resolution(promises, tiers, resolution, spans, count);
+    if(counter) reserve_counter_boundaries(promises, spans, *count);
+    for(uint32_t tier = 0; tier < tiers; tier++) {
+        RRDENG_READ_PROMISE *promise = &promises[tier];
+        if(!promise->metric || !promise->required_count) continue;
+        struct rrdengine_instance *ctx = (struct rrdengine_instance *)promise->metric->section;
+        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ctx->read_promises.head, promise, prev, next);
+    }
+    for(uint32_t i = context_count; i; i--) spinlock_unlock(&contexts[i - 1]->read_promises.lock);
+    for(uint32_t i = context_count; i; i--) rw_spinlock_read_unlock(&contexts[i - 1]->njfv2idx.spinlock);
+    return true;
+}
+
+bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
+                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
+                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = (RRDENG_READ_ERROR){0};
+    for(;;) {
+        if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count)) {
+            error->code = RRDENG_READ_DESCRIPTOR;
+            return false;
+        }
+        bool replan = false;
+        for(uint32_t t = 1; resolution && t < tiers; t++) {
+            RRDENG_READ_PROMISE *p = &promises[t];
+            if(!p->check_cadence) continue;
+            fatal_assert(p->required_count == 1);
+            RRDENG_READ_INTERVAL span = p->required[0];
+            bool matches;
+            if(!rrdeng_read_check_cadence(p, span.first, span.last, false, operation, &matches, error)) return false;
+            if(!matches) {
+                replan = true;
+            }
+            break;
+        }
+        if(!replan) break;
+        for(uint32_t i = 0; i < tiers; i++) rrdeng_read_unfreeze_metric(&promises[i]);
+        resolution = NULL;
+    }
+    for(uint32_t i = 1; counter && i < *count; i++) {
+        RRDENG_READ_TIER_SPAN *old = &spans[i - 1], *recent = &spans[i];
+        if(!old->counter_boundary_s) continue;
+        time_t end = old->last + old->counter_boundary_s;
+        bool matches;
+        if(!rrdeng_read_check_cadence(&promises[recent->tier], recent->first, end, true, operation, &matches, error))
+            return false;
+        if(matches) continue;
+        // A change of fine cadence can put the proposed cut inside a fine increment.
+        RRDENG_READ_PROMISE *p = &promises[old->tier];
+        SPINLOCK *lock = metric_promise_lock(main_mrg, p->metric);
+        spinlock_lock(lock);
+        set_promised_end(p, old->first, old->last);
+        spinlock_unlock(lock);
+        old->counter_boundary_s = 0;
+    }
+    return true;
+}
+
+void rrdeng_read_unfreeze_metric(RRDENG_READ_PROMISE *promise) {
+    if(!promise->metric)
+        return;
+    if(!promise->required_count) {
+        promise->metric = NULL;
+        return;
+    }
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)promise->metric->section;
+    spinlock_lock(&ctx->read_promises.lock);
+    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ctx->read_promises.head, promise, prev, next);
+    promise->metric = NULL;
+    spinlock_unlock(&ctx->read_promises.lock);
+}
+
+bool mrg_metric_set_first_time_s(MRG *mrg, METRIC *metric, time_t first_time_s) {
     internal_fatal(first_time_s < 0, "DBENGINE METRIC: timestamp is negative");
 
     if(first_time_s == LONG_MAX)
@@ -284,7 +548,14 @@ bool mrg_metric_set_first_time_s(MRG *mrg __maybe_unused, METRIC *metric, time_t
     if(unlikely(first_time_s < 0))
         return false;
 
+    SPINLOCK *lock = metric_promise_lock(mrg, metric);
+    if(lock) {
+        spinlock_lock(lock);
+        if(!first_time_s || first_time_s > __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED))
+            rrdeng_read_expire_metric_unsafe(metric, 0, first_time_s ? first_time_s - 1 : LONG_MAX);
+    }
     __atomic_store_n(&metric->first_time_s, first_time_s, __ATOMIC_RELAXED);
+    if(lock) spinlock_unlock(lock);
 
     return true;
 }
@@ -313,9 +584,19 @@ void mrg_metric_expand_retention(MRG *mrg __maybe_unused, METRIC *metric, time_t
 }
 
 ALWAYS_INLINE
-bool mrg_metric_set_first_time_s_if_bigger(MRG *mrg __maybe_unused, METRIC *metric, time_t first_time_s) {
+bool mrg_metric_set_first_time_s_if_bigger(MRG *mrg, METRIC *metric, time_t first_time_s) {
     internal_fatal(first_time_s < 0, "DBENGINE METRIC: timestamp is negative");
-    return set_metric_field_with_condition(metric->first_time_s, first_time_s, _wanted != 0 && _wanted != LONG_MAX && _wanted > _current);
+    SPINLOCK *lock = metric_promise_lock(mrg, metric);
+    if(lock) {
+        spinlock_lock(lock);
+        if(first_time_s > 0 && first_time_s != LONG_MAX &&
+           first_time_s > __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED))
+            rrdeng_read_expire_metric_unsafe(metric, 0, first_time_s - 1);
+    }
+    bool changed = set_metric_field_with_condition(metric->first_time_s, first_time_s,
+                                                   _wanted != 0 && _wanted != LONG_MAX && _wanted > _current);
+    if(lock) spinlock_unlock(lock);
+    return changed;
 }
 
 ALWAYS_INLINE
@@ -323,10 +604,16 @@ time_t mrg_metric_get_first_time_s(MRG *mrg __maybe_unused, METRIC *metric) {
     return mrg_metric_get_first_time_s_smart(mrg, metric);
 }
 
-void mrg_metric_clear_retention(MRG *mrg __maybe_unused, METRIC *metric) {
+void mrg_metric_clear_retention(MRG *mrg, METRIC *metric) {
+    SPINLOCK *lock = metric_promise_lock(mrg, metric);
+    if(lock) {
+        spinlock_lock(lock);
+        rrdeng_read_expire_metric_unsafe(metric, 0, LONG_MAX);
+    }
     __atomic_store_n(&metric->first_time_s, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&metric->latest_time_s_clean, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&metric->latest_time_s_hot, 0, __ATOMIC_RELAXED);
+    if(lock) spinlock_unlock(lock);
 }
 
 ALWAYS_INLINE_HOT
@@ -351,11 +638,18 @@ bool mrg_metric_set_clean_latest_time_s(MRG *mrg __maybe_unused, METRIC *metric,
 //                   "DBENGINE METRIC: metric new clean latest time is older than the previous one");
 
     if(latest_time_s > 0) {
-        if(set_metric_field_with_condition(metric->latest_time_s_clean, latest_time_s, true)) {
+        SPINLOCK *lock = metric_promise_lock(mrg, metric);
+        if(lock) spinlock_lock(lock);
+        time_t hot = __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED);
+        time_t old_last = MAX(hot, __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED));
+        time_t new_last = MAX(hot, latest_time_s);
+        if(lock && new_last < old_last) rrdeng_read_expire_metric_unsafe(metric, new_last + 1, old_last);
+        bool changed = set_metric_field_with_condition(metric->latest_time_s_clean, latest_time_s, true);
+        if(changed) {
             set_metric_field_with_condition(metric->first_time_s, latest_time_s, _current <= 0 || _wanted < _current);
-
-            return true;
         }
+        if(lock) spinlock_unlock(lock);
+        return changed;
     }
 
     return false;
@@ -434,8 +728,18 @@ bool mrg_metric_has_zero_disk_retention(MRG *mrg __maybe_unused, METRIC *metric)
             internal_error(!countdown, "METRIC: giving up on updating the retention of metric without disk retention");
 
             do_again = false;
-            set_metric_field_with_condition(metric->first_time_s, min_first_time_s, _current == first_time_s_before);
-            set_metric_field_with_condition(metric->latest_time_s_clean, max_end_time_s, _current == clean_time_s_before);
+            SPINLOCK *lock = metric_promise_lock(mrg, metric);
+            if(lock) spinlock_lock(lock);
+            if(set_metric_field_with_condition(metric->first_time_s, min_first_time_s, _current == first_time_s_before) &&
+               lock && (!min_first_time_s || min_first_time_s > first_time_s_before))
+                rrdeng_read_expire_metric_unsafe(metric, 0, min_first_time_s ? min_first_time_s - 1 : LONG_MAX);
+            if(set_metric_field_with_condition(metric->latest_time_s_clean, max_end_time_s, _current == clean_time_s_before) && lock) {
+                time_t hot = __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED);
+                time_t last = MAX(hot, max_end_time_s);
+                if(last < clean_time_s_before)
+                    rrdeng_read_expire_metric_unsafe(metric, last + 1, clean_time_s_before);
+            }
+            if(lock) spinlock_unlock(lock);
         }
     } while(do_again);
 
@@ -452,7 +756,14 @@ bool mrg_metric_set_hot_latest_time_s(MRG *mrg __maybe_unused, METRIC *metric, t
 //                   "DBENGINE METRIC: metric latest time is in the future");
 
     if(likely(latest_time_s > 0)) {
+        SPINLOCK *lock = metric_promise_lock(mrg, metric);
+        if(lock) spinlock_lock(lock);
+        time_t clean = __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED);
+        time_t old_last = MAX(clean, __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED));
+        time_t new_last = MAX(clean, latest_time_s);
+        if(lock && new_last < old_last) rrdeng_read_expire_metric_unsafe(metric, new_last + 1, old_last);
         __atomic_store_n(&metric->latest_time_s_hot, latest_time_s, __ATOMIC_RELAXED);
+        if(lock) spinlock_unlock(lock);
         return true;
     }
 
@@ -463,8 +774,15 @@ bool mrg_metric_set_hot_latest_time_s(MRG *mrg __maybe_unused, METRIC *metric, t
 // Cleared only if it is still that collector's time - a duplicate writer of the metric may have stored another one
 // (two writers storing the same second cannot be told apart: the other one's next store sets it again)
 ALWAYS_INLINE
-void mrg_metric_clear_hot_latest_time_s(MRG *mrg __maybe_unused, METRIC *metric, time_t latest_time_s) {
-    __atomic_compare_exchange_n(&metric->latest_time_s_hot, &latest_time_s, 0, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+void mrg_metric_clear_hot_latest_time_s(MRG *mrg, METRIC *metric, time_t latest_time_s) {
+    SPINLOCK *lock = metric_promise_lock(mrg, metric);
+    if(lock) spinlock_lock(lock);
+    if(__atomic_compare_exchange_n(&metric->latest_time_s_hot, &latest_time_s, 0, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && lock) {
+        time_t clean = __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED);
+        if(clean < latest_time_s)
+            rrdeng_read_expire_metric_unsafe(metric, clean + 1, latest_time_s);
+    }
+    if(lock) spinlock_unlock(lock);
 }
 
 ALWAYS_INLINE

@@ -1,0 +1,40 @@
+[package]
+name = "netdata-promql"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+autobins = false
+
+[lints]
+workspace = true
+
+[features]
+# The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
+agent-tests = ["netdata-agent/agent-tests"]
+fixtures = ["dep:serde_json", "netdata-promql-engine/fixtures"]
+
+[dependencies]
+go-regex = { workspace = true }
+go-std = { workspace = true }
+netdata-agent = { workspace = true }
+netdata-promql-engine = { workspace = true }
+serde_json = { workspace = true, optional = true }
+
+[build-dependencies]
+c-header.workspace = true
+
+[dev-dependencies]
+netdata-agent = { workspace = true, features = ["fake"] }
+netdata-promql-engine = { workspace = true, features = ["fixtures"] }
+serde_json.workspace = true
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "promql-protocol-fixture"
+path = "src/bin/protocol_fixture.rs"
+required-features = ["fixtures"]

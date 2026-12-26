@@ -228,8 +228,8 @@ typedef struct rrdmetric {
     struct rrdinstance *ri;
 } RRDMETRIC;
 
-// the uuid of a metric changes when rrdmetric_conflict_callback() swaps it (atomically): readers that do not hold the
-// dictionary lock read it once, through this
+// the uuid of a metric changes when rrdmetric_conflict_callback() swaps it, and is 0 after rrdmetric_give_uuid_away()
+// (both atomically): readers that do not hold the dictionary lock read it once, through this
 static inline UUIDMAP_ID rrdmetric_uuid_id(RRDMETRIC *rm) {
     return __atomic_load_n(&rm->uuid, __ATOMIC_RELAXED);
 }
@@ -359,6 +359,9 @@ static inline bool rrdinstance_uuid_copy(RRDINSTANCE *ri, nd_uuid_t out) {
 }
 
 RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
+
+static inline void rrdinstance_metadata_lock(RRDINSTANCE *ri) { spinlock_lock(&ri->spinlock); }
+static inline void rrdinstance_metadata_unlock(RRDINSTANCE *ri) { spinlock_unlock(&ri->spinlock); }
 
 typedef struct rrdcontext {
     uint64_t version;
@@ -561,7 +564,7 @@ static ALWAYS_INLINE void rrdcontext_release(RRDCONTEXT_ACQUIRED *rca) {
 
 // ----------------------------------------------------------------------------
 // Forward definitions
-bool load_instance_labels_on_demand(RRDINSTANCE *ri);
+bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void *control);
 
 // call with the instance spinlock held: the instance is archived and its own labels have to be read from SQLite
 static inline bool rrdinstance_needs_own_labels(RRDINSTANCE *ri) {
@@ -614,6 +617,8 @@ void rrdmetrics_destroy_from_rrdinstance(RRDINSTANCE *ri);
 void rrdmetrics_create_in_rrdinstance(RRDINSTANCE *ri);
 
 void rrdmetric_from_rrddim(RRDDIM *rd);
+void rrdmetric_give_uuid_away(RRDMETRIC *rm);
+void rrdmetrics_move_archived(RRDINSTANCE *ri_old, RRDINSTANCE *ri_new);
 
 void rrd_reasons_to_buffer_json_array_items(RRD_FLAGS flags, BUFFER *wb);
 

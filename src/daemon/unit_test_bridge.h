@@ -11,8 +11,8 @@ void unittest_storage_engine_store_metric(
     NETDATA_DOUBLE n,
     NETDATA_DOUBLE min_value,
     NETDATA_DOUBLE max_value,
-    uint16_t count,
-    uint16_t anomaly_count,
+    uint32_t count,
+    uint32_t anomaly_count,
     SN_FLAGS flags);
 
 void unittest_storage_engine_store_change_collection_frequency(STORAGE_COLLECT_HANDLE *sch, uint32_t update_every);

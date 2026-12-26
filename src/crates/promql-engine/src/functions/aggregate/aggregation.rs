@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Per-step grouped reducers derive from pinned PromQL aggregation; see NOTICE.
+use crate::{
+    base::accounting::QueryAccounting,
+    frontend::token as tokens,
+    histogram::HistogramError,
+    histogram::accumulator::{Finalization, NativeAccumulator},
+    histogram::work::{HistogramEvaluationError, HistogramWork},
+    model::annotations::{AnnotationKind, HistogramOperation},
+    model::result::{OwnedHistogram, OwnedLabels, OwnedValue},
+    model::sample_labels::SampleLabels,
+    model::value::SampleValueRef,
+    plan::rules::EvaluatedSample,
+    storage::StorageError,
+    support::numerical::compensated_add,
+};
+use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
+use tokens::TokenKind;
+
+const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
+
+pub(crate) fn ordinary(operator: TokenKind) -> bool {
+    matches!(
+        operator,
+        TokenKind::SUM
+            | TokenKind::AVG
+            | TokenKind::COUNT
+            | TokenKind::MIN
+            | TokenKind::MAX
+            | TokenKind::GROUP
+            | TokenKind::STDVAR
+            | TokenKind::STDDEV
+    )
+}
+
+#[derive(Debug)]
+pub(crate) struct Group {
+    /// A sample of this step has reached the group. An ignored one does so too.
+    reached: bool,
+    /// The group has a result.
+    pub(crate) seen: bool,
+    value: f64,
+    value_samples: Option<crate::base::statistics::OwnedSamples>,
+    compensation: f64,
+    mean: f64,
+    count: f64,
+    incremental_mean: bool,
+    drop_name: bool,
+    has_float: bool,
+    has_histogram: bool,
+    incompatible: bool,
+    native: Option<Box<NativeAccumulator>>,
+}
+
+impl Group {
+    pub(crate) fn new() -> Self {
+        Self {
+            reached: false,
+            seen: false,
+            value: 0.0,
+            value_samples: None,
+            compensation: 0.0,
+            mean: 0.0,
+            count: 0.0,
+            incremental_mean: false,
+            drop_name: false,
+            has_float: false,
+            has_histogram: false,
+            incompatible: false,
+            native: None,
+        }
+    }
+
+    /// Whether this is the first sample that reaches the group.
+    pub(crate) fn reach(&mut self) -> bool {
+        !std::mem::replace(&mut self.reached, true)
+    }
+
+    pub(crate) fn is_reached(&self) -> bool {
+        self.reached
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add(
+        &mut self,
+        operator: TokenKind,
+        value: &OwnedValue,
+        drop_name: bool,
+        account: &QueryAccounting,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        self.add_with(operator, value, drop_name, HistogramWork::new(account))
+    }
+
+    pub(crate) fn add_with(
+        &mut self,
+        operator: TokenKind,
+        value: &OwnedValue,
+        drop_name: bool,
+        work: HistogramWork<'_>,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        self.accumulate(operator, value.as_ref(), drop_name, work, || match value {
+            OwnedValue::Histogram(value) => value.copy_with(work),
+            OwnedValue::Float(_) => unreachable!("only a histogram initializes a native group"),
+        })
+    }
+
+    pub(crate) fn add_sample_with(
+        &mut self,
+        operator: TokenKind,
+        value: SampleValueRef<'_>,
+        drop_name: bool,
+        work: HistogramWork<'_>,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        self.accumulate(operator, value, drop_name, work, || {
+            let sum = match value {
+                SampleValueRef::FloatHistogram(histogram) => histogram.to_owned_with(work),
+                SampleValueRef::IntegerHistogram(histogram) => histogram.to_float_with(work),
+                SampleValueRef::Float(_) => {
+                    unreachable!("only a histogram initializes a native group")
+                }
+            };
+            OwnedHistogram::new(sum, work.account())
+        })
+    }
+
+    fn accumulate(
+        &mut self,
+        operator: TokenKind,
+        value: SampleValueRef<'_>,
+        drop_name: bool,
+        work: HistogramWork<'_>,
+        copy_first: impl FnOnce() -> OwnedHistogram,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        use TokenKind::*;
+        let account = work.account();
+        let (float, is_histogram) = match value {
+            SampleValueRef::Float(value) => (value, false),
+            _ => (0.0, true),
+        };
+        if !self.seen {
+            self.seen = true;
+            self.value = float;
+            self.mean = float;
+            self.count = 1.0;
+            self.drop_name = drop_name;
+            match operator {
+                SUM | AVG => {
+                    if is_histogram {
+                        self.native = Some(Box::new(NativeAccumulator::new(
+                            operator == AVG,
+                            copy_first(),
+                        )));
+                        self.has_histogram = true;
+                    } else {
+                        self.has_float = true;
+                    }
+                }
+                MIN | MAX | STDVAR | STDDEV if is_histogram => {
+                    self.seen = false;
+                    return Ok(Some(AnnotationKind::HistogramIgnoredInAggregation(
+                        operator,
+                    )));
+                }
+                STDVAR | STDDEV => {
+                    self.value = if float.is_nan() || float.is_infinite() {
+                        NAN
+                    } else {
+                        0.0
+                    };
+                }
+                GROUP => self.value = 1.0,
+                MIN | MAX => {
+                    self.value_samples =
+                        Some(crate::base::statistics::OwnedSamples::new(account, 1))
+                }
+                _ => (),
+            }
+            return Ok(None);
+        }
+        // Upstream stops a schema-invalid group before consuming later flags or sample kinds.
+        if self.incompatible {
+            return Ok(None);
+        }
+        self.drop_name |= drop_name;
+        match operator {
+            SUM | AVG => {
+                if operator == AVG {
+                    self.count += 1.0;
+                }
+                if is_histogram {
+                    self.has_histogram = true;
+                    if let Some(native) = &mut self.native {
+                        let converted;
+                        let histogram = match value {
+                            SampleValueRef::FloatHistogram(histogram) => histogram,
+                            SampleValueRef::IntegerHistogram(histogram) => {
+                                converted = histogram.to_float_with(work);
+                                converted.as_ref()
+                            }
+                            SampleValueRef::Float(_) => unreachable!("native input"),
+                        };
+                        return match native.add_with(histogram, self.count, work) {
+                            Ok(true) => Ok(Some(AnnotationKind::MismatchedCustomBuckets(
+                                HistogramOperation::Aggregation,
+                            ))),
+                            Ok(false) => Ok(None),
+                            Err(HistogramEvaluationError::Arithmetic(
+                                HistogramError::IncompatibleSchema,
+                            )) => {
+                                self.incompatible = true;
+                                Ok(Some(AnnotationKind::MixedExponentialCustomHistograms))
+                            }
+                            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                                Err(work.source(format_args!("{error}"), false).into())
+                            }
+                            Err(HistogramEvaluationError::Source(error)) => Err(error),
+                        };
+                    }
+                } else {
+                    self.has_float = true;
+                    if operator == SUM {
+                        (self.value, self.compensation) =
+                            compensated_add(float, self.value, self.compensation);
+                    } else {
+                        if !self.incremental_mean {
+                            let (next, compensation) =
+                                compensated_add(float, self.value, self.compensation);
+                            if !next.is_infinite() {
+                                self.value = next;
+                                self.compensation = compensation;
+                                return Ok(None);
+                            }
+                            self.incremental_mean = true;
+                            self.mean = source_div(self.value, source_sub(self.count, 1.0));
+                            self.compensation =
+                                source_div(self.compensation, source_sub(self.count, 1.0));
+                        }
+                        let q = source_div(source_sub(self.count, 1.0), self.count);
+                        (self.mean, self.compensation) = compensated_add(
+                            source_div(float, self.count),
+                            source_mul(self.mean, q),
+                            source_mul(q, self.compensation),
+                        );
+                    }
+                }
+            }
+            COUNT => self.count += 1.0,
+            MIN | MAX | STDVAR | STDDEV if is_histogram => {
+                return Ok(Some(AnnotationKind::HistogramIgnoredInAggregation(
+                    operator,
+                )));
+            }
+            MIN => {
+                if self.value > float || self.value.is_nan() {
+                    self.value = float;
+                }
+            }
+            MAX => {
+                if self.value < float || self.value.is_nan() {
+                    self.value = float;
+                }
+            }
+            STDVAR | STDDEV => {
+                self.count += 1.0;
+                let delta = source_sub(float, self.mean);
+                self.mean = source_add(source_div(delta, self.count), self.mean);
+                self.value =
+                    source_add(source_mul(source_sub(float, self.mean), delta), self.value);
+            }
+            GROUP => (),
+            _ => unreachable!("qualified aggregation operator"),
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn finish<'a>(
+        mut self,
+        labels: &'a OwnedLabels,
+        ordinal: usize,
+        operator: TokenKind,
+        time_ms: i64,
+        account: &QueryAccounting,
+    ) -> Result<(Option<EvaluatedSample<'a>>, Option<AnnotationKind>), StorageError> {
+        use TokenKind::*;
+        if matches!(operator, SUM | AVG) {
+            if self.has_float && self.has_histogram {
+                return Ok((None, Some(AnnotationKind::MixedFloatsHistogramsAggregation)));
+            }
+            if self.incompatible {
+                return Ok((None, None));
+            }
+        }
+        let (value, annotation) = if self.has_histogram {
+            let native = *self.native.take().expect("live histogram group");
+            let mut result = match native.finish(self.count, Finalization::Vector, account) {
+                Ok(result) => result,
+                Err(HistogramEvaluationError::Source(error)) => return Err(error),
+                Err(HistogramEvaluationError::Arithmetic(error)) => {
+                    return Err(HistogramWork::new(account)
+                        .source(format_args!("{error}"), false)
+                        .into());
+                }
+            };
+            result.value.compact_checked(account);
+            (
+                OwnedValue::Histogram(result.value),
+                result
+                    .reset_collision
+                    .then_some(AnnotationKind::HistogramCounterResetCollision(
+                        HistogramOperation::Aggregation,
+                    )),
+            )
+        } else {
+            let value = match operator {
+                SUM => source_add(self.value, self.compensation),
+                AVG if self.incremental_mean => source_add(self.mean, self.compensation),
+                AVG => source_add(
+                    source_div(self.value, self.count),
+                    source_div(self.compensation, self.count),
+                ),
+                COUNT => self.count,
+                GROUP => 1.0,
+                STDVAR => source_div(self.value, self.count),
+                STDDEV => sqrt(source_div(self.value, self.count)),
+                _ => self.value,
+            };
+            (OwnedValue::Float(value), None)
+        };
+        account.work(1);
+        Ok((
+            Some(EvaluatedSample {
+                ordinal,
+                labels: SampleLabels::Borrowed(labels),
+                float_samples: self
+                    .value_samples
+                    .take()
+                    .or_else(|| crate::base::statistics::hold_float(account, value.as_ref())),
+                value,
+                source_time_ms: time_ms,
+                source_start_time_ms: 0,
+                drop_name: self.drop_name,
+            }),
+            annotation,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::{
+        base::accounting::QueryAccounting,
+        histogram::{FloatHistogram, Span},
+        model::value::SampleValueRef,
+    };
+
+    #[test]
+    fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
+        let account = QueryAccounting::default();
+        let labels = OwnedLabels::new();
+        let exponential = FloatHistogram {
+            count: 1.0,
+            sum: 2.0,
+            ..FloatHistogram::default()
+        };
+        let custom = FloatHistogram {
+            schema: -53,
+            count: 1.0,
+            sum: 2.0,
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 1,
+            }]),
+            positive_buckets: Some(vec![1.0]),
+            custom_values: Some(vec![1.0].into()),
+            ..FloatHistogram::default()
+        };
+        let values = [
+            OwnedValue::copy_from(
+                SampleValueRef::FloatHistogram(exponential.as_ref()),
+                &account,
+            ),
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(custom.as_ref()), &account),
+            OwnedValue::Float(3.0),
+        ];
+        for operator in [TokenKind::SUM, TokenKind::AVG] {
+            for (order, schema, mixed) in [
+                ([0, 1, 2], true, false),
+                ([0, 2, 1], true, true),
+                ([2, 0, 1], false, true),
+            ] {
+                let mut state = Group::new();
+                let notes: Vec<_> = order
+                    .into_iter()
+                    .filter_map(|index| {
+                        state.add(operator, &values[index], true, &account).unwrap()
+                    })
+                    .collect();
+                assert_eq!(
+                    notes,
+                    if schema {
+                        vec![AnnotationKind::MixedExponentialCustomHistograms]
+                    } else {
+                        vec![]
+                    }
+                );
+                let (result, note) = state.finish(&labels, 0, operator, 1000, &account).unwrap();
+                assert!(result.is_none());
+                assert_eq!(
+                    note,
+                    mixed.then_some(AnnotationKind::MixedFloatsHistogramsAggregation)
+                );
+            }
+        }
+    }
+}

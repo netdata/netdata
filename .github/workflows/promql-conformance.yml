@@ -1,0 +1,147 @@
+---
+name: PromQL conformance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/c-header/**'
+      - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-promql/**'
+      - 'src/crates/promql-engine/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/c-header/**'
+      - 'src/crates/go-compat/**'
+      - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-promql/**'
+      - 'src/crates/promql-engine/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
+permissions:
+  contents: read
+concurrency: # A new push to a pull request cancels its older run; every push to master runs to the end.
+  group: promql-conformance-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  conformance:
+    name: PromQL conformance (complete run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      # The Rust test below and the harness fail, instead of skip, when the test data is absent.
+      NETDATA_PROMQL_TESTDATA_REQUIRED: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: src/crates/promql-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The guide reads this commit from the one `ref:` line of this file: keep it the only one.
+      - name: Fetch PromQL testdata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: netdata/testdata
+          ref: 7699996d92025ae061e6f8bc21ae0229f28bd194 # netdata/testdata#28
+          path: src/go/testdata
+          sparse-checkout: promql
+      - name: Read the pinned Go release
+        id: pins
+        working-directory: src/crates/promql-engine/tests/promql-conformance
+        run: |
+          # build.py owns the pin; another Go release changes the reference arithmetic and Unicode tables.
+          release="$(python3 -c 'import build; print(build.GO_PROFILE["GOVERSION"])')"
+          echo "Pinned Go release: ${release}"
+          echo "go=${release#go}" >> "${GITHUB_OUTPUT}"
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.pins.outputs.go }}
+          cache: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        # PyYAML: test_sre_inventory.py imports it, and the run stops at collection without it.
+        run: |
+          python3 -m pip install --disable-pip-version-check --only-binary :all: \
+            pytest==9.1.1 pytest-xdist==3.9.0 PyYAML==6.0.5 \
+            execnet==2.1.2 iniconfig==2.3.1 packaging==26.4 pluggy==1.7.0 Pygments==2.21.0
+      - name: Check the tools
+        # The run fails on a missing tool by itself; this step fails first and names every missing tool at once.
+        run: |
+          missing=()
+          for tool in cargo cargo-clippy rustc rustfmt go; do
+            command -v "${tool}" > /dev/null || missing+=("${tool}")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing tools: ${missing[*]}"
+            exit 1
+          fi
+          rustc --version
+          rustfmt --version
+          go version
+      - name: Download the Prometheus module and its dependencies
+        # The harness builds offline (GOPROXY=off) from the default module cache of this Go. The oracle needs the
+        # modules of its go.mod; the captures run Prometheus's own tests, which need the modules of Prometheus's go.mod.
+        working-directory: src/crates/promql-engine/tests/promql-conformance/oracle
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          go mod download
+          module="$(go list -m -f '{{.Dir}}' github.com/prometheus/prometheus)"
+          requirements="$(mktemp -d -p "${RUNNER_TEMP}")"
+          cp "${module}/go.mod" "${module}/go.sum" "${requirements}/"
+          (cd "${requirements}" && go mod download)
+          du -sh "$(go env GOMODCACHE)"
+      - name: Rust tests with fixtures
+        id: unit
+        # The features of the helper programs that the run below builds: the run reuses this library build.
+        run: >-
+          cargo test --locked --features netdata-promql/fixtures
+          -p netdata-promql-engine -p netdata-promql -p netdata-agent -p c-header -p go-regex -p go-std
+      - name: Every unsafe block of the crate over the Agent has its reason
+        # The crate denies this lint, but only Clippy knows it. Other findings of Clippy are warnings.
+        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        run: cargo clippy --locked -p netdata-agent --all-targets --features agent-tests
+      - name: Complete conformance run
+        # Its test of unused functions also builds the archive as a packaged Agent does, without any feature.
+        id: conformance
+        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        run: |
+          python3 -m pytest tests/promql-conformance --promql-require all -n 4 \
+            --junitxml="${RUNNER_TEMP}/promql-conformance.xml"
+      - name: Fail on skipped tests
+        if: ${{ !cancelled() && (steps.conformance.outcome == 'success' || steps.conformance.outcome == 'failure') }}
+        run: |
+          python3 - "${RUNNER_TEMP}/promql-conformance.xml" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          skipped = [(case.get("classname"), case.get("name"), mark.get("message", ""))
+                     for case in ET.parse(sys.argv[1]).getroot().iter("testcase")
+                     for mark in case.findall("skipped") if mark.get("type") != "pytest.xfail"]
+          for classname, name, message in skipped:
+              print(f"skipped: {classname}::{name}: {message}")
+          if skipped:
+              print(f"::error::{len(skipped)} tests were skipped; the complete run must skip none")
+              sys.exit(1)
+          print("No test was skipped.")
+          EOF
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() && (steps.conformance.outcome == 'success' || steps.conformance.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promql-conformance-junit
+          path: ${{ runner.temp }}/promql-conformance.xml
+          if-no-files-found: error
+          overwrite: true # a re-run of the job uploads under the same name
+          retention-days: 7

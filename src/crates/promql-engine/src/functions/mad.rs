@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pinned promql/functions.go:1438-1471 and quantile.go:717-738; see NOTICE.
+use crate::{
+    base::accounting::QueryAccounting,
+    functions::range::numeric::NumericRangeOutput,
+    functions::range::quantile_rank::{
+        FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value,
+    },
+    model::annotations::AnnotationKind,
+    model::value::{SampleRef, SampleValueRef},
+    storage::StorageError,
+};
+use go_std::math::{quiet_nan, source_sub};
+
+const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
+
+pub(crate) fn deviation(value: f64, median: f64) -> f64 {
+    source_sub(value, median).abs()
+}
+
+struct Median {
+    center: Option<f64>,
+    _center_samples: Option<crate::base::statistics::OwnedSamples>,
+    plan: Plan,
+    selector: Selector,
+}
+
+impl Median {
+    fn deviations(count: u64, center: f64, account: &QueryAccounting) -> Self {
+        let plan = Plan::new(0.5, count);
+        Self {
+            center: Some(center),
+            _center_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
+            plan,
+            selector: Selector::new(plan),
+        }
+    }
+
+    fn receive_with(&mut self, value: f64, work: crate::histogram::work::HistogramWork<'_>) -> f64 {
+        let value = self.center.map_or(value, |median| deviation(value, median));
+        self.selector.receive_with(value, work);
+        value
+    }
+
+    fn finish_pass(&mut self, account: &QueryAccounting) -> Result<Option<[u64; 2]>, StorageError> {
+        self.selector.finish_pass(account)
+    }
+}
+
+enum Phase {
+    Membership(FirstPass),
+    Rank(Median),
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self::Membership(FirstPass::default())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Step {
+    count: u64,
+    raw_nan: bool,
+    histograms: bool,
+    phase: Phase,
+    exact_bits: bool,
+    zero_signs: u8,
+    first_nan: Option<u64>,
+    mixed_nan: bool,
+}
+
+impl Step {
+    pub(crate) fn new_current() -> Self {
+        Self {
+            exact_bits: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>, account: &QueryAccounting) {
+        self.receive_with(sample, crate::histogram::work::HistogramWork::new(account))
+    }
+
+    pub(crate) fn receive_with(
+        &mut self,
+        sample: SampleRef<'_>,
+        work: crate::histogram::work::HistogramWork<'_>,
+    ) {
+        if sample.value.is_stale() {
+            return;
+        }
+        match &mut self.phase {
+            Phase::Membership(first) => {
+                work.step(1);
+                if let SampleValueRef::Float(value) = sample.value {
+                    self.count += 1;
+                    self.raw_nan |= value.is_nan();
+                    work.step(2);
+                    first.receive(ordered_key(value));
+                    self.observe(value);
+                } else {
+                    self.histograms = true;
+                }
+            }
+            Phase::Rank(median) => {
+                if let SampleValueRef::Float(value) = sample.value {
+                    let value = median.receive_with(value, work);
+                    self.observe(value);
+                }
+            }
+        }
+    }
+
+    fn observe(&mut self, value: f64) {
+        if !self.exact_bits {
+            return;
+        }
+        if value == 0.0 {
+            self.zero_signs |= if value.is_sign_negative() { 2 } else { 1 };
+        } else if value.is_nan() {
+            let bits = quiet_nan(value).to_bits();
+            if let Some(first) = self.first_nan {
+                self.mixed_nan |= first != bits;
+            } else {
+                self.first_nan = Some(bits);
+            }
+        }
+    }
+
+    fn reset_classes(&mut self) {
+        self.zero_signs = 0;
+        self.first_nan = None;
+        self.mixed_nan = false;
+    }
+
+    fn output(&self, value: Option<f64>, account: &QueryAccounting) -> NumericRangeOutput {
+        NumericRangeOutput {
+            float_samples: value.map(|_| crate::base::statistics::OwnedSamples::new(account, 1)),
+            value,
+            invalid_quantile: false,
+            nonempty: self.count != 0 || self.histograms,
+            annotation: (self.histograms && self.count > 0)
+                .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+        }
+    }
+
+    pub(crate) fn finish_pass(
+        &mut self,
+        account: &QueryAccounting,
+    ) -> Result<crate::functions::temporal_quantile::Pass, StorageError> {
+        if let Phase::Membership(first) = &self.phase {
+            if self.count == 0 || self.raw_nan {
+                return Ok(crate::functions::temporal_quantile::Pass::Complete(
+                    self.output(self.raw_nan.then_some(SOURCE_NAN), account),
+                ));
+            }
+            let plan = Plan::new(0.5, self.count);
+            self.phase = Phase::Rank(Median {
+                center: None,
+                _center_samples: None,
+                plan,
+                selector: first.selector(plan),
+            });
+        }
+        let Phase::Rank(median) = &mut self.phase else {
+            unreachable!("completed membership")
+        };
+        let Some(keys) = median.finish_pass(account)? else {
+            return Ok(crate::functions::temporal_quantile::Pass::Replay);
+        };
+        let ambiguous_nan = self.mixed_nan && keys.contains(&NAN_KEY);
+        let ambiguous_zero = self.zero_signs == 3 && keys.contains(&ZERO_KEY);
+        if self.exact_bits && self.count > 12 && (ambiguous_nan || ambiguous_zero) {
+            return Ok(crate::functions::temporal_quantile::Pass::Backing(
+                crate::functions::temporal_quantile::Backing {
+                    count: self.count,
+                    plan: median.plan,
+                },
+            ));
+        }
+        let value = median.plan.interpolate(keys.map(ordered_value));
+        Ok(self.backed_output(value, account))
+    }
+
+    pub(crate) fn backed_output(
+        &mut self,
+        value: f64,
+        account: &QueryAccounting,
+    ) -> crate::functions::temporal_quantile::Pass {
+        if self.backing_center().is_none() {
+            self.phase = Phase::Rank(Median::deviations(self.count, value, account));
+            self.reset_classes();
+            crate::functions::temporal_quantile::Pass::Replay
+        } else {
+            crate::functions::temporal_quantile::Pass::Complete(self.output(Some(value), account))
+        }
+    }
+
+    pub(crate) fn backing_center(&self) -> Option<f64> {
+        match &self.phase {
+            Phase::Membership(_) => None,
+            Phase::Rank(median) => median.center,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Control;
+    use crate::testing::samples::{Sample, SampleValue};
+    use crate::{
+        base::accounting::QueryAccounting,
+        histogram::FloatHistogram,
+        model::value::STALE_NAN_BITS,
+        storage::{Series, TimeBounds},
+        testing::{
+            live_window,
+            test_storage::{
+                GeneratedSeries, ScriptedSeries, VectorOperation, counter, pass_first_read,
+            },
+        },
+    };
+    use std::sync::atomic::Ordering;
+
+    impl live_window::WindowKernel for Step {
+        type Output = NumericRangeOutput;
+
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            Step::receive(self, sample, account);
+            Ok(())
+        }
+
+        fn finish_pass(
+            &mut self,
+            account: &QueryAccounting,
+        ) -> Result<Option<NumericRangeOutput>, StorageError> {
+            match Step::finish_pass(self, account)? {
+                crate::functions::temporal_quantile::Pass::Complete(output) => Ok(Some(output)),
+                crate::functions::temporal_quantile::Pass::Replay => Ok(None),
+                crate::functions::temporal_quantile::Pass::Backing(_) => {
+                    unreachable!("rank-only test does not request backing")
+                }
+            }
+        }
+    }
+
+    fn evaluate<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<NumericRangeOutput, StorageError> {
+        live_window::evaluate(series, bounds, &mut Step::default(), control, account)
+    }
+
+    /// The output and the number of passes the kernel asked for.
+    fn evaluate_passes<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(NumericRangeOutput, u64), StorageError> {
+        live_window::evaluate_passes(series, bounds, &mut Step::default(), control, account)
+    }
+
+    fn window(count: usize) -> TimeBounds {
+        TimeBounds {
+            start_ms: 0,
+            end_ms: count as i64 * 1000,
+        }
+    }
+
+    #[test]
+    fn ieee_medians_keep_both_weighted_terms_and_raw_nan_provenance() {
+        fn bits(case: usize) -> &'static [u64] {
+            match case {
+                0 => &[0x8000_0000_0000_0001, 1],
+                1 => &[0, 0, 0x7ff0_0000_0000_0000],
+                2 => &[0xfff0_0000_0000_0000, 0, 0],
+                3 => &[0x7ff8_0000_0000_0042, 0x3ff0_0000_0000_0000],
+                4 => &[0xfff8_0000_0000_0043, 0x3ff0_0000_0000_0000],
+                5 => &[0x7ff0_0000_0000_0043, 0x3ff0_0000_0000_0000],
+                6 => &[0x8000_0000_0000_0000, 0, 0x8000_0000_0000_0000],
+                7 => &[0x8000_0000_0000_0000],
+                _ => unreachable!("declared source IEEE cases"),
+            }
+        }
+
+        fn sample<const CASE: usize>(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(f64::from_bits(bits(CASE)[index])),
+                ..counter(index)
+            }
+        }
+
+        // Original registered Go outcomes include positive and negative generated NaNs.
+        type SourceCase = (fn(usize) -> Sample, u64);
+        let cases: [SourceCase; 8] = [
+            (sample::<0>, 0),
+            (sample::<1>, 0x7ff8_0000_0000_0000),
+            (sample::<2>, 0xfff8_0000_0000_0000),
+            (sample::<3>, 0x7ff8_0000_0000_0001),
+            (sample::<4>, 0x7ff8_0000_0000_0001),
+            (sample::<5>, 0x7ff8_0000_0000_0001),
+            (sample::<6>, 0),
+            (sample::<7>, 0),
+        ];
+        for page in [1, 17, 1024] {
+            for (case, (sample, expected)) in cases.iter().enumerate() {
+                let account = QueryAccounting::default();
+                let count = bits(case).len();
+                let source = GeneratedSeries::new(count, page, *sample);
+                let (result, passes) =
+                    evaluate_passes(&source, window(count), &Control::default(), &account).unwrap();
+                assert_eq!(
+                    result.value.unwrap().to_bits(),
+                    *expected,
+                    "case{case}/page{page}"
+                );
+                assert_eq!(result.annotation, None);
+                // Membership supplies the first center digit, saving one pass.
+                // Raw NaNs still finish in the membership pass alone.
+                assert_eq!(passes, [3, 3, 4, 1, 1, 1, 2, 2][case]);
+                assert_eq!(
+                    source.counters.opened.load(Ordering::Relaxed),
+                    source.counters.closed.load(Ordering::Relaxed)
+                );
+                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                drop(result);
+                assert_eq!(account.current_samples(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn stale_empty_and_native_windows_keep_float_membership() {
+        fn histogram(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::FloatHistogram(FloatHistogram::default()),
+                ..counter(index)
+            }
+        }
+
+        fn stale(index: usize) -> Sample {
+            Sample {
+                value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+                ..counter(index)
+            }
+        }
+
+        fn mixed(index: usize) -> Sample {
+            if index == 0 {
+                counter(index)
+            } else {
+                histogram(index)
+            }
+        }
+
+        for page in [1, 17, 1024] {
+            for (count, sample, expected, note) in [
+                (0, counter as fn(usize) -> Sample, None, None),
+                (3, stale, None, None),
+                (3, histogram, None, None),
+                (
+                    3,
+                    mixed,
+                    Some(0.0),
+                    Some(AnnotationKind::HistogramIgnoredInMixedRange),
+                ),
+            ] {
+                let account = QueryAccounting::default();
+                let source = GeneratedSeries::new(count, page, sample);
+                let result =
+                    evaluate(&source, window(count), &Control::default(), &account).unwrap();
+                assert_eq!(result.value, expected);
+                assert_eq!(result.annotation, note);
+                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                assert_eq!(
+                    source.counters.opened.load(Ordering::Relaxed),
+                    source.counters.closed.load(Ordering::Relaxed)
+                );
+                drop(result);
+                assert_eq!(account.current_samples(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn long_histories_keep_constant_owned_workspace() {
+        for page in [1, 17, 1024] {
+            // Exactly the center and deviation digits; membership shares the first center pass.
+            for (sample, scans, expected) in [
+                (
+                    counter as fn(usize) -> Sample,
+                    [14, 16],
+                    [512.0f64.to_bits(), 25_000.0f64.to_bits()],
+                ),
+                (
+                    crate::testing::test_storage::subnormal_counter,
+                    [8, 11],
+                    [512, 25_000],
+                ),
+                (
+                    crate::testing::test_storage::mad_prefix_ladder,
+                    [32, 32],
+                    [0; 2],
+                ),
+                (
+                    crate::testing::test_storage::two_classes,
+                    [3, 3],
+                    [0.5f64.to_bits(); 2],
+                ),
+            ] {
+                let mut previous = None;
+                for ((count, scans), expected) in
+                    [2048, 100_000].into_iter().zip(scans).zip(expected)
+                {
+                    let account = QueryAccounting::default();
+                    let source = GeneratedSeries::new(count, page, sample);
+                    let (result, passes) =
+                        evaluate_passes(&source, window(count), &Control::default(), &account)
+                            .unwrap();
+                    assert_eq!(result.value.unwrap().to_bits(), expected);
+                    // The samples the kernel holds do not grow with the history.
+                    let peak = account.snapshot().statistics.samples.peak_samples;
+                    assert_eq!(*previous.get_or_insert(peak), peak);
+                    assert_eq!(passes, scans);
+                    assert_eq!(
+                        source.counters.opened.load(Ordering::Relaxed),
+                        source.counters.closed.load(Ordering::Relaxed)
+                    );
+                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                    drop(result);
+                    assert_eq!(account.current_samples(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn errors_end_every_median_replay_phase() {
+        for page in [1, 17, 1024] {
+            // The ladder has one nonzero key at every nibble. A zero majority
+            // forces all 16 center digits and all 16 deviation digits.
+            let ladder =
+                || GeneratedSeries::new(35, page, crate::testing::test_storage::mad_prefix_ladder);
+            let control = Control::default();
+            let normal = ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
+            let account = QueryAccounting::default();
+            drop(evaluate(&normal, window(35), &control, &account).unwrap());
+            let operations = normal.operations.into_inner();
+            for pass in [1, 2, 16, 17, 32] {
+                {
+                    let account = QueryAccounting::default();
+                    let control = Control::default();
+                    // The fault lands at the first read of the chosen pass.
+                    let operation = pass_first_read(&operations, pass);
+                    let mut source =
+                        ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
+                    source.failure = Some(operation);
+                    let error = evaluate(&source, window(35), &control, &account).unwrap_err();
+                    assert!(matches!(error, StorageError::Provider(_)));
+                    let passes = 1 + source
+                        .operations
+                        .borrow()
+                        .iter()
+                        .filter(|operation| matches!(operation, VectorOperation::Window(..)))
+                        .count();
+                    assert_eq!(passes, pass);
+                    assert_eq!(source.source.counters.active.load(Ordering::Relaxed), 0);
+                    assert_eq!(
+                        source.source.counters.opened.load(Ordering::Relaxed),
+                        source.source.counters.closed.load(Ordering::Relaxed)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn original_seek_target_survives_clipped_cursor_bounds() {
+        for page in [1, 17, 1024] {
+            // Clipping preserves the digit choices, including 16+16 for the ladder.
+            for (sample, count, expected, scans) in [
+                (counter as fn(usize) -> Sample, 5, 1.0f64, 7),
+                (crate::testing::test_storage::subnormal_counter, 5, 0.0, 4),
+                (crate::testing::test_storage::mad_prefix_ladder, 35, 0.0, 32),
+            ] {
+                let account = QueryAccounting::default();
+                let source = GeneratedSeries::new(count, page, sample);
+                let bounds = TimeBounds {
+                    start_ms: 2000,
+                    end_ms: count as i64 * 1000,
+                };
+                let (result, passes) =
+                    evaluate_passes(&source, bounds, &Control::default(), &account).unwrap();
+                assert_eq!(result.value.unwrap().to_bits(), expected.to_bits());
+                assert_eq!(passes, scans);
+                assert_eq!(
+                    source.counters.opened.load(Ordering::Relaxed),
+                    source.counters.closed.load(Ordering::Relaxed)
+                );
+                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                drop(result);
+                assert_eq!(account.current_samples(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_raw_nan_does_not_hide_a_later_page_failure() {
+        fn sample(index: usize) -> Sample {
+            if index == 0 {
+                Sample {
+                    value: SampleValue::Float(f64::from_bits(0x7ff8_0000_0000_0042)),
+                    ..counter(index)
+                }
+            } else {
+                counter(index)
+            }
+        }
+
+        for page in [1, 17, 1024] {
+            let account = QueryAccounting::default();
+            let mut source = GeneratedSeries::new(page + 1, page, sample);
+            source.fail_page = Some(1);
+            let error =
+                evaluate(&source, window(page + 1), &Control::default(), &account).unwrap_err();
+            assert!(matches!(error, StorageError::Provider(_)));
+            assert_eq!(
+                source.counters.opened.load(Ordering::Relaxed),
+                source.counters.closed.load(Ordering::Relaxed)
+            );
+            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+        }
+    }
+}

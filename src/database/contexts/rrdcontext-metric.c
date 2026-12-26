@@ -122,31 +122,28 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
                    "RRDMETRIC: '%s' cannot change id to '%s'",
                    string2str(rm->id), string2str(rm_new->id));
 
+    spinlock_lock(&rm->ri->spinlock);
     if(rm->uuid != rm_new->uuid) {
 #ifdef NETDATA_INTERNAL_CHECKS
+        // a metric that gave its uuid away (rrdmetric_give_uuid_away()) has none: it is reported as zeros
+        nd_uuid_t old_uuid, new_uuid;
+        uuidmap_uuid(rm->uuid, old_uuid);
+        uuidmap_uuid(rm_new->uuid, new_uuid);
+
         char uuid1[UUID_STR_LEN], uuid2[UUID_STR_LEN];
-        uuid_unparse(*uuidmap_uuid_ptr(rm->uuid), uuid1);
-        uuid_unparse(*uuidmap_uuid_ptr(rm_new->uuid), uuid2);
+        uuid_unparse(old_uuid, uuid1);
+        uuid_unparse(new_uuid, uuid2);
 
-        time_t old_first_time_s = 0;
-        time_t old_last_time_s = 0;
-        if(rrdmetric_update_retention(rm)) {
-            old_first_time_s = rm->first_time_s;
-            old_last_time_s = rm->last_time_s;
-        }
-
-        time_t new_first_time_s = 0;
-        time_t new_last_time_s = 0;
-        if(rrdmetric_update_retention(rm_new)) {
-            new_first_time_s = rm_new->first_time_s;
-            new_last_time_s = rm_new->last_time_s;
-        }
+        time_t old_first_time_s = rm->first_time_s;
+        time_t old_last_time_s = rm->last_time_s;
+        time_t new_first_time_s = rm_new->first_time_s;
+        time_t new_last_time_s = rm_new->last_time_s;
 
         internal_error(true,
                        "RRDMETRIC: '%s' of instance '%s' of host '%s' changed UUID from '%s' (retention %" PRId64 " to %" PRId64 ", %" PRId64 " secs) to '%s' (retention %" PRId64 " to %" PRId64 ", %" PRId64 " secs)"
                        , string2str(rm->id)
                        , string2str(rm->ri->id)
-                       , rrdhost_hostname(rm->ri->rc->rrdhost)
+                       , rm->ri->rc->rrdhost->machine_guid
                        , uuid1, (int64_t)old_first_time_s, (int64_t)old_last_time_s, (int64_t)(old_last_time_s - old_first_time_s)
                        , uuid2, (int64_t)new_first_time_s, (int64_t)new_last_time_s, (int64_t)(new_last_time_s - new_first_time_s)
                        );
@@ -155,12 +152,14 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
         // atomic: read without the dictionary lock through rrdmetric_uuid_id()
         rm_new->uuid = __atomic_exchange_n(&rm->uuid, rm_new->uuid, __ATOMIC_RELAXED);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
+
+        // it gave its uuid away and gets one again, with the samples stored under it: it is no longer deleted
+        if(!rm_new->uuid)
+            rrdmetric_set_archived(rm);
     }
 
     // a dimension re-created with the same id takes the metric over, even while the old dimension still
     // exists: the old dimension's teardown (rrdmetric_rrddim_is_freed()) then finds it is no longer the owner
-    spinlock_lock(&rm->ri->spinlock);
-
     RRDDIM *rd = rrdmetric_rrddim_atomic_load(rm);
     RRDDIM *rd_new = rrdmetric_rrddim_atomic_load(rm_new);
 
@@ -291,6 +290,60 @@ void rrdmetric_from_rrddim(RRDDIM *rd) {
 
     rd->rrdcontexts.rrdmetric = rma;
     rrdmetric_not_collected_rrddim(rd);
+}
+
+// The chart of a metric changed context: the samples stored under the uuid of the metric belong to the metric of the
+// new context from now on. The old metric gives its uuid away, or it finds these samples again and never goes.
+// The caller holds the spinlock of the instance and checked who owns the metric.
+void rrdmetric_give_uuid_away(RRDMETRIC *rm) {
+    rrdmetric_set_deleted_overwrite(rm, RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
+    rrdmetric_rrddim_atomic_store(rm, NULL);
+
+    // atomic: read without a lock through rrdmetric_uuid_id()
+    uuidmap_free(__atomic_exchange_n(&rm->uuid, 0, __ATOMIC_RELAXED));
+    rm->first_time_s = 0;
+    rm->last_time_s = 0;
+}
+
+// The chart of an instance changed context: the metrics whose dimensions are not collected any more go with it, as
+// they do on a restart, when they are loaded with their chart.
+void rrdmetrics_move_archived(RRDINSTANCE *ri_old, RRDINSTANCE *ri_new) {
+    RRDMETRIC *rm_old;
+    dfe_start_reentrant(ri_old->rrdmetrics, rm_old) {
+        // a metric the new instance has is not replaced: a dimension may be linked to it, or it has its own samples
+        RRDMETRIC_ACQUIRED *rma = (RRDMETRIC_ACQUIRED *)dictionary_get_and_acquire_item(ri_new->rrdmetrics, string2str(rm_old->id));
+        if(rma) {
+            bool in_use = rrdmetric_uuid_id(rrdmetric_acquired_value(rma)) != 0;
+            rrdmetric_release(rma);
+            if(in_use) continue;
+        }
+
+        spinlock_lock(&ri_old->spinlock);
+        if(!rm_old->uuid || rrdmetric_rrddim_atomic_load(rm_old)) {
+            spinlock_unlock(&ri_old->spinlock);
+            continue;
+        }
+
+        RRDMETRIC trm = {
+            .uuid = uuidmap_dup(rm_old->uuid),
+            .id = string_dup(rm_old->id),
+            .name = string_dup(rm_old->name),
+            .flags = RRD_FLAG_ARCHIVED | rrd_flag_check(rm_old, RRD_FLAG_HIDDEN), // no need for atomics
+            .algorithm = rrdmetric_algorithm_atomic_load(rm_old),
+            .first_time_s = rm_old->first_time_s,
+            .last_time_s = rm_old->last_time_s,
+        };
+        rrdmetric_give_uuid_away(rm_old);
+        spinlock_unlock(&ri_old->spinlock);
+
+        if(!dictionary_set(ri_new->rrdmetrics, string2str(trm.id), &trm, sizeof(trm))) {
+            // the metrics dictionary is being destroyed: free what we duplicated above (see rrdmetric_from_rrddim())
+            string_freez(trm.id);
+            string_freez(trm.name);
+            uuidmap_free(trm.uuid);
+        }
+    }
+    dfe_done(rm_old);
 }
 
 static const char *rrdset_receiver_replication_state(RRDSET_FLAGS flags) {
