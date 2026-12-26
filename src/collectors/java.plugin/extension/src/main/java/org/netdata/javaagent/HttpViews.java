@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+
 package org.netdata.javaagent;
 
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.sdk.autoconfigure.spi.AutoConfigurationCustomizer;
 import io.opentelemetry.sdk.autoconfigure.spi.AutoConfigurationCustomizerProvider;
@@ -18,7 +20,7 @@ public final class HttpViews implements AutoConfigurationCustomizerProvider {
     public void customize(AutoConfigurationCustomizer customizer) {
         // Do not export the default process, host or command-line metadata.
         customizer.addResourceCustomizer((resource, config) -> {
-            AttributesBuilder identity = io.opentelemetry.api.common.Attributes.builder();
+            AttributesBuilder identity = Attributes.builder();
             for (String name : List.of("service.name", "service.instance.id")) {
                 AttributeKey<String> key = AttributeKey.stringKey(name);
                 String value = resource.getAttribute(key);
