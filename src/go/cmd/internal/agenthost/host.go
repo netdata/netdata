@@ -20,7 +20,8 @@ import (
 type Result struct {
 	// Err reports a host, control or Agent failure. A failed run may retain work.
 	Err error
-	// ExitRequired means the host returned without observing RunContext complete.
+	// ExitRequired means the host returned without observing RunContext complete,
+	// or the run stopped because a fresh process is needed. It may retain work.
 	// The command must exit immediately, without deferred resource cleanup. Use
 	// status 1 for Err != nil and status 0 otherwise so the daemon can recover.
 	ExitRequired bool
@@ -105,12 +106,11 @@ func runSignalsWithTimeout(
 		case <-ctx.Done():
 			err = context.Cause(ctx)
 		}
-		if err != nil &&
-			!agent.ContainsOnlyProcessControlErrors(err, agent.ErrNotRunning) {
-			a.Errorf("terminating the Agent failed: %v", err)
-		}
-		if agent.ContainsOnlyProcessControlErrors(err, agent.ErrNotRunning) {
+		if agent.ContainsOnlyProcessControlErrors(err, agent.ErrNotRunning, agent.ErrProcessRestartRequired) {
 			err = nil
+		}
+		if err != nil {
+			a.Errorf("terminating the Agent failed: %v", err)
 		}
 		result := waitForRun(runDone, ctx)
 		if result.Err != nil {
@@ -177,22 +177,37 @@ func runSignalsWithTimeout(
 		case err := <-runDone:
 			a.Info("agent run loop stopped. Terminating...")
 			collectorapi.ObsoleteCharts(false)
-			if err != nil {
-				a.Errorf("agent run loop failed: %v", err)
+			result := runResult(err)
+			if result.Err != nil {
+				a.Errorf("agent run loop failed: %v", result.Err)
 			}
-			return Result{
-				Err: err,
-			}
+			return result
 		}
 	}
 }
 
 func recoveryResult(done <-chan error) Result {
 	collectorapi.ObsoleteCharts(false)
-	err, completed := completedRunResult(done)
+	if err, completed := completedRunResult(done); completed {
+		return runResult(err)
+	}
 	return Result{
-		Err:          err,
-		ExitRequired: !completed,
+		ExitRequired: true,
+	}
+}
+
+// runResult maps the error of a completed run. The run and the restart that
+// stopped it report a needed fresh process separately, in any order, so the run
+// error alone must lead to the status the daemon can recover from. Any other
+// error, also when joined with this one, is a failure.
+func runResult(err error) Result {
+	if agent.ContainsOnlyProcessControlErrors(err, agent.ErrProcessRestartRequired) {
+		return Result{
+			ExitRequired: true,
+		}
+	}
+	return Result{
+		Err: err,
 	}
 }
 
@@ -225,20 +240,14 @@ func completedRunResult(done <-chan error) (error, bool) {
 
 func waitForRun(done <-chan error, ctx context.Context) Result {
 	if err, ready := completedRunResult(done); ready {
-		return Result{
-			Err: err,
-		}
+		return runResult(err)
 	}
 	select {
 	case err := <-done:
-		return Result{
-			Err: err,
-		}
+		return runResult(err)
 	case <-ctx.Done():
 		if err, ready := completedRunResult(done); ready {
-			return Result{
-				Err: err,
-			}
+			return runResult(err)
 		}
 		return Result{
 			Err: errors.Join(

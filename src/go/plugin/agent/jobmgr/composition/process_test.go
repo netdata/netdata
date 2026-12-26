@@ -756,14 +756,7 @@ func TestProcessCoreRestartsOneInputAndMovesFrameAuthority(t *testing.T) {
 		done <- process.run(context.Background(), controls)
 	}()
 	waitProcessEvent(t, events, "publish")
-	require.Eventually(t, func() bool {
-		for _, event := range diagnostics.snapshot() {
-			if event.Name == "job manager generation started" && event.Generation == 1 {
-				return true
-			}
-		}
-		return false
-	}, time.Second, time.Millisecond)
+	waitProcessStarted(t, writer)
 	restart := testProcessControl()
 	controls.sendRestart(restart)
 	waitProcessEvent(t, events, "withdraw")
@@ -856,52 +849,67 @@ func TestProcessCoreRejectsSuccessorAfterDiscoveryProviderMissesJoin(t *testing.
 }
 
 func TestProcessCoreRequestsFreshProcessForQuarantinedModule(t *testing.T) {
-	reader, writer := io.Pipe()
-	defer func() { require.NoError(t, writer.Close()) }()
-	diagnostics := &recordingCompositionDiagnosticObserver{}
-	process, err := newProcessCore(processCoreConfig{
-		Secrets:         testRunSecrets(t),
-		Input:           reader,
-		Output:          newProcessSynchronizedBuffer(),
-		ShutdownTimeout: time.Second,
-		Modules: collectorapi.Registry{
-			"module": {
-				AgentFunctions: func() []funcapi.FunctionConfig {
-					return []funcapi.FunctionConfig{{ID: "method"}}
-				},
-				MethodHandler: func(collectorapi.RuntimeJob) funcapi.MethodHandler {
-					return &runTestHandler{
-						cleanup: func() { panic("cleanup failed") },
-					}
-				},
-			},
-		},
-		Jobs:        testRunJobServices(t),
-		Discovery:   testRunDiscoveryServices(t),
-		Diagnostics: diagnostics,
-	})
-	require.NoError(t, err)
-	controls := newTestProcessControls(1)
-	done := make(chan error, 1)
-	go func() {
-		done <- process.run(context.Background(), controls)
-	}()
-	require.Eventually(t, func() bool {
-		for _, event := range diagnostics.snapshot() {
-			if event.Name == "job manager generation started" && event.Generation == 1 {
-				return true
+	tests := map[string]struct {
+		duringStartup bool
+	}{
+		"restart after startup":  {},
+		"restart during startup": {duringStartup: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			reader, writer := io.Pipe()
+			defer func() { require.NoError(t, writer.Close()) }()
+			startup := processStartupGate{
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
 			}
-		}
-		return false
-	}, time.Second, time.Millisecond)
+			process, err := newProcessCore(processCoreConfig{
+				Secrets:         testRunSecrets(t),
+				Input:           reader,
+				Output:          newProcessSynchronizedBuffer(),
+				ShutdownTimeout: time.Second,
+				Modules: collectorapi.Registry{
+					"module": {
+						AgentFunctions: func() []funcapi.FunctionConfig {
+							return []funcapi.FunctionConfig{{ID: "method"}}
+						},
+						MethodHandler: func(collectorapi.RuntimeJob) funcapi.MethodHandler {
+							return &runTestHandler{
+								cleanup: func() { panic("cleanup failed") },
+							}
+						},
+					},
+				},
+				Jobs:        testRunJobServices(t),
+				Discovery:   testRunDiscoveryServices(t),
+				Diagnostics: startup,
+			})
+			require.NoError(t, err)
+			// Unbuffered: a sent restart is an accepted restart.
+			controls := newTestProcessControls(0)
+			done := make(chan error, 1)
+			go func() {
+				done <- process.run(context.Background(), controls)
+			}()
+			<-startup.entered
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	control := testProcessControl()
-	control.ctx = ctx
-	controls.sendRestart(control)
-	require.ErrorIs(t, <-control.result, ErrProcessRestartRequired)
-	require.Error(t, <-done)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			control := testProcessControl()
+			control.ctx = ctx
+			if test.duringStartup {
+				controls.sendRestart(control)
+				close(startup.release)
+			} else {
+				close(startup.release)
+				waitProcessStarted(t, writer)
+				controls.sendRestart(control)
+			}
+			require.ErrorIs(t, <-control.result, ErrProcessRestartRequired)
+			// The host can read the run error first, so it must say the same.
+			require.True(t, ContainsOnlyProcessControlErrors(<-done, ErrProcessRestartRequired))
+		})
+	}
 }
 
 func TestProcessCoreContainsProviderConstructionPanic(t *testing.T) {
@@ -1194,6 +1202,19 @@ type processServiceDiscovery struct {
 	output   dyncfg.Output
 }
 
+// processStartupGate holds the first generation at the end of its startup until release is closed.
+type processStartupGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (psg processStartupGate) ObserveDiagnostic(event jobmgr.DiagnosticEvent) {
+	if event.Name == "job manager generation started" && event.Generation == 1 {
+		close(psg.entered)
+		<-psg.release
+	}
+}
+
 type processNoncooperativeDiscovery struct {
 	started chan<- struct{}
 	release <-chan struct{}
@@ -1248,6 +1269,13 @@ func (psd processServiceDiscovery) Run(ctx context.Context, _ chan<- []*confgrou
 	})
 	<-ctx.Done()
 	psd.registry.UnregisterPrefix("config", "go.d:sd:")
+}
+
+// waitProcessStarted returns once the process has accepted its first generation: it reads no input before that.
+func waitProcessStarted(t *testing.T, input io.Writer) {
+	t.Helper()
+	_, err := io.WriteString(input, "\n")
+	require.NoError(t, err)
 }
 
 func waitProcessEvent(t *testing.T, events <-chan string, want string) {
