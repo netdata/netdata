@@ -568,7 +568,7 @@ Level 2 records every operation and can slow down a busy server. Use it only for
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the MongoDB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the operations, highest first. Up to `functions.top_queries.limit` operations are returned. | yes | execution_time |  |
+| Sort By | select | The column that ranks the operations, highest first. Up to `functions.top_queries.limit` operations are returned. | yes | execution_time |  |
 
 #### Returns
 

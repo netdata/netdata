@@ -4,6 +4,9 @@
 #include "health/health_internals.h"
 #include "streaming/stream-receiver-internals.h"
 
+void run_maintenace(void);
+void svc_rrdhost_obsolete_all_charts(RRDHOST *host);
+
 static bool vnode_test_command(PARSER *parser, const char *command) {
     char *input = strdupz(command);
     int rc = parser_action(parser, input);
@@ -400,6 +403,77 @@ cleanup:
     return result;
 }
 
+// A query can hold a chart while its host is archived. The chart is then torn down after the archive destroyed the
+// host's alert index: by the next obsolete-charts sweep, or when the host itself is deleted.
+static int vnode_test_chart_released_after_archive(bool sweep) {
+    const char *guid = "a11ce000-0000-4000-8000-000000000008";
+    struct plugind cd = { .update_every = 1, .filename = string_strdupz("vnode-late-chart-test") };
+    struct parser_user_object user = { .host = localhost, .enabled = 1, .cd = &cd };
+    PARSER *parser = parser_init(&user, -1, -1, PARSER_INPUT_SPLIT, NULL);
+    pluginsd_keywords_init(parser, PARSER_INIT_PLUGINSD);
+    RRDSET_ACQUIRED *rsa = NULL;
+    int result = 1;
+    char command[256];
+
+    snprintfz(command, sizeof(command), "HOST_DEFINE %s vnode-late-chart-test", guid);
+    bool defined = vnode_test_command(parser, command) &&
+                   vnode_test_command(parser, "HOST_DEFINE_END") &&
+                   vnode_test_command(parser, "CHART late.data '' 'Late' units family late.data line 1 1") &&
+                   vnode_test_command(parser, "DIMENSION value '' absolute 1 1") &&
+                   vnode_test_command(parser, "BEGIN late.data") &&
+                   vnode_test_command(parser, "SET value 1") &&
+                   vnode_test_command(parser, "END");
+
+    // the parser pins the host and holds the chart: only the reference taken below may outlive the archive
+    pluginsd_process_cleanup(parser);
+    RRDHOST *host = rrdhost_find_by_guid(guid);
+    if(!defined || !host)
+        goto cleanup;
+
+    rsa = rrdset_find_and_acquire(host, "late.data", true);
+    if(!rsa)
+        goto cleanup;
+
+    // marks the host for the sweep, as the sweep does itself before a disconnected child is archived
+    if(sweep)
+        svc_rrdhost_obsolete_all_charts(host);
+
+    rrd_wrlock();
+    if(!rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock)) {
+        rrd_wrunlock();
+        goto cleanup;
+    }
+    rrdhost_cleanup_data_collection_and_health(host);
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+    rrd_wrunlock();
+
+    rrdset_acquired_release(rsa);
+    rsa = NULL;
+    if(host->rrdcalc_root_index || dictionary_pending_deletes(host->rrdset_root_index) != 1)
+        goto cleanup;
+
+    if(sweep) {
+        run_maintenace();
+        host = rrdhost_find_by_guid(guid);
+        if(!host || dictionary_pending_deletes(host->rrdset_root_index) != 0)
+            goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    rrdset_acquired_release(rsa);
+    if(result)
+        netdata_log_error("VNODE unittest: chart released after its host was archived failed (sweep=%d)", sweep);
+    string_freez(cd.filename);
+    // without the sweep, this is what tears the chart down
+    rrd_wrlock();
+    host = rrdhost_find_by_guid(guid);
+    if(host)
+        rrdhost_free___while_having_rrd_wrlock(host);
+    rrd_wrunlock();
+    return result;
+}
+
 int pluginsd_vnodes_unittest(void) {
     int errors = vnode_test_timeouts();
     errors += vnode_test_shorter_deadline(false);
@@ -414,6 +488,8 @@ int pluginsd_vnodes_unittest(void) {
         errors += vnode_test_recovery(redefine, 2, false, RRD_DB_MODE_RAM);
         errors += vnode_test_recovery(redefine, 2, true, RRD_DB_MODE_NONE);
     }
+    errors += vnode_test_chart_released_after_archive(true);
+    errors += vnode_test_chart_released_after_archive(false);
     if(!errors)
         fprintf(stderr, "VNODE PARSER TESTS PASSED\n");
     return errors;

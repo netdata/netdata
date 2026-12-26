@@ -44,6 +44,13 @@ type instanceMetrics struct {
 	osPagefileUsed       metrix.SnapshotGauge
 	osPagefileAvailable  metrix.SnapshotGauge
 
+	activeSessions metrix.SnapshotMeasureSetGauge
+	cpuUser        metrix.SnapshotCounter
+	cpuSystem      metrix.SnapshotCounter
+	tasksWaiting   metrix.SnapshotMeasureSetGauge
+	workers        metrix.SnapshotMeasureSetGauge
+	tempdbSpace    metrix.SnapshotMeasureSetGauge
+
 	bufferCacheHitRatio      metrix.SnapshotGauge
 	bufferPageLifeExpectancy metrix.SnapshotGauge
 	bufferPageReads          metrix.SnapshotCounter
@@ -74,6 +81,15 @@ type databaseMetrics struct {
 	ioStallRead             metrix.SnapshotCounter
 	ioStallWrite            metrix.SnapshotCounter
 
+	ioOperations metrix.SnapshotMeasureSetGauge
+	ioLatency    metrix.SnapshotMeasureSetGauge
+
+	// Full age is always present. Its gap also blanks any missing sibling dimensions.
+	withoutBackup struct {
+		full              *metrix.Rows[string]
+		differential, log metrix.SnapshotGauge
+	}
+
 	logFlushes     metrix.SnapshotCounter
 	logFlushed     metrix.SnapshotCounter
 	logGrowths     metrix.SnapshotCounter
@@ -89,7 +105,7 @@ type lockMetrics struct {
 	waits     metrix.SnapshotCounter
 	timeouts  metrix.SnapshotCounter
 	requests  metrix.SnapshotCounter
-	current   metrix.SnapshotGauge
+	current   *metrix.Rows[string]
 }
 
 type waitMetrics struct {
@@ -162,6 +178,10 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 }
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
+	var activeSessions [len(activities)]metrix.MeasureFieldSpec
+	for i, a := range activities {
+		activeSessions[i].Name = a.dimension
+	}
 	return instanceMetrics{
 		userConnections:      meter.Gauge("user_connections"),
 		userSessions:         meter.Gauge("session_connections_user"),
@@ -181,6 +201,27 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		osMemoryAvailable:    meter.Gauge("os_memory_available"),
 		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
 		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
+
+		activeSessions: meter.MeasureSetGauge("active_sessions", metrix.WithMeasureSetFields(activeSessions[:]...)),
+		// Float counters keep the Agent from treating a reset as integer wraparound.
+		cpuUser:   meter.Counter("cpu_user_ms", metrix.WithFloat(true)),
+		cpuSystem: meter.Counter("cpu_system_ms", metrix.WithFloat(true)),
+		tasksWaiting: meter.MeasureSetGauge("tasks_waiting", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{Name: "cpu"},
+			metrix.MeasureFieldSpec{Name: "worker_thread"},
+			metrix.MeasureFieldSpec{Name: "busiest_scheduler"},
+		)),
+		workers: meter.MeasureSetGauge("worker_threads", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{Name: "active"},
+			metrix.MeasureFieldSpec{Name: "utilization", Float: true},
+		)),
+		tempdbSpace: meter.MeasureSetGauge("tempdb_space", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{Name: "user_objects"},
+			metrix.MeasureFieldSpec{Name: "internal_objects"},
+			metrix.MeasureFieldSpec{Name: "version_store"},
+			metrix.MeasureFieldSpec{Name: "other"},
+			metrix.MeasureFieldSpec{Name: "free"},
+		)),
 
 		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
 		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),
@@ -203,7 +244,7 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 }
 
 func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
-	return databaseMetrics{
+	m := databaseMetrics{
 		state:                   newStateSet(meter, "database_state", databaseStates.names()...),
 		accessMode:              newStateSet(meter, "database_access_mode", "read_only", "read_write"),
 		activeTransactions:      meter.Gauge("database_active_transactions"),
@@ -223,6 +264,31 @@ func newDatabaseMetrics(meter metrix.SnapshotMeter) databaseMetrics {
 		logSizeFree:    meter.Gauge("database_log_size_free"),
 		logPercentUsed: meter.Gauge("database_log_percent_used"),
 	}
+
+	fields := metrix.WithMeasureSetFields(
+		metrix.MeasureFieldSpec{
+			Name:  "data_read",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "data_write",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "log_read",
+			Float: true,
+		},
+		metrix.MeasureFieldSpec{
+			Name:  "log_write",
+			Float: true,
+		},
+	)
+	m.ioOperations = meter.MeasureSetGauge("database_io_operations", fields)
+	m.ioLatency = meter.MeasureSetGauge("database_io_latency", fields)
+	m.withoutBackup.full = metrix.NewRows[string](meter, "database_time_without_backup", "full")
+	m.withoutBackup.differential = meter.Gauge("database_time_without_backup_differential")
+	m.withoutBackup.log = meter.Gauge("database_time_without_backup_log")
+	return m
 }
 
 func newLockMetrics(meter metrix.SnapshotMeter) lockMetrics {
@@ -231,7 +297,7 @@ func newLockMetrics(meter metrix.SnapshotMeter) lockMetrics {
 		waits:     meter.Counter("lock_stats_waits"),
 		timeouts:  meter.Counter("lock_stats_timeouts"),
 		requests:  meter.Counter("lock_stats_requests"),
-		current:   meter.Gauge("locks_count"),
+		current:   metrix.NewRows[string](meter, "locks", "count"),
 	}
 }
 

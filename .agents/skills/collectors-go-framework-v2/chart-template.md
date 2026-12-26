@@ -121,10 +121,14 @@ a *leaf* is the innermost family that holds charts.
 
 ## Values
 
-- The float flag belongs on the instrument (`metrix.WithFloat` in `src/go/pkg/metrix/options.go`), decided where the
-  value is produced. When `options.float` is still needed is owned by `src/go/plugin/framework/charttpl/README.md`;
-  the effective flag is the OR of instrument flag, `options.float` and `avg` aggregation
-  (`src/go/plugin/framework/chartengine/matcher.go`).
+- Set the float flag on the instrument with `metrix.WithFloat` (`src/go/pkg/metrix/options.go`).
+  `src/go/plugin/framework/chartengine/matcher.go` also enables it for `avg` aggregation or `options.float`.
+  See `src/go/plugin/framework/charttpl/README.md` for when to force it in the template.
+- Test incremental counters across restarts and target switches. In `src/database/rrdset-collection.c`,
+  `RRD_ALGORITHM_INCREMENTAL` can interpret an integer decrease as wraparound. A float counter treats a
+  decrease as zero, but switching to a higher total still produces a false increase. For a process counter,
+  consider subtracting the first reading of each run and emitting a float counter. See `collectSchedulers` in
+  `src/go/plugin/go.d/collector/mssql/collect_load.go`.
 - Multiplier, divisor and `hidden` are presentation and stay in the template.
 - Aggregation and algorithm overrides follow `./SKILL.md#metrics-and-charts`.
 

@@ -80,11 +80,29 @@ var runningQueriesColumns = slices.Concat(shown(
 		isDefault: true,
 		value:     func(r *sessionRow) (int64, bool) { return int64(r.blockedSessions), true },
 	}),
+	runningQueriesColumn{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "Status",
+			Tooltip:       "Status of the request, or sleeping for a session that runs none",
+			Type:          funcapi.FieldTypeString,
+			Visualization: funcapi.FieldVisualPill,
+			Transform:     funcapi.FieldTransformNone,
+			Sort:          funcapi.FieldSortAscending,
+			Sortable:      true,
+			Summary:       funcapi.FieldSummaryCount,
+			Filter:        funcapi.FieldFilterMultiselect,
+		},
+		value: func(r *sessionRow) any { return optional(r.status) },
+	},
 	textColumn(
-		"Blocked By",
-		"Every session that this one waits for. It is nested under the first. When SQL Server cannot name the "+
-			"session, this tells why.",
-		runningQueryBlockedBy,
+		"Application",
+		"Application name from the connection string",
+		func(r *sessionRow) string { return r.session.application },
+	),
+	textColumn(
+		"Host",
+		"Name of the client computer, as the client reports it",
+		func(r *sessionRow) string { return r.session.host },
 	),
 	durationColumn(
 		"Duration",
@@ -95,6 +113,30 @@ var runningQueriesColumns = slices.Concat(shown(
 		label: "Longest duration",
 		value: func(r *sessionRow) (int64, bool) { return int64(r.duration), r.hasDuration },
 	}),
+	runningQueriesColumn{
+		ColumnMeta: queryColumnMeta(
+			"Query",
+			"The statement that runs now. For an idle session, the last text it ran, which may not be the "+
+				"statement that took the lock. The command for a request without text. Empty if a blocker resumed between reads.",
+		),
+		value: func(r *sessionRow) any { return optional(runningQueryText(r)) },
+	},
+	textColumn(
+		"Login",
+		"SQL Server login that the session runs as",
+		func(r *sessionRow) string { return r.session.login },
+	),
+	countColumn(
+		"Open Transactions",
+		"Transactions that are open. Their locks stay until they end.",
+		func(r *sessionRow) any { return r.openTransactions },
+	),
+	textColumn(
+		"Blocked By",
+		"Every session that this one waits for. It is nested under the first. When SQL Server cannot name the "+
+			"session, this tells why.",
+		runningQueryBlockedBy,
+	),
 	textColumn(
 		"Wait Type",
 		"What the request waits for now. Empty when it does not wait.",
@@ -114,52 +156,10 @@ var runningQueriesColumns = slices.Concat(shown(
 		"The lock, page or other resource that the request waits for",
 		func(r *sessionRow) string { return r.wait.resource },
 	)),
-	runningQueriesColumn{
-		ColumnMeta: queryColumnMeta(
-			"Query",
-			"The statement that runs now. For an idle session, the last text it ran, which may not be the "+
-				"statement that took the lock. The command for a request without text. Empty if a blocker resumed between reads.",
-		),
-		value: func(r *sessionRow) any { return optional(runningQueryText(r)) },
-	},
 	textColumn(
 		"Database",
 		"The database that the session uses",
 		func(r *sessionRow) string { return r.database },
-	),
-	textColumn(
-		"Application",
-		"Application name from the connection string",
-		func(r *sessionRow) string { return r.session.application },
-	),
-	textColumn(
-		"Host",
-		"Name of the client computer, as the client reports it",
-		func(r *sessionRow) string { return r.session.host },
-	),
-	textColumn(
-		"Login",
-		"SQL Server login that the session runs as",
-		func(r *sessionRow) string { return r.session.login },
-	),
-	runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:          "Status",
-			Tooltip:       "Status of the request, or sleeping for a session that runs none",
-			Type:          funcapi.FieldTypeString,
-			Visualization: funcapi.FieldVisualPill,
-			Transform:     funcapi.FieldTransformNone,
-			Sort:          funcapi.FieldSortAscending,
-			Sortable:      true,
-			Summary:       funcapi.FieldSummaryCount,
-			Filter:        funcapi.FieldFilterMultiselect,
-		},
-		value: func(r *sessionRow) any { return optional(r.status) },
-	},
-	countColumn(
-		"Open Transactions",
-		"Transactions that are open. Their locks stay until they end.",
-		func(r *sessionRow) any { return r.openTransactions },
 	),
 ), []runningQueriesColumn{
 	{
@@ -352,7 +352,6 @@ func queryColumnMeta(name, tooltip string) funcapi.ColumnMeta {
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
 		FullWidth: true,
-		Wrap:      true,
 	}
 }
 
@@ -527,7 +526,7 @@ func (f *funcRunningQueries) Handle(
 			server: server,
 		}, sortCol)
 		if readErr != nil {
-			failure = f.errorResponse(queryCtx, timeout, server, readErr)
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
 	})
 	if err != nil {
@@ -566,6 +565,7 @@ func (f *funcRunningQueries) readRows(
 func (f *funcRunningQueries) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
@@ -573,13 +573,7 @@ func (f *funcRunningQueries) errorResponse(
 		return response
 	}
 	if isPermissionError(err) {
-		permission := server.serverStatePermission()
-		return funcapi.ErrorResponse(
-			403,
-			"running-queries requires %s permission. Grant with: GRANT %s TO [netdata_user];",
-			permission,
-			permission,
-		)
+		return timeout.refusedResponse(ctx, db, server, server.serverStatePermission(), err)
 	}
 	return funcapi.ErrorResponse(500, "running queries query failed: %v", err)
 }

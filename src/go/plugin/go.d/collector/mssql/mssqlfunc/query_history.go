@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -14,21 +14,22 @@ import (
 
 const (
 	queryHistoryMethodID = "query-history"
+	queryHistoryName     = "Query History"
 	queryHistoryHelp     = "SQL queries from Query Store that may have overlapped the selected timeframe. " +
 		"Totals include whole intervals (1 hour by default) between Interval Start and Interval End. " +
 		"Late finishes are estimated from execution times and durations. " +
-		"An empty cell means that the value is not available. WARNING: Query text may contain unmasked literals (potential PII)."
+		"An empty cell means that the value is not available. " + queryTextWarning
 
 	// queryHistoryDefaultRange applies to a request without `after`. It is the default Query Store interval.
 	queryHistoryDefaultRange = time.Hour
 )
 
-// queryHistoryColumns adds to the query statistics when each query ran, its totals and its waits.
+// queryHistoryColumns adds to the columns of Top Queries all waits, implicit conversions, and when each query ran.
 var queryHistoryColumns = func() []queryColumn {
-	timeColumn := func(id, name string, summary funcapi.FieldSummary) queryColumn {
+	timeColumn := func(id, name, storeColumn, time string, summary funcapi.FieldSummary) queryColumn {
 		return queryColumn{
 			ColumnMeta: funcapi.ColumnMeta{
-				Name:      id,
+				Name:      name,
 				Tooltip:   name,
 				Type:      funcapi.FieldTypeTimestamp,
 				Visible:   true,
@@ -37,79 +38,29 @@ var queryHistoryColumns = func() []queryColumn {
 				Summary:   summary,
 				Filter:    funcapi.FieldFilterRange,
 			},
+			id:          id,
+			storeColumn: storeColumn,
+			expression:  unixMilliseconds(time),
 		}
 	}
-	firstExecution := timeColumn("firstExecution", "First Execution", funcapi.FieldSummaryMin)
-	firstExecution.DBColumn = "first_execution_time"
-	lastExecution := timeColumn("lastExecution", "Last Execution", funcapi.FieldSummaryMax)
-	lastExecution.DBColumn = "last_execution_time"
-	lastExecution.sortOpt = true
-	lastExecution.sortLbl = "Most recently executed queries"
-	intervalStart := timeColumn("intervalStart", "Interval Start", funcapi.FieldSummaryMin)
-	intervalStart.DBColumn = "runtime_stats_interval_id"
-	intervalStart.expression = unixMilliseconds("MIN(rs.interval_start)")
-	intervalEnd := timeColumn("intervalEnd", "Interval End", funcapi.FieldSummaryMax)
-	intervalEnd.DBColumn = "runtime_stats_interval_id"
-	intervalEnd.expression = unixMilliseconds("MAX(rs.interval_end)")
-
-	totalColumn := func(id, name, dbColumn, expression string) queryColumn {
-		return queryColumn{
-			ColumnMeta: funcapi.ColumnMeta{
-				Name:          id,
-				Tooltip:       name,
-				Type:          funcapi.FieldTypeDuration,
-				Units:         "milliseconds",
-				DecimalPoints: 2,
-				Visible:       true,
-				Transform:     funcapi.FieldTransformDuration,
-				Sort:          funcapi.FieldSortDescending,
-				Summary:       funcapi.FieldSummarySum,
-				Filter:        funcapi.FieldFilterRange,
-			},
-			DBColumn:   dbColumn,
-			expression: expression,
-			sortOpt:    true,
-			sortLbl:    "Top queries by " + name,
-		}
-	}
-	totalReads := totalColumn(
-		"totalReads",
-		"Total Logical Reads",
-		"avg_logical_io_reads",
-		"CONVERT(BIGINT, ROUND(SUM(rs.avg_logical_io_reads * rs.count_executions), 0))",
+	lastExecution := timeColumn(
+		"lastExecution",
+		"Last Execution",
+		"last_execution_time",
+		"MAX(rs.last_execution_time)",
+		funcapi.FieldSummaryMax,
 	)
-	totalReads.Type = funcapi.FieldTypeInteger
-	totalReads.Units = ""
-	totalReads.DecimalPoints = 0
-	totalReads.Transform = funcapi.FieldTransformNumber
+	lastExecution.sortChoice = true
+	totalWait := totalTimeColumn("totalWait", "Total Wait", "Total Wait Time").ofWaits("rs.wait_ms")
+	totalWait.Chart = nil // it includes the lock waits, which have a chart
 
-	cols := slices.Clone(queryColumns)
-	position := func(id string) int {
-		return slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == id })
-	}
-	// Query hashes are shared by different texts and databases. Notices have no hash.
-	cols[position("queryHash")].UniqueKey = false
-	cols[position("query")].expression = fmt.Sprintf("LEFT(rs.query_sql_text, %d)", maxQueryTextLength+1)
-	cols = slices.Insert(
+	cols := slices.Insert(slices.Clone(queryColumns), queryColumnIndex(queryColumns, queryColumnLockWait)+1, totalWait)
+	return slices.Insert(
 		cols,
-		position("totalTime")+1,
-		totalColumn(
-			"totalCpu",
-			"Total CPU Time",
-			"avg_cpu_time",
-			"SUM(rs.avg_cpu_time * rs.count_executions) / 1000.0",
-		),
-		totalReads,
-		totalColumn("totalWait", "Total Wait Time", queryStoreWaitColumn, queryStoreWaitExpression("rs.wait_ms")),
-		totalColumn(
-			"totalLockWait",
-			"Total Lock Wait Time",
-			queryStoreWaitColumn,
-			queryStoreWaitExpression("rs.lock_wait_ms"),
-		),
+		queryColumnIndex(cols, queryColumnDatabase)+1,
 		queryColumn{
 			ColumnMeta: funcapi.ColumnMeta{
-				Name:      queryHistoryConversionColumn,
+				Name:      "Implicit Conversion",
 				Tooltip:   "Implicit Conversion",
 				Type:      funcapi.FieldTypeString,
 				Visible:   true,
@@ -118,18 +69,40 @@ var queryHistoryColumns = func() []queryColumn {
 				Summary:   funcapi.FieldSummaryCount,
 				Filter:    funcapi.FieldFilterMultiselect,
 			},
+			id:         queryColumnConversion,
 			expression: "CAST(NULL AS NVARCHAR(1))", // Filled from the last plan after ranking.
-			IsIdentity: true,
+			identity:   true,
 		},
+		lastExecution,
+		timeColumn(
+			"firstExecution",
+			"First Execution",
+			"first_execution_time",
+			"MIN(rs.first_execution_time)",
+			funcapi.FieldSummaryMin,
+		),
+		timeColumn(
+			"intervalStart",
+			"Interval Start",
+			"runtime_stats_interval_id",
+			"MIN(rs.interval_start)",
+			funcapi.FieldSummaryMin,
+		),
+		timeColumn(
+			"intervalEnd",
+			"Interval End",
+			"runtime_stats_interval_id",
+			"MAX(rs.interval_end)",
+			funcapi.FieldSummaryMax,
+		),
 	)
-	return slices.Insert(cols, position("calls"), firstExecution, lastExecution, intervalStart, intervalEnd)
 }()
 
 func queryHistoryFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryHistoryMethodID,
-		Name:           "Query History",
-		UpdateEvery:    10,
+		Name:           queryHistoryName,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           queryHistoryHelp,
 		RequireCloud:   true,
 		RawRequest:     true,
@@ -179,9 +152,9 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 
 	timeout := r.cfg.queryHistoryTimeout()
 	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		reader, cols, err := f.newReader(queryCtx)
+		reader, cols, err := openQueryHistory(queryCtx, r.queryStore, queryHistoryName, queryHistoryColumns)
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
 		sortParam := funcapi.BuildSortParam(cols)
 		if req.Info {
@@ -191,35 +164,25 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			}
 		}
 
-		if query.sort == "" {
-			query.sort = defaultSortColumn(sortParam)
-		}
-		if resolveSortColumn(query.sort, cols) != query.sort {
+		sort, ok := querySortColumn(query.sort, cols)
+		if !ok {
 			return funcapi.ErrorResponse(400, "cannot sort by %q on this server", query.sort)
 		}
-		rows, err := reader.read(queryCtx, query, cols, r.cfg.queryHistoryLimit())
+		query.sort = sort
+		found, err := reader.read(queryCtx, query, cols, r.cfg.queryHistoryLimit())
 		if err != nil {
-			return r.queryStoreErrorResponse(queryCtx, queryHistoryMethodID, timeout, err)
+			return r.queryStoreErrorResponse(queryCtx, timeout, err)
 		}
-		if err := reader.addConversions(queryCtx, rows, cols); err != nil {
+		if err := reader.addConversions(queryCtx, found, cols); err != nil {
 			r.log.Debugf("query-history: implicit conversions are incomplete: %v", err)
 		}
-
-		cs := queryColumnSet(decorateQueryColumns(cols))
-		columns := cs.BuildColumns()
-		addRowColumns(columns, cs.Len())
-		columns[statementIDColumn] = linkColumn(cs.Len()+2, "Statement ID")
-		columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
-		return &funcapi.FunctionResponse{
-			Status:            200,
-			Help:              queryHistoryHelp,
-			Columns:           columns,
-			Data:              queryHistoryData(reader.missing, rows, cols),
-			DefaultSortColumn: defaultSortColumn(sortParam),
-			RequiredParams:    []funcapi.ParamConfig{sortParam},
-			RowLinks:          r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn),
-			ChartingConfig:    cs.BuildCharting(),
-		}
+		response := queryTableResponse(cols, sort, sortParam, reader.missing.texts(), queryHistoryTableRows(found))
+		response.Help = strings.TrimSpace(queryHistoryHelp + "\n\n" + reader.offText())
+		response.RowLinks = append(
+			r.queryPlanLink("Query Plan", "Show the plan of the last run of this query", planIDColumn),
+			r.planHistoryLink()...,
+		)
+		return response
 	})
 }
 
@@ -246,45 +209,4 @@ func parseQueryHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (queryH
 		after:  after,
 		before: before,
 	}, nil
-}
-
-// newReader returns a reader and the columns that this server supports.
-func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, []queryColumn, error) {
-	store, err := newQueryStoreReader(ctx, f.router.queryStore)
-	if err != nil {
-		return nil, nil, err
-	}
-	reader := &queryHistoryReader{
-		queryStoreReader: store,
-	}
-	available, err := reader.columns(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return reader, availableQueryColumns(queryHistoryColumns, statsSourceQueryStore, available), nil
-}
-
-// queryHistoryData returns the rows of the response. What is missing comes first, because the dashboard keeps the
-// order and ignores the message of a response with rows.
-func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryColumn) [][]any {
-	data := make([][]any, 0, len(missing)+len(rows))
-	queryIndex := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })
-	for i, text := range missing.texts() {
-		notice := make([]any, len(cols), len(cols)+4)
-		notice[queryIndex] = text
-		id := fmt.Sprintf("warning:%d", i)
-		data = append(data, append(notice, rowSeverity("warning"), id, noStatementID, nil))
-	}
-	for _, row := range rows {
-		// A plan belongs to one query in one database. The last plan therefore
-		// distinguishes rows even when their displayed text is truncated.
-		id := fmt.Sprintf("query:%s:%d", row.database.name, row.planID)
-		statement := queryStoreStatement{
-			database: row.database.name,
-			queryID:  row.queryID,
-		}
-		plan := strconv.FormatInt(row.planID, 10)
-		data = append(data, append(row.values, rowSeverity("normal"), id, statement.optionID(), plan))
-	}
-	return data
 }

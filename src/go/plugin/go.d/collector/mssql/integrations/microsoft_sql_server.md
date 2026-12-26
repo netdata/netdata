@@ -33,18 +33,29 @@ so the job cannot start. Charts appear only for what the instance actually has a
 
 | Area | Charts appear |
 |:-----|:--------------|
-| Instance: connections, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
-| Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
+| Instance: connections, active sessions and what they wait for, tasks that wait for a CPU or a worker thread, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+| Instance: CPU usage | SQL Server 2008 R2 and later |
+| Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
+| Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
+| Database: time without a backup | For open, online user databases whose backups the instance itself records. Not for databases in an availability group, mirrored databases, log shipping copies and snapshots. SQL Server 2012 and later, not Azure SQL Managed Instance |
 | Locks and waits | For every lock resource type and wait type observed |
 | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
 | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
 | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
-Five Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
-patterns from Query Store or the plan cache. `query-history` ranks queries that may have overlapped the
-selected timeframe by time, CPU, reads or lock waits. `running-queries` shows what runs now and which session
-blocks which. `deadlock-info` shows the most recent deadlock graph, and `error-info` lists recent SQL errors
-from an Extended Events session. See Live Data below.
+Seven Functions add troubleshooting from the dashboard. See Live Data below.
+
+| Question | Function |
+|:---------|:---------|
+| Which queries cost the most? | `top-queries`, from Query Store or the plan cache |
+| Which queries may have overlapped the selected timeframe? | `query-history`, ranked by time, CPU, reads or lock waits from Query Store |
+| How does SQL Server run a query, and which operators cost the most? | `query-plan`, from the plans in Query Store |
+| Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
+| What runs now, and which session blocks which? | `running-queries` |
+| Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
+| What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
+| Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
+| Which SQL errors were raised? | `error-info`, from an Extended Events session |
 
 
 The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
@@ -59,7 +70,9 @@ by `timeout`:
 |:-----|:------|
 | Counters, sessions, waits, locks | `sys.dm_os_performance_counters`, `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_os_wait_stats`, `sys.dm_tran_locks` |
 | Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
-| Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases` |
+| Active sessions, CPU and worker threads | `sys.dm_exec_requests`, `sys.dm_exec_sessions`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_schedulers`, `sys.dm_os_sys_info` |
+| Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases`, `tempdb.sys.dm_db_file_space_usage` |
+| Backups | `msdb.dbo.backupset`, `msdb.dbo.restorehistory`, `sys.databases`, `sys.database_recovery_status`, `sys.database_mirroring` |
 | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
 | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
 | Always On | `sys.availability_groups`, `sys.availability_replicas`, and the `sys.dm_hadr_*` views for group, replica, database, cluster, failover readiness, page repair and thread state |
@@ -67,7 +80,13 @@ by `timeout`:
 Functions open their own connections the first time one is used: one for `running-queries` and one that the
 others share. A slow diagnostic query therefore delays neither the metrics nor the list of running queries.
 They still share SQL Server CPU, I/O and locks. The collector never writes to the server: it creates no
-objects, changes no settings, and leaves the Extended Events sessions it reads untouched.
+objects, changes no settings, and leaves the Extended Events sessions it reads untouched. SQL Server lists its
+connections under the application name `Netdata`, unless the DSN sets another one with `app name`.
+
+With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions every 10
+seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it could not
+record, it reads the blocked process reports that SQL Server wrote meanwhile, if an administrator has set them
+up.
 
 
 This collector is supported on all platforms.
@@ -80,11 +99,12 @@ grant the collector keeps running, and the charts it feeds are missing or stay e
 | Grant | Needed for |
 |:------|:-----------|
 | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
-| `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), and the Always On group, replica and database replica charts (availability group catalog views) |
+| `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
+| `SELECT` on `msdb.dbo.backupset` and `msdb.dbo.restorehistory` | Time without a backup chart. Every login has it by default, unless an administrator took it away from `public` or closed `msdb` for `guest`. |
 | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
 | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
 | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-| A database user for the login in each user database with Query Store on | `query-history` shows results for readable databases and warns about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
+| `CONNECT ANY DATABASE`, or a database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. `top-queries` does the same, and reads the plan cache when it can read none of them. |
 
 The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
 
@@ -110,44 +130,137 @@ This integration doesn't support auto-detection.
 - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
   still exists; if the history is purged before collection, it is reported as `ok`.
 - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
+- The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
+  happened between two collections. CPU usage is calculated from counters and can span a missed sample.
+  When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
+  across a restart or server switch is discarded.
+- After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
+  the collector sends empty values when that query fails and other queries still succeed. When readings
+  resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
+- Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
+  or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
+  After a timeout, the collector skips this query for one minute and retries on the next poll.
+  A failed or skipped count leaves a gap in `mssql.locks_by_resource`. Other charts keep updating.
+- `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
+  ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
+  is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
+  `parallelism` only when they all wait for each other. Running Queries shows the wait of the request itself,
+  which for a parallel query is usually a parallelism wait, so the two can differ. On Linux, a commit that
+  waits for the disk can count as `preemptive`, which is a call to the operating system.
+  On a secondary replica that only accepts read-intent connections, set `database` to a readable database
+  and `applicationintent=ReadOnly` in the DSN so SQL Server exposes the requests.
+- `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
+  (`worker_thread`). Tasks that wait for a CPU have everything else they need. Both counts can include internal
+  work of SQL Server. On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
+  own query. A query without a worker thread is not in `mssql.active_sessions`.
+- `mssql.tasks_waiting_busiest_scheduler` shows the longest queue for a single CPU. SQL Server has one
+  scheduler per CPU, and a query can wait on its scheduler while another CPU is idle. Compare the value with
+  `cpu` in `mssql.tasks_waiting`, divided by the number of CPUs that SQL Server uses. If both are similar and
+  stay above zero, SQL Server is short of CPU. If the busiest scheduler is far above, the load is uneven.
+- `mssql.database_io_latency` and `mssql.database_io_operations` cover the interval between successful
+  collections. An idle interval shows zero operations and a gap in latency. Both charts need two readings
+  of the same files, so they have a gap after a restart, a database replacement or a file change.
+- `mssql.tempdb_space` covers the data files of `tempdb`, not its log. `user_objects` are temporary tables and
+  table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
+  versions, and `other` the extents that small objects share. `free` is free space in the files, which can
+  still grow.
+- `mssql.database_time_without_backup` is the time since the last full, differential and log backup in the
+  history of the instance (`msdb`). A database without a full or log backup shows the time since it was
+  created. `differential` starts with the first differential backup, and `log` is left out in the simple
+  recovery model. Copy-only and snapshot backups count as full backups. The chart does not tell whether a
+  backup can be restored or still exists.
+- A new name for a database counts as its creation, so the time without a backup starts again from 0 although
+  no backup was taken. SQL Server records creation times in backup history to the second. If a database
+  gets the same name twice within that second, the two names can share a backup history.
+  After a restart of the job, only backups that are still in the history count. Keep the history longer
+  than the longest pause between two backups.
+- SQL Server records the UTC offset at the start of a backup. A backup spanning a clock change can have
+  an age off by the size of that change. The same applies to the time since creation when there is no
+  matching backup, because SQL Server records the creation time without an offset.
+- Databases in an availability group have no time without a backup. Every replica records only the backups it
+  took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
+  The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
+- If a backup history query fails or times out, or the login may no longer read the history, the collector
+  sends empty backup ages for databases it has measured and still sees online. This continues during the
+  one-hour pause after a timeout.
+  If a successful query leaves a database out, for example when `AUTO_CLOSE` closes it, the collector
+  sends empty ages twice and stops updating the chart on the third consecutive omission. An offline
+  or missing database also counts as an omission when the query fails. Readings resume when the database
+  returns to the backup query.
+- `mssql.worker_thread_utilization` divides active workers by the limit at each collection, even when the
+  limit changes while the server runs. SQL Server can exceed its configured limit.
+  The worker thread alert checks whether all stored values in the last minute exceed 90%.
+  The alert uses the values stored by the Netdata Agent, which can include interpolated values.
+  The collector also needs a worker. If blocked sessions take the last workers, collection can fail
+  before the alert sees high utilization. A gap does not clear an existing alert. The blocking alert
+  can also help identify this condition.
 - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
-  between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
-  the age of a transaction that was open during a clock change is off by the size of the change. Later versions
-  show one hour too much for a transaction that starts in the second pass of the repeated hour.
+  between two collections is not seen, and a session that waits again starts from 0. The age of a transaction
+  that was open during a clock change is off by the size of the change.
 - A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
   counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
 - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
   their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
   a command timeout of 5 seconds.
-- When blocked requests use all SQL Server worker threads, the collector can miss samples. During the gap,
-  the blocking alert can still raise or clear based on the last stored samples. Once those samples are too
-  old for evaluation, the alert keeps its last state until collection resumes.
+- When blocked requests use all SQL Server worker threads, the queries of the collector wait too, and all
+  charts can have a gap until threads are free again. `mssql.tasks_waiting` therefore shows the queue for
+  worker threads mostly while it grows or shrinks. During the gap, the blocking alert can still raise or
+  clear based on the last stored samples. Once those samples are too old for evaluation, the alert keeps
+  its last state until collection resumes.
 - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
   startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
-  `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes. `error-info`
-  returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
+  `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes.
+- `error-info` returns the newest 1,000 errors of the selected timeframe. Without an event session of your own,
+  it shows only the few errors that `system_health` records. See [Error Info](#error-info).
+- `deadlock-info` lists about 1,000 deadlock and session rows or up to 500 repeated patterns. SQL Server
+  controls retention. See [Deadlock Info](#deadlock-info) for how to interpret warnings and retrieve older rows.
 - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
   keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
+- `query-plan` and `plan-history` need Query Store too. The plans are the estimated ones that SQL Server
+  compiled: Query Store has no measured rows or times per operator. Of a very large plan, `query-plan` shows
+  the 1,000 most expensive operators and those above them. `plan-history` returns at most
+  `functions.plan_history.limit` changes (500).
 - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
   blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
+- Session history holds what it found every 10 seconds. A block that ends between two samples is not in it. A
+  sample stores up to 200 rows, prioritizing the heads of blocking trees, other blockers, blocked requests
+  and then running requests. Totals include rows beyond the limit. `blocking-history` warns when some heads
+  are missing and returns at most 500 blockers.
 
 
 #### Performance Impact
 
-Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
+Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
 queries on one connection against in-memory counters and system views; the per-database and Always On
 queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
 `update_every` to lower the query rate.
+
+The collector normally reads new backups from `msdb` with a short overlap. It reads the full history
+when it first sees a database, when a database returns after missing more than the overlap, or when
+the latest entries were removed. A backup query that exceeds `timeout` pauses backup queries for
+an hour. If a cleanup locks the history, the collector retries at the next collection.
 
 Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
 usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
 transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
 `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
-Query Store over the selected timeframe and searches the plans of the queries it returns, and `error-info` and `deadlock-info` read Extended Events files,
-which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
+Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan`
+aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of all queries with
+multiple plans to the Agent, and `error-info` and `deadlock-info` read Extended Events files, which for the
+built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
 compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
 `functions.<name>.disabled: yes` for Functions you do not need.
+
+Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 25 ms with 200
+sessions that wait for a lock, and 80 ms with 1000. The Functions `blocking-history` and `session-history` read
+only the disk of the Agent. The disk space depends on how many sessions are active:
+
+| Active sessions, all day | Per day | 2 GB hold |
+|:-------------------------|:--------|:----------|
+| 1 | 15 MB | the default 30 days, in 0.4 GB |
+| 12 | 100 MB | 20 days |
+| 100 | 1 GB | 2 days |
 
 
 ## Setup
@@ -178,7 +291,7 @@ authentication mode ("SQL Server and Windows Authentication mode").
 ```sql
 CREATE LOGIN netdata_user WITH PASSWORD = 'YourStrongPassword!';
 GRANT VIEW SERVER STATE TO netdata_user;
--- Data file sizes, I/O stall, and Always On Availability Groups
+-- Data file sizes, database I/O, and Always On Availability Groups
 GRANT VIEW ANY DEFINITION TO netdata_user;
 
 -- SQL Server Agent jobs (skip on Express, which has no Agent)
@@ -287,20 +400,31 @@ The following options can be defined globally: `update_every`, `autodetection_re
 | **SQL Agent** | [collect_disabled_jobs](#option-sql-agent-collect-disabled-jobs) | Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job. | no | no |
 | **Functions** | functions.top_queries.disabled | Turns off the `top-queries` Function. | no | no |
 |  | functions.top_queries.timeout | Query timeout for `top-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
-|  | [functions.top_queries.limit](#option-functions-functions-top-queries-limit) | Maximum number of query patterns `top-queries` returns. Zero uses the built-in 500. | 500 | no |
+|  | functions.top_queries.limit | Maximum number of query patterns `top-queries` returns. Zero uses the built-in 500. | 500 | no |
 |  | [functions.top_queries.time_window_days](#option-functions-functions-top-queries-time-window-days) | How many days of query statistics `top-queries` covers. Zero uses the built-in 7 days; -1 covers all retained history. | 7 | no |
 |  | functions.query_history.disabled | Turns off the `query-history` Function. | no | no |
 |  | functions.query_history.timeout | Query timeout for `query-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
 |  | [functions.query_history.limit](#option-functions-functions-query-history-limit) | Maximum number of queries `query-history` returns. Zero uses the built-in 500. | 500 | no |
+|  | [functions.query_plan.disabled](#option-functions-functions-query-plan-disabled) | Turns off the `query-plan` Function. | no | no |
+|  | functions.query_plan.timeout | Query timeout for `query-plan` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.query_plan.show_values](#option-functions-functions-query-plan-show-values) | Show the values in a plan that the query text does not show, such as parameter values. | no | no |
+|  | [functions.plan_history.disabled](#option-functions-functions-plan-history-disabled) | Turns off the `plan-history` Function. | no | no |
+|  | functions.plan_history.timeout | Query timeout for `plan-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.plan_history.limit](#option-functions-functions-plan-history-limit) | Maximum number of plan changes `plan-history` returns. Zero uses the built-in 500. | 500 | no |
 |  | functions.running_queries.disabled | Turns off the `running-queries` Function. | no | no |
 |  | functions.running_queries.timeout | Query timeout for `running-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
 |  | functions.deadlock_info.disabled | Turns off the `deadlock-info` Function. | no | no |
 |  | functions.deadlock_info.timeout | Query timeout for `deadlock-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.deadlock_info.session_name](#option-functions-functions-deadlock-info-session-name) | Name of the optional server-scoped Extended Events session that keeps deadlocks for longer. | netdata_deadlocks | no |
 |  | [functions.deadlock_info.use_ring_buffer](#option-functions-functions-deadlock-info-use-ring-buffer) | Read deadlocks from the in-memory `ring_buffer` target of the built-in `system_health` session instead of its event files. | no | no |
 |  | functions.error_info.disabled | Turns off the `error-info` Function. | no | no |
 |  | functions.error_info.timeout | Query timeout for `error-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
 |  | [functions.error_info.session_name](#option-functions-functions-error-info-session-name) | Name of the server-scoped Extended Events session that captures `error_reported` events. | netdata_errors | no |
 |  | [functions.error_info.use_ring_buffer](#option-functions-functions-error-info-use-ring-buffer) | Read errors from the in-memory `ring_buffer` target of the session instead of its event files. | no | no |
+|  | [functions.session_history.enabled](#option-functions-functions-session-history-enabled) | Record the running, blocked and blocking sessions, with their query text, on the disk of this Agent. | no | no |
+|  | [functions.session_history.event_session_name](#option-functions-functions-session-history-event-session-name) | Name of the server-scoped Extended Events session that captures `blocked_process_report` events. They fill the times when Netdata could not record. | netdata_blocked_processes | no |
+|  | [functions.session_history.retention.max_size](#option-functions-functions-session-history-retention-max-size) | Disk space for the history of this job, such as `2GB`. At least 256MB. | 2GB | no |
+|  | [functions.session_history.retention.max_duration](#option-functions-functions-session-history-retention-max-duration) | How long to keep the history of this job, such as `30d`. At least 1 day. | 30d | no |
 
 <a id="option-base-dsn"></a>
 ##### dsn
@@ -358,18 +482,12 @@ Each disabled job then gets the same four execution charts as an enabled one: la
 duration, age, and current run time. The stock last-execution alerts still fire only for enabled jobs.
 
 
-<a id="option-functions-functions-top-queries-limit"></a>
-##### functions.top_queries.limit
-
-The same limit caps the rows `error-info` returns.
-
-
 <a id="option-functions-functions-top-queries-time-window-days"></a>
 ##### functions.top_queries.time_window_days
 
-Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the
-window selects the plans that last ran within it. A shorter window makes the query cheaper on a busy
-server.
+Query Store adds up statistics for matching intervals. The plan cache selects plans that last ran
+within the window and includes all executions since each plan was cached. A shorter window can
+reduce the cost of the query on a busy server.
 
 
 <a id="option-functions-functions-query-history-limit"></a>
@@ -379,26 +497,104 @@ When more queries ran in the selected timeframe, the Function returns those that
 selected sort column.
 
 
+<a id="option-functions-functions-query-plan-disabled"></a>
+##### functions.query_plan.disabled
+
+The rows of Top Queries, Query History and Plan History then have no action that opens a plan.
+
+
+<a id="option-functions-functions-query-plan-show-values"></a>
+##### functions.query_plan.show_values
+
+SQL Server can store the parameter values it first compiled the plan for. They can explain why a
+query runs slowly for some values and quickly for others. They can also contain personal or business data.
+
+By default, Query Plan shows a constant only when Netdata can match it to the query text. It hides
+unmatched values with `?`. If the query exceeds 4,096 bytes, it hides all plan values. If a value
+could be a name, it hides the whole condition. This setting applies only to Query Plan.
+
+
+<a id="option-functions-functions-plan-history-disabled"></a>
+##### functions.plan_history.disabled
+
+The rows of Query History then have no action that opens the plan changes of their query.
+
+
+<a id="option-functions-functions-plan-history-limit"></a>
+##### functions.plan_history.limit
+
+When more queries changed their plan in the selected timeframe, the Function returns those that rank
+highest by the selected sort column.
+
+
+<a id="option-functions-functions-deadlock-info-session-name"></a>
+##### functions.deadlock_info.session_name
+
+Create the session as described under [Deadlock Info](#deadlock-info), or enter the name of one that you have
+already. It needs the `xml_deadlock_report` event and an `event_file` target. Without it, `deadlock-info`
+reads only the built-in `system_health` session.
+
+
 <a id="option-functions-functions-deadlock-info-use-ring-buffer"></a>
 ##### functions.deadlock_info.use_ring_buffer
 
-The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner
-than from the event files. Reading it also costs the server more CPU.
+The ring buffer holds fewer events, costs more CPU to read and empties on restart or failover.
+Even with this option off, Netdata tries the ring buffer if `system_health` has no file target or
+SQL Server cannot open its files. The dedicated session still uses its own files.
 
 
 <a id="option-functions-functions-error-info-session-name"></a>
 ##### functions.error_info.session_name
 
-Create the session as described under Live Data. When it cannot be read, `error-info` falls back to the
-built-in `system_health` session, which records only some errors.
+Create the session as described under [Error Info](#error-info). When it cannot be read, `error-info` falls
+back to the built-in `system_health` session, which records only errors of severity 20 and higher and a few
+others.
 
 
 <a id="option-functions-functions-error-info-use-ring-buffer"></a>
 ##### functions.error_info.use_ring_buffer
 
 Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The
-session must be running. Its events are lost on restart or failover, and reading them costs the server
-more CPU.
+session must be running. Its events are lost on restart or failover.
+
+
+<a id="option-functions-functions-session-history-enabled"></a>
+##### functions.session_history.enabled
+
+Turns on [Blocking History](#blocking-history) and [Session History](#session-history). The history is stored
+under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
+text, which can contain personal or business data, and the login and host name of each session.
+
+On Windows, only `SYSTEM` and `Administrators` can read this directory. Netdata restricts it, because every
+local user can read the log directory around it. If you give the directory permissions of its own, Netdata
+keeps them.
+
+Turning the option off, or removing the job, stops the recording. What is stored stays readable until it
+reaches `functions.session_history.retention.max_duration`. Renaming a job starts a new history.
+
+
+<a id="option-functions-functions-session-history-event-session-name"></a>
+##### functions.session_history.event_session_name
+
+Create the session as described under [Blocking History](#blocking-history), or enter the name of one that you
+have already. It needs an `event_file` target. If its event has a filter (`WHERE`), Netdata cannot tell
+whether reports are missing. Without the session Netdata still records; only the times when the Agent or
+the connection was down stay empty.
+
+
+<a id="option-functions-functions-session-history-retention-max-size"></a>
+##### functions.session_history.retention.max_size
+
+The table under Performance Impact shows how long this space lasts. Allow additional disk space for
+one damaged journal file per job for up to 7 days and, on Windows, files still open by readers.
+These files can exceed the limit even after the job is removed or the limit is lowered.
+
+
+<a id="option-functions-functions-session-history-retention-max-duration"></a>
+##### functions.session_history.retention.max_duration
+
+Older history is deleted, also after the job was removed. History can be deleted earlier when it reaches
+`functions.session_history.retention.max_size`.
 
 
 
@@ -562,12 +758,38 @@ jobs:
         disabled: yes
       query_history:
         disabled: yes
+      query_plan:
+        disabled: yes
+      plan_history:
+        disabled: yes
       running_queries:
         disabled: yes
       deadlock_info:
         disabled: yes
       error_info:
         disabled: yes
+
+```
+</details>
+
+###### Session history
+
+Records blocked and running sessions for `blocking-history` and `session-history`. The history of this job
+can use up to 5 GB and is kept for 60 days at most.
+
+
+<details open><summary>Config</summary>
+
+```yaml
+jobs:
+  - name: local
+    dsn: "sqlserver://netdata_user:password@localhost:1433"
+    functions:
+      session_history:
+        enabled: yes
+        retention:
+          max_size: 5GB
+          max_duration: 60d
 
 ```
 </details>
@@ -620,7 +842,8 @@ The following alerts are available:
 |:------------|:----------|:------------|
 | [ mssql_database_log_percent_used ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.database_log_percent_used | SQL Server transaction log percent used has been above 90% for the last 15 minutes |
 | [ mssql_longest_block_duration_average ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.longest_block_duration | Average over the last 5 minutes of the time that the longest-blocked SQL Server session has waited. The Running Queries Function shows which session blocks which |
-| [ mssql_deadlocks ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.lock_stats_deadlocks | Number of SQL Server deadlocks on ${label:resource} locks in the last 10 minutes. The Deadlock Info Function shows the latest deadlock |
+| [ mssql_worker_threads_utilization ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.worker_thread_utilization | SQL Server worker thread utilization exceeded 90% in every stored sample in the last minute. Samples can include interpolated values. New queries and logins wait when all workers are busy |
+| [ mssql_deadlocks ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.lock_stats_deadlocks | Number of SQL Server deadlocks on ${label:resource} locks in the last 10 minutes. The Deadlock Info Function shows their sessions, queries and locks |
 | [ mssql_sql_agent_job_last_execution_warning ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.job_last_execution_status | Enabled SQL Server Agent job succeeded, but at least one step failed in the last completed execution |
 | [ mssql_sql_agent_job_last_execution_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.job_last_execution_status | Enabled SQL Server Agent job failed in the last completed execution |
 
@@ -649,6 +872,13 @@ Metrics:
 |:------|:------------|:----------|:----|
 | mssql.user_connections | User connections | user | connections |
 | mssql.session_connections | Session connections | user, internal | connections |
+| mssql.active_sessions | Active sessions by what they do | cpu, lock, buffer_io, tran_log_io, other_disk_io, network_io, latch, buffer_latch, memory, preemptive, replication, other, parallelism | sessions |
+| mssql.cpu_usage | CPU usage of SQL Server (100% = 1 core) | user, system | percentage |
+| mssql.tasks_waiting | Tasks waiting to run | cpu, worker_thread | tasks |
+| mssql.tasks_waiting_busiest_scheduler | Tasks waiting for a CPU on the busiest scheduler | waiting | tasks |
+| mssql.worker_threads | Worker threads | active | threads |
+| mssql.worker_thread_utilization | SQL Server worker thread utilization | used | percentage |
+| mssql.tempdb_space | Space in the tempdb data files | user_objects, internal_objects, version_store, other, free | bytes |
 | mssql.blocked_processes | Blocked processes | blocked | processes |
 | mssql.longest_block_duration | Longest current block | duration | seconds |
 | mssql.oldest_transaction_age | Oldest open transaction | age | seconds |
@@ -700,8 +930,11 @@ Metrics:
 | mssql.database_log_percent_used | Transaction log space utilization | used | percentage |
 | mssql.database_log_truncations_shrinks | Transaction log truncations and shrinks | truncations, shrinks | events/s |
 | mssql.database_io_stall | Database I/O stall time | read, write | ms |
+| mssql.database_io_latency | Average time of a database I/O operation | data_read, data_write, log_read, log_write | milliseconds |
+| mssql.database_io_operations | Database I/O operations | data_read, data_write, log_read, log_write | operations/s |
 | mssql.database_data_file_size | Data file size | size | bytes |
 | mssql.database_backup_restore_throughput | Backup/Restore throughput | throughput | bytes/s |
+| mssql.database_time_without_backup | Time without a backup | full, differential, log | seconds |
 | mssql.database_state | Database state | emergency, offline, online, pending, recovering, restoring, suspect | state |
 | mssql.database_read_only | Database read-only status | read_only, read_write | status |
 
@@ -752,7 +985,7 @@ Labels:
 | Label      | Description     |
 |:-----------|:----------------|
 | wait_type | Wait type name |
-| wait_category | Wait category (CPU, Lock, Latch, Buffer IO, etc.) |
+| wait_category | Wait category of Query Store, such as CPU, Lock or Buffer IO. `OTHER` if the wait type has none. |
 
 Metrics:
 
@@ -850,7 +1083,10 @@ Metrics:
 
 ### Per availability group database replica
 
-One database of an availability group replica; secondary lag needs SQL Server 2016 or later.
+One database of an availability group replica. Secondary lag needs SQL Server 2016 or later, and only the
+primary reports it. The primary has no queue, rate or lag of its own. The log send queue of a replica has a gap
+while the replica is disconnected or its data movement is suspended, because SQL Server does not report it then.
+
 
 Labels:
 
@@ -891,7 +1127,7 @@ Metrics:
 
 ### Per WSFC cluster member
 
-One node of the failover cluster.
+One node of the failover cluster. Quorum votes need a Windows cluster.
 
 Labels:
 
@@ -927,37 +1163,58 @@ Metrics:
 
 ## Live Data
 
-Five Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
+Seven Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
 most expensive queries, [Query History](#query-history) lists queries that may have overlapped the selected timeframe,
+[Query Plan](#query-plan) shows how SQL Server runs a query, [Plan History](#plan-history) lists the queries that
+got a new execution plan and what that cost or saved,
 [Running Queries](#running-queries) shows what runs now and which session blocks which,
-[Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
-errors.
+[Deadlock Info](#deadlock-info) lists past deadlocks, and [Error Info](#error-info) lists the SQL
+errors of the selected timeframe.
+
+Two more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
+[Blocking History](#blocking-history) ranks the sessions that blocked others, and
+[Session History](#session-history) lists everything that was recorded.
 
 
 ### Top Queries
 
-Shows the query patterns that cost the server most, with their calls, time, CPU, I/O, parallelism, memory and
-rows. Use it to find the queries worth tuning first. Netdata reads Query Store when it can, otherwise the plan
-cache. The `Source` column is shown only when the rows come from the plan cache:
+Shows the queries that cost the server most, with their calls, time, CPU, lock waits, I/O, parallelism, memory
+and rows. Use it to find the queries worth tuning first.
+
+The period is `functions.top_queries.time_window_days` days, 7 by default. The time picker of the
+dashboard does not change this period, and the sort choices name it. Use [Query History](#query-history) for
+another period.
+
+Netdata reads Query Store when it can, otherwise the plan cache. The first row then says so and gives the
+reason:
 
 | Source | One row is | What it covers |
 |:---|:---|:---|
-| [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The last `functions.top_queries.time_window_days` days. Survives restarts. |
-| [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same window. Lost on restart, recompilation and memory pressure. |
+| [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The whole Query Store intervals, 1 hour by default, that overlap the period. Survives restarts. |
+| [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans still cached that last ran within the period. Totals include all executions since each plan was cached, even before the period. Restart, recompilation or eviction removes those statistics. |
 
-The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
-empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-UTF-8 bytes. Query Store skips databases that are offline, held in single-user mode, or on an Always On
-secondary that the login cannot read.
+If a saved sort is unavailable after a source change, Top Queries uses the default sort, normally Total Time.
+The first rows also name any databases whose Query Store could not be read, and explain why. When the numbers
+come from Query Store, the help text names the databases where it is off, because their queries are missing
+here. The plan cache has no lock waits and no standard deviation, memory, log or tempdb columns. Columns also
+follow the SQL Server version. An empty cell means that the value is not available. System databases are left
+out.
+
+Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+query once for each set of parameter types, so several rows can show the same text.
+[Query Plan](#query-plan) shows the text with the list.
+
+The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
+the plan cache do not have it, because Query Plan reads Query Store.
 
 
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Mssql:top-queries` |
 | Require Cloud | yes |
-| Performance | One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`. |
+| Performance | Reads each database with Query Store enabled in turn, or the plan cache once. SQL Server ranks the matching queries before returning the top rows. Source discovery and the read share `functions.top_queries.timeout`. |
 | Security | Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`. |
-| Availability | Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`. |
+| Availability | Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when the login can read neither Query Store nor the plan cache, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`. |
 
 #### Prerequisites
 
@@ -981,16 +1238,23 @@ monitoring login.
    ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;
    ```
 
-3. Create a user for the monitoring login in **every** user database that has Query Store on. The
-   server-level grant of the login covers the rest. With a user in only some of the databases, the
-   Function can fail with HTTP 403.
+3. Let the monitoring login open the databases that have Query Store on. The server-level grant of the
+   login covers the rest. This statement is for the whole server, also for databases that are created
+   later:
+
+   ```sql
+   GRANT CONNECT ANY DATABASE TO [netdata_user];
+   ```
+
+   Or create a user in each database that has Query Store on. The first rows of the result name the
+   databases without one.
 
    ```sql
    USE [YourDatabaseName];
    CREATE USER [netdata_user] FOR LOGIN [netdata_user];
    ```
 
-To verify, open Top Queries: the `Source` column is hidden when Query Store answers.
+To verify, open Top Queries: no row says that the numbers come from the plan cache.
 
 
 
@@ -999,28 +1263,22 @@ To verify, open Top Queries: the `Source` column is hidden when Query Store answ
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source and the SQL Server version. | yes | totalTime |  |
+| Sort By | select | The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices name the period, and follow the statistics source and the SQL Server version. | yes | totalTime |  |
 
 #### Returns
 
-One row per query; what a row covers depends on the source, as described above.
+One row per query, preceded by any warnings about the source or missing data. What a row covers depends on the source, as described above.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Source | string |  | hidden | Where the row comes from: query-store or plan-cache. Shown by default only for the plan cache. |
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
-| Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
-| Database | string |  |  | Database the query ran in. On the plan cache, one of the databases that ran it, or empty. |
-| Calls | integer |  |  | Number of executions. |
-| Error Attribution | string |  |  | Whether a recent error was matched to the query: enabled (matched), no_data (none found), not_enabled (the error session cannot be read), or not_supported (its events cannot be read on this server). |
-| Error Number | integer |  |  | Number of the most recent error matched to the query. |
-| Error State | integer |  | hidden | State of the most recent error matched to the query. |
-| Error Message | string |  |  | Text of the most recent error matched to the query. |
-| Hash Match Joins | integer |  |  | Hash Match operators in all stored plans of the query. Query Store only. |
-| Merge Joins | integer |  |  | Merge Join operators in all stored plans of the query. Query Store only. |
-| Nested Loops | integer |  |  | Nested Loops operators in all stored plans of the query. Query Store only. |
-| Sorts | integer |  |  | Sort operators in all stored plans of the query. Query Store only. |
+| Query | string |  |  | Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values. |
 | Total Time | duration | milliseconds |  | Time spent in all executions together. The default ranking. |
+| Total CPU | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
+| Lock Wait | duration | milliseconds |  | Recorded time spent waiting for locks across executions. SQL Server 2017 and later, Query Store only. |
+| Total Reads | integer |  |  | Pages (8 KB) read from the buffer pool by all executions together. |
+| Calls | integer |  |  | Number of executions. |
+| Database | string |  |  | Database the query ran in. On the plan cache, one of the databases that ran it, or empty. |
 | Avg Time | duration | milliseconds |  | Execution time, average per execution. |
 | Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
 | Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
@@ -1031,22 +1289,22 @@ One row per query; what a row covers depends on the source, as described above.
 | Min CPU | duration | milliseconds | hidden | CPU time, lowest of any execution. |
 | Max CPU | duration | milliseconds | hidden | CPU time, highest of any execution. |
 | StdDev CPU | duration | milliseconds | hidden | Standard deviation of the CPU time. Query Store only. |
-| Avg Logical Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
-| Last Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
-| Min Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
-| Max Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
-| StdDev Logical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only. |
-| Avg Logical Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
-| Last Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
-| Min Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
-| Max Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
-| StdDev Logical Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. Query Store only. |
+| Avg Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
+| Last Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
+| Min Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
+| Max Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
+| StdDev Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only. |
+| Avg Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
+| Last Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
+| Min Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
+| Max Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
+| StdDev Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. Query Store only. |
 | Avg Physical Reads | float |  |  | Pages (8 KB) read from disk, average per execution. |
 | Last Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, in the most recent execution. |
 | Min Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, lowest of any execution. |
 | Max Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, highest of any execution. |
 | StdDev Physical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from disk. Query Store only. |
-| Avg CLR Time | duration | milliseconds |  | Time spent in .NET (CLR) code, average per execution. |
+| Avg CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, average per execution. |
 | Last CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, in the most recent execution. |
 | Min CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, lowest of any execution. |
 | Max CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, highest of any execution. |
@@ -1056,10 +1314,10 @@ One row per query; what a row covers depends on the source, as described above.
 | Min DOP | integer |  | hidden | Degree of parallelism, lowest of any execution. |
 | Max DOP | integer |  | hidden | Degree of parallelism, highest of any execution. |
 | StdDev DOP | float |  | hidden | Standard deviation of the degree of parallelism. Query Store only. |
-| Avg Memory (8KB pages) | float |  |  | Memory grant used, in 8 KB pages, average per execution. Query Store only. |
-| Last Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. Query Store only. |
-| Min Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. Query Store only. |
-| Max Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. Query Store only. |
+| Avg Memory | float |  |  | Memory grant used, in 8 KB pages, average per execution. Query Store only. |
+| Last Memory | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. Query Store only. |
+| Min Memory | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. Query Store only. |
+| Max Memory | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. Query Store only. |
 | StdDev Memory | float |  | hidden | Standard deviation of the memory grant used. Query Store only. |
 | Avg Rows | float |  |  | Rows returned or affected, average per execution. |
 | Last Rows | integer |  | hidden | Rows returned or affected, in the most recent execution. |
@@ -1071,11 +1329,12 @@ One row per query; what a row covers depends on the source, as described above.
 | Min Log Bytes | integer |  | hidden | Transaction log bytes written, lowest of any execution. SQL Server 2017 and later, Query Store only. |
 | Max Log Bytes | integer |  | hidden | Transaction log bytes written, highest of any execution. SQL Server 2017 and later, Query Store only. |
 | StdDev Log Bytes | float |  | hidden | Standard deviation of the transaction log bytes written. SQL Server 2017 and later. |
-| Avg TempDB (8KB pages) | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later, Query Store only. |
-| Last TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later, Query Store only. |
-| Min TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later, Query Store only. |
-| Max TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later, Query Store only. |
+| Avg TempDB | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later, Query Store only. |
+| Last TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later, Query Store only. |
+| Min TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later, Query Store only. |
+| Max TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later, Query Store only. |
 | StdDev TempDB | float |  | hidden | Standard deviation of the tempdb space used. SQL Server 2017 and later. |
+| Row ID | string |  | hidden | Unique identifier within this result, including warning rows. Different queries can share a query hash. |
 
 ### Query History
 
@@ -1095,14 +1354,23 @@ Query History estimates which groups overlap the timeframe for each plan and exe
   This estimated start must precede the end of the timeframe by more than 1% of its length, capped at
   1 minute. This can miss a short overlap or include a query that started later.
 - The first rows name any databases that could not be read and explain why. Check database access and
-  permissions, online status, single-user mode and whether the availability replica allows reads.
+  permissions, online status, single-user or restricted-user mode and whether the availability replica allows
+  reads.
+- The help text names the databases where Query Store is off, because their queries are missing here.
 
 An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
 every matching interval but none of that kind for this query. Positive totals can be partial if some
 intervals lack wait data. Sorting by waits flags databases with matching queries, capture currently off
 and no values for the selected wait column.
 
-System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
+System databases are left out. Columns follow the SQL Server version.
+
+Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+query once for each set of parameter types, so several rows can show the same text.
+[Query Plan](#query-plan) shows the text with the list.
+
+The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution. The Plan
+History action opens [Plan History](#plan-history) with the plan changes of that query in the same timeframe.
 
 
 | Aspect | Description |
@@ -1148,7 +1416,7 @@ sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version. | yes | totalTime |  |
+| Sort By | select | The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version. | yes | totalTime |  |
 | After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 1 hour before the end |  |
 | Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
 
@@ -1159,19 +1427,19 @@ One row per query and database, preceded by any warnings about missing data.
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
-| Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
+| Query | string |  |  | Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values. |
+| Total Time | duration | milliseconds |  | Time spent in all executions together. The default sort column. |
+| Total CPU | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
+| Lock Wait | duration | milliseconds |  | Recorded time spent waiting for locks across executions. Available from SQL Server 2017. |
+| Total Wait | duration | milliseconds |  | Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017. |
+| Total Reads | integer |  |  | Pages (8 KB) read from the buffer pool by all executions together. |
+| Calls | integer |  |  | Number of executions. |
 | Database | string |  |  | Database the query ran in. |
-| First Execution | timestamp |  |  | Earliest finish among the included executions. It can precede the timeframe. |
+| Implicit Conversion | string |  |  | Whether the plan of the last execution converts a data type that the query does not ask for, by its worst effect: `Can prevent an index seek`, `Can skew row estimates`, `On a table column` (SQL Server warns of no effect) or `None`. Conversions of constants and parameters do not count. Empty when the plan was not read in time. |
 | Last Execution | timestamp |  |  | Latest finish among the included executions. It can follow the timeframe. |
+| First Execution | timestamp |  |  | Earliest finish among the included executions. It can precede the timeframe. |
 | Interval Start | timestamp |  |  | Start of the first Query Store interval that the numbers of this row cover. |
 | Interval End | timestamp |  |  | End of the last Query Store interval that the numbers of this row cover. |
-| Calls | integer |  |  | Number of executions. |
-| Total Time | duration | milliseconds |  | Time spent in all executions together. The default sort column. |
-| Total CPU Time | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
-| Total Logical Reads | integer |  |  | Pages (8 KB) read from the buffer pool by all executions together. |
-| Total Wait Time | duration | milliseconds |  | Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017. |
-| Total Lock Wait Time | duration | milliseconds |  | Recorded time spent waiting for locks across executions. Available from SQL Server 2017. |
-| Implicit Conversion | string |  |  | Whether the plan of the last execution converts a data type that the query does not ask for, by its worst effect: `Can prevent an index seek`, `Can skew row estimates`, `On a table column` (SQL Server warns of no effect) or `None`. Conversions of constants and parameters do not count. Empty when the plan was not read in time. |
 | Avg Time | duration | milliseconds |  | Execution time, average per execution. |
 | Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
 | Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
@@ -1182,22 +1450,22 @@ One row per query and database, preceded by any warnings about missing data.
 | Min CPU | duration | milliseconds | hidden | CPU time, lowest of any execution. |
 | Max CPU | duration | milliseconds | hidden | CPU time, highest of any execution. |
 | StdDev CPU | duration | milliseconds | hidden | Standard deviation of the CPU time. |
-| Avg Logical Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
-| Last Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
-| Min Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
-| Max Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
-| StdDev Logical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. |
-| Avg Logical Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
-| Last Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
-| Min Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
-| Max Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
-| StdDev Logical Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. |
+| Avg Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
+| Last Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
+| Min Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
+| Max Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
+| StdDev Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. |
+| Avg Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
+| Last Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
+| Min Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
+| Max Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
+| StdDev Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. |
 | Avg Physical Reads | float |  |  | Pages (8 KB) read from disk, average per execution. |
 | Last Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, in the most recent execution. |
 | Min Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, lowest of any execution. |
 | Max Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, highest of any execution. |
 | StdDev Physical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from disk. |
-| Avg CLR Time | duration | milliseconds |  | Time spent in .NET (CLR) code, average per execution. |
+| Avg CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, average per execution. |
 | Last CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, in the most recent execution. |
 | Min CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, lowest of any execution. |
 | Max CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, highest of any execution. |
@@ -1207,10 +1475,10 @@ One row per query and database, preceded by any warnings about missing data.
 | Min DOP | integer |  | hidden | Degree of parallelism, lowest of any execution. |
 | Max DOP | integer |  | hidden | Degree of parallelism, highest of any execution. |
 | StdDev DOP | float |  | hidden | Standard deviation of the degree of parallelism. |
-| Avg Memory (8KB pages) | float |  |  | Memory grant used, in 8 KB pages, average per execution. |
-| Last Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. |
-| Min Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. |
-| Max Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. |
+| Avg Memory | float |  |  | Memory grant used, in 8 KB pages, average per execution. |
+| Last Memory | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. |
+| Min Memory | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. |
+| Max Memory | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. |
 | StdDev Memory | float |  | hidden | Standard deviation of the memory grant used. |
 | Avg Rows | float |  |  | Rows returned or affected, average per execution. |
 | Last Rows | integer |  | hidden | Rows returned or affected, in the most recent execution. |
@@ -1222,12 +1490,181 @@ One row per query and database, preceded by any warnings about missing data.
 | Min Log Bytes | integer |  | hidden | Transaction log bytes written, lowest of any execution. SQL Server 2017 and later. |
 | Max Log Bytes | integer |  | hidden | Transaction log bytes written, highest of any execution. SQL Server 2017 and later. |
 | StdDev Log Bytes | float |  | hidden | Standard deviation of the transaction log bytes written. SQL Server 2017 and later. |
-| Avg TempDB (8KB pages) | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later. |
-| Last TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later. |
-| Min TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later. |
-| Max TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later. |
+| Avg TempDB | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later. |
+| Last TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later. |
+| Min TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later. |
+| Max TempDB | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later. |
 | StdDev TempDB | float |  | hidden | Standard deviation of the tempdb space used. SQL Server 2017 and later. |
 | Row ID | string |  | hidden | Unique identifier within this result, including warning rows. Different queries can share a query hash. |
+
+### Query Plan
+
+Shows how SQL Server runs a query, one row per operator, as a tree: which operators cost the most, which
+indexes they use, and what SQL Server warns about. Open it with the Query Plan action of a row in
+[Top Queries](#top-queries), [Query History](#query-history) or [Plan History](#plan-history), or select a
+query here.
+
+The plans come from
+[Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store).
+These are the estimated plans that SQL Server compiled and then used. Netdata does not run or compile the
+query.
+
+- The costs and rows of operators are estimates. Query Store measures only whole runs. The help text
+  shows how often the plan ran, and its average duration, CPU time, reads and rows.
+- Plans with the same operators and indexes are one choice in the Plan list, also when SQL Server compiled
+  them several times. The measured runs cover all these plans. The operators, compile time and forcing
+  status belong to the selected plan ID, or to the latest ID for that choice by default.
+- SQL Server counts every OPEN and every FETCH statement of a cursor as a run.
+- `?` hides a value that Netdata cannot match to the query text, such as a compiled parameter value.
+  When the query text exceeds 4,096 bytes, Netdata hides plan values because the text is incomplete.
+  A whole condition reads `?` when Netdata cannot tell a value from a name.
+  Turn on `functions.query_plan.show_values` to see the values.
+- The help text also says when the plan is forced, and whether SQL Server failed to use it. It names the
+  databases where Query Store is off, because their queries are missing here.
+- The order of the rows is the order of the plan. Every other order is a flat list.
+
+To see the graphical plan, take the query ID from the help text and enter it in the Tracked Queries report of
+Query Store in SQL Server Management Studio.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Mssql:query-plan` |
+| Require Cloud | yes |
+| Performance | Reads the queries, plans and runtime statistics of all databases with Query Store on to build the list of queries, and one plan. The time grows with the size of Query Store. When the query to show is already known, the list takes at most 5 seconds or half the remaining time. Limited by `functions.query_plan.timeout`. |
+| Security | Query text and plans can hold literal values, such as personal data in conditions or inserted values. Values that are only in the plan are hidden unless `functions.query_plan.show_values` is on. Restrict access to authorized people, or turn the Function off with `functions.query_plan.disabled`. |
+| Availability | Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 404 when Query Store does not have the query or the plan anymore, HTTP 403 when access to the database is denied, and HTTP 503 when the database cannot be read for another reason, when Query Store is off in all databases, or when the Function is turned off. Exceeding `functions.query_plan.timeout` returns HTTP 504. |
+
+#### Prerequisites
+
+##### Turn on Query Store for plans
+
+Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+required: Query Plan reads nothing but Query Store.
+
+
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the SQL Server collection job. | no | First available job |  |
+| Query | select | The query whose plan to show. The list has the 200 queries with the most total time in Query Store, with their text, share of the time of the listed queries, average duration and database. A query opened from a row of another Function is accepted even when it is not listed. Without a choice, the first query of the list is shown. | yes |  |  |
+| Plan | select | `auto` for the plan with the most total time, or the Query Store ID of one of the plans of the query. The list shows the share of each plan in the time of the query, its average duration, its number of runs and when it was used. | yes | auto | The plan with the most total time (default) |
+
+#### Returns
+
+One row per operator. The first row is the statement. Start with the highest `Cost %`. The rows per run in
+the help text are the rows that the whole query returned or changed. Compare them only with the `Est. Rows`
+of the operator right below the statement: a large difference there means that SQL Server estimated wrong.
+
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Order | integer |  | hidden | Position of the operator in the plan, from the top. |
+| Operator | string |  |  | The operator, with the name that SQL Server Management Studio shows. It is nested under the operator that uses its rows. The first row is the statement. A row can also say that a very large plan is not shown completely, or that Query Store has no operators for this plan. |
+| Cost % | float | % |  | Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators. |
+| Object | string |  |  | Table, view or function that the operator reads or changes. The database is shown only when it is another one than that of the query. |
+| Index | string |  |  | Index that the operator uses. |
+| Conditions | string |  |  | How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads. Cut at 4096 UTF-8 bytes. |
+| Est. Rows | float |  |  | Rows that SQL Server expected from this operator in all its executions together. |
+| Warnings | string |  |  | What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row. |
+| Est. Executions | float |  | hidden | How often SQL Server expected to run this operator, such as once for each outer row of a Nested Loops join. |
+| Self Cost | float |  | hidden | Estimated cost of this operator alone. Costs have no unit. Compare them only within one plan. |
+| Est. Total Cost | float |  | hidden | Estimated cost of this operator and everything below it. Costs have no unit. |
+| Details | string |  | hidden | More properties of the operator, such as sort and group columns, or whether it runs in parallel. |
+| Depth | integer |  | hidden | Number of operators above this one. |
+| Parent | integer |  | hidden | `Order` of the operator that uses the rows of this one. Empty for the first row. |
+
+### Plan History
+
+Lists the queries that started to use another execution plan in the selected timeframe, and what they cost
+before and after. Use it when a query became slow without a change in the application. The queries that use the
+most additional CPU time since the change come first.
+
+Query Store does not record plan changes. Netdata finds them from the times when each plan was used. The
+history therefore goes back as far as Query Store does, 30 days by default, also to the time before Netdata
+was installed. If the first runs with two plans overlap, Netdata can infer the wrong order. A return to a
+previous plan can go undetected when Query Store lacks precise start times.
+
+- Before and after are averages over the whole time that each plan was in use, also outside the timeframe. A
+  change in the last few minutes has few runs yet.
+- `Extra CPU`, `Extra Time` and `Extra Reads` compare all runs with the new plan with the same number of runs at
+  the average before the change. `Extra Time` includes waiting, for example for a lock, which another plan
+  often does not cause.
+- Another plan is not always the reason for another duration. Compare `Rows Before` with `Rows After`: a query
+  that handles more rows takes longer with any plan.
+- A query that changes back and forth has one row for each direction, with the number of `Changes`.
+- A new compile that leads to the same operators and indexes is not a change.
+- When SQL Server 2022 or later keeps several plans of one query for different parameter values (parameter
+  sensitive plan optimization), each is a query of its own in Query Store. Switching between them is not a
+  change.
+- The first rows name any databases that could not be read and explain why.
+
+To see the changes of one query, open **Plan History** from its row in [Query History](#query-history), or
+select it in the Query list. To inspect the operators, open **Query Plan** or **Previous Query Plan** from the
+row. Both actions require [Query Plan](#query-plan) to be enabled.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Mssql:plan-history` |
+| Require Cloud | yes |
+| Performance | For each database with Query Store on, Netdata checks the server version and edition, then reads all retained runtime statistics for queries with multiple plans. These statistics go to the Agent even for a short timeframe. Netdata reads the statistics once per database and fetches query texts in batches of up to 500 query IDs. If Query Store removes a query during the read, Netdata fills the gaps from the remaining candidates. If several queries disappear, some changes may be missing from the results. Plan History reads no plan XML. The timeout is `functions.plan_history.timeout`. |
+| Security | Query text can contain personal or business data in literal values. Restrict access to authorized people or turn off the Function with `functions.plan_history.disabled`. |
+| Availability | Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 404 when Query Store does not have the selected query anymore. If any database is readable, its results follow the warnings. If none are readable, an access denial returns HTTP 403 and other database failures return HTTP 503. Disabling the Function or Query Store returns HTTP 503. Exceeding `functions.plan_history.timeout` returns HTTP 504. |
+
+#### Prerequisites
+
+##### Turn on Query Store for plan changes
+
+Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+required: Plan History reads nothing but Query Store. History starts when Query Store is turned on.
+
+
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the SQL Server collection job. | no | First available job |  |
+| Sort By | select | The column that ranks the plan changes; the highest are returned, up to `functions.plan_history.limit`. | yes | Extra CPU | Extra CPU (default), Last Change, Extra Time, Extra Reads |
+| Query | select | The query whose plan changes to show, or `all`. The list has the queries of the table. A query opened from a row of Query History is accepted even when it is not listed. | yes | all | All queries (default) |
+| After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 24 hours before the end |  |
+| Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
+
+#### Returns
+
+One row per query and pair of plans.
+
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Query | string |  |  | Query text without its parameter list, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so. |
+| Extra CPU | duration | milliseconds |  | CPU time that the runs with the new plan used, minus the CPU time that the same number of runs used on average with the previous plan. Negative when the new plan uses less. Empty when there are no counted runs with one of the plans. |
+| CPU Before | duration | milliseconds |  | Average CPU time per run with the previous plan. |
+| CPU After | duration | milliseconds |  | Average CPU time per run with the new plan. |
+| Last Change | timestamp |  |  | When the first recorded run with the new plan finished. For a return, Netdata uses the completion of a run that started strictly after a run with the intervening plan finished. A late completion from an earlier use of that plan does not count as evidence. Query Store can miss earlier runs with that plan. |
+| Extra Time | duration | milliseconds |  | Time that the runs with the new plan took, minus the time that the same number of runs took on average with the previous plan. Negative when the new plan is faster. Empty when there are no counted runs with one of the plans. |
+| Duration Before | duration | milliseconds |  | Average duration per run with the previous plan. |
+| Duration After | duration | milliseconds |  | Average duration per run with the new plan. |
+| Runs Before | integer |  |  | Runs with the previous plan, up to the change. A run that started before the change counts here, also when it finished later. If the query already uses that plan again when the run finishes, the run counts for the later use. See Note for runs that are not counted. |
+| Runs After | integer |  |  | Runs with the new plan, from the change until the query used another plan or until now. See Note for runs that are not counted. |
+| Database | string |  |  | Database that ran the query. |
+| Procedure | string |  |  | Procedure, function or trigger that contains the query. Empty for other queries, when the login cannot see its definition, and while a transaction changes it. |
+| Extra Reads | integer |  |  | Logical reads of the runs with the new plan, minus the reads that the same number of runs needed on average with the previous plan, in 8 KB pages. Negative when the new plan reads less. Empty when there are no counted runs with one of the plans. |
+| Reads Before | float |  |  | Average logical reads per run with the previous plan, in 8 KB pages. |
+| Reads After | float |  |  | Average logical reads per run with the new plan, in 8 KB pages. |
+| Rows Before | float |  |  | Average rows returned or affected per run with the previous plan. |
+| Rows After | float |  |  | Average rows returned or affected per run with the new plan. When it differs much from before, the query had another amount of work to do. |
+| Changes | integer |  |  | How often the query changed from this previous plan to this new plan in the timeframe. |
+| Note | string |  |  | Says when runs are not counted. A query can go back and forth between two plans within one Query Store interval, 1 hour by default. Query Store does not record how many runs were before and after each change, so Runs, the averages and the Extra columns leave out the runs of the plan that came back in that interval. |
+| Query Hash | string |  | hidden | Hash that SQL Server computes for queries that differ only in their constants. |
+| Query ID | integer |  | hidden | ID of the query in Query Store. |
+| Previous Plan Hash | string |  | hidden | Hash of the operators of the previous plan. A cursor has two, one for opening it and one for fetching from it. |
+| Plan Hash | string |  | hidden | Hash of the operators of the new plan. |
+| Previous Plan ID | integer |  | hidden | ID of the previous plan in Query Store. |
+| Plan ID | integer |  | hidden | ID of the new plan in Query Store. |
 
 ### Running Queries
 
@@ -1255,13 +1692,15 @@ blocks the most others comes first, and every blocked session is nested under th
   Managed Instance use the server's time zone rules for timestamps and idle time. During a repeated hour,
   SQL Server uses the offset before the clock change. Older versions only expose the current offset, so
   timestamps and idle time can be off across a clock change.
-- Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
+- Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened. The parameter list
+  at the start of the text, such as `(@id int)`, is left out.
 - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
 The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
 the row still needs its parent chain. Each parent must also keep all its blockers if its own group fits the
 limit. Rows are skipped when the remaining space cannot hold the required group.
-For queries that have finished, see [Query History](#query-history).
+For queries that have finished, see [Query History](#query-history). For blocks that are over, see
+[Blocking History](#blocking-history).
 
 
 | Aspect | Description |
@@ -1288,7 +1727,7 @@ even with the server grant.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
-| Filter By | select | The order of the rows, highest first. Rows with equal values come longest first. | yes | blockedSessions | Sessions that block the most others (default), Longest duration, Longest wait, Most CPU time, Most logical reads |
+| Sort By | select | The order of the rows, highest first. Rows with equal values come longest first. | yes | blockedSessions | Sessions that block the most others (default), Longest duration, Longest wait, Most CPU time, Most logical reads |
 
 #### Returns
 
@@ -1298,18 +1737,18 @@ One row per sampled request, or one per listed session with no sampled request.
 |:-------|:-----|:-----|:-----------|:------------|
 | Session | integer |  |  | Session ID. In the default order, a session is nested under the one that blocks it. |
 | Blocked Sessions | integer |  |  | Sessions that wait for this one, directly or through another session. A session that waits for several others counts only for the first. |
-| Blocked By | string |  |  | Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction. |
+| Status | string |  |  | Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none. |
+| Application | string |  |  | Application name from the connection string. |
+| Host | string |  |  | Name of the client computer, as the client reports it. |
 | Duration | duration | milliseconds |  | Time since the request started. For an idle session, time since its last request ended. |
+| Query | string |  |  | The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed. |
+| Login | string |  |  | SQL Server login that the session runs as. |
+| Open Transactions | integer |  |  | Transactions that are open. Their locks stay until they end. |
+| Blocked By | string |  |  | Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction. |
 | Wait Type | string |  |  | What the request waits for now, such as LCK_M_X for an exclusive lock. Empty when it does not wait. |
 | Wait Time | duration | milliseconds |  | How long the request has been in this wait. |
 | Wait Resource | string |  |  | The lock, page or other resource that the request waits for, as SQL Server names it. |
-| Query | string |  |  | The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed. |
 | Database | string |  |  | Database that the session uses. Empty while that database is being created or restored. |
-| Application | string |  |  | Application name from the connection string. |
-| Host | string |  |  | Name of the client computer, as the client reports it. |
-| Login | string |  |  | SQL Server login that the session runs as. |
-| Status | string |  |  | Status of the request, such as running, runnable or suspended, or sleeping for a session that runs none. |
-| Open Transactions | integer |  |  | Transactions that are open. Their locks stay until they end. |
 | Row ID | string |  | hidden | Session and request ID, or only the session ID when no request was sampled. |
 | Parent | string |  | hidden | Row ID of the session that this one is nested under. |
 | Wait Category | string |  | hidden | Group of the wait type, the same as in the wait charts. |
@@ -1324,24 +1763,161 @@ One row per sampled request, or one per listed session with no sampled request.
 | Client Address | string |  | hidden | Network address that the session connects from. |
 | Query Hash | string |  | hidden | Hash that queries with the same logic share. Top Queries and Query History show it too. |
 
-### Deadlock Info
+### Blocking History
 
-Shows the most recent deadlock: the sessions that took part, the query each one ran, the lock it held or waited
-for, and which one SQL Server rolled back. Use it after a deadlock alert or an application error 1205 to see
-which queries collided.
+Lists the sessions that blocked others in the timeframe selected in the dashboard, with the one that caused the
+most waiting first. Use it after an incident, when the block is over and
+[Running Queries](#running-queries) no longer shows it. Turn it on with
+`functions.session_history.enabled`.
 
-It reads the `system_health` Extended Events session, which SQL Server runs by default. Only the latest
-deadlock is shown, and old ones disappear as the session's files roll over. Query text and wait resources are
-cut at 4096 UTF-8 bytes.
+Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
+has the application, host and login to contact, and what the session ran.
+
+- `Total Wait` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
+  one minute ranks above one that stopped a single session for ten minutes.
+- `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
+  again, which no single wait shows.
+- Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
+  Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
+- SQL Server reports can miss lock waits and underestimate their duration.
+- Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
+  that wait for each other, or a parallel query while more than 250 tasks wait for locks.
+
+Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
+A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
+and a threshold or filter change that was reversed during an outage can go undetected. To see the blocked
+requests, open [Session History](#session-history) for the same server and timeframe.
 
 
 | Aspect | Description |
 |:-------|:------------|
-| Name | `Mssql:deadlock-info` |
+| Name | `Mssql:blocking-history` |
 | Require Cloud | yes |
-| Performance | One read of the `system_health` events per request. On Standard and Enterprise editions its files can hold about 1 GB, and all of them are scanned to find the latest deadlock. Limited by `functions.deadlock_info.timeout`. |
-| Security | Query text and wait resources can hold literal values and object names. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`. |
-| Availability | Needs no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`. |
+| Performance | Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact. |
+| Security | Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. |
+| Availability | Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds. |
+
+#### Prerequisites
+
+##### Record blocked processes while Netdata is down
+
+Optional, on SQL Server 2017 and later and Azure SQL Managed Instance. Netdata cannot sample while the Agent is
+stopped or the connection is down. SQL Server can write a report about every long block to files, and Netdata
+reads them when it is back. Run this as an administrator; the monitoring login needs no further grant:
+
+```sql
+EXEC sp_configure 'show advanced options', 1;
+RECONFIGURE;
+EXEC sp_configure 'blocked process threshold (s)', 10;
+RECONFIGURE;
+GO
+
+CREATE EVENT SESSION [netdata_blocked_processes] ON SERVER
+ADD EVENT sqlserver.blocked_process_report
+ADD TARGET package0.event_file(
+  SET filename=N'netdata_blocked_processes',
+      max_file_size=100,
+      max_rollover_files=5
+)
+WITH (MAX_MEMORY = 16 MB, MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
+GO
+
+ALTER EVENT SESSION [netdata_blocked_processes] ON SERVER STATE = START;
+GO
+```
+
+- [SQL Server reports on a best-effort basis](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/blocked-process-threshold-server-configuration-option).
+  Twice the threshold (20 seconds here) is an estimate of how long a single lock wait may need
+  to last to appear in a report. Even longer waits can be missed. Each client retry starts a new
+  wait. For clients that time out, consider a threshold below half their timeout.
+- The threshold applies to the whole server. If it is set already, keep it: other tools can depend on it.
+  [Microsoft recommends](https://learn.microsoft.com/en-us/sql/relational-databases/policy-based-management/increase-or-disable-blocked-process-threshold)
+  at least 5 seconds.
+- Every report has 5 to 15 KB for each waiting session. The 500 MB from this example hold about a day of 5 waiting
+  sessions, or about 10 minutes of 500.
+- A file name without a folder puts the files into the log folder of SQL Server. On Azure SQL Managed Instance,
+  use a blob URL as described under [Error Info](#error-info).
+
+If you named the session differently, set `functions.session_history.event_session_name`.
+
+To verify, stop the job or the Agent, let one session block another one for 30 seconds, and start it again. The
+blocker should appear after about a minute with `SQL Server reports` in the hidden column `Source`.
+If it does not, check the `Note` for that interval and the event files.
+
+
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Server | select | Select the SQL Server collection job. A removed job stays in the list until its history expires. | no | First job with a history |  |
+| After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 1 hour before the end |  |
+| Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
+
+#### Returns
+
+One row per blocker, up to 500, after any rows about gaps or missing blockers.
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Blocker | string |  |  | The session that blocked others and waited for nobody. When the blocker is not a session, this tells what it is. |
+| Total Wait | duration | milliseconds |  | Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. The rows are in this order. |
+| Most Blocked | integer |  |  | Highest number of sessions that waited for the blocker at one time, directly or through another session. |
+| Application | string |  |  | Application name from the connection string of the blocker. |
+| Host | string |  |  | Name of the client computer of the blocker, as the client reports it. |
+| First Seen | timestamp |  |  | First sample in the timeframe in which the blocker blocked others. |
+| Last Seen | timestamp |  |  | Last sample in the timeframe in which the blocker blocked others. |
+| Query | string |  |  | What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock. |
+| Login | string |  |  | SQL Server login that the blocker runs as. |
+| Database | string |  |  | The database that the blocker used in its last sample. |
+| Blocking Time | duration | milliseconds |  | Estimated time spent blocking others within the selection, counting overlapping intervals once. |
+| Longest Wait | duration | milliseconds |  | The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer. |
+| Note | string |  |  | What is known about a time without samples. |
+| Status | string |  | hidden | Status of the blocker in its last sample, sleeping for a session that ran nothing. |
+| Open Transactions | integer |  | hidden | Transactions that the blocker had open in its last sample. |
+| Transaction Start | timestamp |  | hidden | When the oldest open transaction of the blocker began. |
+| Login Time | timestamp |  | hidden | When the blocker logged in. |
+| Client Address | string |  | hidden | Network address that the blocker connected from. |
+| Source | string |  | hidden | Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration. |
+| Row ID | string |  | hidden | Server instance and session, or the time without samples. |
+
+### Session History
+
+Lists what the sessions of SQL Server did in the timeframe selected in the dashboard: which requests ran, which
+sessions were blocked, by whom, and what they waited for. It opens in the Logs view, with filters and a histogram.
+Turn it on with
+`functions.session_history.enabled`.
+
+To see who waited for a blocker that you found in [Blocking History](#blocking-history), select the same server and
+timeframe, and filter by its application, host, login or session under `Root Blocker`.
+
+The histogram groups rows by role by default. A custom histogram can show up to 1,000 distinct
+values. If the selection exceeds that limit, shorten the timeframe or filter the rows first.
+
+| Event | Row |
+|:---|:---|
+| `session` | One row per request in a live sample, plus blockers with no active request. A report groups requests by session. |
+| `sample` | Totals before the row limit, the number of stored rows and the number of distinct blocked sessions. |
+| `failed` | The first sample that failed, and every change of the reason. |
+| `gap` | A time without samples: one row when it is found, and one that tells whether reports of SQL Server filled it. |
+
+- A live sample can include several requests from the same session. Idle sessions appear only when
+  they block others. Compare `Sessions` with `Stored Sessions` to see whether the 200-row limit applied.
+- Rows with the source `report` come from [reports of SQL Server](#record-blocked-processes-while-netdata-is-down)
+  during gaps in sampling. They lack request counters and login times. Reporting is best effort.
+  A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
+  above the rows for missing history after retention.
+- Query text is cut at 4096 UTF-8 bytes, without the parameter list at its start, such as `(@id int)`. For an
+  idle session it is the last text that it ran, which may not be the statement that took the lock.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Mssql:session-history` |
+| Require Cloud | yes |
+| Performance | Reads the journal on the Agent. Wider timeframes include more samples to verify and can take longer. The recording cost is described under Performance Impact. |
+| Security | Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. |
+| Availability | Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history or the journal read could not be verified, and HTTP 404 when the selected job has none. Retry a failed read. |
 
 #### Prerequisites
 
@@ -1351,43 +1927,248 @@ No additional configuration is required.
 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
-| Instance | select | Select the SQL Server collection job. | no | First available job |  |
+| Server | select | Select the SQL Server collection job. A removed job stays in the list until its history expires. | no | First job with a history |  |
 
 #### Returns
 
-One row per process in the latest deadlock. Empty when no deadlock is on record.
+Requests and blockers, newest first, along with sample totals, failures and gaps. The histogram counts rows by role. Each column's description names its journal field.
+
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Row ID | string |  | hidden | Unique row identifier: the deadlock ID and the process ID. |
-| Deadlock ID | string |  |  | Identifier shared by the rows of one deadlock, derived from its time. |
-| Timestamp | timestamp |  |  | When the deadlock happened. |
-| Process ID | string |  |  | Identifier of the process in the deadlock graph. |
-| SPID | integer |  |  | SQL Server session ID of the process. |
-| ECID | integer |  |  | Execution context ID, which tells the threads of a parallel query apart. |
-| Victim | string |  |  | true for the process SQL Server rolled back to end the deadlock, otherwise false. |
-| Query | string |  |  | Text of the query the process ran, cut at 4096 UTF-8 bytes. |
-| Lock Mode | string |  |  | Lock mode from the deadlock graph, such as X (exclusive) or S (shared). |
-| Lock Status | string |  |  | WAITING when the process was waiting for the lock. |
-| Wait Resource | string |  |  | Resource the process was waiting for, as SQL Server names it. |
-| Database | string |  |  | Database the process was using. Empty while that database is being created or restored. |
+| Message | string |  |  | Field `MESSAGE`: the row in one line, such as `Session 71 waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. Rows stored by earlier versions do not name it. |
+| Role | string |  |  | Field `MSSQL_ROLE`: `root blocker`, `blocked and blocking`, `blocked`, or `running` for a request that blocks nobody and is not blocked. |
+| Application | string |  |  | Field `MSSQL_APPLICATION`: application name from the connection string. |
+| Host | string |  |  | Field `MSSQL_HOST`: name of the client computer, as the client reports it. |
+| Login | string |  |  | Field `MSSQL_LOGIN`: SQL Server login that the session runs as. |
+| Database | string |  |  | Field `MSSQL_DATABASE`: database that the session uses. |
+| Wait Type | string |  |  | Field `MSSQL_WAIT_TYPE`: what the session waits for, such as LCK_M_X for an exclusive lock. |
+| Root Blocker Session | integer |  |  | Field `MSSQL_ROOT_SESSION_ID`: for a blocked session, the session at the top of the chain. |
+| Root Blocker Application | string |  |  | Field `MSSQL_ROOT_APPLICATION`: application of that session. |
+| Query | string |  |  | Field `MSSQL_QUERY`: the statement that runs, or for an idle session the last text it ran. |
+| Event | string |  | hidden | Field `MSSQL_EVENT`: `session`, `sample`, `failed` or `gap`. |
+| Source | string |  | hidden | Field `MSSQL_SOURCE`: `agent` for a sample of Netdata, `report` for blocked process reports of SQL Server. |
+| Job | string |  | hidden | Field `MSSQL_JOB`: the mssql job. |
+| Server | string |  | hidden | Field `MSSQL_SERVER`: name of the SQL Server instance. |
+| Server Start | string |  | hidden | Field `MSSQL_SERVER_START`: when the instance started, in its local time. |
+| Server Time | timestamp |  | hidden | Field `MSSQL_SERVER_TIME`: time of the sample on the clock of SQL Server. |
+| Sample | string |  | hidden | Field `MSSQL_SAMPLE_ID`: shared by all rows of a sample. Failures and gaps use `-`. |
+| Sample Interval (ms) | integer | milliseconds | hidden | Field `MSSQL_INTERVAL_MS`: the time before the sample that it stands for. |
+| Sessions | integer |  | hidden | Field `MSSQL_SESSIONS`: request and blocker rows found before the limit applies. |
+| Blocking Tree Heads | integer |  | hidden | Field `MSSQL_TREE_HEADS`: heads of blocking trees found before the row limit applies. |
+| Stored Sessions | integer |  | hidden | Field `MSSQL_STORED_SESSIONS`: request and blocker rows stored in the sample, 200 at most. |
+| Blocked Process Threshold (ms) | integer | milliseconds | hidden | Field `MSSQL_BLOCKED_PROCESS_THRESHOLD_MS`: for a sample, the setting of SQL Server, 0 when it writes no reports. For a gap, the setting if it was the same before and after. |
+| Session | integer |  | hidden | Field `MSSQL_SESSION_ID`: session ID. |
+| Request | integer |  | hidden | Field `MSSQL_REQUEST_ID`: request ID, for a session that runs one. |
+| Login Time | timestamp |  | hidden | Field `MSSQL_LOGIN_TIME`: when the session logged in. |
+| Client Address | string |  | hidden | Field `MSSQL_CLIENT_ADDRESS`: network address that the session connects from. |
+| Status | string |  | hidden | Field `MSSQL_STATUS`: status of the request, or sleeping. |
+| Command | string |  | hidden | Field `MSSQL_COMMAND`: kind of command that runs, such as SELECT or BACKUP DATABASE. |
+| Wait Category | string |  | hidden | Field `MSSQL_WAIT_CATEGORY`: group of the wait type, the same as in the wait charts. |
+| Wait Time (ms) | integer | milliseconds | hidden | Field `MSSQL_WAIT_TIME_MS`: how long the session has been in this wait. |
+| Wait Resource | string |  | hidden | Field `MSSQL_WAIT_RESOURCE`: the lock, page or other resource that it waits for. |
+| Blocked By | string |  | hidden | Field `MSSQL_BLOCKED_BY`: every session that this one waits for. |
+| Blocked Sessions | integer |  | hidden | Field `MSSQL_BLOCKED_SESSIONS`: sessions that wait for this one, directly or through another session; for a sample, all blocked sessions. |
+| Blocked Sessions in Group | integer |  | hidden | Field `MSSQL_GROUP_BLOCKED_SESSIONS` counts distinct sessions waiting on blockers of the same unnamed type in this sample. Each tree of that type shows the same total. A session with multiple waiting requests counts once. |
+| Top of the Tree | string |  | hidden | Field `MSSQL_TREE_HEAD`: for the first row of a blocking chain, what is at its top: `session`, `distributed transaction`, `deferred recovery`, `latch in transition`, `unknown session` or `circle`. |
+| Longest Wait (ms) | integer | milliseconds | hidden | Field `MSSQL_LONGEST_WAIT_MS`: for the first row of a blocking chain, the longest wait in it. |
+| Root Blocker Host | string |  | hidden | Field `MSSQL_ROOT_HOST`: client computer of that session. |
+| Root Blocker Login | string |  | hidden | Field `MSSQL_ROOT_LOGIN`: login of that session. |
+| Request Start | timestamp |  | hidden | Field `MSSQL_REQUEST_START`: when the request started. |
+| Duration (ms) | integer | milliseconds | hidden | Field `MSSQL_DURATION_MS`: time since the request started or, for an idle session, since its last request ended. |
+| CPU Time (ms) | integer | milliseconds | hidden | Field `MSSQL_CPU_TIME_MS`: CPU time of the request so far. |
+| Logical Reads | integer |  | hidden | Field `MSSQL_LOGICAL_READS`: pages read from memory by the request so far. |
+| Writes | integer |  | hidden | Field `MSSQL_WRITES`: pages written by the request so far. |
+| Open Transactions | integer |  | hidden | Field `MSSQL_OPEN_TRANSACTIONS`: transactions that are open. |
+| Transaction ID | integer |  | hidden | Field `MSSQL_TRANSACTION_ID`: ID of the oldest open transaction. |
+| Transaction Start | timestamp |  | hidden | Field `MSSQL_TRANSACTION_START`: when that transaction began. |
+| Isolation Level | string |  | hidden | Field `MSSQL_ISOLATION_LEVEL`: transaction isolation level. |
+| Query Hash | string |  | hidden | Field `MSSQL_QUERY_HASH`: hash that queries with the same logic share. Top Queries and Query History show it too. |
+| Reason | string |  | hidden | Field `MSSQL_REASON`: for a failed sample or a gap, why. |
+| SQL Server Error | integer |  | hidden | Field `MSSQL_ERROR_NUMBER`: for a failed sample, the error number of SQL Server. |
+| Gap Start | timestamp |  | hidden | Field `MSSQL_GAP_FROM`: first moment without samples. |
+| Gap End | timestamp |  | hidden | Field `MSSQL_GAP_TO`: last moment without samples. |
+| Gap Start (Server Time) | timestamp |  | hidden | Field `MSSQL_GAP_SERVER_FROM`: the same on the clock of SQL Server. |
+| Gap End (Server Time) | timestamp |  | hidden | Field `MSSQL_GAP_SERVER_TO`: the same on the clock of SQL Server. |
+| Gap Result | string |  | hidden | Field `MSSQL_GAP_RESULT`: `open` while waiting for reports, `complete` when read without detected loss, `incomplete` if reports may be missing, or `not filled` when unavailable. |
+| Samples From Reports | integer |  | hidden | Field `MSSQL_GAP_SAMPLES`: samples that were made from reports for this gap. |
+| Estimated Wait (ms) | integer | milliseconds | hidden | Field `MSSQL_GAP_MIN_WAIT_MS`: twice the blocked process threshold. This estimates the length of a lock wait likely to be reported. SQL Server can miss longer waits. |
+
+### Deadlock Info
+
+Lists the deadlocks in the timeframe selected in the dashboard, newest first. Use it after a deadlock alert or an
+application error 1205 to see which queries collided. Each deadlock is a group with one row per session: its
+application, host and login, what it ran, which locks it held and waited for, and whether SQL Server chose it as a victim.
+
+`Each deadlock` has room for 1,000 deadlock and session rows. Netdata keeps the newest deadlock together
+even if it alone exceeds that limit. Select `Repeated deadlocks` under `Show` to count the same queries
+colliding on the same objects across the entire timeframe, including deadlocks omitted from the list.
+This view shows up to 500 patterns, most frequent first. `More deadlocks` means the response omitted rows.
+Select a shorter timeframe to see the omitted results.
+
+SQL Server records deadlocks by itself, in the event files of its built-in `system_health` session, and Netdata
+reads them when you open the Function. These files also hold other events, and SQL Server deletes the oldest
+ones. With current updates it keeps up to 1 GB, and before that 20 MB. On a busy server this can be a few hours. To
+keep deadlocks for longer, [create a session only for them](#keep-deadlocks-for-longer).
+
+- `Not recorded` marks time before the oldest available records. `May be incomplete` warns of possible gaps.
+  Netdata can check recording only for the current run of an event session, starting with its oldest retained
+  records. Earlier runs can still supply deadlocks, but SQL Server cannot confirm their coverage. If a session
+  has a filter or has dropped events, another session must cover that time to rule out a gap.
+- If SQL Server cannot open the `system_health` files, Netdata tries its ring buffer. If the buffer is
+  unavailable, a readable dedicated session can still supply results with a warning. Netdata keeps reports
+  from partial file reads and warns about unresolved gaps or dedicated session failures. A timeout,
+  cancellation, lost connection or missing permission to read `system_health` ends the request.
+- The list comes from the server that answers now. After a failover of an availability group, the earlier
+  deadlocks are on the other replica.
+- For an empty timeframe, the latest report on record can still appear as a notice. Check the warnings
+  before concluding that there were no deadlocks. An unreadable report can hide a deadlock.
+- The deadlocks chart and its alert count victims. One deadlock can have several, so these numbers can be higher
+  than the number of deadlocks.
+- `Query` shows the statement that waited. It can be empty if the report lacks a usable stack frame
+  or SQL Server cut the batch before the statement. `Batch` shows the captured text. The report does
+  not identify which earlier statement acquired a lock.
+- If any waiting statement cannot be identified, the deadlock still appears in `Each deadlock` with
+  `Pattern` and `Same Pattern` empty. In `Repeated deadlocks`, the `Unidentified statements` notice
+  counts these deadlocks separately. They do not take up any of the 500 pattern rows.
+- `Database` shows the recorded name, `Database ID N` if only the ID was recorded, or nothing if both
+  are missing. SQL Server can reuse IDs, so the current catalog may name a different database.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Mssql:deadlock-info` |
+| Require Cloud | yes |
+| Performance | Netdata reads Extended Events on request and stores no deadlocks. SQL Server scans the retained files even for short timeframes. With two sources, SQL Server 2016 and later and Azure SQL Managed Instance can send a digest for each file report outside the timeframe. Earlier SQL Server versions send the full graphs for comparison in Netdata. When both sources retain a graph, its `system_health` time determines the window. The request is limited by `functions.deadlock_info.timeout`. |
+| Security | Query text and the names of application locks can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`. |
+| Availability | Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`. HTTP 503 means the Function is disabled or no recording session is available. If no source can supply history, other query or file failures return HTTP 500 with the original error. If both file reads fail, Netdata reports the `system_health` error unless the request itself was interrupted. |
+
+#### Prerequisites
+
+##### Keep deadlocks for longer
+
+Optional. When `Not recorded` rows say that SQL Server has no older records, create an Extended Events
+session that holds only deadlocks. Run this as an administrator; the monitoring login needs no further grant:
+
+```sql
+CREATE EVENT SESSION [netdata_deadlocks] ON SERVER
+ADD EVENT sqlserver.xml_deadlock_report
+ADD TARGET package0.event_file(
+  SET filename=N'netdata_deadlocks',
+      max_file_size=10,
+      max_rollover_files=20
+)
+WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
+GO
+
+ALTER EVENT SESSION [netdata_deadlocks] ON SERVER STATE = START;
+GO
+```
+
+- A deadlock of two sessions takes about 25 KB on SQL Server 2022 and 10 KB on older versions, so the 200 MB from
+  this example hold thousands of them.
+- If both sessions recorded the same graph, Netdata uses the time from `system_health` to decide which
+  timeframe contains it. If only one copy remains, Netdata uses that copy's time.
+- A file name without a folder puts the files into the log folder of SQL Server. On Azure SQL Managed Instance,
+  use a blob URL as described under [Error Info](#error-info).
+
+If you named the session differently, set `functions.deadlock_info.session_name`.
+
+Verify the dedicated session on the monitored server using the monitoring login. Replace
+`netdata_deadlocks` below with the exact value of `functions.deadlock_info.session_name`.
+
+```sql
+SELECT s.name, t.target_name
+FROM sys.dm_xe_sessions AS s
+JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address
+JOIN sys.server_event_sessions AS cfg ON cfg.name = s.name
+JOIN sys.server_event_session_events AS e ON e.event_session_id = cfg.event_session_id
+WHERE s.name = N'netdata_deadlocks'
+  AND t.target_name = N'event_file'
+  AND e.name = N'xml_deadlock_report'
+  AND e.predicate IS NULL;
+```
+
+Expect one row with the session name and `event_file`. If no row appears, check the name, start
+the session and verify its file target and unfiltered `xml_deadlock_report` event. Then open
+Deadlock Info and check for read warnings. A missing session name can go unnoticed because
+`system_health` alone may cover the selected timeframe.
+
+
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the SQL Server collection job. | no | First available job |  |
+| Show | select | List each deadlock, or count deadlocks of the same queries on the same objects. | no | deadlocks | Each deadlock (default), Repeated deadlocks |
+| After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | The oldest record |  |
+| Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
+
+#### Returns
+
+One row per deadlock and one per session of it, or one row per kind of deadlock with `Repeated deadlocks`, after any rows about missing records. The columns that only `Repeated deadlocks` has come last.
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Deadlock | string |  |  | A deadlock with its number of sessions and victims, one of its sessions, or a notice about the list. |
+| Time | timestamp |  |  | When SQL Server found the deadlock, by the clock of the server. |
+| Role | string |  |  | Victim or Survivor. SQL Server ended the statement of a victim and rolled its transaction back. |
+| Application | string |  |  | Application name from the connection string. |
+| Host | string |  |  | Name of the client computer, as the client reports it. |
+| Login | string |  |  | SQL Server login of the session. |
+| Database | string |  |  | Recorded database name, Database ID N if only the ID is known, or empty. |
+| Procedure | string |  |  | Stored procedure, function or trigger with the line of the statement. Empty for a query that the client sent. |
+| Query | string |  |  | Statement that waited, when captured, cut at 4096 UTF-8 bytes. In a notice, its text. |
+| Held | string |  |  | Locks that the session held and others waited for: the lock mode, the kind of resource, the object and the index. |
+| Waited For | string |  |  | Locks that the session waited for. |
+| Blocked By | string |  |  | Sessions of the deadlock that held what this one waited for. |
+| Wait Time | duration | milliseconds |  | How long the session had waited when SQL Server found the deadlock. |
+| Same Pattern | integer | deadlocks |  | Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified. |
+| Batch | string |  | hidden | Last batch that the client sent. SQL Server records only its beginning. |
+| Isolation Level | string |  | hidden | Transaction isolation level of the session. |
+| Transaction | string |  | hidden | Name of the transaction. |
+| Open Transactions | integer | transactions | hidden | Transactions that the session had open. |
+| Log Used | integer | bytes | hidden | Transaction log of the session. SQL Server prefers a victim with little. |
+| Deadlock Priority | integer |  | hidden | DEADLOCK_PRIORITY of the session. SQL Server chooses the victim with the lowest value first. |
+| Pattern | string |  | hidden | Identifies the same queries and waits in both views. Empty if any waiting statement is unidentified. |
+| Parent | string |  | hidden | Row ID of the deadlock that the session belongs to. |
+| Row ID | string |  | hidden | Unique row identifier: the time and number of the deadlock, and the session. |
+| Queries | string |  |  | Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name. |
+| Deadlocks | integer | deadlocks |  | Repeated deadlocks: deadlocks in the timeframe with these queries and objects. |
+| Victims | integer | sessions |  | Repeated deadlocks: sessions chosen as deadlock victims. |
+| First | timestamp |  |  | Repeated deadlocks: the first one in the timeframe. |
+| Last | timestamp |  |  | Repeated deadlocks: the last one in the timeframe. |
+| Objects | string |  |  | Repeated deadlocks: tables and other objects that the sessions waited for. |
+| Databases | string |  |  | Repeated deadlocks: recorded database names or Database ID N when the name is missing. |
+| Applications | string |  |  | Repeated deadlocks: applications of all sessions. |
+| Victim Applications | string |  |  | Repeated deadlocks: applications of the sessions chosen as deadlock victims. |
 
 ### Error Info
 
-Lists the most recent SQL errors with their number, message and the query that raised them. Use it to find
-which query fails and why; [Top Queries](#top-queries) shows the same errors next to the query they belong to.
+Lists the errors that SQL Server raised in the selected timeframe, the newest first, with the application, the
+login and the query behind each of them. Use it to find out what fails, since when and for whom. Group the
+table by Error, Application, Login or Database to see which one has the most.
 
 It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
-Until then it falls back to the built-in `system_health` session, which records only some errors. The `Source`
-column shows which session answered.
+If that session is unavailable, Netdata tries the built-in `system_health` session. It records only errors of
+severity 20 and higher and a few others. The first row warns about this limit whenever Netdata reads
+`system_health`, even if you selected it directly and the session returned no errors.
+
+- It lists severity 11 and higher, and two warnings about slow or failing disks (825 and 833). Messages such as
+  `PRINT` texts are left out.
+- SQL Server also reports an error that the code of the application catches and handles.
+- When a client gives up at its own timeout, SQL Server raises no error, so the list does not have it. See
+  [Query History](#query-history) and [Blocking History](#blocking-history) for slow and blocked queries.
+- A failed login is one row. Its message names the login and the reason, and its Login cell is empty.
 
 
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Mssql:error-info` |
 | Require Cloud | yes |
-| Performance | One read of the session's events per request. All retained event files are scanned before the newest rows are returned: about 24 MB with the session from the prerequisites, up to about 1 GB with `system_health` on Standard and Enterprise editions. Limited by `functions.error_info.timeout`. |
-| Security | Error messages and query text can hold literal values, such as personal data. Restrict access to authorized people, or turn the Function off with `functions.error_info.disabled`. |
+| Performance | SQL Server scans all retained event files for every request, also for a short timeframe: about 24 MB with the session from the prerequisites, which takes a second or less, and up to about 1 GB with `system_health` on Standard and Enterprise editions. The request is limited by `functions.error_info.timeout`. |
+| Security | Error messages and query text can hold literal values, such as personal data, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.error_info.disabled`. |
 | Availability | Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`. |
 
 #### Prerequisites
@@ -1401,7 +2182,9 @@ Run one of these as an administrator. The monitoring login needs no further gran
 ```sql
 CREATE EVENT SESSION [netdata_errors] ON SERVER
 ADD EVENT sqlserver.error_reported(
-  ACTION(sqlserver.sql_text, sqlserver.query_hash)
+  ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+         sqlserver.server_principal_name, sqlserver.database_name)
+  WHERE severity >= 11 OR error_number = 825 OR error_number = 833
 )
 ADD TARGET package0.event_file(
   SET filename=N'netdata_errors',
@@ -1415,7 +2198,11 @@ ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;
 GO
 ```
 
-The file size and the number of rollover files bound how much one request has to scan.
+The file size and the number of rollover files decide how many errors SQL Server keeps, in this example
+roughly 15,000, and how much one request has to scan.
+
+To leave out an error, change the first condition of the filter, for example to
+`(severity >= 11 AND error_number <> 208)`. Error Info then does not show it.
 
 **Azure SQL Managed Instance, event files in Azure Blob Storage**
 
@@ -1439,7 +2226,9 @@ Use this where event files cannot be stored. A restart or failover clears the ev
 ```sql
 CREATE EVENT SESSION [netdata_errors] ON SERVER
 ADD EVENT sqlserver.error_reported(
-  ACTION(sqlserver.sql_text, sqlserver.query_hash)
+  ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+         sqlserver.server_principal_name, sqlserver.database_name)
+  WHERE severity >= 11 OR error_number = 825 OR error_number = 833
 )
 ADD TARGET package0.ring_buffer
 WITH (STARTUP_STATE = ON);
@@ -1452,8 +2241,29 @@ GO
 Set `functions.error_info.use_ring_buffer: yes` in the job. If you named the session differently, also set
 `functions.error_info.session_name`.
 
-To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info after about 30 seconds: the
-error is listed with `configured-session` as its source.
+To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info: the error is listed with your
+application and login.
+
+
+##### Upgrade an event session without application and login
+
+Earlier versions of this page had a session that records only the query, and also every message that is no
+error. Error Info then says that the session does not record application, login, host and database. Run
+this as an administrator. It changes the session in place and keeps the errors that are already recorded:
+
+```sql
+ALTER EVENT SESSION [netdata_errors] ON SERVER DROP EVENT sqlserver.error_reported;
+GO
+
+ALTER EVENT SESSION [netdata_errors] ON SERVER ADD EVENT sqlserver.error_reported(
+  ACTION(sqlserver.sql_text, sqlserver.query_hash, sqlserver.client_app_name, sqlserver.client_hostname,
+         sqlserver.server_principal_name, sqlserver.database_name)
+  WHERE severity >= 11 OR error_number = 825 OR error_number = 833
+);
+GO
+```
+
+Errors from before the upgrade stay without these names.
 
 
 
@@ -1462,20 +2272,32 @@ error is listed with `configured-session` as its source.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the SQL Server collection job. | no | First available job |  |
+| After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | The oldest record |  |
+| Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
 
 #### Returns
 
-One row per error event, newest first, up to `functions.top_queries.limit` rows.
+One row per error, up to the newest 1,000 of the timeframe. Rows without an error number are notices about the
+list, such as `Not recorded` for the time before the oldest event.
+
+To see older errors, end the next timeframe at the time in the `More errors` row. Timeframes use whole
+seconds, so the lists can overlap by one second. If more than 1,000 errors occur in one second, the list
+can show only the newest 1,000 from that second. The notice then points to the start of that second.
+
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Source | string |  |  | Session the row comes from: configured-session or system-health. |
-| Timestamp | timestamp |  |  | When the error was raised. |
-| Error Number | integer |  |  | SQL Server error number. |
-| Error State | integer |  |  | SQL Server error state, which tells apart the places that raise the same error. |
-| Error Message | string |  |  | Text of the error. |
-| Query | string |  |  | Query that raised the error. |
-| Query Hash | string |  | hidden | Hash of the query, which links the error to its row in Top Queries. |
+| Time | timestamp |  |  | When the error occurred, by the clock of the server. |
+| Error | integer |  |  | SQL Server error number. |
+| Severity | integer |  |  | 11 to 16 are errors that the user or the application can correct, from 17 on the server has a problem, and from 20 on SQL Server ends the connection. |
+| Message | string |  |  | The text of the error, or a notice about the list. |
+| Application | string |  |  | Application name from the connection string. |
+| Login | string |  |  | SQL Server login of the session. For a failed login, see the message. |
+| Host | string |  |  | Name of the client computer, as the client reports it. |
+| Database | string |  |  | Current database of the session. |
+| Query | string |  |  | The text that the client sent, as SQL Server recorded it with the error, without its parameter list. |
+| State | integer |  | hidden | Tells apart the places in SQL Server that raise the same error. |
+| Query Hash | string |  | hidden | Hash of the query pattern, the same as in Top Queries. |
 
 
 
@@ -1650,7 +2472,7 @@ GRANT VIEW SERVER STATE TO netdata_user;
 On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
 
 
-#### `job metrics will be unavailable: SQL Server Agent jobs query failed: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)`
+#### `job metrics will be unavailable: the login has no SELECT permission on msdb.dbo.sysjobs`
 
 **Cause**
 
@@ -1708,56 +2530,81 @@ GRANT VIEW ANY DEFINITION TO netdata_user;
 After enabling Always On, restart the job.
 
 
-#### `top-queries requires VIEW SERVER STATE for the plan cache, or VIEW DATABASE STATE in every queried user database for Query Store`
+#### `The login netdata_user does not have the permission VIEW SERVER STATE. Run as an administrator: GRANT VIEW SERVER STATE TO [netdata_user];`
 
 **When**
 
-Opening `top-queries` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
-names `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE`.
+Opening a Function in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message names
+`VIEW SERVER PERFORMANCE STATE`, and on Azure SQL Database a permission of the database.
 
 
 **Cause**
 
-Usually the login has a user in some of the databases with Query Store on, but not in all of them. Query
-Store is read from every one in a single query, and SQL Server rejects the whole query.
+Functions read the same kind of system views as the metrics, and need the same permission.
 
 
 **Fix**
 
-Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
-databases that need one:
-
-```sql
-USE [YourDatabaseName];
-CREATE USER [netdata_user] FOR LOGIN [netdata_user];
-```
+Run the statement from the message for the monitoring login. If Netdata cannot verify the missing
+permission, the message reports the original SQL Server refusal instead.
 
 
-#### `query-history requires VIEW SERVER STATE. Cannot read Query Store. Check the monitoring login's database access and permissions`
+#### `The login netdata_user has no access to the database YourDatabaseName. Query History reads its data inside each database.`
 
 **When**
 
-Query History returns HTTP 403. SQL Server 2022 and later require `VIEW SERVER PERFORMANCE STATE`.
+Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard. The text is in the
+first rows of the result, or above the plan. When none of the databases can be read, `top-queries` shows
+the plan cache below it, and the others return HTTP 403.
 
 
 **Cause**
 
-The login cannot read any of the databases and SQL Server denied access to at least one.
-The message lists the known reasons, which can differ between databases.
+A login can only read Query Store in databases that it can connect to.
 
 
 **Fix**
 
-Verify the server permission and the login's access to each named database. Check for an explicit
-denial such as `DENY VIEW DATABASE STATE` even if a database user exists. Follow
-[Give access to Query Store history](#give-access-to-query-store-history) to create any missing users.
+Check whether the mapped user or a role has a `DENY CONNECT` in the database. A server grant cannot
+override it. If the login already has `CONNECT ANY DATABASE`, check the denial and database availability.
+In an availability group, also check whether the replica accepts reads. SQL Server can report the same
+lack of access in either case, even with a server grant.
+
+For a login without a database user or an explicit denial, choose the intended scope.
+
+- `GRANT CONNECT ANY DATABASE` lets the login connect to every database, including new ones.
+- `CREATE USER` maps the login in one database. Run it only where a new mapping is needed.
+
+These commands do not grant table access themselves. Check the permissions inherited from `public`.
+
+
+#### `The login netdata_user is denied VIEW DATABASE STATE in YourDatabaseName. Run in that database as an administrator: GRANT VIEW DATABASE STATE TO [netdata_user];`
+
+**When**
+
+Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
+as the message about missing access.
+
+
+**Cause**
+
+Someone ran `DENY VIEW DATABASE STATE` in that database, for the login or for a role that it belongs to. A
+`DENY` in a database is stronger than a grant on the server.
+
+
+**Fix**
+
+For a direct denial, the statement names the mapped database user, which can differ from the login.
+Check the mapping and run the statement in the named database. If Netdata cannot confirm a direct
+denial, it omits the command. Check the user's permissions and roles. A grant to a user cannot override
+a denial inherited from a role.
 
 
 #### `Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`
 
 **When**
 
-Opening `query-history` in the dashboard; the response is HTTP 503.
+Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503.
 
 
 **Cause**
@@ -1771,12 +2618,34 @@ Run the statement from the message in each database whose queries you want to se
 moment; earlier queries cannot be recovered.
 
 
-#### `No data from databases on an availability replica that does not allow reads: YourDatabaseName`
+#### `No data from databases on an availability replica: YourDatabaseName. Check whether the replica allows reads and whether the login netdata_user has a DENY CONNECT.`
 
 **When**
 
-Opening `query-history` in the dashboard; the response is HTTP 503. The message can also say that the
-databases are not online, or are in single-user mode.
+Opening `top-queries`, `query-history`, `query-plan` or `plan-history` in the dashboard, in the same places
+as the message about missing access.
+
+
+**Cause**
+
+SQL Server reports the same lack of access during a role change, on a secondary that rejects reads
+and when the database denies the login access. A denial can apply even on the primary.
+
+
+**Fix**
+
+Check whether the replica accepts reads. If necessary, connect to the primary or a readable secondary.
+Check the mapped user and its roles for `DENY CONNECT` before granting access. The message offers
+`GRANT CONNECT ANY DATABASE` only if the login lacks it. Use it only if the login needs server-wide
+access.
+
+
+#### `No data from databases that are not online: YourDatabaseName`
+
+**When**
+
+Opening `query-history`, `query-plan` or `plan-history` in the dashboard; the response is HTTP 503. The
+message can also say that the databases are in single-user or restricted-user mode.
 
 
 **Cause**
@@ -1786,8 +2655,27 @@ Query Store is on in the databases that the message names, but none of them can 
 
 **Fix**
 
-For an availability group, open the Function on the primary, or allow reads on the secondary. Bring the other
-databases online, or set them back to `MULTI_USER`.
+Bring the databases online, or set them back to `MULTI_USER`.
+
+
+#### `Query Store does not have this query, or not anymore`
+
+**When**
+
+Opening `query-plan` or `plan-history` for one query, from a row or a saved link; the response is HTTP 404.
+The message can also say that the query does not have this plan.
+
+
+**Cause**
+
+Query Store deleted the query or the plan, because it was older than the retention period (30 days by
+default) or because Query Store came near its size limit. The database can also be renamed or dropped.
+
+
+**Fix**
+
+Select the query again in the Query list, or open it from a fresh row of Top Queries or Query History. To
+keep plans longer, raise `STALE_QUERY_THRESHOLD_DAYS` or `MAX_STORAGE_SIZE_MB` of Query Store.
 
 
 #### A query that ran is missing from Query History
@@ -1824,79 +2712,64 @@ FROM sys.database_query_store_options;
 Adjust them as described in [Record more detail](#record-more-detail).
 
 
-#### `running-queries requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`
-
-**When**
-
-Opening `running-queries` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the
-message names `VIEW SERVER PERFORMANCE STATE`.
-
+#### Blocking History and Session History are not in the list of Functions, or return `There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.`
 
 **Cause**
 
-The monitoring login lacks the server-level state permission. The same grant feeds the metrics.
+No job of this Agent has recorded sessions. Session history is off by default.
 
 
 **Fix**
 
-Run the `GRANT` statement from the message as an administrator.
+Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
+job has started.
 
 
-#### `deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`
-
-**When**
-
-Opening `deadlock-info` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
-names `VIEW SERVER PERFORMANCE STATE`.
-
+#### Blocking History shows `Not recorded` rows
 
 **Cause**
 
-Reading the `system_health` Extended Events session needs the server-level state permission the message
-names.
+The `Note` explains what is missing and which reports were available for the interval.
+
+- The 200-row limit left out some blockers, or part of a sample is no longer stored.
+- The Agent or the job did not run, or the sample failed.
+- The time is before session history was turned on, or its history was deleted to stay within the limits.
+- The Extended Events session does not exist, does not run, or started after that time.
+- The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
+- Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
+  filter or has dropped events, or its files or the stored history have reached their limits.
+- The history could not be written, for example because the disk was full. The Netdata log has the reason.
+  Recording goes on by itself when there is free space.
+- A file of the history was damaged, for example by a power failure. Netdata goes on without the samples in
+  that file, and its log names the file.
+- Netdata cannot read a file of the history, for example because of its permissions. Its log names the
+  file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
+  than `functions.session_history.retention.max_duration`.
 
 
 **Fix**
 
-Run the `GRANT` statement from the message as an administrator.
+Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
+that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
 
 
-#### `error-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`
+#### `error-info not enabled: The event session netdata_errors was not found. The event session system_health was not found.`
 
 **When**
 
-Opening `error-info` in the dashboard; the response is HTTP 403. The message names `VIEW SERVER PERFORMANCE
-STATE` on SQL Server 2022 and later.
+Opening `error-info` in the dashboard; the response is HTTP 503. The message gives the reason for each
+session, for example that it writes no event file.
 
 
 **Cause**
 
-Reading the Extended Events session target needs the state permission the message names, at the scope of
-the session.
+Netdata can read neither the event session named by `functions.error_info.session_name` nor the built-in
+`system_health` session.
 
 
 **Fix**
 
-Run the `GRANT` statement from the message as an administrator.
-
-
-#### `error-info not enabled: Extended Events session not found or event_file target missing`
-
-**When**
-
-Opening `error-info` in the dashboard; the response is HTTP 503. With `functions.error_info.use_ring_buffer`
-set, the message ends in `ring_buffer target missing`.
-
-
-**Cause**
-
-No Extended Events session named by `functions.error_info.session_name` exists with the expected target,
-and no `system_health` fallback is available.
-
-
-**Fix**
-
-Create the session as described in the `error-info` prerequisites under Live Data, or set
+Create the session as described in the prerequisites of [Error Info](#error-info), or set
 `functions.error_info.session_name` to the name of an existing session and
 `functions.error_info.use_ring_buffer` to match its target.
 
@@ -1920,7 +2793,7 @@ the server itself does not answer, for example because blocked requests use all 
 Raise `functions.<name>.timeout`. For `top-queries`, lower `functions.top_queries.time_window_days` or
 `functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create
 the dedicated session from the prerequisites so the read stays within its small rollover files instead of
-the `system_health` history.
+the `system_health` history. If you created it before it had a filter, run the upgrade command.
 
 When `running-queries` times out because of blocked requests, find and end the blocking session through
 SQL Server's [dedicated administrator connection](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/diagnostic-connection-for-database-administrators),

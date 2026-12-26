@@ -43,6 +43,7 @@ Current ownership map:
 | Public API contracts | `interfaces.go`, `types.go`, `options.go`, `read_options.go`, `errors.go`, `host_scope.go` |
 | Shared store model and series helpers | `store_model.go`, `descriptor_model.go`, `series_helpers.go`, `identity.go`, `retention.go` |
 | Collector store facade, cycle commit, descriptor lifecycle | `collector_store.go`, `collector_cycle.go`, `collector_scalar.go`, `collector_retention.go`, `descriptor_resolution.go`, `descriptor_registry.go`, `descriptor_schema.go` |
+| Snapshot gauge admission, rows, detection | `fixed.go`, `membership.go`, `check_snapshot.go` |
 | Runtime store, immediate writes, overlay snapshots | `runtime_store.go`, `runtime_model.go`, `runtime_write.go`, `runtime_commit.go` |
 | Write API, meters, Vec, instruments | `backend.go`, `meter.go`, `vec.go`, `vec_cache.go`, `vec_factory.go`, `vec_handles.go`, `gauge.go`, `counter.go`, `histogram.go`, `summary.go`, `summary_sketch.go`, `stateset.go`, `measureset.go`, `measureset_normalize.go`, `measureset_store.go`, `seeded.go` |
 | Labels, label sets, metadata, validation | `labels.go`, `labelset.go`, `meta.go`, `value_validation.go` |
@@ -100,8 +101,9 @@ Key properties that fall out of this shape:
 
 ## The Collect Cycle
 
-JobV2 opens a cycle around `Collect`. A `CollectorV2` implementation can bind handles during setup, but writing
-an observation outside an active cycle panics. The runtime owns the following transitions.
+JobV2 opens a cycle around `Collect`. A `CollectorV2` implementation can bind handles during setup. Writing samples
+outside an active cycle panics. [CheckSnapshot](#learning-membership-during-check) can learn membership without
+writing samples. The runtime owns the following transitions.
 
 | Phase   | Action                                                                                         |
 |---------|------------------------------------------------------------------------------------------------|
@@ -363,8 +365,9 @@ A present field with no numeric observation keeps its identity. Snapshot gauges 
 flattened scalar reads preserve it, and chartengine emits an empty value for that dimension. Available siblings remain
 visible. This applies to both integer and float fields: `Float` controls finite output formatting, not availability.
 
-An all-NaN snapshot still publishes the family. Autogen creates or retains the grouped chart and all its declared
-dimensions, including on the first snapshot. Repeating that snapshot keeps the fields observed without replaying old
+An all-NaN point written with `ObservePoint` or `ObserveFields` still publishes the family.
+Autogen creates or retains the grouped chart and all its declared dimensions, including on the first snapshot.
+Repeating that snapshot keeps the fields observed without replaying old
 values. Omitting the family write instead follows normal snapshot freshness and configured series/chart expiry.
 The collector chooses which behavior matches its source; empty observation windows need not mean the family is gone.
 
@@ -375,6 +378,73 @@ Summary quantile values have their own existing NaN contract.
 Authored selectors can select each flattened field. If multiple label instances contribute to one rendered dimension,
 the existing [chart aggregation rules](../../plugin/framework/charttpl/README.md#aggregation) apply: sum/avg propagate
 NaN, while min/max ignore it when a finite contributor exists. Availability does not make percentiles mergeable.
+
+### Optional and expected observations
+
+Use these methods on a snapshot measure-set gauge when an entire reading can be missing. Bind the handle once.
+A non-nil map must contain exactly the declared keys. Use NaN for an unavailable field and zero for a measured zero.
+
+| Observation | Before the first reading | After admission |
+|---|---|---|
+| `ObserveOptional(fields)` | A finite field admits the family. Nil or all NaN stays silent. | Nil emits gaps for all fields. A map replaces the whole point. |
+| `ObserveExpected(fields)` | Admits immediately, even with nil or all NaN. | Same as optional. |
+| No call | Silent | Silent |
+
+Admission belongs to the handle, including its bound labels and scope. A new handle starts fresh. A Vec can
+reuse a handle for a label tuple. Ordinary `ObservePoint` and `ObserveFields` calls do not change admission.
+The first admission is visible to further calls on that handle in the same transaction. An abort or failed commit
+rolls it back. A rejected chart plan after store commit leaves admission intact, so the first delivered update
+can be blank. Output limits count unavailable series too.
+
+For an `absolute` dimension, an empty reading breaks interpolation even between storage boundaries.
+If the job skips the entire chart, the Agent can still interpolate between valid readings.
+
+### Rows with changing membership
+
+For changing entities, construct one group on a store-backed snapshot meter in setup. During each collection,
+add readings and indicate what the source established about missing keys.
+
+```go
+// Setup
+ages := metrix.NewRows[string](meter, "backup", "full")
+
+// Collect
+for _, db := range databases {
+    ages.Add(db.Name, map[string]float64{"full": db.Seconds}, metrix.Label{Key: "database", Value: db.Name})
+}
+ages.EndPoll(3)
+```
+
+- `Add` captures the fields immediately. A nil map means present without a reading. The last call for a key wins.
+  The first labels stay bound until retirement. Use stable keys with reflexive equality and unique label sets.
+  `Known` reports only committed membership, including during a poll.
+- `EndListing(true)` replaces the inventory. `EndListing(false)` admits and retires nothing. It updates known keys
+  and emits gaps for missing known keys. Use a partial listing when a source cannot establish membership.
+- `EndPoll(n)` counts consecutive committed absences. With `n = 3`, two misses emit gaps and the third retires
+  the key without another update. A present key resets its count. Chart expiry still follows the template.
+
+Use one writer per group. Finish an empty result too. Omitting the group entirely leaves it unchanged and silent.
+An unfinished group or two retained keys with the same canonical labels reject the whole transaction. Retirement
+removes membership even if the store still retains older samples. Normalize source keys consistently with labels.
+
+### Learning membership during Check
+
+When detection already reads the source, reuse its result without publishing probe samples.
+
+```go
+func (c *Collector) Check(ctx context.Context) error {
+    return metrix.CheckSnapshot(ctx, c.MetricStore(), c.readSnapshot, c.observeSnapshot)
+}
+```
+
+The callbacks run synchronously with exclusive use of the owning store. The read returns a snapshot and an error.
+A read failure skips observation. The observer returns an error and may use the two admission methods and Rows.
+Keep ordinary sample writes in `Collect`. A successful Check may establish applicability and replace a complete
+listing. `EndPoll` can discover keys during Check but never advances or resets misses. Errors, cancellation and
+panics discard staged changes. Check does not publish samples or advance collection clocks.
+
+These methods extend the `SnapshotMeasureSetGauge` interface. External implementations must implement both new
+methods. `NewRows` requires a metrix gauge backed by a collector store, and `CheckSnapshot` requires that store.
 
 ### Schema example
 
@@ -548,6 +618,7 @@ For a complete collector integration pattern (cycle management, error handling),
 | Descriptor eviction | One O(descriptor-universe) sweep at commit after retention, skipped when a stable scalar commit proves all registered names are live; `instrumentZeroSince` tracks idle-since on the successful-commit clock. |
 | Runtime commit | Overlay/compaction strategy with its own retention pruning; a single-write overlay holds its series inline, and a batch publishes one overlay for all its writes. |
 | Collector read projection | One failure-safe lazy flattened view per exact published snapshot; concurrent first users synchronize on one complete build. A snapshot holding only gauge and counter series is its own flattened view (same series, collect meta and index); any other snapshot gets a flattened projection. |
+| Flattened measure sets | Repeated rows can share field descriptors within a projection. A weak hint permits reuse of immutable field identities when every parent identity and descriptor still matches. Sample values, metadata and counter state always come from the current snapshot. |
 | Iteration | Immutable per-scope name indexes keep scoped traversal independent of foreign series. A stable scalar commit supplies the exact order. Otherwise the canonical index builder tries the previous snapshot's scalar order, validates keys and positions, and sorts if the hint is missing or invalid. It drops the hint after building the index. |
 | Identity | The host scope key, metric name and canonical labels determine the `SeriesIdentity` hash. |
-| Committed series layout | A series keeps its ID, key, name, labels and host scope in an immutable identity that every committed generation of the series shares, so a commit's clone of a written series copies only its values; a host scope refresh gives the series a new identity. Histogram, summary, StateSet and MeasureSet state lives in a separate aggregates value: gauge and counter series share one read-only empty value, and a non-scalar series owns its own, copied into every clone in the clone's allocation. Normalized StateSet maps are immutable across snapshots. Each observation builds a private map and each typed read returns a copy. |
+| Committed series layout | A series keeps its ID, key, name, labels and host scope in an immutable identity that every committed generation of the series shares, so a commit's clone of a written series copies only its values; a host scope refresh gives the series a new identity. Single-field snapshot gauge sets keep their typed descriptor and store the reading in the scalar slot. Larger snapshot gauge sets take ownership of the staged point on commit. Other aggregate state is copied when needed. Normalized StateSet maps are immutable across snapshots. Each observation builds a private map and each typed read returns a copy. |

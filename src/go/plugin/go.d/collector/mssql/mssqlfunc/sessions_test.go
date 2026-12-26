@@ -488,6 +488,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 		{1, false, "  SELECT 1;\n"},
 		{2, false, "\n" + strings.Repeat("x", maxQueryTextLength)},
 		{3, false, strings.Repeat("界", 1500)},
+		{5, false, "(@a int /* first */, @b int)\r\nSELECT @a"},
 	}))
 	mock.ExpectQuery("dm_exec_sql_text").WithArgs(second...).WillReturnRows(rowsOf(3, [][]driver.Value{
 		{0, false, "SELECT 2"},
@@ -515,6 +516,9 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 			sql: strings.Repeat("界", (maxQueryTextLength-3)/3) + "...",
 		},
 		"dropped by the server": {},
+		"parameters": {
+			sql: "SELECT @a",
+		},
 		"second batch": {
 			sql: "SELECT 2",
 		},
@@ -526,6 +530,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 		"too long":              rows[2].text,
 		"multibyte":             rows[3].text,
 		"dropped by the server": rows[4].text,
+		"parameters":            rows[5].text,
 		"second batch":          rows[sessionTextBatch].text,
 		"no handle":             none.text,
 	})

@@ -1031,8 +1031,8 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 		start := now.Add(-time.Hour)
 		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
 			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0))
-		mock.ExpectQuery("sys.server_event_sessions").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
-			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel"))
+		mock.ExpectQuery("sys.server_event_sessions").WillReturnRows(sqlmock.NewRows(make([]string, 9)).
+			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel", "blocked"))
 		// The batch times out, then the oldest gap times out on its own.
 		for range 2 {
 			mock.ExpectQuery("fn_xe_file_target_read_file").WillDelayFor(time.Minute).WillReturnRows(sqlmock.NewRows(make([]string, 3)))

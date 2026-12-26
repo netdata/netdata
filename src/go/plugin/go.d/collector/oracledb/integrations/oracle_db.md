@@ -474,8 +474,11 @@ sessions of the database or container the job connects to.
 
 Lists the SQL statements in the shared pool with the highest totals, from
 [V$SQLSTATS](https://docs.oracle.com/en/database/oracle/oracle-database/23/refrn/V-SQLSTATS.html): executions,
-elapsed and CPU time, buffer gets, disk reads, and rows processed since each statement was loaded. Use it to
-find the statements that cost the most time or I/O, and those run so often that small savings add up.
+elapsed and CPU time, buffer gets, disk reads, and rows processed. Use it to find the statements that cost the
+most time or I/O, and those run so often that small savings add up.
+
+Each row counts since Oracle loaded that statement into the shared pool, so the start differs from row to row,
+and `V$SQLSTATS` does not tell when it was. The time picker of the dashboard does not change it.
 
 
 | Aspect | Description |
@@ -495,7 +498,7 @@ No additional configuration is required.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Oracle DB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. | yes | totalTime |  |
+| Sort By | select | The column that ranks the statements; the highest are returned, up to `functions.top_queries.limit`. | yes | totalTime |  |
 
 #### Returns
 
@@ -543,7 +546,7 @@ No additional configuration is required.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Oracle DB collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the sessions, highest first. Elapsed time shows the longest-running statements first. | yes | lastCallMs |  |
+| Sort By | select | The column that ranks the sessions, highest first. Elapsed time shows the longest-running statements first. | yes | lastCallMs |  |
 
 #### Returns
 

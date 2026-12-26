@@ -178,7 +178,6 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Login Time"])
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Transaction Start"])
 				assert.Equal(t, tc.elapsed.Milliseconds(), rows.byApp["holder"]["Duration"])
-				assert.Equal(t, tc.elapsed, lab.oldestTransaction(t, db))
 			})
 		}
 	})
@@ -296,7 +295,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 			"parameterized statement": {
 				statement: "UPDATE dbo.t SET v = @v WHERE id = 30",
 				args:      []any{sql.Named("v", 8)},
-				want:      "(@v bigint)UPDATE dbo.t SET v = @v WHERE id = 30",
+				want:      "UPDATE dbo.t SET v = @v WHERE id = 30",
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -331,13 +330,13 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 			"plain": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "WAITFOR DELAY '00:00:20';",
 			},
 			"secret": {
 				Status:       "suspended",
 				WaitType:     "WAITFOR",
-				WaitCategory: "OTHER",
+				WaitCategory: "User Wait",
 				Query:        "-- Text not available: the module is encrypted",
 			},
 		}, lab.call(t, "").blocking("plain", "secret"))
@@ -398,9 +397,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 40")
 		lab.waitBlocked(t, waiter)
 
-		permission := newRouter(&testDeps{
-			info: lab.info,
-		}, logger.New(), FunctionsConfig{}).serverStatePermission()
+		permission := lab.info.serverStatePermission()
 		granted, refused := lab.newLogin(t), lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
 
@@ -419,11 +416,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 
 		response = lab.callAs(t, refused.db, "")
 		assert.Equal(t, 403, response.Status)
-		assert.Equal(t, fmt.Sprintf(
-			"running-queries requires %s permission. Grant with: GRANT %s TO [netdata_user];",
-			permission,
-			permission,
-		), response.Message)
+		assert.Equal(t, missingServerPermission(refused.name, permission), response.Message)
 	})
 
 	// The longest wait comes first and its blocker, which does not wait, last.

@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	mssqldb "github.com/microsoft/go-mssqldb"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
@@ -178,7 +180,7 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			handler := mssqlfunc.NewRouter(functionDeps{
 				collector: c,
 			}, c.Logger, c.Functions)
-			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(15, 26, test.metricsVersion, 3))
+			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, test.metricsVersion, 3))
 			require.NoError(t, runCycle(t, c, t.Context(), c.collectSessions))
 			snapshot := c.currentServerInfo()
 			require.Equal(t, test.metricsVersion, snapshot.version)
@@ -198,6 +200,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 
 			expectProbe()
 			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errors.New("permission denied"))
+			sessionsMock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs(test.permission).
+				WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 			response = callFunction(t.Context(), handler, "running-queries")
 			assert.Equal(t, 403, response.Status, response.Message)
 			assert.Contains(t, response.Message, "GRANT "+test.permission+" TO")
@@ -244,6 +248,8 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 			mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
 			if tc.edition == 3 {
 				mock.ExpectQuery("FROM sys.server_event_sessions").WillReturnError(errors.New("permission denied"))
+				mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs("VIEW SERVER STATE").
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 			}
 			handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
 			resp := callFunction(t.Context(), handler, "deadlock-info")
@@ -266,13 +272,88 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
 	mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("system_health", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)).AddRow(time.Now(), 0, "health", true, false, time.Now(), 0, nil, "system_health"))
 	mock.ExpectQuery("FROM sys.server_event_sessions").WithArgs("netdata_deadlocks", "xml_deadlock_report").
-		WillReturnRows(sqlmock.NewRows(make([]string, 8)))
+		WillReturnRows(sqlmock.NewRows(make([]string, 9)))
 	mock.ExpectQuery("WHERE f.object_name").WillReturnError(driver.ErrBadConn)
 	resp := callFunction(t.Context(), handler, "deadlock-info")
 	assert.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
 	assert.Zero(t, db.Stats().InUse)
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
+	change := time.Now().Add(-10 * time.Minute)
+	broken := mssqldb.Error{
+		Number:  824,
+		Class:   24,
+		Message: "SQL Server detected a logical consistency-based I/O error",
+	}
+	for name, tc := range map[string]struct {
+		textsError error
+		wantStatus int
+		wantText   string
+	}{
+		// The error of the first database ends its connection. The second database must not need that connection.
+		"a database that breaks its connection": {
+			wantStatus: 200,
+			wantText:   "SELECT 1",
+		},
+		// The query IDs from the first statement for a database mean nothing on another server.
+		"no other connection between the statements for a database": {
+			textsError: driver.ErrBadConn,
+			wantStatus: 500,
+			wantText:   driver.ErrBadConn.Error(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			c := New()
+			c.functionDB = db
+			handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+			// Each connection starts with a look at the server.
+			connect := func() {
+				mock.ExpectQuery("SERVERPROPERTY").
+					WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
+			}
+			connect()
+			mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("FROM sys.databases").WillReturnRows(
+				sqlmock.NewRows([]string{
+					"name", "online", "is_reserved", "on_replica", "is_on", "is_closed", "lacks", "login", "has_server_permission",
+					"connects_to_any",
+				}).
+					AddRow("broken", true, false, false, true, false, nil, "monitoring", true, false).
+					AddRow("shop", true, false, false, true, false, nil, "monitoring", true, false),
+			)
+			connect()
+			mock.ExpectQuery("query_store_runtime_stats").WillReturnError(broken)
+			connect()
+			runs := sqlmock.NewRows(make([]string, 13))
+			for i, end := range []time.Time{change.Add(-time.Minute), change} {
+				runs.AddRow(1, fmt.Sprint("shape ", i), i, 1, end, end, 1, 1, 1, 1.0, 1.0, 1.0, 1.0)
+			}
+			mock.ExpectQuery("query_store_runtime_stats").WillReturnRows(runs)
+			texts := mock.ExpectQuery("query_store_query_text")
+			if tc.textsError != nil {
+				texts.WillReturnError(tc.textsError)
+			} else {
+				texts.WillReturnRows(sqlmock.NewRows(make([]string, 5)).AddRow(1, "0xAA", "SELECT 1", "", 1))
+			}
+
+			resp := callFunction(t.Context(), handler, "plan-history")
+
+			assert.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message+fmt.Sprint(resp.Data), tc.wantText)
+			if tc.wantStatus == 200 {
+				assert.Contains(t, fmt.Sprint(resp.Data), broken.Message)
+			}
+			assert.Zero(t, db.Stats().InUse)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }

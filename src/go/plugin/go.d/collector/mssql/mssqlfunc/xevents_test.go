@@ -3,151 +3,35 @@
 package mssqlfunc
 
 import (
-	"context"
-	"database/sql"
 	"testing"
+	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-func TestResolveMSSQLXEventReadTarget_EventFileUsesConfiguredFilename(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	// The on-disk name deliberately differs from the session name.
-	mock.ExpectQuery("server_event_session_fields").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Logs\nd_err.xel`))
-
-	router := newTestRouter(db)
-
-	target, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.True(t, available)
-	assert.Equal(t, `C:\Logs\nd_err_0_*.xel`, target.filePath)
-	assert.Equal(t, `nd_err_0_`, target.filePrefix)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestResolveMSSQLXEventReadTarget_EventFileMissingSession(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").WillReturnError(sql.ErrNoRows)
-
-	router := newTestRouter(db)
-
-	target, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.False(t, available)
-	assert.Empty(t, target.filePath)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestResolveMSSQLXEventReadTarget_RingBufferRequiresRunningSession(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("dm_xe_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-
-	router := newTestRouter(db)
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	target, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.True(t, available)
-	assert.Empty(t, target.filePath, "ring buffer reads must not carry a file path")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestResolveMSSQLXEventReadTarget_AzureSQLDatabaseUsesDatabaseCatalog(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("database_event_session_fields").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow("https://storage.example/events/netdata_errors.xel"))
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
+func TestRecordedTimeRange_ExclusiveUpperBound(t *testing.T) {
+	now := time.Unix(1800000000, 500000000)
+	for name, tc := range map[string]struct {
+		args   []string
+		before time.Time
+	}{
+		"omitted":            {},
+		"through now":        {args: []string{"before:0"}},
+		"relative":           {[]string{"before:-1"}, time.Unix(1799999999, 0)},
+		"this second":        {[]string{"before:1800000000"}, time.Unix(1800000000, 0)},
+		"server clock ahead": {[]string{"before:1800000002"}, time.Unix(1800000002, 0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, err := funcapi.ParseRawParams(funcapi.RawMethodRequest{Args: tc.args})
+			require.NoError(t, err)
+			_, before, err := recordedTimeRange(params, now)
+			require.NoError(t, err)
+			assert.Equal(t, tc.before, before)
+		})
 	}
-
-	target, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.True(t, available)
-	assert.Equal(t, "https://storage.example/events/netdata_errors_0_", target.filePath)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestResolveMSSQLXEventReadTarget_AzureSQLDatabaseUsesDatabaseRingBufferDMVs(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("dm_xe_database_session_targets").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     12,
-		AzureSQLDatabase: true,
-	}
-	router.cfg.ErrorInfo.UseRingBuffer = true
-
-	_, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.True(t, available)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestResolveMSSQLXEventReadTarget_AzureSQLManagedInstanceUsesServerCatalog(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
-
-	mock.ExpectQuery("server_event_session_fields").
-		WillReturnRows(sqlmock.NewRows([]string{"file_path"}).AddRow(`C:\Logs\nd_err.xel`))
-
-	router := newTestRouter(db)
-	router.deps.(*testDeps).info = ServerInfo{
-		MajorVersion:     16,
-		AzureSQLDatabase: false,
-	}
-
-	target, available, err := router.resolveMSSQLXEventReadTarget(
-		context.Background(),
-		"netdata_errors",
-		router.cfg.ErrorInfo.UseRingBuffer,
-	)
-	require.NoError(t, err)
-	assert.True(t, available)
-	assert.Equal(t, `C:\Logs\nd_err_0_*.xel`, target.filePath)
-	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestEventFileReadTarget(t *testing.T) {

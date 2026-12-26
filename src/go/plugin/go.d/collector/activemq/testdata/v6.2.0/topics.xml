@@ -1,0 +1,66 @@
+<topics>
+
+<topic name="ActiveMQ.Advisory.MasterBroker ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="1"
+         dequeueCount="0"/>
+
+</topic>
+
+<topic name="ActiveMQ.Advisory.Connection ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="5"
+         dequeueCount="0"/>
+
+</topic>
+
+<topic name="ActiveMQ.Advisory.Consumer.Topic.prices ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="1"
+         dequeueCount="0"/>
+
+</topic>
+
+<topic name="ActiveMQ.Advisory.Consumer.Queue.orders.eu ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="1"
+         dequeueCount="0"/>
+
+</topic>
+
+<topic name="prices ">
+
+  <stats size="0"
+         consumerCount="1"
+         enqueueCount="8"
+         dequeueCount="3"/>
+
+</topic>
+
+<topic name="ActiveMQ.Advisory.Topic ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="1"
+         dequeueCount="0"/>
+
+</topic>
+
+<topic name="ActiveMQ.Advisory.Queue ">
+
+  <stats size="0"
+         consumerCount="0"
+         enqueueCount="2"
+         dequeueCount="0"/>
+
+</topic>
+
+</topics>

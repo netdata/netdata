@@ -180,3 +180,12 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 		})
 	}
 }
+
+// The dashboard stacks the columns of a chart in one bar, so only a column that adds up to a total has a chart.
+func TestTopQueries_ChartsOnlyTotals(t *testing.T) {
+	for _, col := range decorateTopQueriesColumns(topQueriesColumns) {
+		if col.Chart != nil {
+			assert.Equal(t, funcapi.FieldSummarySum, col.Summary, col.Name)
+		}
+	}
+}

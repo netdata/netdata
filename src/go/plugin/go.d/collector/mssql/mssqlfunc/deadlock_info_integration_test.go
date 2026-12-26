@@ -25,7 +25,7 @@ import (
 func TestIntegration_DeadlockInfo(t *testing.T) {
 	lab := newSessionLab(t)
 	login := lab.newLogin(t)
-	permission := newRouter(&testDeps{info: lab.info}, logger.New(), FunctionsConfig{}).serverStatePermission()
+	permission := lab.info.serverStatePermission()
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, login.name))
 
 	eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")

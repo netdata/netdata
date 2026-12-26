@@ -147,10 +147,11 @@ type StagedJobHandle struct {
 // JobStager is the run-detached capability used by process-owned collector
 // candidates. It contains immutable creator and shared-method snapshots only.
 type JobStager struct {
-	modules  collectorapi.Registry
-	shared   map[string][]funcapi.FunctionConfig
-	attempts jobmgr.ProcessAttemptAuthority
-	epoch    uint64
+	modules     collectorapi.Registry
+	shared      map[string][]funcapi.FunctionConfig
+	attempts    jobmgr.ProcessAttemptAuthority
+	diagnostics jobmgr.DiagnosticObserver
+	epoch       uint64
 }
 
 func (c *Controller) JobStager() (*JobStager, error) {
@@ -166,10 +167,11 @@ func (c *Controller) JobStager() (*JobStager, error) {
 		shared[name] = slices.Clone(c.plans[functionOwner{name: name}].shared)
 	}
 	return &JobStager{
-		modules:  modules,
-		shared:   shared,
-		attempts: c.attempts,
-		epoch:    c.epoch,
+		modules:     modules,
+		shared:      shared,
+		attempts:    c.attempts,
+		diagnostics: c.diagnostics,
+		epoch:       c.epoch,
 	}, nil
 }
 
@@ -201,6 +203,7 @@ func (js *JobStager) StageJob(
 	}
 	if err := bundle.bindContainment(
 		js.attempts,
+		js.diagnostics,
 		js.epoch,
 		jobFunctionAttemptKey(js.epoch, job.FullName()),
 		candidateFunctionResource(job.FullName()),
@@ -361,7 +364,7 @@ func NewContainedControllerWithProviders(
 	providers []funcapi.ProcessFunctionProvider,
 	initial ...InitialRoute,
 ) (*Controller, *Catalog, error) {
-	plans, err := prepareContainedModulePlans(ctx, epoch, attempts, modules, providers)
+	plans, err := prepareContainedModulePlans(ctx, epoch, attempts, diagnostics, modules, providers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -909,7 +912,7 @@ func (c *Controller) buildJobGroups(
 		key.method = method.ID
 		ready := false
 		for _, bundle := range bundles {
-			if bundle.jobMethodReady(method.ID) {
+			if bundle.available(method.ID) {
 				ready = true
 				break
 			}

@@ -3,199 +3,106 @@
 package mssqlfunc
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestQueryColumns_HasRequiredColumns(t *testing.T) {
-	required := []string{"query", "totalTime", "calls"}
-
-	cs := queryColumnSet(queryColumns)
-	for _, id := range required {
-		assert.True(t, cs.ContainsColumn(id), "column %s should be defined", id)
-	}
-}
-
-func TestAvailableQueryColumns_PerSource(t *testing.T) {
-	// A SQL Server 2014 plan cache: no DOP and no memory grant columns.
-	planCache2014 := map[string]bool{
-		"query_hash": true, "execution_count": true,
-		"total_elapsed_time": true, "min_elapsed_time": true,
-		"total_worker_time": true, "total_rows": true,
-	}
-	queryStore := map[string]bool{
-		"count_executions": true, "avg_duration": true, "min_duration": true,
-		"stdev_duration": true, "avg_cpu_time": true, "avg_query_max_used_memory": true,
-	}
-
-	tests := map[string]struct {
-		source     statsSource
-		available  map[string]bool
-		want       []string
-		wantAbsent []string
-	}{
-		"query store keeps its stdev and memory columns": {
-			source:     statsSourceQueryStore,
-			available:  queryStore,
-			want:       []string{"calls", "totalTime", "avgTime", "minTime", "stdevTime", "avgCpu", "avgMemory"},
-			wantAbsent: []string{"lastTime", "avgReads", "avgDop"},
-		},
-		"plan cache offers only what the DMV exposes": {
-			source:     statsSourcePlanCache,
-			available:  planCache2014,
-			want:       []string{"calls", "totalTime", "avgTime", "minTime", "avgCpu", "avgRows"},
-			wantAbsent: []string{"stdevTime", "avgMemory", "avgDop", "avgLogBytes", "avgTempdb"},
-		},
-		"a source column set never leaks across sources": {
-			source:     statsSourcePlanCache,
-			available:  queryStore,
-			want:       []string{"queryHash", "query", "database"},
-			wantAbsent: []string{"calls", "totalTime", "avgCpu"},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			cols := availableQueryColumns(queryColumns, test.source, test.available)
-			got := make(map[string]bool, len(cols))
-			for _, col := range cols {
-				got[col.Name] = true
-			}
-			// Identity columns are computed, never probed, so they are always offered.
-			for _, id := range []string{"queryHash", "query", "database"} {
-				assert.True(t, got[id], "identity column %s must always be present", id)
-			}
-			for _, id := range test.want {
-				assert.True(t, got[id], "expected column %s", id)
-			}
-			for _, id := range test.wantAbsent {
-				assert.False(t, got[id], "unexpected column %s", id)
-			}
-		})
-	}
-}
-
-func TestScanQueryRows(t *testing.T) {
-	makeCols := func() []queryColumn {
-		return []queryColumn{
-			{ColumnMeta: funcapi.ColumnMeta{
-				Name: "query",
-				Type: funcapi.FieldTypeString,
-			}},
-			{ColumnMeta: funcapi.ColumnMeta{
-				Name: "calls",
-				Type: funcapi.FieldTypeInteger,
-			}},
-			{ColumnMeta: funcapi.ColumnMeta{
-				Name: "totalTime",
-				Type: funcapi.FieldTypeDuration,
-			}},
-			{ColumnMeta: funcapi.ColumnMeta{
-				Name: "ignored",
-				Type: funcapi.FieldTypeBoolean,
-			}},
+// A server that lacks a column of SQL Server must not get a query for it.
+func TestQueryColumns_FollowTheServer(t *testing.T) {
+	ids := func(cols []queryColumn) []string {
+		ids := make([]string, len(cols))
+		for i, col := range cols {
+			ids[i] = col.id
 		}
+		return ids
 	}
 
-	t.Run("scans values and truncates query text", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	t.Run("Query Store without waits", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
+		defer db.Close()
+		expectQueryHistoryDatabases(mock, "it's ]")
+		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery(`SELECT TOP 0 \* FROM \[it's \]\]\]\.sys\.query_store_runtime_stats`).
+			WillReturnRows(sqlmock.NewRows([]string{"Count_Executions", "avg_duration", "stdev_duration", "avg_dop"}))
 
-		query := "SELECT scan"
-		longQuery := strings.Repeat("q", maxQueryTextLength+256)
-		mock.ExpectQuery(query).
-			WillReturnRows(sqlmock.NewRows([]string{"query", "calls", "totalTime", "ignored"}).
-				AddRow(longQuery, int64(7), float64(12.5), "x"))
+		_, cols, err := openQueryHistory(t.Context(), newTestRouter(db).queryStore, topQueriesName, queryColumns)
 
-		rows, err := db.QueryContext(context.Background(), query)
 		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-
-		data, err := scanQueryRows(rows, makeCols())
-		require.NoError(t, err)
-		require.Len(t, data, 1)
-		require.Len(t, data[0], 4)
-
-		s, ok := data[0][0].(string)
-		require.True(t, ok)
-		assert.Len(t, s, maxQueryTextLength)
-		assert.EqualValues(t, 7, data[0][1])
-		assert.EqualValues(t, 12.5, data[0][2])
-		assert.Nil(t, data[0][3])
-		assert.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, []string{
+			"queryHash", "query", "totalTime", "calls", "database", "avgTime", "stdevTime", "avgDop",
+		}, ids(cols))
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("null values use typed defaults", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	t.Run("Azure SQL Database", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
+		defer db.Close()
+		mock.ExpectQuery("sys.database_query_store_options").
+			WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("shop"))
+		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT TOP 0 \* FROM sys\.query_store_runtime_stats`).
+			WillReturnRows(sqlmock.NewRows([]string{"count_executions"}))
+		router := newTestRouter(db)
+		router.deps.(*testDeps).info = ServerInfo{
+			MajorVersion:     12,
+			AzureSQLDatabase: true,
+		}
 
-		query := "SELECT nulls"
-		mock.ExpectQuery(query).
-			WillReturnRows(sqlmock.NewRows([]string{"query", "calls", "totalTime", "ignored"}).
-				AddRow(nil, nil, nil, nil))
+		_, cols, err := openQueryHistory(t.Context(), router.queryStore, topQueriesName, queryColumns)
 
-		rows, err := db.QueryContext(context.Background(), query)
 		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-
-		data, err := scanQueryRows(rows, makeCols())
-		require.NoError(t, err)
-		require.Len(t, data, 1)
-		assert.Equal(t, "", data[0][0])
-		assert.EqualValues(t, 0, data[0][1])
-		assert.EqualValues(t, 0.0, data[0][2])
-		assert.Nil(t, data[0][3])
-		assert.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, []string{"queryHash", "query", "totalLockWait", "calls", "database"}, ids(cols))
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("scan error is returned", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	t.Run("plan cache", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
+		defer db.Close()
+		mock.ExpectQuery("dm_exec_query_stats").WillReturnRows(sqlmock.NewRows([]string{
+			"query_hash", "execution_count", "total_worker_time", "min_worker_time", "total_rows", "avg_duration",
+		}))
 
-		query := "SELECT mismatch"
-		mock.ExpectQuery(query).
-			WillReturnRows(sqlmock.NewRows([]string{"query"}).AddRow("x"))
+		cols, err := newPlanCache(&testDeps{
+			db: db,
+		}).columns(t.Context(), queryColumns)
 
-		rows, err := db.QueryContext(context.Background(), query)
 		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-
-		_, err = scanQueryRows(rows, makeCols())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "row scan failed")
-		assert.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, []string{
+			"queryHash", "query", "totalCpu", "calls", "database", "avgCpu", "minCpu", "avgRows",
+		}, ids(cols))
 	})
+}
 
-	t.Run("rows iteration error is returned", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
+func TestScanQueryColumns(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	cols := []queryColumn{
+		queryColumns[queryColumnIndex(queryColumns, "query")],
+		queryColumns[queryColumnIndex(queryColumns, "totalTime")],
+		queryColumns[queryColumnIndex(queryColumns, "calls")],
+	}
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"query", "totalTime", "calls", "lastPlan"}).
+		AddRow(strings.Repeat("q", maxQueryTextLength+1), 12.5, 7, 3).
+		AddRow("(@a int"+strings.Repeat(",@b decimal(18,2)", 500)+")SELECT 1", 2.5, 1, 4).
+		AddRow(nil, nil, nil, nil))
+	rows, err := db.Query("SELECT")
+	require.NoError(t, err)
+	defer rows.Close()
 
-		query := "SELECT rowerr"
-		rerr := errors.New("row iteration failed")
-		mock.ExpectQuery(query).
-			WillReturnRows(sqlmock.NewRows([]string{"query", "calls", "totalTime", "ignored"}).
-				AddRow("ok", int64(1), float64(1), nil).
-				AddRow("bad", int64(2), float64(2), nil).
-				RowError(1, rerr))
+	data, err := scanQueryColumns(rows, cols, 1)
 
-		rows, err := db.QueryContext(context.Background(), query)
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-
-		_, err = scanQueryRows(rows, makeCols())
-		require.Error(t, err)
-		assert.ErrorIs(t, err, rerr)
-		assert.NoError(t, mock.ExpectationsWereMet())
-	})
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{
+		{strings.Repeat("q", maxQueryTextLength-3) + "...", 12.5, int64(7), int64(3)},
+		{"SELECT 1", 2.5, int64(1), int64(4)},
+		{nil, nil, nil, int64(0)},
+	}, data)
 }

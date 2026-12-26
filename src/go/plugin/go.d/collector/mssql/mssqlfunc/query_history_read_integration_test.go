@@ -36,7 +36,8 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		queryStoreReader: &queryStoreReader{
 			store: newQueryStore(&testDeps{
 				db: queryStoreFixture{
-					DB: db,
+					DB:   db,
+					rows: queryHistorySQLFixture,
 				},
 			}),
 			databases: []queryStoreDatabase{
@@ -51,7 +52,7 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 		if slices.Contains([]string{
 			"query", "firstExecution", "lastExecution", "intervalStart", "intervalEnd", "calls",
 			"totalTime", "totalCpu", "totalReads", "totalWait", "totalLockWait",
-		}, col.Name) {
+		}, col.id) {
 			cols = append(cols, col)
 		}
 	}
@@ -75,8 +76,8 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	}
 	row := func(first, last, start, end string, v totals) []any {
 		return []any{
-			at(first).UnixMilli(), at(last).UnixMilli(), at(start).UnixMilli(), at(end).UnixMilli(),
-			v.calls, v.elapsed, v.cpu, v.reads, v.wait, v.lockWait,
+			v.elapsed, v.cpu, v.lockWait, v.wait, v.reads, v.calls,
+			at(last).UnixMilli(), at(first).UnixMilli(), at(start).UnixMilli(), at(end).UnixMilli(),
 		}
 	}
 	assert.Equal(t, map[string][]any{
@@ -183,7 +184,7 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	// become one row on flush. Their totals must agree on both sides of the flush.
 	for _, waits := range []bool{true, false} {
 		selected := slices.DeleteFunc(slices.Clone(cols), func(c queryColumn) bool {
-			return !waits && c.DBColumn == queryStoreWaitColumn
+			return !waits && c.storeColumn == queryStoreWaitColumn
 		})
 		rows, err := reader.read(ctx, queryHistoryQuery{
 			sort:   "calls",
@@ -200,16 +201,29 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 			wait:     30000.0,
 			lockWait: 30000.0,
 		})
-		assert.Equal(t, append([]any{"split at the start"}, want[:len(selected)-1]...), rows[0].values)
+		if !waits {
+			want = slices.Delete(want, 2, 4)
+		}
+		assert.Equal(t, append([]any{"split at the start"}, want...), rows[0].values)
 	}
 	assert.Empty(t, reader.missing)
 }
 
+// queryStoreFixture replaces the views of Query Store in a query with tables that rows defines.
 type queryStoreFixture struct {
 	*sql.DB
+	rows string
 }
 
 func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return f.DB.QueryContext(ctx, f.onTables(query), args...)
+}
+
+func (f queryStoreFixture) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return f.DB.QueryRowContext(ctx, f.onTables(query), args...)
+}
+
+func (f queryStoreFixture) onTables(query string) string {
 	query = strings.NewReplacer(
 		"sys.database_query_store_options", "fixture_options",
 		"sys.query_store_runtime_stats_interval", "fixture_intervals",
@@ -219,7 +233,10 @@ func (f queryStoreFixture) QueryContext(ctx context.Context, query string, args 
 		"sys.query_store_query", "fixture_queries",
 		"sys.query_store_plan", "fixture_plans",
 	).Replace(query)
-	return f.DB.QueryContext(ctx, queryHistorySQLFixture+query, args...)
+	if ctes, ok := strings.CutPrefix(query, "WITH "); ok {
+		return f.rows + ", " + ctes
+	}
+	return f.rows + query
 }
 
 // Every execution uses 2 ms of CPU and 10 reads. Durations are in microseconds.
@@ -228,6 +245,8 @@ WITH fixture_options AS (
   SELECT 1 AS wait_stats_capture_mode
 ), fixture_text AS (
   SELECT * FROM (VALUES
+    -- Same hash and collation, lower ID, but only executed after the selected window.
+    (0, N'IN THE TIMEFRAME' COLLATE Latin1_General_100_CI_AS),
     (1, N'in the timeframe'),
     (2, N'finished before the timeframe'),
     (3, N'started after the timeframe'),
@@ -262,6 +281,7 @@ WITH fixture_options AS (
          CAST(avg_us AS float) AS avg_duration, CAST(max_us AS bigint) AS max_duration,
          CAST(2000 AS float) AS avg_cpu_time, CAST(10 AS float) AS avg_logical_io_reads
   FROM (VALUES
+    (0, 12, 0, '12:00:01', '12:00:01', 1, 4000, 4000),
     (1, 10, 0, '10:10:00', '10:50:00', 2, 4000, 4000),
     (2, 9, 0, '09:01:00', '09:04:00', 1, 4000, 4000),
     (3, 11, 0, '11:20:00', '11:20:00', 1, 300000000, 300000000),

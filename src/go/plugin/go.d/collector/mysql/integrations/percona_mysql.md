@@ -470,6 +470,8 @@ Use cases:
 - Find frequently executed queries that may benefit from optimization
 - Detect queries with high lock time, errors, or table scans
 
+The numbers cover the time since the server started or the table was last truncated. The time picker of the dashboard does not change this period.
+
 Query text is truncated at 4096 characters for display purposes.
 
 
@@ -557,7 +559,7 @@ The netdata user must have SELECT permission on Performance Schema tables. The s
 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
-| Filter By | select | Select the primary sort column. The available options depend on your MySQL/MariaDB version and include metrics like total execution time, number of calls, lock time, errors, rows examined, and more. Defaults to total execution time. | yes | totalTime |  |
+| Sort By | select | Select the primary sort column. The available options depend on your MySQL/MariaDB version and include metrics like total execution time, number of calls, lock time, errors, rows examined, and more. With the results, they name the day of the first counted statement, such as `Total Execution Time, since 2026-12-20`. Defaults to total execution time. | yes | totalTime |  |
 
 #### Returns
 

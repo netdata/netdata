@@ -126,21 +126,28 @@ func globInclude(include string) ([]string, error) {
 }
 
 func parseLine(line string) (option, error) {
-	parts := strings.Split(line, ":")
-	if len(parts) < 2 {
+	name, text, ok := strings.Cut(line, ":")
+	if !ok {
 		return option{}, errors.New("bad syntax")
 	}
-	key, value := cleanKeyValue(parts[0], parts[1])
-	return option{name: key, value: value}, nil
+	return option{name: strings.TrimSpace(name), value: parseValue(text)}, nil
 }
 
-func cleanKeyValue(key, value string) (string, string) {
-	if i := strings.IndexByte(value, '#'); i > 0 {
-		value = value[:i-1]
+// parseValue follows util/configlexer.lex of Unbound: a value without quotes ends at a space, and a comment starts only
+// before or after a value. So "key#1.pem" is one value.
+func parseValue(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || text[0] == '#' {
+		return ""
 	}
-	key = strings.TrimSpace(key)
-	value = strings.Trim(strings.TrimSpace(value), "\"'")
-	return key, value
+	if text[0] == '"' || text[0] == '\'' {
+		value, _, _ := strings.Cut(text[1:], text[:1])
+		return value
+	}
+	if i := strings.IndexAny(text, " \t"); i > 0 {
+		return text[:i]
+	}
+	return text
 }
 
 func isGlobPattern(value string) bool {

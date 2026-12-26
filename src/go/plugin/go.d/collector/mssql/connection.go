@@ -12,6 +12,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
+// applicationName is what SQL Server shows for the connections of Netdata when the DSN has no name.
+const applicationName = "Netdata"
+
 // ensureConnection connects the metrics pool on the first check or poll.
 func (c *Collector) ensureConnection(ctx context.Context) error {
 	if c.db != nil {
@@ -36,7 +39,8 @@ func (c *Collector) ensureConnection(ctx context.Context) error {
 // newConnectionPool configures a single-connection pool without dialing. Metrics ping it
 // under the metrics timeout; Functions connect lazily under their own request contexts.
 func (c *Collector) newConnectionPool() (*sql.DB, error) {
-	connector, err := mssqldsn.OpenConnector(sqladapter.MSSQLDriverName, c.DSN, c.CloudAuth)
+	dsn := mssqldsn.WithAppName(c.DSN, applicationName)
+	connector, err := mssqldsn.OpenConnector(sqladapter.MSSQLDriverName, dsn, c.CloudAuth)
 	if err != nil {
 		return nil, fmt.Errorf("error opening connection: %w", err)
 	}

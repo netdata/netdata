@@ -22,7 +22,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
 )
 
-const testPlanQuery = "(@email nvarchar(100))SELECT id, name FROM dbo.customers WHERE email = @email"
+const (
+	testPlanStatement = "SELECT id, name FROM dbo.customers WHERE email = @email"
+	testPlanQuery     = "(@email nvarchar(100))" + testPlanStatement
+)
 
 func testPlanXML(t *testing.T) string {
 	t.Helper()
@@ -150,13 +153,15 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 		{id: 9, queryID: 72, compiled: at(5), forced: true, forceFailures: 2, forceReason: "NO_INDEX"},
 	}, shape.plans)
 	assert.Equal(t, planRuntime{
-		runs:     3,
-		duration: 70,
-		cpu:      30,
-		reads:    9,
-		rows:     7,
-		first:    at(1),
-		last:     at(9),
+		planTotals: planTotals{
+			runs:     3,
+			duration: 70,
+			cpu:      30,
+			reads:    9,
+			rows:     7,
+		},
+		first: at(1),
+		last:  at(9),
 	}, shape.planRuntime)
 	options := planOptions(stmt.plans, 0)
 	ids, _ := planOptionNames(funcapi.ParamConfig{
@@ -190,6 +195,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 	statements, selected := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70), statementID("sales", 5), statementID("shop", 6)}, statements)
 	assert.Equal(t, statementID("shop", 70), selected)
+	assert.Equal(t, testPlanStatement+" · 80% of time · 20.00 ms mean · shop", response.RequiredParams[0].Options[0].Name)
 	assert.Equal(t, "SELECT 6 · 10% of time · 10.00 ms mean · shop", response.RequiredParams[0].Options[2].Name)
 	plans, selected := planOptionNames(response.RequiredParams[1])
 	assert.Equal(t, []string{"auto", "9", "5"}, plans)
@@ -200,7 +206,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"3 runs with this plan (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
 		"This plan has 75% of the total time of the query, which has 2 plans.",
 		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9 (this is plan 9 for query ID 71), plan hash 0x01.",
-		missingPermission + ": secret",
+		missingDatabaseAccess("monitoring", queryPlanName).of("secret"),
 		"functions.query_plan.show_values",
 	} {
 		assert.Contains(t, response.Help, want)
@@ -215,12 +221,12 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		columns[column.(map[string]any)["index"].(int)] = name
 	}
 	require.Equal(t, []string{
-		"Order", "Operator", "Cost %", "Est. Rows", "Object", "Index", "Conditions", "Warnings",
+		"Order", "Operator", "Cost %", "Object", "Index", "Conditions", "Est. Rows", "Warnings",
 		"Est. Executions", "Self Cost", "Est. Total Cost", "Details", "Depth", "Parent",
 	}, columns)
 	rows := response.Data.([][]any)
 	require.Len(t, rows, 4)
-	assert.Equal(t, []any{1, "SELECT", nil, nil, "", "", "", "Type conversion can prevent an index seek"}, rows[0][:8])
+	assert.Equal(t, []any{1, "SELECT", nil, "", "", "", nil, "Type conversion can prevent an index seek"}, rows[0][:8])
 	assert.Equal(t, []any{0, nil}, rows[0][12:])
 	assert.Equal(t, []any{3, "Index Scan"}, rows[2][:2])
 	assert.InDelta(t, 85.6, rows[2][2], 0.1)
@@ -228,8 +234,9 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"dbo.customers",
 		"ix_customers_email",
 		"Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
+		1.0,
 		"",
-	}, rows[2][4:8])
+	}, rows[2][3:8])
 	assert.Equal(t, []any{2, 2}, rows[2][12:])
 }
 
@@ -427,7 +434,7 @@ func TestQueryPlan_Errors(t *testing.T) {
 		"row that names databases without data": {
 			statement:   noStatementID,
 			wantStatus:  400,
-			wantMessage: "this row names databases without data",
+			wantMessage: "this row is a message",
 		},
 		"invalid plan": {
 			statement:   statement,
@@ -486,7 +493,7 @@ func TestQueryPlan_Errors(t *testing.T) {
 				m.ExpectQuery("PLAN PER VALUE").WillReturnError(errNoUser)
 			},
 			wantStatus:  403,
-			wantMessage: "query-plan requires VIEW SERVER STATE. " + missingPermission + ": shop",
+			wantMessage: missingDatabaseAccess("monitoring", queryPlanName).of("shop"),
 		},
 		"timeout": {
 			statement: statement,
@@ -529,11 +536,11 @@ func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
 		"none": {},
 		"some": {
 			off:  []string{"archive", "sales"},
-			want: "There are no plans from databases where Query Store is off: archive, sales.",
+			want: "No data from databases where Query Store is off: archive, sales.",
 		},
 		"many": {
 			off:  many,
-			want: "There are no plans from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
+			want: "No data from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -541,7 +548,7 @@ func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
-			mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns))
+			expectPlanRuns(mock, "shop")
 
 			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
 

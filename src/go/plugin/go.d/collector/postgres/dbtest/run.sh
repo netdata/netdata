@@ -13,7 +13,7 @@ Usage: run.sh [-m MAX]... [-r REGEX] [-o DIR] [-R] [VERSION]...
 
 Runs the DB-backed postgres collector tests against throwaway Docker containers.
 
-  VERSION   PostgreSQL major versions to test (default: 12 13 14 15 16 17)
+  VERSION   PostgreSQL major versions to test (default: 12 13 14 15 16 17 18 19)
   -m MAX    pg_stat_statements.max of every server; repeat for several passes (default: 500 and 5000)
   -r REGEX  run only the tests that match REGEX (go test -run)
   -o DIR    directory for the test binary and logs (default: a new temporary directory)
@@ -93,7 +93,7 @@ while getopts ":m:r:o:Rh" opt; do
 done
 shift $((OPTIND - 1))
 versions=("$@")
-[ "${#versions[@]}" -gt 0 ] || versions=(12 13 14 15 16 17)
+[ "${#versions[@]}" -gt 0 ] || versions=(12 13 14 15 16 17 18 19)
 [ "${#maxes[@]}" -gt 0 ] || maxes=(500 5000)
 for v in "${versions[@]}" "${maxes[@]}"; do
 	case "$v" in

@@ -23,7 +23,7 @@ type queryPlanReader struct {
 // listedStatement is a query that the selector offers.
 type listedStatement struct {
 	queryStoreStatement
-	text     string
+	text     planQueryText
 	runs     int64
 	duration float64 // of all runs together, in milliseconds
 }
@@ -38,9 +38,6 @@ type plannedStatement struct {
 	queryIDs  []int64
 	plans     []queryPlanShape // the one with the most total time first
 }
-
-// errStatementGone means that Query Store does not have the query. It may never have had it.
-var errStatementGone = errors.New("Query Store does not have this query, or not anymore")
 
 // listStatements returns the queries with the most total time in all databases. With an error it returns those it has
 // read so far.
@@ -65,7 +62,7 @@ func (r *queryPlanReader) listDatabase(ctx context.Context, db queryStoreDatabas
 	// Text IDs differ for the same text in some cases. The first one stands for them, so that the ranking carries
 	// numbers instead of texts.
 	query := fmt.Sprintf(`
-SELECT q.query_id, LEFT(t.query_sql_text, %[2]d), q.runs, q.duration / 1000.0
+SELECT q.query_id, %[2]s, q.runs, q.duration / 1000.0
 FROM (
   SELECT TOP %[3]d MIN(q.query_id) AS query_id, q.text_id, SUM(p.runs) AS runs, SUM(p.duration) AS duration
   FROM (
@@ -83,7 +80,7 @@ FROM (
   ORDER BY duration DESC
 ) AS q
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.text_id
-ORDER BY q.duration DESC;`, db.prefix, maxQueryTextLength+1, queryPlanStatements)
+ORDER BY q.duration DESC;`, db.prefix, queryTextSQL("t.query_sql_text"), queryPlanStatements)
 	rows, err := r.store.deps.DB().QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -105,33 +102,9 @@ ORDER BY q.duration DESC;`, db.prefix, maxQueryTextLength+1, queryPlanStatements
 	return listed, rows.Err()
 }
 
-// database returns the database of a requested query.
-func (r *queryPlanReader) database(name string) (queryStoreDatabase, error) {
-	if i := slices.IndexFunc(r.databases, func(d queryStoreDatabase) bool { return d.name == name }); i >= 0 {
-		return r.databases[i], nil
-	}
-	for _, d := range r.missing {
-		if slices.Contains(d.names, name) {
-			return queryStoreDatabase{}, missingDatabase(d.reason, name)
-		}
-	}
-	if slices.Contains(r.off, name) {
-		return queryStoreDatabase{}, missingDatabase(missingTurnedOff, name)
-	}
-	return queryStoreDatabase{}, errStatementGone
-}
-
-func missingDatabase(reason, database string) *unreadableError {
-	var missing missingData
-	missing.add(reason, database)
-	return &unreadableError{
-		missing: missing,
-	}
-}
-
 // databaseError names the database when err is about it.
-func databaseError(ctx context.Context, db queryStoreDatabase, err error) error {
-	if reason := missingReason(ctx, err); reason != "" {
+func (r *queryPlanReader) databaseError(ctx context.Context, db queryStoreDatabase, err error) error {
+	if reason, ok := r.reasonOf(ctx, err); ok {
 		return missingDatabase(reason, db.name)
 	}
 	return err
@@ -147,23 +120,23 @@ func (r *queryPlanReader) statement(ctx context.Context, id queryStoreStatement)
 		queryStoreStatement: id,
 	}
 	err = r.store.deps.DB().QueryRowContext(ctx, fmt.Sprintf(`
-SELECT LEFT(t.query_sql_text, %[2]d), CONVERT(VARCHAR(18), q.query_hash, 1),
+SELECT %[2]s, CONVERT(VARCHAR(18), q.query_hash, 1),
   CASE WHEN RIGHT(t.query_sql_text, 400) LIKE N'%%PLAN PER VALUE(%%' THEN 1 ELSE 0 END,
   COALESCE(s.name + N'.' + o.name, N'')
 FROM %[1]ssys.query_store_query q
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id%[3]s
-WHERE q.query_id = @query;`, db.prefix, maxQueryTextLength+1, fmt.Sprintf(queryStoreProcedures, db.prefix)),
+WHERE q.query_id = @query;`, db.prefix, queryTextSQL("t.query_sql_text"), fmt.Sprintf(queryStoreProcedures, db.prefix)),
 		sql.Named("query", id.queryID),
 	).Scan(&statement.text, &statement.hash, &statement.variant, &statement.procedure)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errStatementGone
 	}
 	if err != nil {
-		return nil, databaseError(ctx, db, err)
+		return nil, r.databaseError(ctx, db, err)
 	}
 
 	if err := r.readPlans(ctx, db, statement); err != nil {
-		return nil, databaseError(ctx, db, err)
+		return nil, r.databaseError(ctx, db, err)
 	}
 	if len(statement.plans) == 0 {
 		return nil, errStatementGone
@@ -189,14 +162,7 @@ OUTER APPLY (
          MAX(rs.last_execution_time) AS last_run
   FROM %[1]ssys.query_store_runtime_stats rs
   WHERE rs.plan_id = p.plan_id
-) AS rs;`, db.prefix, queryStoreShapesSQL(db, fmt.Sprintf(`query_id IN (
-    SELECT q.query_id
-    FROM %[1]ssys.query_store_query one
-    JOIN %[1]ssys.query_store_query_text one_text ON one_text.query_text_id = one.query_text_id
-    JOIN %[1]ssys.query_store_query q ON q.query_hash = one.query_hash
-    JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id
-    WHERE one.query_id = @query AND t.query_sql_text = one_text.query_sql_text
-  )`, db.prefix)))
+) AS rs;`, db.prefix, queryStoreShapesSQL(db, queryStoreStatementSQL(db)))
 	rows, err := r.store.deps.DB().QueryContext(ctx, query, sql.Named("query", statement.queryID))
 	if err != nil {
 		return err
@@ -257,7 +223,7 @@ func (r *queryPlanReader) planText(ctx context.Context, database string, planID 
 		return "", errStatementGone
 	}
 	if err != nil {
-		return "", databaseError(ctx, db, err)
+		return "", r.databaseError(ctx, db, err)
 	}
 	return text.String, nil
 }

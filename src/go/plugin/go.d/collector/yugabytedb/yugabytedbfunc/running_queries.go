@@ -12,8 +12,8 @@ const runningQueriesMethodID = "running-queries"
 
 const runningQueriesSQL = `
 SELECT %s
-FROM pg_stat_activity s
-WHERE s.state IS DISTINCT FROM 'idle'
+FROM pg_catalog.pg_stat_activity s
+WHERE s.state IS NULL OR s.state OPERATOR(pg_catalog.<>) 'idle'
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
@@ -57,7 +57,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		sqlExpr: "s.pid::text",
+		sqlExpr: "s.pid::pg_catalog.text",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -170,7 +170,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		sqlExpr: "s.client_addr::text",
+		sqlExpr: "s.client_addr::pg_catalog.text",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -184,7 +184,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortDescending,
 			Summary:   funcapi.FieldSummaryMax,
 		},
-		sqlExpr: "TO_CHAR(s.query_start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
+		sqlExpr: "pg_catalog.to_char(s.query_start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -200,7 +200,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
 		},
-		sqlExpr:     "CASE WHEN s.query_start IS NULL THEN 0 ELSE EXTRACT(EPOCH FROM (clock_timestamp() - s.query_start)) * 1000 END",
+		sqlExpr:     "CASE WHEN s.query_start IS NULL THEN 0 ELSE EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) s.query_start)) OPERATOR(pg_catalog.*) 1000 END",
 		sortOpt:     true,
 		defaultSort: true,
 		sortLbl:     "Running queries by Elapsed Time",

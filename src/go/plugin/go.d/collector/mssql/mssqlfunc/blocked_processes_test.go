@@ -215,14 +215,14 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 			AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0),
 	)
 	expectSource := func() {
-		rows := sqlmock.NewRows(make([]string, 8))
+		rows := sqlmock.NewRows(make([]string, 9))
 		if !s.noSession {
 			started, target := s.started, any(nil)
 			if seconds, ok := started.(float64); ok {
 				started = clock(seconds)
 				target = `<EventFileTarget><File name="` + fileName(s.files[len(s.files)-1]) + `"/></EventFileTarget>`
 			}
-			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target)
+			rows.AddRow(clock(s.restarted), s.latencyMs, s.file, !s.noEvent, s.filter, started, s.dropped, target, "blocked")
 		}
 		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked", "blocked_process_report").WillReturnRows(rows)
 	}
@@ -461,7 +461,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 		server.restarted = -300
 		server.reports = []serverReport{waits(-500, 52, 51, 12), waits(-200, 52, 51, 12)}
 		server.reports[1].xml = strings.Replace(
-			server.reports[1].xml, "last query of 51", strings.Repeat("x", 2*maxQueryTextLength), 1,
+			server.reports[1].xml, "last query of 51", "(@id int)"+strings.Repeat("x", 2*maxQueryTextLength), 1,
 		)
 		fills, _, err := server.fill(t, openReportGaps(testGap(start, -1000, -100)), reportReadMaxBytes)
 		require.NoError(t, err)
@@ -476,7 +476,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 		}
 		assert.Empty(t, samples[0].Server.Start, "another instance, whose start is not known")
 		assert.NotEmpty(t, samples[1].Server.Start)
-		assert.Len(t, samples[1].Sessions[0].Query, maxQueryTextLength)
+		assert.Equal(t, strings.Repeat("x", maxQueryTextLength-3)+"...", samples[1].Sessions[0].Query)
 		blocked := samples[1].Sessions[1]
 		assert.Equal(t, sessionhistory.Session{
 			ID:            52,

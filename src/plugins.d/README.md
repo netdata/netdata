@@ -461,12 +461,11 @@ the template is:
 
     -   `percentage-of-absolute-row`
 
-        the % of this value compared to the total of all dimensions
+        this value as a percentage of the total across updated dimensions
 
     -   `percentage-of-incremental-row`
 
-        the % of this value compared to the incremental total of
-        all dimensions
+        the increase in this counter as a percentage of the total increase across updated dimensions
 
 -   `multiplier`
 
@@ -866,7 +865,7 @@ data collection is defined as a series of `BEGIN` -> `SET` -> `END` lines
 
 -   `value`
 
-    is the collected value. A dimension declared with the `type=float` option accepts decimal values, or the exact bits of the double: `@` followed by its IEEE 754 representation in base64 (digits `A-Z`, `a-z`, `0-9`, `+`, `/`, most significant first, without padding), for example `@D/4AAAAAAAA` for 1.5. A plugin that writes the base64 form skips the conversion to decimal digits. A `type=int` dimension (the default) accepts integers only: to push fractional values to it, multiply the value by 100 or 1000 and set the `DIMENSION` divider to 1000. An empty value (`SET id =`) stores a gap for this commit.
+    is the collected value. A dimension declared with the `type=float` option accepts decimal values, or the exact bits of the double: `@` followed by its IEEE 754 representation in base64 (digits `A-Z`, `a-z`, `0-9`, `+`, `/`, most significant first, without padding), for example `@D/4AAAAAAAA` for 1.5. A plugin that writes the base64 form skips the conversion to decimal digits. A `type=int` dimension (the default) accepts integers only: to push fractional values to it, multiply the value by 100 or 1000 and set the `DIMENSION` divider to 1000. An empty value (`SET id =`) reports a missing reading for this commit.
 
 > END [seconds [microseconds [pending]]]
 
@@ -877,6 +876,12 @@ data collection is defined as a series of `BEGIN` -> `SET` -> `END` lines
       Netdata uses this time to place the first update of the chart. For later updates, Netdata uses the `BEGIN` microseconds, and it aligns the chart to its own clock again when the chart is defined again.
 
   -   `pending` is any non-empty word, for example `1`. With it, Netdata calculates the time since the previous update from `seconds` and `microseconds`, as for its internal collectors, so each update is placed at its collection time even when it arrives late or after missed updates: `END 1700000010 250000 1`. Use it, for example, for data that is aggregated and sent some seconds later. Times must increase for each chart: Netdata ignores an update whose time is not after the chart's last collection time, stores nothing for it, and measures the next update's rate from the last update it accepted. When Netdata's own clock is also not after the chart's last collection time (the system clock stepped back), the next update it accepts starts the rates of its `incremental` and `percentage-of-incremental-row` dimensions anew instead: the counter growth while the clock was behind is not stored, and their rates resume from that update. The last collection time of a new chart is its first update's time aligned to the `update_every` boundary, plus half a second without `store_first`. The chart option `store_first` also aligns the chart to whole seconds and keeps the first update, which Netdata otherwise does not store.
+
+For `absolute`, `percentage-of-absolute-row` and `percentage-of-incremental-row` dimensions, an empty or
+omitted `SET` in an accepted update breaks interpolation for that dimension, even between storage boundaries.
+When readings resume, the Agent leaves intermediate slots empty and uses the new value or calculated share
+for the last due slot under the usual storage rules. The Agent can still interpolate between valid readings
+for other dimensions or when the plugin skips the chart entirely.
 
 More `SET` lines may appear to update all the dimensions of the chart.
 All of them in one `BEGIN` -> `END` block.
@@ -995,7 +1000,8 @@ There are a few rules for writing plugins properly:
 
    Using the above procedure, your plugin will be synchronized to start data collection on steps of `update_every`. There will be no need to keep track of latencies in data collection.
 
-   Netdata interpolates values to second boundaries, so even if your plugin is not perfectly aligned it does not matter. Netdata will find out. When your plugin works in increments of `update_every`, there will be no gaps in the charts due to the possible cumulative micro-delays in data collection. Gaps will only appear if the data collection is really delayed.
+   The Agent aligns values to `update_every` boundaries. Interpolation can absorb small timing differences
+   between valid readings. Long delays and missing readings can leave gaps.
 
 3.  If you are not sure of memory leaks, exit every one hour. Netdata will re-start your process.
 

@@ -58,7 +58,7 @@ echo '{"status":200,"type":"table","columns":{},"data":[]}' | \
 
 Data responses of the logs Functions that `plugin/go.d/pkg/eventjournal` answers through the journal SDK do not
 match the schema: the SDK lists `facets` as an array and sets `help` to null. Validate their `info` response (it
-passes for `postgres:plan-history`), and check their data by reading entries back through the handler.
+passes for `postgres:plan-changes`), and check their data by reading entries back through the handler.
 
 ## Validate topology v1 fixtures
 
@@ -107,13 +107,18 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|DeadlockInfo|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|QueryPlans|PlanHistorySQL|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|DeadlockInfo|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
 The SQL tests execute the production aggregation and event-file queries with controlled input rows. The event-file
 cases cover Windows, Linux and Azure-style paths and overlapping filename prefixes; wildcard matching alone does not
 isolate a session's rollover files. These cases validate SQL behavior, not live Azure Storage access.
+
+Run the plan tests on a disposable SQL Server with a `sysadmin` login. `PlanHistorySQL` uses controlled runtime
+rows in a temporary database to test overlapping executions, interval boundaries and timestamp precision.
+`QueryPlans` forces recompilation against real Query Store and checks plan changes, costs and restricted access.
+The tests drop the databases and login they create.
 
 The Query History tests use a `sysadmin` login to create temporary databases and a restricted login, then drop them.
 They hold a lock for several seconds and independently verify CPU and read totals. SQL Server 2017 and later also

@@ -42,6 +42,7 @@ func (d functionDeps) ConnectDatabase(ctx context.Context, database string) (pgf
 			return nil, err
 		}
 	}
+	checkServerOnCatalogPath(cfg)
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, err

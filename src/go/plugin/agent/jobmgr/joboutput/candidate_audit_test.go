@@ -44,8 +44,12 @@ func TestProtectedSourceHistoryAfterSDFileModuleReplacement(t *testing.T) {
 		FullName: "snmp_topology_job", Version: 1, AutoEnable: true, Sources: map[string]uint64{"discovered-slot": 1},
 		Candidates: []DiscoveredJobCandidate{{Config: good("incumbent"), Source: "discovered-slot", Incarnation: 1}},
 	}
-	applyInventory := func() {
-		plan, err := planInventoryTest(controller, inventory)
+	applyInventory := func(other ...DiscoveredJobInventory) {
+		t.Helper()
+		plan, err := controller.PlanInventory(DiscoveredJobInventoryBatch{
+			FullName:     inventory.FullName,
+			Observations: append([]DiscoveredJobInventory{inventory}, other...),
+		})
 		require.NoError(t, err)
 		transaction, err := plan.Transaction.Prepare(t.Context(), nil, lifecycle.ResourceTransactionScope{ID: inventory.FullName}, lifecycle.LongLivedPermit{})
 		require.NoError(t, err)
@@ -83,22 +87,39 @@ func TestProtectedSourceHistoryAfterSDFileModuleReplacement(t *testing.T) {
 	require.Equal(t, inventory.FullName, invalid.Config.FullName(), "registered module/name pairs can share FullName")
 	require.Error(t, controller.validateCandidateMetadata(invalid.Config))
 	inventory.Version++
-	inventory.Candidates[1] = invalid
-	applyInventory()
+	// Moving the file to another pair withdraws the old pair's file slot.
+	// The invalid proposal must have no authority over the surviving SD slot.
+	delete(inventory.Sources, user.Source)
+	inventory.Candidates = inventory.Candidates[:1]
+	other := DiscoveredJobInventory{
+		FullName:   inventory.FullName,
+		Module:     invalid.Config.Module(),
+		Name:       invalid.Config.Name(),
+		Version:    inventory.Version + 1,
+		AutoEnable: true,
+		Sources:    map[string]uint64{user.Source: 2},
+		Candidates: []DiscoveredJobCandidate{invalid},
+	}
+	applyInventory(other)
 	after := c.snapshot(inventory.FullName)
 	require.Equal(t, initial.Token.Candidate, after.Binding.Key)
 	require.True(t, candidateAuthorized(after, initial.Token.Candidate))
 	require.False(t, c.valid(inventory.FullName, proposed.Token))
 	require.Nil(t, after.Proposal)
-	require.NotNil(t, after.Cursor, "rejected replacement must preserve consumed observation history")
-	require.Nil(t, after.Entries[after.Cursor.Key], "history need not have executable membership")
+	require.Nil(t, after.Cursor, "another module cannot preserve the withdrawn file slot")
+	require.NotContains(t, after.Inventory.Sources, user.Source)
+	require.NotContains(t, after.Entries, candidateIdentity(invalid))
 	require.Zero(t, constructions.Load(), "invalid metadata and protected history must not construct collectors")
 
 	valid := read("- module: snmp\n  name: topology_job\n  option_str: valid-replacement\n")
 	valid.Incarnation = 5
-	inventory.Version++
-	inventory.Candidates[1] = valid
-	applyInventory()
+	inventory.Version = other.Version + 1
+	inventory.Sources[user.Source] = 3
+	inventory.Candidates = append(inventory.Candidates, valid)
+	other.Version = inventory.Version + 1
+	other.Candidates = nil
+	other.Sources = nil
+	applyInventory(other)
 	after = c.snapshot(inventory.FullName)
 	require.NotNil(t, after.Proposal, "a genuine later valid change must remain eligible")
 	require.Equal(t, valid.Config.UID(), after.Proposal.Config.UID())

@@ -188,6 +188,8 @@ func (r jobReply) seal(outcome transactionOutcome) lifecycle.SealedResult {
 			class:   failureUnavailable,
 			message: "the plugin is restarting; retry the command.",
 		})
+	case r.command == commandRestore:
+		return restoreResult(r.candidate.after.Restore)
 	case outcome.fallback != nil:
 		return adoptedResult(r.command, dyncfg.StatusFailed, *outcome.fallback)
 	default:
@@ -293,12 +295,24 @@ func (dcjc *DynCfgJobController) rejectKeeping(
 
 // satisfy answers a command whose requested state already holds.
 func (dcjc *DynCfgJobController) satisfy(
+	target dynCfgTarget,
 	scope lifecycle.ResourceTransactionScope,
 	current lifecycle.ReadyResource,
 	permit lifecycle.LongLivedPermit,
 	status dyncfg.Status,
-	afterApply func(),
 ) (lifecycle.PreparedResourceTransaction, error) {
+	var afterApply func()
+	if dcjc.templates != nil {
+		delta, err := dcjc.candidates.prepare(scope.ID)
+		if err != nil {
+			return nil, err
+		}
+		delta.after.Restore.revision = target.wire.revision
+		if !delta.after.Restore.blocked() {
+			delta.after.Restore.selection = ""
+		}
+		afterApply = dcjc.commitRegistration(delta)
+	}
 	return dcjc.noopWithAfterApply(
 		scope,
 		current,
@@ -307,4 +321,15 @@ func (dcjc *DynCfgJobController) satisfy(
 		afterApply,
 		dcjc.configRestatementCleanup(scope.ID, status),
 	)
+}
+
+func restoreResult(r candidateRestore) lifecycle.SealedResult {
+	switch {
+	case r.blocked():
+		return messageResult(422, unavailableRestore.message)
+	case r.policy == "disabled":
+		return messageResult(298, "")
+	default:
+		return messageResult(202, "")
+	}
 }
