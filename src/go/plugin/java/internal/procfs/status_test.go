@@ -3,6 +3,9 @@
 package procfs
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,4 +69,20 @@ func TestParseStatus(t *testing.T) {
 			require.Equal(t, test.want, got)
 		})
 	}
+}
+
+func TestReadStatusIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	write := func(groups int) {
+		status := "Uid: 1 1 1 1\nGid: 1 1 1 1\nGroups:\t" + strings.Repeat("4294967294 ", groups) + "\nNSpid:\t42\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o600))
+	}
+	write(5000)
+	got, err := ReadStatus(dir)
+	require.NoError(t, err)
+	require.Equal(t, Status{UID: 1, GID: 1, PIDNamespaces: 1}, got)
+
+	write(65536)
+	_, err = ReadStatus(dir)
+	require.ErrorIs(t, err, ErrTooLarge)
 }

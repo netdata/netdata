@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -92,6 +93,16 @@ func (c *Collector) recognize(r *http.Request) (procfs.ID, error) {
 		return procfs.ID{}, errUnrecognized
 	}
 	return id, nil
+}
+
+// ownsMarkedJVM reports whether any export of this account can be accepted. It
+// reads the markers, because clients can connect before the first list.
+func (c *Collector) ownsMarkedJVM(account uint32) bool {
+	marked, err := marker.Living(c.procDir, c.markerDir)
+	return err == nil && slices.ContainsFunc(marked, func(id procfs.ID) bool {
+		status, err := procfs.ReadStatus(procfs.Path(c.procDir, id.PID, ""))
+		return err == nil && status.UID == account
+	})
 }
 
 // adopt admits a JVM that was loaded before this job started, without waiting

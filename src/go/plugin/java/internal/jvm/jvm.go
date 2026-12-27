@@ -68,7 +68,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 	if _, err := os.ReadFile(procfs.Path(procRoot, 1, "stat")); err != nil {
 		return nil, ErrHidden
 	}
-	own, err := readEnvironment(filepath.Join(procRoot, "self"))
+	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 			if err != nil || pid <= 0 {
 				continue
 			}
-			p, err := inspect(procRoot, pid, own)
+			p, err := inspect(procRoot, pid, own.PIDNamespaces)
 			if err != nil || p == nil {
 				continue
 			}
@@ -108,14 +108,14 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 
 // Inspect returns nil for processes other than application JVMs.
 func Inspect(procRoot string, pid int) (*Process, error) {
-	own, err := readEnvironment(filepath.Join(procRoot, "self"))
+	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
 	if err != nil {
 		return nil, err
 	}
-	return inspect(procRoot, pid, own)
+	return inspect(procRoot, pid, own.PIDNamespaces)
 }
 
-func inspect(procRoot string, pid int, own environment) (*Process, error) {
+func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
 	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func inspect(procRoot string, pid int, own environment) (*Process, error) {
 	if cmdlineErr != nil {
 		cmdline = nil
 	}
-	target, err := readEnvironment(procfs.Path(procRoot, pid, ""))
+	status, err := procfs.ReadStatus(procfs.Path(procRoot, pid, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -146,20 +146,21 @@ func inspect(procRoot string, pid int, own environment) (*Process, error) {
 	}
 
 	application, launchRefusal := parseLaunch(cmdline)
-	environmentRefusal := own.refusal(target)
 	p := &Process{
 		ID: procfs.ID{
 			PID:       pid,
 			StartTime: start,
 		},
-		UID:         target.status.UID,
-		GID:         target.status.GID,
+		UID:         status.UID,
+		GID:         status.GID,
 		Application: application,
 	}
 	switch {
-	case environmentRefusal != "":
-		p.Reason = environmentRefusal
-	case target.status.Mixed:
+	// The helper finds other kinds of isolation before a load. Here, that would
+	// need privileges or files that the process can fill, such as mountinfo.
+	case status.PIDNamespaces != ownPIDNamespaces:
+		p.Reason = "Different pid namespace is unsupported"
+	case status.Mixed:
 		p.Reason = "Mixed process credentials are unsupported"
 	case p.UID == 0:
 		p.Reason = "Root-owned JVMs are unsupported"
@@ -187,6 +188,8 @@ func startupComplete(procRoot string, start uint64) bool {
 
 // HasAgentThread reports whether the JVM runs the Netdata extension. An
 // application can use the name itself, which only prevents its own monitoring.
+// It reads the threads in batches and checks all of them, because a missed agent
+// could lead to a second load.
 func HasAgentThread(procRoot string, pid int) bool {
 	tasks := procfs.Path(procRoot, pid, "task")
 	dir, err := os.Open(tasks)

@@ -4,11 +4,14 @@ package procfs
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
+
+// maxStatus leaves room for several thousand supplementary groups. An account
+// with subordinate group IDs can give its process a list of up to 700 KB.
+const maxStatus = 64 << 10
 
 // Status is the part of a procfs status file that decides who a process is.
 type Status struct {
@@ -23,7 +26,7 @@ type Status struct {
 
 // ReadStatus takes the procfs directory of the process.
 func ReadStatus(dir string) (Status, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "status"))
+	data, err := ReadBounded(filepath.Join(dir, "status"), maxStatus)
 	if err != nil {
 		return Status{}, err
 	}

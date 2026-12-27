@@ -12,16 +12,17 @@ import (
 
 const (
 	maxReceiverConns = 16
-	// maxAccountConns leaves room for others when one account holds idle
+	// maxAccountConns leaves room for others when a monitored account holds idle
 	// connections. It fits all monitored JVMs of one account.
 	maxAccountConns = 8
 )
 
-// accountListener accepts connections of unprivileged local accounts. It closes
-// any other connection before the HTTP server reads from it.
+// accountListener accepts connections of accounts that run a monitored JVM. It
+// closes any other connection before the HTTP server reads from it.
 type accountListener struct {
 	net.Listener
-	lookup peercred.Lookup
+	lookup    peercred.Lookup
+	monitored func(account uint32) bool
 
 	mu    sync.Mutex
 	open  map[uint32]int
@@ -35,11 +36,12 @@ type accountConn struct {
 	release func()
 }
 
-func newAccountListener(listener net.Listener, lookup peercred.Lookup) *accountListener {
+func newAccountListener(listener net.Listener, lookup peercred.Lookup, monitored func(uint32) bool) *accountListener {
 	return &accountListener{
-		Listener: listener,
-		lookup:   lookup,
-		open:     make(map[uint32]int),
+		Listener:  listener,
+		lookup:    lookup,
+		monitored: monitored,
+		open:      make(map[uint32]int),
 	}
 }
 
@@ -63,7 +65,7 @@ func (l *accountListener) admit(conn net.Conn) net.Conn {
 		return nil
 	}
 	account, err := l.lookup(tcp)
-	if err != nil {
+	if err != nil || !l.monitored(account) {
 		return nil
 	}
 	l.mu.Lock()

@@ -55,7 +55,7 @@ func TestReceiverRecognizesJVM(t *testing.T) {
 			require.NoError(t, c.Init(t.Context()))
 		}},
 		"unsupported": {process: testInstance, account: testAccount, change: func(h *host, _ *Collector) {
-			h.proc.WriteOf(h.jvm.PID, "uid_map", "0 1000 65536\n")
+			h.proc.WriteOf(h.jvm.PID, "cmdline", "java\x00-cp\x00/x\x00Main\x00")
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -138,6 +138,10 @@ func TestReceiverRefusesJVMRevokedWhileReading(t *testing.T) {
 func TestReceiverRefusesBeforeBody(t *testing.T) {
 	h := newHost(t)
 	h.outcome = protocol.Blocked
+	// Another JVM of the account is monitored, so the connection itself is accepted.
+	other := fakeproc.JVM(fakeproc.PID+1, testAccount, testApplication)
+	h.proc.Add(other)
+	h.load(other.ID)
 	h.start()
 	conn, err := net.Dial("tcp4", h.address)
 	require.NoError(t, err)

@@ -4,6 +4,7 @@ package jvm_test
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -80,26 +81,6 @@ func TestInspect(t *testing.T) {
 			},
 			want: refused("Different pid namespace is unsupported"),
 		},
-		"different user namespace": {
-			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "uid_map", "0 100000 65536\n") },
-			want:   refused("Different user namespace is unsupported"),
-		},
-		"different network namespace": {
-			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "net/dev", "") },
-			want:   refused("Different net namespace is unsupported"),
-		},
-		"different root directory": {
-			change: func(r fakeproc.Root) {
-				r.WriteOf(orders.PID, "mountinfo", "50 1 254:0 /srv/app / rw - ext4 /dev/root rw\n")
-			},
-			want: refused("Different root filesystem is unsupported"),
-		},
-		"different root device": {
-			change: func(r fakeproc.Root) {
-				r.WriteOf(orders.PID, "mountinfo", "50 1 254:0 / / rw - ext4 /dev/root rw\n51 50 0:60 / / rw - overlay overlay rw\n")
-			},
-			want: refused("Different root filesystem is unsupported"),
-		},
 		"mixed credentials": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", "Uid: 0 1001 0 1001\nGid: 1002 1002 1002 1002\nNSpid: 42\n")
@@ -147,6 +128,30 @@ func TestList(t *testing.T) {
 	cancel()
 	_, err = jvm.List(ctx, r.Dir)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// Any account can run a process named java and fill its procfs entries.
+func TestListReadsHostileProcessBounded(t *testing.T) {
+	const entrySize, maxAllocated = 64 << 20, 2 << 20
+	orders := fakeproc.JVM(fakeproc.PID, 1001, "orders.jar")
+	hostile := fakeproc.JVM(fakeproc.PID+1, 1002, "hostile.jar")
+	for _, entry := range []string{"cmdline", "status", "mountinfo", "environ", "maps", "uid_map", "cgroup"} {
+		t.Run(entry, func(t *testing.T) {
+			r := fakeproc.New(t)
+			r.Add(orders)
+			r.Add(hostile)
+			r.Extend(hostile.PID, entry, entrySize)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got, err := jvm.List(t.Context(), r.Dir)
+			runtime.ReadMemStats(&after)
+
+			require.NoError(t, err)
+			assert.Contains(t, got, orders)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(maxAllocated))
+		})
+	}
 }
 
 func TestListHiddenProcesses(t *testing.T) {

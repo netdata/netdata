@@ -2,6 +2,10 @@
 
 // Package procfs reads the process identity that java.plugin and its helper
 // must agree on.
+//
+// Any account can run a process named java. Read every entry whose size such a
+// process influences with ReadBounded. The kernel itself limits stat, comm and
+// uptime to less than a page.
 package procfs
 
 import (

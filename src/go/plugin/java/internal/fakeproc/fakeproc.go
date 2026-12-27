@@ -17,13 +17,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-const (
-	// PID exceeds the kernel's maximum, so no real process can have it.
-	PID = 1 << 23
-
-	hostUIDMap    = "0 0 4294967295\n"
-	hostMountInfo = "28 1 254:0 / / rw,relatime shared:1 - ext4 /dev/root rw\n40 28 0:35 / /tmp rw - tmpfs tmpfs rw\n"
-)
+// PID exceeds the kernel's maximum, so no real process can have it.
+const PID = 1 << 23
 
 // Root is a procfs directory of a host without JVMs.
 type Root struct {
@@ -42,9 +37,6 @@ func New(t testing.TB) Root {
 	r.Write("1/stat", Stat("systemd", "S", 1))
 	r.Write("1/comm", "systemd\n")
 	r.Write("self/status", Status(990, 990))
-	r.Write("self/net/dev", "")
-	r.Write("self/uid_map", hostUIDMap)
-	r.Write("self/mountinfo", hostMountInfo)
 	return r
 }
 
@@ -69,12 +61,7 @@ func (r Root) Add(p jvm.Process) {
 	r.WriteOf(p.PID, "cmdline", "/usr/bin/java\x00-jar\x00/private/"+p.Application+"\x00--password=not-returned\x00")
 	r.WriteOf(p.PID, "stat", Stat("java", "S", p.StartTime))
 	r.WriteOf(p.PID, "status", Status(p.UID, p.GID))
-	r.WriteOf(p.PID, "uid_map", hostUIDMap)
-	// systemd's PrivateTmp gives a service its own mounts of the same root.
-	r.WriteOf(p.PID, "mountinfo", "50 1 254:0 / / rw,relatime - ext4 /dev/root rw\n51 50 254:0 /private/tmp /tmp rw - ext4 /dev/root rw\n")
 	r.WriteOf(p.PID, "task/1/comm", "java\n")
-	require.NoError(r.t, os.MkdirAll(r.path(strconv.Itoa(p.PID)+"/net"), 0o700))
-	require.NoError(r.t, os.Link(r.path("self/net/dev"), r.path(strconv.Itoa(p.PID)+"/net/dev")))
 }
 
 // StartAgent adds the thread of the Netdata extension.
@@ -104,6 +91,15 @@ func (r Root) Write(path, content string) {
 	require.NoError(r.t, os.RemoveAll(path))
 	require.NoError(r.t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(r.t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+// Extend makes an entry this large without using disk space.
+func (r Root) Extend(pid int, entry string, size int64) {
+	r.t.Helper()
+	f, err := os.OpenFile(procfs.Path(r.Dir, pid, entry), os.O_CREATE|os.O_WRONLY, 0o600)
+	require.NoError(r.t, err)
+	defer f.Close()
+	require.NoError(r.t, f.Truncate(size))
 }
 
 func (r Root) Remove(pid int) {

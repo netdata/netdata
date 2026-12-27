@@ -36,7 +36,7 @@ func (c *Collector) run(ctx context.Context, ready func()) error {
 	// Agents are loaded only while this job holds the port, so two plugins never
 	// load at the same time.
 	defer listener.Close()
-	return c.serve(ctx, newAccountListener(listener, lookup), ready)
+	return c.serve(ctx, newAccountListener(listener, lookup, c.ownsMarkedJVM), ready)
 }
 
 // serve receives exports while the control loop runs. Admissions end only
