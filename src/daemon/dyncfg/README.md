@@ -40,7 +40,8 @@ If the save fails, the previous record stays in place. The Agent refuses the sav
 the record, create a file in the record's directory, or keep the record's owner, group and permission
 bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
 startup scan ignores. Removing a record first renames it to such a file, so a crash in the middle of
-a removal can leave the configuration removed.
+a removal can leave the configuration removed. If that file cannot be deleted, Remove returns HTTP 500
+although the configuration is gone, and the log names the file to delete by hand.
 
 The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
 lets the Agent send settings and enabledness in one decision. The node owner serializes changes

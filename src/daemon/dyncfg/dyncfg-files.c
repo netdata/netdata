@@ -211,9 +211,11 @@ static bool write_record(FILE *fp, const char *filename, const char *id, const D
     return ok;
 }
 
-static void remove_partial(const char *filename) {
-    if(unlink(filename) != 0)
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove incomplete file '%s'", filename);
+static bool remove_temporary(const char *filename) {
+    if(unlink(filename) == 0)
+        return true;
+    nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove temporary file '%s'", filename);
+    return false;
 }
 
 // Never overwrite a record the inventory does not know, or a dangling symlink.
@@ -281,8 +283,22 @@ static char *write_temporary(const char *target, const struct stat *old, const c
         tmp = NULL;
         return ret;
     }
-    remove_partial(tmp);
+    remove_temporary(tmp);
     return NULL;
+}
+
+// A new record must not replace a file that appeared meanwhile. rename()
+// replaces it, so it is only for storage without hard links.
+static bool publish_new(const char *tmp, const char *target) {
+#ifndef OS_WINDOWS
+    if(link(tmp, target) == 0) {
+        remove_temporary(tmp);
+        return true;
+    }
+    if(errno == EEXIST)
+        return false;
+#endif
+    return name_is_free(target) && os_rename(tmp, target) == 0;
 }
 
 // A change to a saved record in two steps. Everything likely to fail happens
@@ -403,12 +419,13 @@ struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id) {
     return edit;
 }
 
+// False when a save did not reach the record, or when a deletion left a copy
+// of the record behind. The deletion itself holds: a scan ignores the copy.
 bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
     bool ok = true;
     if(edit->remove) {
-        // The record is already out of the way: a scan ignores the temporary name.
         if(edit->tmp)
-            remove_partial(edit->tmp);
+            ok = remove_temporary(edit->tmp);
         if(inventory.paths && edit->name) {
             if(strcmp(edit->name, edit->canonical))
                 dictionary_del(inventory.paths, edit->name);
@@ -416,8 +433,10 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
         }
     }
     else {
-        if(edit->create && !name_is_free(edit->target))
-            ok = save_error("create", edit->target);
+        if(edit->create) {
+            if(!publish_new(edit->tmp, edit->target))
+                ok = save_error("create", edit->target);
+        }
         else if(os_rename(edit->tmp, edit->target) != 0)
             ok = save_error("rename the new file over", edit->target);
 
@@ -430,7 +449,7 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
                 __atomic_store_n(&owner->pending, false, __ATOMIC_RELAXED);
         }
         else {
-            remove_partial(edit->tmp);
+            remove_temporary(edit->tmp);
             if(edit->claimed)
                 dictionary_del(inventory.paths, edit->canonical);
         }
@@ -459,7 +478,7 @@ bool dyncfg_file_abort(struct dyncfg_file_edit *edit) {
         }
     }
     else {
-        remove_partial(edit->tmp);
+        remove_temporary(edit->tmp);
         if(edit->claimed)
             dictionary_del(inventory.paths, edit->canonical);
     }

@@ -160,6 +160,7 @@ struct dyncfg_file_edit *dyncfg_file_prepare_save(const char *id, const DYNCFG *
 struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id);
 bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df);
 bool dyncfg_file_abort(struct dyncfg_file_edit *edit);
+#define DYNCFG_COPY_LEFT_MSG "the configuration was removed, but a copy of its saved file could not be deleted"
 bool dyncfg_file_unsafe(const char *id);
 bool dyncfg_file_present(const char *id);
 void dyncfg_files_shutdown(void);

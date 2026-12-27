@@ -2460,6 +2460,12 @@ static void inline_live_test_during_foreign_file(struct inline_live_test *t __ma
     dyncfg_file_unittest_check(dyncfg_file_unittest_write(INLINE_LIVE_FILE, "foreign", 7), "foreign fixture");
 }
 
+#ifndef OS_WINDOWS
+static void inline_live_test_during_read_only(struct inline_live_test *t __maybe_unused) {
+    dyncfg_file_unittest_check(chmod(dyncfg_globals.dir, 0500) == 0, "read-only directory");
+}
+#endif
+
 // what a health reload does to an alert that is gone from its .conf file
 static void inline_live_test_during_unregister(struct inline_live_test *t __maybe_unused) {
     dyncfg_del(localhost, INLINE_LIVE_JOB);
@@ -2624,6 +2630,30 @@ static void dyncfg_inline_live_unittest(void) {
     inline_live_test_remove_temporary_files();
     inline_live_test_reset(&t, &(struct inline_live_test){ .exists = true, .payload = "{\"v\":11}" });
     inline_live_test_expect(&t, update, "{\"v\":12}", DYNCFG_RESP_ACCEPTED, 1, "save after the repair");
+
+#ifndef OS_WINDOWS
+    // the record is moved aside, but the copy cannot be deleted; root ignores these permissions
+    if(geteuid() != 0) {
+        t.during = inline_live_test_during_read_only;
+        code = inline_live_test_request(&t, remove, NULL);
+        dyncfg_file_unittest_check(chmod(dyncfg_globals.dir, 0700) == 0, "restore directory access");
+        dyncfg_status_unittest_check(code == failed && dyncfg_save_unittest_temporary_files() == 1, remove,
+                                     "a copy that Remove leaves behind is reported");
+        dyncfg_status_unittest_check(inline_live_test_matches_saved(&t) && !dyncfg_lookup(INLINE_LIVE_JOB) &&
+                                     !dyncfg_file_present(INLINE_LIVE_JOB), remove, "the job is removed all the same");
+        inline_live_test_remove_temporary_files();
+        inline_live_test_expect(&t, add, "{\"v\":12}", DYNCFG_RESP_ACCEPTED, 1, "Add after a copy was left behind");
+    }
+#endif
+
+    // a first save must not replace a file that appeared while the handler ran
+    inline_live_test_expect(&t, remove, NULL, HTTP_RESP_OK, 1, "Remove before the first save");
+    t.during = inline_live_test_during_foreign_file;
+    code = inline_live_test_request(&t, add, "{\"v\":12}");
+    dyncfg_status_unittest_check(code == failed && dyncfg_file_unittest_matches(INLINE_LIVE_FILE, "foreign") &&
+                                 dyncfg_save_unittest_temporary_files() == 0, add, "a first save keeps the other file");
+    dyncfg_file_unittest_unlink(INLINE_LIVE_FILE);
+    inline_live_test_expect(&t, update, "{\"v\":12}", DYNCFG_RESP_ACCEPTED, 1, "save after the other file is gone");
 
     // the record cannot go back, because another file took its name
     t.reject = HTTP_RESP_BAD_REQUEST;

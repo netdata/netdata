@@ -284,10 +284,18 @@ static bool dyncfg_save_record(struct dyncfg_call *dc, DYNCFG *df) {
     return file ? dyncfg_file_commit(file, df) : dyncfg_file_save(dyncfg_call_target(dc), df);
 }
 
-static bool dyncfg_delete_record(struct dyncfg_call *dc) {
-    struct dyncfg_file_edit *file = dc->file;
+// False when the saved record is still in place. A copy left behind changes
+// only the answer, since the configuration is gone.
+static bool dyncfg_delete_record(struct dyncfg_call *dc, BUFFER *wb, int *code) {
+    struct dyncfg_file_edit *file = dc->file ? dc->file : dyncfg_file_prepare_delete(dc->id);
     dc->file = NULL;
-    return file ? dyncfg_file_commit(file, NULL) : dyncfg_file_delete(dc->id);
+    if(!file) {
+        *code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
+        return false;
+    }
+    if(!dyncfg_file_commit(file, NULL))
+        *code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, DYNCFG_COPY_LEFT_MSG);
+    return true;
 }
 
 // A plugin-only restart reads the in-memory saved state. Do not retain the
@@ -361,8 +369,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
     if(!df && dc->cmd == DYNCFG_CMD_REMOVE && dc->sync_result && !dc->binding && DYNCFG_RESP_SUCCESS(code)) {
         // An inline handler unregisters the job it removes. Without a saved
         // record that already dropped the node.
-        if(!dyncfg_delete_record(dc))
-            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
+        dyncfg_delete_record(dc, wb, &code);
         dyncfg_log_user_action(DYNCFG_TYPE_JOB, dc);
         return code;
     }
@@ -418,7 +425,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
             df->dyncfg.user_disabled = dc->cmd == DYNCFG_CMD_DISABLE;
         }
         else if(dc->cmd == DYNCFG_CMD_REMOVE) {
-            if(dyncfg_delete_record(dc)) {
+            if(dyncfg_delete_record(dc, wb, &code)) {
                 dyncfg_log_user_action(df->type, dc);
                 RRDHOST *host = dyncfg_rrdhost(df);
                 if(host && dc->binding)
@@ -426,7 +433,6 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
                 dictionary_del(dyncfg_globals.nodes, dc->id);
                 return code;
             }
-            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
         }
 
         if(old_disabled != df->dyncfg.user_disabled && !dyncfg_save_record(dc, df)) {
