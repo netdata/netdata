@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 )
 
 // poolRetirementExports is how many exports without pools prove that the last

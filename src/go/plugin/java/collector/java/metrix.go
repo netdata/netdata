@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 )
 
 type collectorMetrics struct {

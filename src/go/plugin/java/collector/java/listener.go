@@ -7,7 +7,7 @@ import (
 	"net"
 	"sync"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 )
 
 const (

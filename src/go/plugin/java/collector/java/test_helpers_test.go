@@ -21,13 +21,13 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
 const (
@@ -194,7 +194,7 @@ func waitForStatus(t *testing.T, c *Collector, status string) javafunc.Applicati
 // readExport returns a recorded agent export.
 func readExport(t *testing.T) *collectorv1.ExportMetricsServiceRequest {
 	t.Helper()
-	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
+	data, err := os.ReadFile("../../internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
 	export := new(collectorv1.ExportMetricsServiceRequest)
 	require.NoError(t, protojson.Unmarshal(data, export))

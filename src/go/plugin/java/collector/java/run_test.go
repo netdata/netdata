@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
 func TestDefaultJobLoadsAndOpensNothing(t *testing.T) {

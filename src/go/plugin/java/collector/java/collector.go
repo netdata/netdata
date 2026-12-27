@@ -15,12 +15,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
 //go:embed "config_schema.json"

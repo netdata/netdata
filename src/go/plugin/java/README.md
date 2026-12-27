@@ -39,7 +39,7 @@ with live instrumentation on.
    only for a load. It repeats all checks, creates the marker and supervises the
    [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application user.
 3. The OpenTelemetry Java agent and [Netdata extension](../../../collectors/java.plugin/extension/) export metrics to
-   the [receiver](collector/java/receiver.go) every second. The [ingestion package](collector/java/internal/ingest/)
+   the [receiver](collector/java/receiver.go) every second. The [ingestion package](internal/ingest/)
    validates the expected metrics and prepares intervals for each JVM.
 4. Once a second, [collection](collector/java/collect.go) publishes [observations](collector/java/write_metrics.go) for
    the [chart templates](collector/java/charts.yaml). The
@@ -52,7 +52,7 @@ with live instrumentation on.
 All JVMs use the same [settings file](../../../collectors/java.plugin/opentelemetry-javaagent.properties.in), and no
 secret exists. The receiver recognizes the sender in two steps.
 
-- For each new connection, the kernel [names the account](collector/java/internal/peercred/) that owns the other end.
+- For each new connection, the kernel [names the account](internal/peercred/) that owns the other end.
   This needs the kernel module `tcp_diag` and netlink sockets. Without them, the job fails with the cause.
   The receiver closes connections of root and connections that the client has closed in the meantime. It also closes
   connections of accounts without a running JVM that has a load marker. One account can hold 8 of the 16 places, so its

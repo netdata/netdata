@@ -9,9 +9,9 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
 type functionDeps struct {

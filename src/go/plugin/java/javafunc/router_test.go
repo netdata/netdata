@@ -124,7 +124,7 @@ func TestUnavailableHost(t *testing.T) {
 
 func functionSchema(t *testing.T) *jsonschema.Schema {
 	t.Helper()
-	raw, err := os.ReadFile("../../../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
+	raw, err := os.ReadFile("../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
 	require.NoError(t, err)
 	var doc any
 	require.NoError(t, json.Unmarshal(raw, &doc))
