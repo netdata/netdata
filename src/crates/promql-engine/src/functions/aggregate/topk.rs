@@ -1,0 +1,1332 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Selection reducers derive from pinned promql/engine.go and value.go; see NOTICE.
+use crate::{
+    base::accounting::QueryAccounting,
+    frontend::{
+        Span,
+        ast::{Expr, NodeId, ParsedExpression},
+        token::TokenKind,
+    },
+    functions::aggregate::StepGroups,
+    model::annotations::{AnnotationBuilder, AnnotationKind},
+    model::label_sets,
+    model::result::OwnedValue,
+    plan::descriptors::{Descriptor, group_hash},
+    plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
+    support::position_index::PositionIndex,
+};
+use go_std::math;
+use go_std::sort::{Operation, Program, physical_index};
+use go_std::strconv::{FloatTextStyle, float_text};
+use std::sync::Arc;
+
+fn sample_offset(hash: u64) -> f64 {
+    (hash as f64) / (u64::MAX as f64)
+}
+
+fn ratio_contains(ratio: f64, offset: f64) -> bool {
+    (ratio >= 0.0 && offset < ratio) || (ratio < 0.0 && offset >= 1.0 + ratio)
+}
+
+#[cfg(feature = "fixtures")]
+pub fn ratio_sampler_fixture(hash: u64, ratio: f64) -> (f64, bool) {
+    let offset = sample_offset(hash);
+    (offset, ratio_contains(ratio, offset))
+}
+
+pub(crate) fn is_selection(expression: &Expr) -> bool {
+    matches!(
+        expression,
+        Expr::Aggregate {
+            operator: TokenKind::TOPK
+                | TokenKind::BOTTOMK
+                | TokenKind::LIMITK
+                | TokenKind::LIMIT_RATIO,
+            ..
+        }
+    )
+}
+
+pub(crate) struct Parameters {
+    constant: bool,
+    minimum: f64,
+    maximum: f64,
+    nan: bool,
+    present: bool,
+    samples: Option<crate::base::statistics::OwnedSamples>,
+}
+
+enum SelectionParameter {
+    Empty,
+    Productive,
+    Nan,
+    RatioNan,
+    Underflow(f64),
+    Overflow(f64),
+}
+
+impl SelectionParameter {
+    fn classify(operator: TokenKind, minimum: f64, maximum: f64, nan: bool) -> Self {
+        if operator == TokenKind::LIMIT_RATIO {
+            if maximum == 0.0 && minimum == 0.0 {
+                Self::Empty
+            } else if nan {
+                Self::RatioNan
+            } else {
+                Self::Productive
+            }
+        } else if maximum < 1.0 {
+            Self::Empty
+        } else if nan {
+            Self::Nan
+        } else if minimum <= -9_223_372_036_854_775_808.0 {
+            Self::Underflow(minimum)
+        } else if maximum >= 9_223_372_036_854_774_784.0 {
+            Self::Overflow(maximum)
+        } else {
+            Self::Productive
+        }
+    }
+}
+
+impl Parameters {
+    pub(crate) fn new(constant: bool) -> Self {
+        Self {
+            constant,
+            minimum: f64::MAX,
+            maximum: -f64::MAX,
+            nan: false,
+            present: false,
+            samples: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, value: f64, account: &QueryAccounting) {
+        self.samples.get_or_insert_with(|| {
+            crate::base::statistics::OwnedSamples::new(account, if self.constant { 3 } else { 2 })
+        });
+        if self.constant {
+            self.minimum = value;
+            self.maximum = value;
+        } else {
+            self.minimum = math::min(self.minimum, value);
+            self.maximum = math::max(self.maximum, value);
+        }
+        self.nan |= value.is_nan();
+        self.present = true;
+    }
+
+    pub(crate) fn add_quantile_annotations(
+        &self,
+        annotations: &mut AnnotationBuilder,
+        span: Span,
+        source: &[u8],
+        account: &QueryAccounting,
+    ) {
+        if self.nan {
+            annotations.add_invalid_quantile(
+                f64::from_bits(0x7ff8_0000_0000_0001),
+                span,
+                source,
+                account,
+            );
+        }
+        if self.maximum > 1.0 && self.present {
+            annotations.add_invalid_quantile(self.maximum, span, source, account);
+        }
+        if self.minimum < 0.0 && self.present {
+            annotations.add_invalid_quantile(self.minimum, span, source, account);
+        }
+    }
+
+    pub(crate) fn add_selection_annotations(
+        &self,
+        operator: TokenKind,
+        productive: bool,
+        annotations: &mut AnnotationBuilder,
+        span: Span,
+        source: &[u8],
+        account: &QueryAccounting,
+    ) {
+        if operator != TokenKind::LIMIT_RATIO || !productive {
+            return;
+        }
+        if self.maximum > 1.0 {
+            annotations.add_invalid_ratio(self.maximum, 1.0, span, source, account);
+        }
+        if self.minimum < -1.0 {
+            annotations.add_invalid_ratio(self.minimum, -1.0, span, source, account);
+        }
+    }
+
+    pub(crate) fn productive_tick(operator: TokenKind, value: f64) -> bool {
+        matches!(
+            SelectionParameter::classify(operator, value, value, value.is_nan()),
+            SelectionParameter::Productive
+        )
+    }
+
+    pub(crate) fn validate(
+        &self,
+        operator: TokenKind,
+        account: &QueryAccounting,
+    ) -> Result<bool, EvaluationError> {
+        let minimum = if self.present { self.minimum } else { 0.0 };
+        let maximum = if self.present { self.maximum } else { 0.0 };
+        let message = match SelectionParameter::classify(operator, minimum, maximum, self.nan) {
+            SelectionParameter::Empty => return Ok(false),
+            SelectionParameter::Productive => return Ok(true),
+            SelectionParameter::Nan => {
+                label_sets::formatted(format_args!("Parameter value is NaN"), account)
+            }
+            SelectionParameter::RatioNan => {
+                label_sets::formatted(format_args!("Ratio value is NaN"), account)
+            }
+            SelectionParameter::Underflow(value) => label_sets::formatted(
+                format_args!(
+                    "Scalar value {} underflows int64",
+                    float_text(value, FloatTextStyle::Shortest)
+                ),
+                account,
+            ),
+            SelectionParameter::Overflow(value) => label_sets::formatted(
+                format_args!(
+                    "Scalar value {} overflows int64",
+                    float_text(value, FloatTextStyle::Shortest)
+                ),
+                account,
+            ),
+        };
+        Err(EvaluationError::Runtime(message))
+    }
+}
+
+struct Binding {
+    group: usize,
+}
+
+pub(crate) struct Plan {
+    operator: TokenKind,
+    inputs: Vec<Descriptor>,
+    bindings: Vec<Binding>,
+    hashes: Vec<u64>,
+    index: PositionIndex,
+}
+
+impl Plan {
+    pub(crate) fn new(operator: TokenKind) -> Self {
+        Self {
+            operator,
+            inputs: Vec::new(),
+            bindings: Vec::new(),
+            hashes: Vec::new(),
+            index: PositionIndex::new(),
+        }
+    }
+
+    pub(crate) fn input_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    pub(crate) fn input_labels(
+        &self,
+        ordinal: usize,
+    ) -> Option<&crate::model::result::OwnedLabels> {
+        self.inputs.get(ordinal).map(|row| &row.labels)
+    }
+
+    pub(crate) fn prepare_current_rows(
+        &mut self,
+        rows: Vec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        account: &QueryAccounting,
+    ) {
+        self.clear_prepared();
+        self.append_rows(rows, expression, node, account);
+    }
+
+    fn append_rows(
+        &mut self,
+        rows: Vec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        account: &QueryAccounting,
+    ) {
+        let Expr::Aggregate {
+            grouping, without, ..
+        } = &expression.arena[node].expression
+        else {
+            unreachable!("typed selection aggregate")
+        };
+        for row in rows {
+            account.work(1);
+            if !row.available() {
+                self.inputs.push(row);
+                self.bindings.push(Binding { group: usize::MAX });
+                continue;
+            }
+            let hash = group_hash(&row.labels, grouping.as_deref(), *without, account);
+            let group = if let Some(group) =
+                self.index
+                    .find(hash, |position| self.hashes[position] == hash, account)
+            {
+                group
+            } else {
+                let position = self.hashes.len();
+                self.hashes.push(hash);
+                self.index
+                    .insert_new(hash, position, |prior| self.hashes[prior], account);
+                position
+            };
+            self.inputs.push(row);
+            self.bindings.push(Binding { group });
+        }
+    }
+
+    fn clear_prepared(&mut self) {
+        self.inputs = Vec::new();
+        self.bindings = Vec::new();
+        self.hashes = Vec::new();
+        self.index = PositionIndex::new();
+    }
+
+    pub(crate) fn append_current_rows(
+        &mut self,
+        rows: Vec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        account: &QueryAccounting,
+    ) {
+        self.append_rows(rows, expression, node, account)
+    }
+}
+
+struct Heap {
+    indices: Vec<usize>,
+}
+
+struct Snapshot {
+    /// Each with its group.
+    heaps: Vec<(usize, Heap)>,
+    ignored: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Scan,
+    Root,
+    Program,
+    Sort,
+    Emit,
+    Done,
+}
+
+#[derive(Clone, Copy)]
+enum Resume {
+    Scan,
+    Sort,
+}
+
+struct Comparison {
+    inputs: [usize; 2],
+    values: [f64; 2],
+    position: usize,
+    samples: [Option<crate::base::statistics::OwnedSamples>; 2],
+}
+
+enum Pending {
+    Empty,
+    Float(f64),
+    Histogram,
+}
+
+pub(crate) enum Action<'a> {
+    Continue,
+    Child { ordinal: &'a usize },
+    Sample(EvaluatedSample<'a>),
+    Done(Option<AnnotationKind>),
+}
+
+pub(crate) struct Step<'a> {
+    plan: &'a Plan,
+    options: EvaluationOptions,
+    stage: Stage,
+    heaps: StepGroups<Heap>,
+    snapshot: Option<Arc<Snapshot>>,
+    k: usize,
+    parameter: f64,
+    input: usize,
+    group: usize,
+    waiting: bool,
+    expected: Option<usize>,
+    pending: Pending,
+    pending_samples: Option<crate::base::statistics::OwnedSamples>,
+    // Held for its count: the step's parameter is one sample while the step lives.
+    _parameter_samples: crate::base::statistics::OwnedSamples,
+    candidate: f64,
+    candidate_samples: Option<crate::base::statistics::OwnedSamples>,
+    program: Option<Program>,
+    resume: Resume,
+    comparison: Option<Comparison>,
+    reply: Option<bool>,
+    ignored: bool,
+    emit_group: usize,
+    emit_position: usize,
+    emitted: Option<EvaluatedSample<'a>>,
+    follow_presence: bool,
+}
+
+impl<'a> Step<'a> {
+    pub(crate) fn new_current(
+        plan: &'a Plan,
+        options: EvaluationOptions,
+        parameter: f64,
+        account: &QueryAccounting,
+    ) -> Self {
+        // The caller supplies this tick's already validated parameter and owns all current values.
+        Self {
+            plan,
+            options,
+            stage: Stage::Scan,
+            snapshot: None,
+            k: Self::capacity(plan, parameter),
+            parameter,
+            heaps: StepGroups::new(),
+            input: 0,
+            group: 0,
+            waiting: false,
+            expected: None,
+            pending: Pending::Empty,
+            pending_samples: None,
+            _parameter_samples: crate::base::statistics::OwnedSamples::new(account, 1),
+            candidate: 0.0,
+            candidate_samples: None,
+            program: None,
+            resume: Resume::Scan,
+            comparison: None,
+            reply: None,
+            ignored: false,
+            emit_group: 0,
+            emit_position: 0,
+            emitted: None,
+            follow_presence: false,
+        }
+    }
+
+    /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
+    pub(crate) fn follow_presence(&mut self) {
+        self.follow_presence = true;
+    }
+
+    fn capacity(plan: &Plan, parameter: f64) -> usize {
+        if plan.operator == TokenKind::LIMIT_RATIO {
+            if parameter == 0.0 {
+                0
+            } else {
+                plan.inputs.len()
+            }
+        } else {
+            (parameter as usize).min(plan.inputs.len())
+        }
+    }
+
+    fn native(&self) -> bool {
+        matches!(
+            self.plan.operator,
+            TokenKind::LIMITK | TokenKind::LIMIT_RATIO
+        )
+    }
+
+    fn request(&mut self, input: usize) -> Action<'a> {
+        self.waiting = true;
+        self.expected = Some(input);
+        self.pending = Pending::Empty;
+        self.pending_samples = None;
+        Action::Child {
+            ordinal: &self.plan.inputs[input].ordinal,
+        }
+    }
+
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'a>, account: &QueryAccounting) {
+        account.work(1);
+        let input = self.expected.expect("requested selection input");
+        self.plan.inputs[input].debug_assert_own_sample(&sample);
+        if matches!(self.stage, Stage::Emit) {
+            if self.emitted.is_none() {
+                self.emitted = Some(sample);
+            }
+        } else if matches!(self.pending, Pending::Empty) {
+            self.pending = match sample.value {
+                OwnedValue::Float(value) => Pending::Float(value),
+                OwnedValue::Histogram(_) => Pending::Histogram,
+            };
+            self.pending_samples = sample.float_samples;
+        }
+    }
+
+    fn float(&mut self) -> Result<f64, EvaluationError> {
+        match std::mem::replace(&mut self.pending, Pending::Empty) {
+            Pending::Float(value) => Ok(value),
+            _ => Err(EvaluationError::Invalid(
+                "selection operand changed during replay",
+            )),
+        }
+    }
+
+    fn comparison_value(&mut self) -> Result<f64, EvaluationError> {
+        if self.native() && matches!(self.pending, Pending::Histogram) {
+            self.pending = Pending::Empty;
+            self.pending_samples = None;
+            Ok(0.0)
+        } else {
+            self.float()
+        }
+    }
+
+    fn start_program(&mut self, program: Program, group: usize, resume: Resume) {
+        self.program = Some(program);
+        self.group = group;
+        self.resume = resume;
+        self.stage = Stage::Program;
+    }
+
+    fn publish(&mut self, account: &QueryAccounting) {
+        let heaps = std::mem::replace(&mut self.heaps, StepGroups::new())
+            .finish(self.follow_presence, account);
+        let snapshot = Arc::new(Snapshot {
+            heaps,
+            ignored: self.ignored,
+        });
+        self.snapshot = Some(snapshot);
+        self.stage = Stage::Emit;
+    }
+
+    fn next_winner(&mut self, account: &QueryAccounting) -> Option<usize> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .expect("completed selection snapshot");
+        loop {
+            account.work(1);
+            let (_, heap) = snapshot.heaps.get(self.emit_group)?;
+            let Some(&input) = heap.indices.get(self.emit_position) else {
+                self.emit_group += 1;
+                self.emit_position = 0;
+                continue;
+            };
+            self.emit_position += 1;
+            return Some(input);
+        }
+    }
+
+    #[cfg(test)]
+    fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
+        let count = self.plan.inputs.len();
+        self.advance_in_order(count, |position| position, account)
+    }
+
+    pub(crate) fn advance_in_order(
+        &mut self,
+        count: usize,
+        ordinal: impl Fn(usize) -> usize,
+        account: &QueryAccounting,
+    ) -> Result<Action<'a>, EvaluationError> {
+        account.work(1);
+        match self.stage {
+            Stage::Scan => {
+                if self.k == 0 {
+                    self.publish(account);
+                    return Ok(Action::Continue);
+                }
+                if self.input == count {
+                    self.group = 0;
+                    self.stage = Stage::Sort;
+                    return Ok(Action::Continue);
+                }
+                let candidate = ordinal(self.input);
+                if !self.plan.inputs[candidate].available() {
+                    self.input += 1;
+                    return Ok(Action::Continue);
+                }
+                if !self.waiting {
+                    return Ok(self.request(candidate));
+                }
+                self.waiting = false;
+                let pending_samples = self.pending_samples.take();
+                let pending = std::mem::replace(&mut self.pending, Pending::Empty);
+                if matches!(pending, Pending::Empty) {
+                    self.input += 1;
+                    return Ok(Action::Continue);
+                }
+                let group = self
+                    .heaps
+                    .reach(self.plan.bindings[candidate].group, || Heap {
+                        indices: Vec::new(),
+                    });
+                match pending {
+                    Pending::Histogram if !self.native() => {
+                        self.ignored = true;
+                        self.input += 1;
+                    }
+                    value => {
+                        let value = match value {
+                            Pending::Float(value) => value,
+                            Pending::Histogram => 0.0,
+                            Pending::Empty => unreachable!(),
+                        };
+                        if self.plan.operator == TokenKind::LIMIT_RATIO {
+                            let offset = sample_offset(self.plan.inputs[candidate].hash);
+                            let ratio = self.parameter.clamp(-1.0, 1.0);
+                            if !ratio_contains(ratio, offset) {
+                                self.input += 1;
+                                return Ok(Action::Continue);
+                            }
+                        }
+                        let heap = &mut self.heaps[group].indices;
+                        if heap.len() < self.k {
+                            heap.push(candidate);
+                            let program = Program::heap_push(heap.len() as u64);
+                            self.input += 1;
+                            self.start_program(program, group, Resume::Scan);
+                        } else if self.native() {
+                            self.input += 1;
+                        } else {
+                            self.candidate = value;
+                            self.candidate_samples = pending_samples;
+                            self.group = group;
+                            self.stage = Stage::Root;
+                        }
+                    }
+                }
+            }
+            Stage::Root => {
+                if !self.waiting {
+                    return Ok(self.request(self.heaps[self.group].indices[0]));
+                }
+                self.waiting = false;
+                let root = self.float()?;
+                let _root_samples = self.pending_samples.take();
+                let replace = (if self.plan.operator == TokenKind::TOPK {
+                    root < self.candidate
+                } else {
+                    root > self.candidate
+                }) || root.is_nan() && !self.candidate.is_nan();
+                self.candidate_samples = None;
+                if replace {
+                    self.heaps[self.group].indices[0] = ordinal(self.input);
+                }
+                self.input += 1;
+                if replace && self.k > 1 {
+                    self.start_program(
+                        Program::heap_fix(0, self.heaps[self.group].indices.len() as u64),
+                        self.group,
+                        Resume::Scan,
+                    );
+                } else {
+                    self.stage = Stage::Scan;
+                }
+            }
+            Stage::Program => {
+                if let Some(comparison) = &mut self.comparison {
+                    if self.waiting {
+                        self.waiting = false;
+                        let position = comparison.position;
+                        let value = self.comparison_value()?;
+                        let comparison = self.comparison.as_mut().expect("comparison continuation");
+                        comparison.values[position] = value;
+                        comparison.samples[position] = self.pending_samples.take();
+                        comparison.position += 1;
+                    }
+                    let comparison = self.comparison.as_ref().expect("comparison continuation");
+                    if comparison.position < 2 {
+                        return Ok(self.request(comparison.inputs[comparison.position]));
+                    }
+                    let [left, right] = comparison.values;
+                    self.reply = Some(
+                        left.is_nan()
+                            || if self.plan.operator == TokenKind::BOTTOMK {
+                                left > right
+                            } else {
+                                left < right
+                            },
+                    );
+                    self.comparison = None;
+                    return Ok(Action::Continue);
+                }
+                match self
+                    .program
+                    .as_mut()
+                    .expect("active ordering program")
+                    .next(self.reply.take())
+                {
+                    Operation::Step => (),
+                    Operation::Swap(left, right) => {
+                        let heap = &mut self.heaps[self.group].indices;
+                        let (left, right) = (
+                            physical_index(left, heap.len()),
+                            physical_index(right, heap.len()),
+                        );
+                        heap.swap(left, right);
+                    }
+                    Operation::Less(left, right) => {
+                        let heap = &self.heaps[self.group].indices;
+                        let (left, right) = (
+                            physical_index(left, heap.len()),
+                            physical_index(right, heap.len()),
+                        );
+                        let mut inputs = [heap[left], heap[right]];
+                        if matches!(self.resume, Resume::Sort) {
+                            inputs.swap(0, 1);
+                        }
+                        self.comparison = Some(Comparison {
+                            inputs,
+                            values: [0.0; 2],
+                            samples: [None, None],
+                            position: 0,
+                        });
+                    }
+                    Operation::Done => {
+                        self.program = None;
+                        self.stage = match self.resume {
+                            Resume::Scan => Stage::Scan,
+                            Resume::Sort => {
+                                self.group += 1;
+                                Stage::Sort
+                            }
+                        };
+                    }
+                }
+            }
+            Stage::Sort => {
+                if self.native() || self.group == self.heaps.len() {
+                    self.publish(account);
+                } else if self.heaps[self.group].indices.len() > 1 {
+                    self.start_program(
+                        Program::sort(self.heaps[self.group].indices.len() as u64),
+                        self.group,
+                        Resume::Sort,
+                    );
+                } else {
+                    self.group += 1;
+                }
+            }
+            Stage::Emit => {
+                if self.waiting {
+                    self.waiting = false;
+                    let input = self.expected.expect("requested selection winner");
+                    let mut sample = self.emitted.take().ok_or(EvaluationError::Invalid(
+                        "selection winner changed during replay",
+                    ))?;
+                    if !self.native() && !matches!(sample.value, OwnedValue::Float(_)) {
+                        return Err(EvaluationError::Invalid(
+                            "selection winner changed during replay",
+                        ));
+                    }
+                    sample.ordinal = input;
+                    sample.source_time_ms = self.options.time_ms;
+                    sample.source_start_time_ms = 0;
+                    return Ok(Action::Sample(sample));
+                }
+                let Some(input) = self.next_winner(account) else {
+                    self.stage = Stage::Done;
+                    return Ok(Action::Continue);
+                };
+                return Ok(self.request(input));
+            }
+            Stage::Done => {
+                let ignored = self
+                    .snapshot
+                    .as_ref()
+                    .map_or(self.ignored, |snapshot| snapshot.ignored);
+                return Ok(Action::Done(ignored.then_some(
+                    AnnotationKind::HistogramIgnoredInAggregation(self.plan.operator),
+                )));
+            }
+        }
+        Ok(Action::Continue)
+    }
+}
+
+#[cfg(test)]
+mod emission_tests {
+    use super::*;
+
+    use crate::{
+        base::accounting::QueryAccounting, base::statistics::OwnedSamples,
+        histogram::FloatHistogram, model::sample_labels::SampleLabels,
+        model::value::SampleValueRef, testing::test_storage::group_preparation as fixture,
+    };
+
+    struct Fixture {
+        plan: Plan,
+        parameter: f64,
+    }
+
+    #[test]
+    fn ranking_snapshots_are_shared_between_threads() {
+        fn send<T: Send>() {}
+
+        fn shared<T: Send + Sync>() {}
+
+        send::<Plan>();
+        shared::<Snapshot>();
+        shared::<Arc<Snapshot>>();
+    }
+
+    impl Fixture {
+        fn new(operator: TokenKind, width: Option<usize>, account: &QueryAccounting) -> Self {
+            let (name, parameter) = match operator {
+                TokenKind::TOPK => ("topk", 1.0),
+                TokenKind::BOTTOMK => ("bottomk", 1.0),
+                TokenKind::LIMITK => ("limitk", 2.0),
+                TokenKind::LIMIT_RATIO => ("limit_ratio", 1.0),
+                _ => unreachable!(),
+            };
+            let expression = fixture::expression(&format!("{name}({parameter},m)"), account);
+            let raw = width.map_or_else(
+                || vec![vec![], vec![]],
+                |width| {
+                    let first = vec![
+                        (b"__name__".to_vec(), b"m".to_vec()),
+                        (b"a".to_vec(), b"b\xffx\xffy".to_vec()),
+                        (b"zzpad".to_vec(), vec![b'p'; width]),
+                    ];
+                    if width == 13 {
+                        vec![
+                            vec![(b"a".to_vec(), b"Aaaaa\0\0\0\0\0\0\0\0".to_vec())],
+                            vec![(
+                                b"a".to_vec(),
+                                b"Bbbbb\x1d\x3c\xa5\x95\x96\x2f\x43\xdd".to_vec(),
+                            )],
+                        ]
+                    } else {
+                        vec![first.clone(), first]
+                    }
+                },
+            );
+            let rows = fixture::rows(raw, account);
+            assert_eq!(rows[0].hash, rows[1].hash);
+            if width == Some(13) {
+                assert_ne!(fixture::raw(&rows[0].labels), fixture::raw(&rows[1].labels));
+                assert_eq!(rows[0].hash, 0x9c71_0b2e_3747_e3bd);
+            }
+            let mut plan = Plan::new(operator);
+            plan.prepare_current_rows(rows, &expression, expression.root, account);
+            Self { plan, parameter }
+        }
+    }
+
+    fn options(time_ms: i64) -> EvaluationOptions {
+        EvaluationOptions {
+            time_ms,
+            start_ms: 0,
+            end_ms: 2000,
+            step_ms: 1000,
+            lookback_ms: 1,
+            delayed_name_removal: false,
+        }
+    }
+
+    fn value(index: usize, flip: bool) -> f64 {
+        if (index == 1) != flip { 2.0 } else { 1.0 }
+    }
+
+    fn source<'a>(
+        plan: &'a Plan,
+        index: usize,
+        histogram: bool,
+        flip: bool,
+        account: &QueryAccounting,
+    ) -> EvaluatedSample<'a> {
+        let value = if histogram {
+            let histogram = FloatHistogram {
+                count: 1.0,
+                sum: value(index, flip),
+                ..FloatHistogram::default()
+            };
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), account)
+        } else {
+            OwnedValue::Float(value(index, flip))
+        };
+        EvaluatedSample {
+            ordinal: plan.inputs[index].ordinal,
+            labels: SampleLabels::Borrowed(&plan.inputs[index].labels),
+            value,
+            float_samples: (!histogram).then(|| OwnedSamples::new(account, 1)),
+            source_time_ms: -123,
+            source_start_time_ms: -456,
+            drop_name: index % 2 == 0,
+        }
+    }
+
+    fn grouped_plan(
+        operator: TokenKind,
+        groups: usize,
+        members: usize,
+        k: usize,
+        account: &QueryAccounting,
+    ) -> Plan {
+        let name = if operator == TokenKind::TOPK {
+            "topk"
+        } else {
+            "bottomk"
+        };
+        let expression = fixture::expression(&format!("{name} by(region)({k},m)"), account);
+        let labels = |input: usize| {
+            vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"id".to_vec(), input.to_string().into_bytes()),
+                (
+                    b"region".to_vec(),
+                    (input % groups).to_string().into_bytes(),
+                ),
+            ]
+        };
+        let count = members * groups;
+        let mut rows = fixture::rows((0..count).map(labels).collect(), account);
+        for (input, row) in rows.iter_mut().enumerate() {
+            row.ordinal = 1 + 3 * input;
+            row.kinds = 1;
+        }
+        let mut plan = Plan::new(operator);
+        plan.prepare_current_rows(rows, &expression, expression.root, account);
+        plan
+    }
+
+    fn grouped_value(plan: &Plan, input: usize) -> f64 {
+        let value = (input + 1) as f64;
+        if plan.operator == TokenKind::TOPK {
+            value
+        } else {
+            -value
+        }
+    }
+
+    struct Delivery {
+        output: Vec<usize>,
+        requests: Vec<usize>,
+    }
+
+    fn grouped_delivery(step: &mut Step<'_>, offset: f64, account: &QueryAccounting) -> Delivery {
+        let mut output = Vec::new();
+        let mut requests = Vec::new();
+        for _ in 0..100_000 {
+            match step.advance(account).unwrap() {
+                Action::Continue => (),
+                Action::Child { ordinal } => {
+                    let input = step
+                        .plan
+                        .inputs
+                        .iter()
+                        .position(|row| &row.ordinal == ordinal)
+                        .unwrap();
+                    let fresh = step.snapshot.is_some();
+                    requests.push(input);
+                    let mut sample = source(step.plan, input, false, false, account);
+                    sample.value = OwnedValue::Float(
+                        grouped_value(step.plan, input) + if fresh { offset } else { 0.0 },
+                    );
+                    step.receive(sample, account);
+                }
+                Action::Sample(sample) => {
+                    let input = sample.ordinal;
+                    let row = &step.plan.inputs[input];
+                    assert_eq!(fixture::raw(&sample.labels), fixture::raw(&row.labels));
+                    assert!(matches!(sample.labels, SampleLabels::Borrowed(owner)
+                        if std::ptr::eq(owner, &row.labels)));
+                    assert_eq!(sample.drop_name, input % 2 == 0);
+                    assert_eq!(sample.source_time_ms, step.options.time_ms);
+                    assert_eq!(sample.source_start_time_ms, 0);
+                    let OwnedValue::Float(value) = sample.value else {
+                        panic!("float winner")
+                    };
+                    assert_eq!(
+                        value.to_bits(),
+                        (grouped_value(step.plan, input) + offset).to_bits()
+                    );
+                    assert!(sample.float_samples.is_some());
+                    output.push(input);
+                }
+                Action::Done(annotation) => {
+                    assert!(annotation.is_none());
+                    return Delivery { output, requests };
+                }
+            }
+        }
+        panic!("grouped ranking delivery exceeded finite progress guard");
+    }
+
+    #[test]
+    fn ranking_limits_above_the_group_size_change_no_result_and_no_work() {
+        struct Observation {
+            operator: TokenKind,
+            members: usize,
+            k: usize,
+            deliveries: Vec<(Vec<usize>, Vec<usize>)>,
+            work: Vec<u64>,
+        }
+
+        let mut observations = Vec::new();
+        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
+            for members in [1, 5] {
+                // A parameter below one never reaches a step: the rule node answers it alone.
+                for k in [1, 2, 3, 4, 5, 8] {
+                    if k == 8 && members != 5 {
+                        continue;
+                    }
+                    let account = QueryAccounting::default();
+                    let plan = grouped_plan(operator, 8, members, k, &account);
+                    let kept = members.min(k);
+                    let mut expected: Vec<_> = (0..8 * members)
+                        .filter(|input| input / 8 >= members - kept)
+                        .collect();
+                    expected.sort_unstable();
+                    let mut deliveries = Vec::new();
+                    let mut work = Vec::new();
+                    for (clock, offset) in [(0, 10.0), (0, 20.0), (1000, 30.0)] {
+                        let before = account.snapshot().work;
+                        let mut step = Step::new_current(&plan, options(clock), k as f64, &account);
+                        let delivery = grouped_delivery(&mut step, offset, &account);
+                        drop(step);
+                        work.push(account.snapshot().work - before);
+                        let mut selected = delivery.output.clone();
+                        selected.sort_unstable();
+                        assert_eq!(selected, expected);
+                        deliveries.push((delivery.output, delivery.requests));
+                    }
+                    drop(plan);
+                    assert_eq!(account.current_samples(), 0);
+                    observations.push(Observation {
+                        operator,
+                        members,
+                        k,
+                        deliveries,
+                        work,
+                    });
+                }
+            }
+        }
+        assert_eq!(observations.len(), 22);
+        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
+            for (members, small_k, large_k) in [(1, 1, 4), (1, 2, 4), (1, 3, 4), (5, 5, 8)] {
+                let find = |k| {
+                    observations
+                        .iter()
+                        .find(|row| {
+                            row.operator == operator && row.members == members && row.k == k
+                        })
+                        .unwrap()
+                };
+                let (small, large) = (find(small_k), find(large_k));
+                assert_eq!(small.deliveries, large.deliveries);
+                assert_eq!(small.work, large.work);
+            }
+        }
+    }
+
+    struct Collected<'a> {
+        samples: Vec<EvaluatedSample<'a>>,
+        exact_borrows: bool,
+        requests: usize,
+    }
+
+    fn collect<'a>(
+        fixture: &'a Fixture,
+        histogram: bool,
+        clock: i64,
+        flip: bool,
+        account: &QueryAccounting,
+    ) -> Collected<'a> {
+        let plan = &fixture.plan;
+        let mut step = Step::new_current(plan, options(clock), fixture.parameter, account);
+        let mut collected = Collected {
+            samples: vec![],
+            exact_borrows: true,
+            requests: 0,
+        };
+        loop {
+            let input = step.expected;
+            match step.advance(account).unwrap() {
+                Action::Continue => (),
+                Action::Child { ordinal } => {
+                    let index = plan
+                        .inputs
+                        .iter()
+                        .position(|row| &row.ordinal == ordinal)
+                        .unwrap();
+                    collected.requests += 1;
+                    step.receive(source(plan, index, histogram, flip, account), account);
+                }
+                Action::Sample(sample) => {
+                    let index = input.expect("fresh selected input");
+                    let representative = &plan.inputs[index];
+                    assert_eq!(
+                        fixture::raw(&sample.labels),
+                        fixture::raw(&representative.labels)
+                    );
+                    assert_eq!(sample.ordinal, index);
+                    assert_eq!(sample.drop_name, index % 2 == 0);
+                    assert_eq!(
+                        (sample.source_time_ms, sample.source_start_time_ms),
+                        (clock, 0)
+                    );
+                    assert_eq!(sample.float_samples.is_some(), !histogram);
+                    match &sample.value {
+                        OwnedValue::Float(actual) => {
+                            assert_eq!(actual.to_bits(), value(index, flip).to_bits())
+                        }
+                        OwnedValue::Histogram(actual) => {
+                            assert_eq!(actual.as_ref().sum.to_bits(), value(index, flip).to_bits());
+                            assert_eq!(actual.as_ref().count, 1.0);
+                        }
+                    }
+                    collected.exact_borrows &= matches!(sample.labels,
+                        SampleLabels::Borrowed(owner) if std::ptr::eq(owner, &representative.labels));
+                    collected.samples.push(sample);
+                }
+                Action::Done(ignored) => {
+                    assert!(ignored.is_none());
+                    break;
+                }
+            }
+        }
+        collected
+    }
+
+    #[test]
+    fn selection_emission_borrows_the_labels_of_the_input_rows() {
+        for operator in [
+            TokenKind::TOPK,
+            TokenKind::BOTTOMK,
+            TokenKind::LIMITK,
+            TokenKind::LIMIT_RATIO,
+        ] {
+            for width in [None, Some(1), Some(13), Some(16), Some(4096)] {
+                for histogram in [false, true] {
+                    if histogram && matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
+                        continue;
+                    }
+                    let account = QueryAccounting::default();
+                    let fixture = Fixture::new(operator, width, &account);
+                    let output = collect(&fixture, histogram, 0, false, &account);
+                    let count = if matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
+                        1
+                    } else {
+                        2
+                    };
+                    assert_eq!(output.samples.len(), count);
+                    assert!(output.requests > output.samples.len());
+                    assert!(output.exact_borrows, "{operator:?} {width:?} {histogram}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selection_emission_keeps_fresh_values() {
+        let account = QueryAccounting::default();
+        let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
+        let original = fixture::raw(&fixture.plan.inputs[0].labels);
+        let cold = collect(&fixture, false, 0, false, &account);
+        let next = collect(&fixture, false, 1000, true, &account);
+        assert_eq!((cold.samples.len(), next.samples.len()), (1, 1));
+        assert_eq!((cold.samples[0].ordinal, next.samples[0].ordinal), (1, 0));
+        let bits = |output: &Collected<'_>| match output.samples[0].value {
+            OwnedValue::Float(value) => value.to_bits(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            (bits(&cold), bits(&next)),
+            (2.0f64.to_bits(), 2.0f64.to_bits())
+        );
+        assert_eq!(fixture::raw(&cold.samples[0].labels), original);
+        assert_eq!(fixture::raw(&next.samples[0].labels), original);
+    }
+
+    fn ready_emit<'a>(fixture: &'a Fixture, account: &QueryAccounting) -> Step<'a> {
+        let plan = &fixture.plan;
+        let mut step = Step::new_current(plan, options(0), fixture.parameter, account);
+        loop {
+            match step.advance(account).unwrap() {
+                Action::Continue => (),
+                Action::Child { ordinal } => {
+                    let index = plan
+                        .inputs
+                        .iter()
+                        .position(|row| &row.ordinal == ordinal)
+                        .unwrap();
+                    step.receive(source(plan, index, false, false, account), account);
+                    if matches!(step.stage, Stage::Emit) {
+                        return step;
+                    }
+                }
+                _ => panic!("selection must request its fresh winner before emission"),
+            }
+        }
+    }
+
+    #[test]
+    fn selection_emission_reports_replay_errors() {
+        for scenario in 0..3 {
+            let account = QueryAccounting::default();
+            let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
+            let mut step = ready_emit(&fixture, &account);
+            if scenario == 1 {
+                step.emitted = None;
+            } else if scenario == 2 {
+                step.emitted.as_mut().unwrap().value =
+                    source(&fixture.plan, 1, true, false, &account).value;
+                step.emitted.as_mut().unwrap().float_samples = None;
+            }
+            let before = account.snapshot();
+            let result = step.advance(&account);
+            assert_eq!(account.snapshot().work - before.work, 1);
+            match (scenario, result) {
+                (0, Ok(Action::Sample(_))) => (),
+                (
+                    1 | 2,
+                    Err(EvaluationError::Invalid("selection winner changed during replay")),
+                ) => (),
+                _ => panic!("selection emission changed replay/error precedence: {scenario}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod preparation_tests {
+
+    use super::*;
+    use crate::{
+        base::accounting::QueryAccounting, testing::test_storage::group_preparation as fixture,
+    };
+
+    #[test]
+    fn preparation_preserves_full_inputs_and_one_hash_per_group() {
+        for (operator, name) in [
+            (TokenKind::TOPK, "topk"),
+            (TokenKind::BOTTOMK, "bottomk"),
+            (TokenKind::LIMITK, "limitk"),
+            (TokenKind::LIMIT_RATIO, "limit_ratio"),
+        ] {
+            for count in [1, 32] {
+                for unique in [false, true] {
+                    for fields in [4, 63, 64, 65, 128] {
+                        for without in [false, true] {
+                            for width in [16, 4096] {
+                                let account = QueryAccounting::default();
+                                let expression = fixture::expression(
+                                    &fixture::query(name, fields, without),
+                                    &account,
+                                );
+                                let rows =
+                                    fixture::population(count, width, fields, unique, &account);
+                                let expected = fixture::identities(&rows);
+                                let mut plan = Plan::new(operator);
+                                plan.prepare_current_rows(
+                                    rows,
+                                    &expression,
+                                    expression.root,
+                                    &account,
+                                );
+                                assert_eq!(fixture::identities(&plan.inputs), expected);
+                                assert_eq!(plan.hashes.len(), if unique { count } else { 1 });
+                                assert_eq!(
+                                    plan.bindings
+                                        .iter()
+                                        .map(|binding| binding.group)
+                                        .collect::<Vec<_>>(),
+                                    (0..count)
+                                        .map(|position| if unique { position } else { 0 })
+                                        .collect::<Vec<_>>()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_preserves_raw_hash_groups_and_position_bindings() {
+        for case in 0..6 {
+            for reverse in [false, true] {
+                let account = QueryAccounting::default();
+                let (rows, groups, bindings, grouping) = fixture::raw_case(case, reverse, &account);
+                let expected = fixture::identities(&rows);
+                let expression = fixture::expression(&format!("topk {grouping}(2,m)"), &account);
+                let mut plan = Plan::new(TokenKind::TOPK);
+                plan.prepare_current_rows(rows, &expression, expression.root, &account);
+                assert_eq!(fixture::identities(&plan.inputs), expected);
+                assert_eq!(plan.hashes.len(), groups.len());
+                assert_eq!(
+                    plan.bindings
+                        .iter()
+                        .map(|binding| binding.group)
+                        .collect::<Vec<_>>(),
+                    bindings
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_groups_rows_before_the_parameter_is_validated() {
+        for parameter in [0.0, f64::NAN, f64::INFINITY] {
+            let account = QueryAccounting::default();
+            let expression = fixture::expression("topk by(job)(2,m)", &account);
+            let mut parameters = Parameters::new(true);
+            parameters.push(parameter, &account);
+            let mut plan = Plan::new(TokenKind::TOPK);
+            let rows = fixture::population(8, 65_536, 4, false, &account);
+            let Expr::Aggregate {
+                grouping, without, ..
+            } = &expression.arena[expression.root].expression
+            else {
+                unreachable!()
+            };
+            let start = account.snapshot().work;
+            group_hash(&rows[0].labels, grouping.as_deref(), *without, &account);
+            let hash_work = account.snapshot().work - start;
+            let before = account.snapshot();
+            plan.prepare_current_rows(rows, &expression, expression.root, &account);
+            // The rule node validates the parameter summary after the body, as Go does.
+            assert_eq!(plan.inputs.len(), 8);
+            assert_eq!(plan.bindings.len(), 8);
+            assert_eq!(plan.hashes.len(), 1);
+            assert!(account.snapshot().work - before.work >= 8 * hash_work);
+            let validated = parameters.validate(TokenKind::TOPK, &account);
+            if parameter == 0.0 {
+                assert_eq!(validated, Ok(false));
+            } else {
+                let Err(EvaluationError::Runtime(message)) = &validated else {
+                    panic!("parameter error after grouping: {validated:?}")
+                };
+                assert_eq!(
+                    &**message,
+                    if parameter.is_nan() {
+                        b"Parameter value is NaN".as_slice()
+                    } else {
+                        b"Scalar value +Inf overflows int64".as_slice()
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_distinguishes_empty_rows_from_empty_labelsets() {
+        for count in [0, 1] {
+            let account = QueryAccounting::default();
+            let expression = fixture::expression("topk by(missing)(2,m)", &account);
+            let rows = fixture::rows(vec![vec![]; count], &account);
+            let mut plan = Plan::new(TokenKind::TOPK);
+            plan.prepare_current_rows(rows, &expression, expression.root, &account);
+            assert_eq!(plan.hashes.len(), count);
+            assert_eq!(plan.inputs.len(), count);
+            assert_eq!(plan.bindings.len(), count);
+        }
+    }
+}

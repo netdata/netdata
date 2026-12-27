@@ -58,7 +58,7 @@ RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED 
         if(rrdinstance_rrdset_atomic_load(ri))
             return ref;
 
-        if(!load_instance_labels_on_demand(ri))
+        if(!load_instance_labels_on_demand(ri, NULL, NULL))
             return ref;
 
         spinlock_lock(&ri->spinlock);
@@ -247,6 +247,9 @@ static void rrdinstance_delete_callback(const DICTIONARY_ITEM *item __maybe_unus
     __atomic_sub_fetch(&ri->rc->rrdhost->rrdctx.instances_count, 1, __ATOMIC_RELAXED);
 
     rrdinstance_free(ri);
+#ifdef SPINLOCK_IMPL_WITH_MUTEX
+    netdata_mutex_destroy(&ri->spinlock.inner);
+#endif
 }
 
 static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused, void *old_value, void *new_value, void *rrdcontext __maybe_unused) {
@@ -270,7 +273,7 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
         uuid_unparse(*uuidmap_uuid_ptr(ri->uuid), uuid1);
         uuid_unparse(*uuidmap_uuid_ptr(ri_new->uuid), uuid2);
         internal_error(true, "RRDINSTANCE: '%s' of host '%s' changed UUID from '%s' to '%s'",
-                       string2str(ri->id), rrdhost_hostname(ri->rc->rrdhost), uuid1, uuid2);
+                       string2str(ri->id), ri->rc->rrdhost->machine_guid, uuid1, uuid2);
 #endif
 
         SWAP(ri->uuid, ri_new->uuid);
@@ -499,12 +502,8 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
 
                     // only if a newer dimension has not taken the metric over
                     spinlock_lock(&ri_old->spinlock);
-                    if(rrdmetric_rrddim_atomic_load(rm_old) == rd) {
-                        rrdmetric_set_deleted_overwrite(rm_old, RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
-                        rrdmetric_rrddim_atomic_store(rm_old, NULL);
-                        rm_old->first_time_s = 0;
-                        rm_old->last_time_s = 0;
-                    }
+                    if(rrdmetric_rrddim_atomic_load(rm_old) == rd)
+                        rrdmetric_give_uuid_away(rm_old);
                     spinlock_unlock(&ri_old->spinlock);
 
                     rrdmetric_release(rd->rrdcontexts.rrdmetric);
@@ -530,8 +529,10 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
         }
         spinlock_unlock(&ri_old->spinlock);
 
-        if(owned)
+        if(owned) {
+            rrdmetrics_move_archived(ri_old, rrdinstance_acquired_value(ria));
             rrdinstance_trigger_updates(ri_old);
+        }
         rrdinstance_release(ria_old);
 
         rrdcontext_release(rca_old);

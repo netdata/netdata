@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Whole-series label operations derive from pinned promql/functions.go:2483-2571.
+use crate::{
+    base::accounting::QueryAccounting,
+    frontend::ast::{Expr, NodeId, ParsedExpression},
+    model::result::{OwnedLabels, append_bytes_checked},
+    plan::preparation::Prepared,
+    plan::rules::EvaluationError,
+};
+use go_regex::GoRegex;
+
+pub(crate) fn is_label_call(expression: &Expr) -> bool {
+    matches!(expression, Expr::Call { function: Some(function), .. }
+        if matches!(function.name, "label_replace" | "label_join"))
+}
+
+pub(crate) enum LabelOperation<'a> {
+    Replace {
+        destination: &'a [u8],
+        replacement: &'a [u8],
+        source: &'a [u8],
+        regex: GoRegex,
+    },
+    Join {
+        destination: &'a [u8],
+        separator: &'a [u8],
+        sources: Vec<&'a [u8]>,
+    },
+}
+
+fn runtime_error(prefix: &[u8], value: &[u8], account: &QueryAccounting) -> EvaluationError {
+    let mut message = Vec::new();
+    append_bytes_checked(&mut message, prefix, account);
+    append_bytes_checked(&mut message, value, account);
+    EvaluationError::Runtime(message)
+}
+
+pub(crate) fn string_literal_error(account: &QueryAccounting) -> EvaluationError {
+    EvaluationError::WrappedRuntime(crate::model::label_sets::formatted(
+        format_args!(
+            "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.StringLiteral"
+        ),
+        account,
+    ))
+}
+
+pub(crate) fn valid_name(name: &[u8], account: &QueryAccounting) -> bool {
+    !name.is_empty() && crate::frontend::work::Work::new(Some(account)).valid_utf8(name)
+}
+
+impl<'a> LabelOperation<'a> {
+    pub(crate) fn targets_metric_name(&self) -> bool {
+        match self {
+            Self::Join { destination, .. } | Self::Replace { destination, .. } => {
+                *destination == b"__name__"
+            }
+        }
+    }
+
+    /// Whether the call writes `__name__`, `__type__` or `__unit__`.
+    pub(crate) fn targets_metadata(&self) -> bool {
+        match self {
+            Self::Join { destination, .. } | Self::Replace { destination, .. } => {
+                crate::plan::rules::metadata(destination)
+            }
+        }
+    }
+
+    pub(crate) fn prepare(
+        expression: &'a ParsedExpression,
+        node: NodeId,
+        prepared: &Prepared,
+        account: &QueryAccounting,
+    ) -> Result<Box<Self>, EvaluationError> {
+        let Expr::Call {
+            function: Some(function),
+            arguments,
+        } = &expression.arena[node].expression
+        else {
+            unreachable!("label call")
+        };
+        let string = |index| {
+            let argument =
+                prepared
+                    .preprocessing
+                    .child(expression, node, arguments[index], account);
+            if let Expr::String(value) = &expression.arena[argument].expression {
+                Ok(&value[..])
+            } else {
+                // Unvisited parameter parentheses reach the source's literal assertion.
+                assert!(matches!(
+                    expression.arena[argument].expression,
+                    Expr::Paren(_)
+                ));
+                Err(string_literal_error(account))
+            }
+        };
+        let operation = if function.name == "label_replace" {
+            let destination = string(1)?;
+            let replacement = string(2)?;
+            let source = string(3)?;
+            let pattern = string(4)?;
+            account.work(pattern.len() as u64);
+            let Ok(regex) = GoRegex::compile_label_replace(pattern) else {
+                return Err(runtime_error(
+                    b"invalid regular expression in label_replace(): ",
+                    pattern,
+                    account,
+                ));
+            };
+            if !valid_name(destination, account) {
+                return Err(runtime_error(
+                    b"invalid destination label name in label_replace(): ",
+                    destination,
+                    account,
+                ));
+            }
+            Self::Replace {
+                destination,
+                replacement,
+                source,
+                regex,
+            }
+        } else {
+            let destination = string(1)?;
+            let separator = string(2)?;
+            let mut sources = Vec::new();
+            for index in 3..arguments.len() {
+                account.work(1);
+                let source = string(index)?;
+                if !valid_name(source, account) {
+                    return Err(runtime_error(
+                        b"invalid source label name in label_join(): ",
+                        source,
+                        account,
+                    ));
+                }
+                sources.push(source);
+            }
+            if !valid_name(destination, account) {
+                return Err(runtime_error(
+                    b"invalid destination label name in label_join(): ",
+                    destination,
+                    account,
+                ));
+            }
+            Self::Join {
+                destination,
+                separator,
+                sources,
+            }
+        };
+        Ok(Box::new(operation))
+    }
+
+    /// Returns whether the operation rewrote the metric name.
+    pub(crate) fn apply(
+        &self,
+        labels: &mut OwnedLabels,
+        account: &QueryAccounting,
+    ) -> Result<bool, EvaluationError> {
+        account.work(1);
+        let (destination, value) = match self {
+            Self::Replace {
+                destination,
+                replacement,
+                source,
+                regex,
+            } => {
+                let original = labels.get_checked(source, account);
+                // Go's `Labels.Get("")` returns "" without looking (labels_stringlabels.go 192-195),
+                // also when an empty name was written by `histogram_quantiles`.
+                let original = if source.is_empty() { &[][..] } else { original };
+                account.work(original.len() as u64);
+                let captures = regex.captures(original);
+                let Some(captures) = captures else {
+                    return Ok(false);
+                };
+                account.work(replacement.len() as u64);
+                let maximum = crate::model::label_encoding::FIELD_BOUNDARY - 1;
+                let Some(value) = regex.expand(replacement, original, &captures, maximum) else {
+                    return Err(crate::model::label_encoding::too_long(account));
+                };
+                (*destination, value)
+            }
+            Self::Join {
+                destination,
+                separator,
+                sources,
+            } => {
+                let mut length = sources
+                    .len()
+                    .saturating_sub(1)
+                    .saturating_mul(separator.len());
+                for source in sources.iter() {
+                    length = length.saturating_add(labels.get_checked(source, account).len());
+                }
+                crate::model::label_encoding::field_length(length, account)?;
+                let mut value = Vec::with_capacity(length);
+                for (index, source) in sources.iter().enumerate() {
+                    account.work(1);
+                    if index != 0 {
+                        append_bytes_checked(&mut value, separator, account);
+                    }
+                    let original = labels.get_checked(source, account);
+                    append_bytes_checked(&mut value, original, account);
+                }
+                (*destination, value)
+            }
+        };
+        if !value.is_empty() {
+            crate::model::label_encoding::field_length(destination.len(), account)?;
+        }
+        labels.set(destination, &value, account);
+        crate::model::label_encoding::finalized(labels, account)?;
+        Ok(self.targets_metric_name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Control;
+    use crate::{
+        eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
+        testing::test_storage::FixtureProvider,
+    };
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn unvisited_parenthesized_strings_return_source_error_before_vector_reads() {
+        let calls: [(&str, &[&str]); 2] = [
+            (
+                "label_replace",
+                &["counter_total", "\"dst\"", "\"$1\"", "\"job\"", "\"(.*)\""],
+            ),
+            (
+                "label_join",
+                &["counter_total", "\"dst\"", "\":\"", "\"job\""],
+            ),
+        ];
+        for (function, arguments) in calls {
+            for position in 1..arguments.len() {
+                let parenthesized = format!("(({}))", arguments[position]);
+                let mut arguments = arguments.to_vec();
+                arguments[position] = &parenthesized;
+                let call = format!("{function}({})", arguments.join(","));
+                for owner in ["topk", "quantile"] {
+                    let expression = format!("{owner}(scalar({call}),counter_total)");
+                    for series in [0, 1] {
+                        for request in [
+                            QueryRequest::Instant { time_ms: 2000 },
+                            QueryRequest::Range {
+                                start_ms: 0,
+                                end_ms: 2000,
+                                step_ms: 1000,
+                            },
+                        ] {
+                            let provider = FixtureProvider::new(3, 1, series);
+                            let control = Control::default();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                EngineOptions::default(),
+                                &control,
+                            )
+                            .unwrap();
+                            let failure = query.collect(&provider, request, &control).unwrap_err();
+                            assert!(
+                                matches!(
+                                    &failure,
+                                    ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes))
+                                        if &**bytes == b"unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.StringLiteral"
+                                ),
+                                "{expression}: {failure:?}"
+                            );
+                            for record in &provider.series {
+                                assert_eq!(
+                                    record.source.counters.opened.load(Ordering::Relaxed),
+                                    0
+                                );
+                            }
+                            drop(failure);
+                            drop(query);
+                            provider.assert_closed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

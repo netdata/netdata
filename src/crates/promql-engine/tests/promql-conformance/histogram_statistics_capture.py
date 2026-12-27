@@ -1,0 +1,145 @@
+"""Capture original native statistic assertions and independent registered Go helper results."""
+import reference_json
+import hashlib
+import json
+import shlex
+import subprocess
+import tempfile
+
+from build import directory, oracle_environment, run, tool_path
+from histogram_capture import COMMIT, MODULE
+from histogram_functions_capture import digest
+from histogram_reference import input_ledger as histogram_ledger
+import layout
+from numerical_reference import PROFILE
+from upstream_capture import make_facade, verify_facade
+from upstream_inventory import inventory
+
+HOOK = "promql/promqltest/netdata_histogram_statistics_capture_test.go"
+TEMPLATES = ("histogram_functions_common.go.in", "histogram_functions_supplemental.go.in",
+             "histogram_statistics_dsl.go.in", "histogram_statistics_supplemental.go.in")
+
+
+def generate_hook():
+    previous = (layout.GO_CAPTURE / TEMPLATES[1]).read_text()
+    start, end = previous.index("\tnan :="), previous.index("\tquantiles :=")
+    supplemental = (
+        (layout.GO_CAPTURE / TEMPLATES[3]).read_text().replace("/* PRIOR_HISTOGRAM_FIXTURES */", previous[start:end])
+    )
+    template = (layout.GO_CAPTURE / TEMPLATES[0]).read_text()
+    replacements = {
+        "PACKAGE": "promqltest",
+        "IMPORTS": '''"io/fs"
+            "time"
+            "github.com/prometheus/prometheus/model/labels"
+            "github.com/prometheus/prometheus/schema"
+            "github.com/prometheus/prometheus/promql"
+            "github.com/prometheus/prometheus/promql/parser"''',
+        "HELPER_ALIASES": (
+            "var netdataHelperFraction = promql.HistogramFraction\nvar netdataHelperQuantile = promql.HistogramQuantile"
+        ),
+        "CAPTURE_FUNCTIONS": (layout.GO_CAPTURE / TEMPLATES[2]).read_text() + "\n" + supplemental,
+        "CAPTURE_BODY": '''engine := NewTestEngine(t, false, 5*time.Minute, DefaultMaxSamplesPerQuery)
+            cases := []map[string]any{}
+            commands := []any{}
+            for _, name := range []string{"extended_vectors.test", "histograms.test", "native_histograms.test"} {
+                raw, err := fs.ReadFile(testsFs, "testdata/" + name); require.NoError(t, err)
+                t.Run("original_" + name, func(t *testing.T) { RunTest(t, string(raw), engine) })
+                if t.Failed() { t.Fatal("original histogram statistic assertions failed") }
+                commands = append(commands, netdataStatisticCaptureDSL(t, name, string(raw), engine, &cases)...)
+            }
+            netdataStatisticSupplemental(t, &cases)
+            netdataHelperWrite(t, cases, commands)''',
+    }
+    for name, value in replacements.items():
+        marker = "/* " + name + " */"
+        if marker not in template:
+            raise ValueError("missing native statistic capture marker")
+        template = template.replace(marker, value)
+    template = template.replace("TestNetdataCaptureHistogramFunctions", "TestNetdataCaptureHistogramStatistics")
+    if "/* " in template:
+        raise ValueError("unfilled native statistic capture marker")
+    return template.encode()
+
+
+def capture(mod_cache, *, output, ledger_to=None):
+    """Capture into a new directory below `output` and return it.
+
+    ledger_to: write the input ledger made from this capture to this file instead of checking it against the
+    stored one; only refresh.py passes it.
+    """
+    cache = directory(mod_cache)
+    source = directory(cache / MODULE)
+    inventory(source)
+    task = directory(tempfile.mkdtemp(prefix="histogram-statistics-capture-", dir=output))
+    private_tmp = task / "tmp"
+    private_tmp.mkdir(mode=0o700)
+    env = oracle_environment(cache)
+    go = tool_path("go", env)
+    env.update(TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
+    facade = task / "reference"
+    manifest = make_facade(source, facade)
+    if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
+        raise ValueError("native statistic reference pin changed")
+    generator = layout.GO_CAPTURE / "histogram_statistics_sources.go"
+    command = [go, "run", generator, facade]
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    sources = json.loads(subprocess.check_output(command, cwd=layout.ORACLE, env=env, timeout=1800))
+    hook = generate_hook()
+    destination = facade / HOOK
+    if destination.exists():
+        raise ValueError("native statistic hook would replace reference source")
+    destination.write_bytes(hook)
+    env["NETDATA_HISTOGRAM_FUNCTIONS_promqltest"] = str(task / "observations.json")
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureHistogramStatistics$",
+         "./promql/promqltest"], facade, env)
+    if verify_facade(source, facade) != manifest or destination.read_bytes() != hook:
+        raise ValueError("native statistic source changed during capture")
+    paths = list(facade.rglob("*"))
+    if ({path.relative_to(facade).as_posix() for path in paths if path.is_file()} != manifest.keys() | {HOOK}
+            or any(path.is_symlink() for path in paths)):
+        raise ValueError("unlisted native statistic reference source")
+    from histogram_statistics_reference import by_id, same_bindings, validate_cases
+    document = json.loads((task / "observations.json").read_bytes())
+    ledger = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "module": MODULE,
+        "source_manifest_sha256": digest(manifest),
+        "definitions": sources["definitions"],
+        "source_commands": sources["commands"],
+        "commands": document["commands"],
+        "cases": by_id(
+            {key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]
+        ),
+    }
+    ledger_path = reference_json.fixture_path(
+        "histogram-statistics-original-inputs.json.gz", for_capture=ledger_to is not None
+    )
+    stored = None if ledger_to is not None else reference_json.load(ledger_path)
+    if stored is not None and not same_bindings(ledger, stored):
+        raise ValueError("native statistic source/input bindings changed")
+    counts = validate_cases(document, ledger)
+    if ledger_to is not None:
+        if ledger_path.exists():
+            previous = reference_json.load(ledger_path)
+            bindings = {row["id"]: row for row in ledger["cases"]}
+            if any(bindings.get(row["id"]) != row for row in previous["cases"]):
+                raise ValueError("earlier native statistic bindings changed")
+        reference_json.store(ledger_to, ledger)
+    for name, value in (("sources.json", sources), ("source-manifest.json", manifest)):
+        (task / name).write_text(json.dumps(value, indent=2) + "\n")
+    metadata = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "profile": PROFILE,
+        "counts": counts,
+        "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "sources_sha256": digest(sources),
+        "templates": {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES},
+        "source_files": len(manifest),
+        "hook_sha256": hashlib.sha256(hook).hexdigest(),
+        "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest(),
+    }
+    (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    return task

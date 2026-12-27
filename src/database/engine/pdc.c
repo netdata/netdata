@@ -9,6 +9,8 @@ struct extent_page_details_list {
     Pvoid_t page_details_by_metric_id_JudyL;
     struct page_details_control *pdc;
     struct rrdengine_datafile *datafile;
+    struct page_details *demand_page;
+    const RRDENG_EXTENT_WANTS *successors;
 
     EPDL_EXTENT *extent_base; // the extent this epdl is merged onto - resolved once by epdl_pending_add()
     bool head_to_datafile_extent_queries_pending_for_extent;
@@ -18,6 +20,8 @@ struct extent_page_details_list {
         struct extent_page_details_list *next;
     } query;
 };
+
+static void epdl_read_error(EPDL *epdl, RRDENG_READ_ERROR_CODE code, int system_errno);
 
 typedef struct datafile_extent_offset_list {
     uv_file file;
@@ -150,6 +154,8 @@ ALWAYS_INLINE struct page_details *page_details_get(void) {
 }
 
 static ALWAYS_INLINE void page_details_release(struct page_details *pd) {
+    if(pd->private_page)
+        pgd_free(pd->private_page);
     query_object_release(RRDENG_QUERY_OBJECT_PD, pdc_globals.pd.ar, pd);
 }
 
@@ -376,6 +382,23 @@ static ALWAYS_INLINE void epdl_mark_all_not_loaded_pages_as_failed(EPDL *epdl, P
 {
     size_t pages_matched = 0;
 
+    if(epdl->demand_page) {
+        struct page_details *pd = epdl->demand_page;
+        if(!pdc_page_status_check(pd, PDC_PAGE_READY | PDC_PAGE_FAILED)) {
+            if(!pd->error.code)
+                pd->error = (RRDENG_READ_ERROR){
+                    .code = (tags & PDC_PAGE_CANCELLED) ? RRDENG_READ_CANCELLED :
+                            (tags & PDC_PAGE_FAILED_TO_MAP_EXTENT) ? RRDENG_READ_IO : RRDENG_READ_EXTENT,
+                    .system_errno = (tags & PDC_PAGE_FAILED_TO_MAP_EXTENT) ? errno : 0,
+                    .file = epdl->datafile->fileno, .block = epdl->extent_block,
+                };
+            pdc_page_status_set(pd, PDC_PAGE_FAILED | tags);
+            if(statistics_counter)
+                __atomic_add_fetch(statistics_counter, 1, __ATOMIC_RELAXED);
+        }
+        return;
+    }
+
     Word_t metric_id_index = 0;
     bool metric_id_first = true;
     Pvoid_t *pd_by_start_time_s_JudyL;
@@ -401,12 +424,50 @@ static ALWAYS_INLINE void epdl_mark_all_not_loaded_pages_as_failed(EPDL *epdl, P
 // ----------------------------------------------------------------------------
 // PDC logic
 
-static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
-    if(pdc->metric)
-        mrg_metric_release(main_mrg, pdc->metric);
+void pdc_release_page_details(struct page_details *pd) {
+    if(pd->status & PDC_PAGE_DATAFILE_ACQUIRED)
+        datafile_release(pd->datafile.ptr, DATAFILE_ACQUIRE_PAGE_DETAILS);
+    if(pd->page && !(pd->status & PDC_PAGE_RELEASED))
+        pgc_page_release(main_cache, pd->page);
+    page_details_release(pd);
+}
 
+bool pdc_demand_drained(PDC *pdc) {
+    spinlock_lock(&pdc->refcount_spinlock);
+    bool drained = pdc->refcount == 1;
+    spinlock_unlock(&pdc->refcount_spinlock);
+    return drained;
+}
+
+static void query_finished(struct rrdengine_instance *ctx) {
+    __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+}
+
+METRIC *pdc_query_metric_acquire(METRIC *metric) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
+    // Shutdown waits for the logical query, including when every page is cached.
+    __atomic_add_fetch(&ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
+    METRIC *acquired = mrg_metric_dup(main_mrg, metric);
+    if(!acquired) query_finished(ctx);
+    return acquired;
+}
+
+void pdc_query_metric_release(METRIC *metric) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
+    mrg_metric_release(main_mrg, metric);
+    query_finished(ctx);
+}
+
+static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
     completion_destroy(&pdc->prep_completion);
     completion_destroy(&pdc->page_completion);
+    if(pdc->demand_page) {
+        // The reader owns the metric and page across this disk request.
+        pdc_release(pdc);
+        return;
+    }
 
     Pvoid_t *PValue;
     struct page_details *pd;
@@ -443,8 +504,7 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
 
     PDCJudyLFreeArray(&pdc->page_list_JudyL, PJE0);
 
-    __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
-    __atomic_sub_fetch(&pdc->ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+    if(pdc->metric) pdc_query_metric_release(pdc->metric);
     pdc_release(pdc);
 
     if(unroutable)
@@ -452,6 +512,41 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
 
     if(cancelled)
         __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_load_fail_cancelled, cancelled, __ATOMIC_RELAXED);
+}
+
+static PDC *create_control(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
+                           struct page_details *demand_page) {
+    PDC *pdc = pdc_get();
+    pdc->ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
+    pdc->refcount = 1;
+    spinlock_init(&pdc->refcount_spinlock);
+    completion_init(&pdc->prep_completion);
+    completion_init(&pdc->page_completion);
+    pdc->start_time_s = start;
+    pdc->end_time_s = end;
+    pdc->optimal_end_time_s = end;
+    pdc->priority = priority;
+    pdc->demand_page = demand_page;
+    pdc->metric = demand_page ? metric : pdc_query_metric_acquire(metric);
+    if(!pdc->metric) {
+        pdc_destroy(pdc);
+        return NULL;
+    }
+    return pdc;
+}
+
+PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority) {
+    return create_control(metric, start, end, priority, NULL);
+}
+
+PDC *pdc_create_demand(METRIC *metric, time_t start, time_t end, struct page_details *page) {
+    return create_control(metric, start, end, STORAGE_PRIORITY_NORMAL, page);
+}
+
+struct page_details *pdc_demand_page(void) {
+    struct page_details *pd = page_details_get();
+    pd->demand = true;
+    return pd;
 }
 
 ALWAYS_INLINE void pdc_acquire(PDC *pdc) {
@@ -491,6 +586,12 @@ ALWAYS_INLINE bool pdc_release_and_destroy_if_unreferenced(PDC *pdc, bool worker
 
     spinlock_unlock(&pdc->refcount_spinlock);
     return false;
+}
+
+void epdl_dispatch_failed(EPDL *epdl, RRDENG_READ_ERROR_CODE code) {
+    epdl_read_error(epdl, code, 0);
+    __atomic_store_n(&epdl->pdc->workers_should_stop, true, __ATOMIC_RELAXED);
+    epdl_find_extent_and_populate_pages(epdl->pdc->ctx, epdl, false);
 }
 
 static ALWAYS_INLINE EPDL_EXTENT *epdl_find_extent_base(EPDL *epdl) {
@@ -578,6 +679,9 @@ static ALWAYS_INLINE void epdl_pending_del(EPDL *epdl) {
 // onto the extent after the check would have its pages marked as cancelled by the cleanup of
 // epdl_find_extent_and_populate_pages(), although its pdc is still alive.
 static bool epdl_pending_del_if_all_should_stop(EPDL *epdl) {
+    // A demand read is private to its query. No other query merges onto it.
+    if(epdl->demand_page)
+        return __atomic_load_n(&epdl->pdc->workers_should_stop, __ATOMIC_RELAXED);
     EPDL_EXTENT *e = epdl->extent_base;
 
     spinlock_lock(&e->spinlock);
@@ -600,6 +704,40 @@ static bool epdl_pending_del_if_all_should_stop(EPDL *epdl) {
     spinlock_unlock(&e->spinlock);
 
     return should_stop;
+}
+
+static void epdl_read_error(EPDL *epdl, RRDENG_READ_ERROR_CODE code, int system_errno) {
+    for(EPDL *ep = epdl; ep; ep = ep->query.next) {
+        struct page_details *pd = ep->demand_page;
+        if(pd && !pd->error.code)
+            pd->error = (RRDENG_READ_ERROR){
+                .code = code, .system_errno = system_errno,
+                .file = ep->datafile->fileno, .block = ep->extent_block,
+            };
+    }
+}
+
+static void epdl_page_read_error(struct page_details *pd_list, RRDENG_READ_ERROR error) {
+    for(struct page_details *pd = pd_list; pd; pd = pd->load.next)
+        if(!pd->error.code) pd->error = error;
+}
+
+// The extent read of one demand page.
+EPDL *pdc_demand_extent(PDC *pdc) {
+    struct page_details *pd = pdc->demand_page;
+    EPDL *epdl = epdl_get();
+    epdl->pdc = pdc;
+    epdl->demand_page = pd;
+    epdl->extent_block = pd->datafile.block;
+    epdl->extent_size = pd->datafile.bytes;
+    epdl->datafile = pd->datafile.ptr;
+    pdc_acquire(pdc);
+    return epdl;
+}
+
+void pdc_demand_extent_submit(EPDL *epdl, const RRDENG_EXTENT_WANTS *wants) {
+    epdl->successors = wants;
+    epdl_populate_pages_asynchronously(epdl->pdc->ctx, epdl, epdl->pdc->priority);
 }
 
 ALWAYS_INLINE_HOT void pdc_to_epdl_router(struct rrdengine_instance *ctx, PDC *pdc, execute_extent_page_details_list_t exec_first_extent_list, execute_extent_page_details_list_t exec_rest_extent_list)
@@ -735,12 +873,31 @@ void collect_page_flags_to_buffer(BUFFER *wb, RRDENG_COLLECT_PAGE_FLAGS flags) {
 }
 
 ALWAYS_INLINE VALIDATED_PAGE_DESCRIPTOR validate_extent_page_descr(const struct rrdeng_extent_page_descr *descr, time_t now_s, uint32_t overwrite_zero_update_every_s, bool have_read_error) {
+    if(rrdeng_page_type_is_counter(descr->type)) {
+        uint64_t last;
+        uint64_t first = descr->start_time_ut / USEC_PER_SEC;
+        size_t header = rrdeng_page_header_size(descr->type);
+        size_t stride = page_type_size[descr->type];
+        bool array = rrdeng_page_type_base(descr->type) != RRDENG_PAGE_TYPE_GORILLA_32BIT;
+        if(!rrdeng_extent_page_end_time_s(descr, &last) || (time_t)first < 0 ||
+           (uint64_t)(time_t)first != first || (time_t)last < 0 || (uint64_t)(time_t)last != last ||
+           descr->page_length < header ||
+           (array && ((descr->page_length - header) % stride ||
+                      (descr->page_length - header) / stride != descr->counter.entries)))
+            return (VALIDATED_PAGE_DESCRIPTOR){ .type = descr->type, .is_valid = false };
+        VALIDATED_PAGE_DESCRIPTOR vd = validate_page((nd_uuid_t *)descr->uuid, first, last,
+            descr->counter.update_every_s, descr->page_length, descr->type, descr->counter.entries,
+            now_s, descr->counter.update_every_s, have_read_error, "loaded", 0);
+        vd.is_valid &= vd.start_time_s == (time_t)first && vd.end_time_s == (time_t)last &&
+                       vd.update_every_s == descr->counter.update_every_s && vd.entries == descr->counter.entries;
+        return vd;
+    }
     time_t start_time_s = (time_t) (descr->start_time_ut / USEC_PER_SEC);
 
     time_t end_time_s = 0;
     size_t entries = 0;
 
-    switch (descr->type) {
+    switch (rrdeng_page_type_base(descr->type)) {
         case RRDENG_PAGE_TYPE_ARRAY_32BIT:
         case RRDENG_PAGE_TYPE_ARRAY_TIER1:
             end_time_s = descr->end_time_ut / USEC_PER_SEC;
@@ -873,24 +1030,29 @@ VALIDATED_PAGE_DESCRIPTOR validate_page(
             .end_time_s = end_time_s,
             .update_every_s = update_every_s,
             .page_length = page_length,
-            .point_size = page_type_size[page_type],
+            .point_size = page_type <= RRDENG_PAGE_TYPE_MAX ? page_type_size[page_type] : 0,
             .type = page_type,
             .is_valid = true,
     };
 
-    bool known_page_type = true;
-    switch (page_type) {
+    bool known_page_type = page_type <= RRDENG_PAGE_TYPE_MAX;
+    size_t header = rrdeng_page_header_size(page_type);
+    bool invalid_layout = !known_page_type || page_length < header;
+    size_t payload = invalid_layout ? 0 : page_length - header;
+    switch (rrdeng_page_type_base(page_type)) {
         case RRDENG_PAGE_TYPE_ARRAY_32BIT:
         case RRDENG_PAGE_TYPE_ARRAY_TIER1:
             // always calculate entries by size
-            vd.entries = page_entries_by_size(vd.page_length, vd.point_size);
+            vd.entries = page_entries_by_size(payload, vd.point_size);
+            if(rrdeng_page_type_is_counter(page_type))
+                invalid_layout |= !vd.entries || payload % vd.point_size;
 
             // allow to be called without entries (when loading pages from disk)
             if(!entries)
                 entries = vd.entries;
             break;
         case RRDENG_PAGE_TYPE_GORILLA_32BIT:
-            internal_fatal(entries == 0, "0 number of entries found on gorilla page");
+            invalid_layout |= !entries || payload % RRDENG_GORILLA_32BIT_BUFFER_SIZE;
             vd.entries = entries;
             break;
         default:
@@ -916,9 +1078,10 @@ VALIDATED_PAGE_DESCRIPTOR validate_page(
     // If gorilla can not compress the data we might end up needing slightly more
     // than 4KiB. However, gorilla pages extend the page length by increments of
     // 512 bytes.
-    max_page_length += ((page_type == RRDENG_PAGE_TYPE_GORILLA_32BIT) * (2 * RRDENG_GORILLA_32BIT_BUFFER_SIZE));
+    max_page_length += ((rrdeng_page_type_base(page_type) == RRDENG_PAGE_TYPE_GORILLA_32BIT) *
+                        (2 * RRDENG_GORILLA_32BIT_BUFFER_SIZE + header));
 
-    if (!known_page_type                                        ||
+    if (!known_page_type || invalid_layout                      ||
         have_read_error                                         ||
         vd.page_length == 0                                     ||
         vd.page_length > max_page_length                        ||
@@ -969,7 +1132,7 @@ VALIDATED_PAGE_DESCRIPTOR validate_page(
     return vd;
 }
 
-static ALWAYS_INLINE struct page_details *epdl_get_pd_load_link_list_from_metric_start_time(EPDL *epdl, Word_t metric_id, time_t start_time_s) {
+static ALWAYS_INLINE struct page_details *epdl_get_pd_load_link_list_from_metric_start_time(EPDL *epdl, Word_t metric_id, time_t start_time_s, uint32_t slot) {
     struct page_details *pd_list = NULL;
 
     // the caller has detached the list (epdl_pending_del()), so it is safe to traverse it without e->spinlock
@@ -977,6 +1140,20 @@ static ALWAYS_INLINE struct page_details *epdl_get_pd_load_link_list_from_metric
                    "DBENGINE: traversing an epdl list that is not detached");
 
     for(EPDL *ep = epdl; ep ;ep = ep->query.next) {
+        if(ep->demand_page) {
+            struct page_details *pd = ep->demand_page;
+            if(pd->metric_id == metric_id && pd->first_time_s == start_time_s &&
+               (!pd->exact_replay || slot == pd->extent_slot) &&
+               !pdc_page_status_check(pd, PDC_PAGE_READY | PDC_PAGE_FAILED)) {
+                if(__atomic_load_n(&ep->pdc->workers_should_stop, __ATOMIC_RELAXED)) {
+                    if(!pd->error.code) pd->error.code = RRDENG_READ_CANCELLED;
+                    pdc_page_status_set(pd, PDC_PAGE_FAILED | PDC_PAGE_CANCELLED);
+                }
+                else
+                    DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(pd_list, pd, load.prev, load.next);
+            }
+            continue;
+        }
         Pvoid_t *pd_by_start_time_s_judyL = PDCJudyLGet(ep->page_details_by_metric_id_JudyL, metric_id, PJE0);
         internal_fatal(pd_by_start_time_s_judyL == PJERR, "DBENGINE: corrupted extent metrics JudyL");
 
@@ -1064,7 +1241,11 @@ static void epdl_extent_loading_error_log(struct rrdengine_instance *ctx, EPDL *
 
     if (descr) {
         start_time_s = (time_t)(descr->start_time_ut / USEC_PER_SEC);
-        switch (descr->type) {
+        uint64_t decoded_end;
+        if(rrdeng_extent_page_end_time_s(descr, &decoded_end)) {
+            end_time_s = decoded_end;
+        }
+        else switch (rrdeng_page_type_base(descr->type)) {
             case RRDENG_PAGE_TYPE_ARRAY_32BIT:
             case RRDENG_PAGE_TYPE_ARRAY_TIER1:
                 end_time_s = (time_t)(descr->end_time_ut / USEC_PER_SEC);
@@ -1128,9 +1309,67 @@ static void epdl_extent_loading_error_log(struct rrdengine_instance *ctx, EPDL *
                 msg);
 }
 
+static PGC_PAGE *cache_extent_page(struct rrdengine_instance *ctx, Word_t metric_id,
+                                  const VALIDATED_PAGE_DESCRIPTOR *vd, PGD *pgd,
+                                  RRDENG_READ_ERROR error, uint32_t extent_bytes, bool *added) {
+    RRDENG_PAGE_PROVENANCE provenance = {
+        .origin = error.code ? RRDENG_PAGE_FAILED : RRDENG_PAGE_LOADED,
+        .error = error, .first = vd->start_time_s, .last = vd->end_time_s,
+        .cadence = vd->update_every_s, .entries = vd->entries,
+        .extent_bytes = error.code ? 0 : extent_bytes,
+    };
+    PGC_ENTRY entry = {
+        .section = (Word_t)ctx, .metric_id = metric_id,
+        .start_time_s = vd->start_time_s, .end_time_s = vd->end_time_s, .update_every_s = vd->update_every_s,
+        .size = pgd_memory_footprint(pgd), .data = pgd, .custom_data = (uint8_t *)&provenance,
+    };
+    return pgc_page_add_and_acquire(main_cache, entry, added);
+}
+
+// Successors have already won normal descriptor selection. A failed lookahead simply
+// leaves the later demand read to load the page and report its own result.
+static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_header *header,
+                                    const uint8_t *payload, size_t bytes, time_t now,
+                                    size_t *materialized, size_t *inserted) {
+    const RRDENG_EXTENT_WANTS *wants = epdl->successors;
+    if(!wants || !wants->count) return;
+    size_t offset = 0;
+    for(size_t i = 0; i < header->number_of_pages; i++) {
+        const struct rrdeng_extent_page_descr *descr = &header->descr[i];
+        size_t length = descr->page_length;
+        if(!length || length > bytes - offset || __atomic_load_n(&epdl->pdc->workers_should_stop, __ATOMIC_ACQUIRE)) break;
+        const uint8_t *source = payload + offset;
+        offset += length;
+        time_t first = (time_t)(descr->start_time_ut / USEC_PER_SEC);
+        for(size_t j = 0; j < wants->count; j++) {
+            const RRDENG_EXTENT_WANT *want = &wants->pages[j];
+            if(want->first != first || !nd_uuid_eq(*mrg_metric_uuid(main_mrg, want->metric), descr->uuid)) continue;
+            VALIDATED_PAGE_DESCRIPTOR vd = validate_extent_page_descr(descr, now, want->cadence, false);
+            if(!vd.is_valid || vd.page_length != length || vd.start_time_s != want->first ||
+               vd.end_time_s != want->last || vd.update_every_s != want->cadence) break;
+            PGD *pgd = pgd_create_from_disk_data(descr->type, (void *)source, length);
+            if(pgd != PGD_EMPTY && pgd_slots_used(pgd) == vd.entries) {
+                bool added = false;
+                Word_t metric = mrg_metric_id(main_mrg, want->metric);
+                RRDENG_READ_ERROR descriptor = {
+                    .file = epdl->datafile->fileno, .block = epdl->extent_block, .slot = i,
+                };
+                PGC_PAGE *page = cache_extent_page(epdl->pdc->ctx, metric, &vd, pgd, descriptor,
+                                                  epdl->extent_size, &added);
+                if(added) (*inserted)++;
+                pgc_page_release(main_cache, page);
+                if(!added) pgd_free(pgd);
+                (*materialized)++;
+            }
+            else pgd_free(pgd);
+            break;
+        }
+    }
+}
+
 static bool epdl_populate_pages_from_extent_data(
         struct rrdengine_instance *ctx,
-        void *data,
+        uint8_t *data,
         size_t data_length,
         EPDL *epdl,
         bool worker,
@@ -1138,7 +1377,7 @@ static bool epdl_populate_pages_from_extent_data(
         bool cached_extent)
 {
     unsigned i, count;
-    void *uncompressed_buf = NULL;
+    uint8_t *uncompressed_buf = NULL;
     uint64_t payload_length, payload_offset, trailer_offset;
     uint32_t uncompressed_payload_length = 0;
     bool have_read_error = false;
@@ -1158,7 +1397,7 @@ static bool epdl_populate_pages_from_extent_data(
         header = NULL;
     }
     else {
-        header = data;
+        header = (struct rrdeng_df_extent_header *)data;
         payload_length = header->payload_length;
         count = header->number_of_pages;
         payload_offset = sizeof(*header) + sizeof(header->descr[0]) * count;
@@ -1173,6 +1412,7 @@ static bool epdl_populate_pages_from_extent_data(
         (data_length != payload_offset + payload_length + sizeof(struct rrdeng_df_extent_trailer))
         ) {
         epdl_extent_loading_error_log(ctx, epdl, NULL, "header is INVALID", NDLP_ERR);
+        epdl_read_error(epdl, RRDENG_READ_EXTENT, 0);
         return false;
     }
 
@@ -1184,19 +1424,24 @@ static bool epdl_populate_pages_from_extent_data(
         uncompressed_payload_length = 0;
         for (i = 0; i < count; ++i) {
             size_t page_length = header->descr[i].page_length;
-            if (page_length > RRDENG_BLOCK_SIZE &&
-                (header->descr[i].type != RRDENG_PAGE_TYPE_GORILLA_32BIT ||
-                 (header->descr[i].type == RRDENG_PAGE_TYPE_GORILLA_32BIT &&
-                  (page_length - RRDENG_BLOCK_SIZE) % RRDENG_GORILLA_32BIT_BUFFER_SIZE))) {
+            uint8_t type = header->descr[i].type;
+            size_t page_header = rrdeng_page_header_size(type);
+            if (type > RRDENG_PAGE_TYPE_MAX || page_length < page_header ||
+                (page_length > RRDENG_BLOCK_SIZE &&
+                 (rrdeng_page_type_base(type) != RRDENG_PAGE_TYPE_GORILLA_32BIT ||
+                  (page_length - page_header) % RRDENG_GORILLA_32BIT_BUFFER_SIZE))) {
                 have_read_error = true;
+                epdl_read_error(epdl, RRDENG_READ_DESCRIPTOR, 0);
                 break;
             }
 
             uncompressed_payload_length += header->descr[i].page_length;
         }
 
-        if(unlikely(uncompressed_payload_length > MAX_EXTENT_UNCOMPRESSED_SIZE))
+        if(unlikely(uncompressed_payload_length > MAX_EXTENT_UNCOMPRESSED_SIZE)) {
             have_read_error = true;
+            epdl_read_error(epdl, RRDENG_READ_DESCRIPTOR, 0);
+        }
 
         if(likely(!have_read_error)) {
             eb = extent_buffer_get(uncompressed_payload_length);
@@ -1206,8 +1451,10 @@ static bool epdl_populate_pages_from_extent_data(
                                                uncompressed_payload_length, payload_length,
                                                header->compression_algorithm);
 
-            if(!bytes)
+            if(bytes != uncompressed_payload_length) {
                 have_read_error = true;
+                epdl_read_error(epdl, RRDENG_READ_DECOMPRESSION, 0);
+            }
             else {
                 __atomic_add_fetch(&ctx->stats.before_decompress_bytes, payload_length, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&ctx->stats.after_decompress_bytes, bytes, __ATOMIC_RELAXED);
@@ -1251,7 +1498,7 @@ static bool epdl_populate_pages_from_extent_data(
         if(!metric_id)
             continue;
 
-        struct page_details *pd_list = epdl_get_pd_load_link_list_from_metric_start_time(epdl, metric_id, start_time_s);
+        struct page_details *pd_list = epdl_get_pd_load_link_list_from_metric_start_time(epdl, metric_id, start_time_s, i);
         if(likely(!pd_list))
             continue;
 
@@ -1259,6 +1506,11 @@ static bool epdl_populate_pages_from_extent_data(
                 &header->descr[i], now_s,
                 (pd_list) ? pd_list->update_every_s : 0,
                 have_read_error);
+
+        RRDENG_READ_ERROR page_error = {
+            .file = epdl->datafile->fileno, .block = epdl->extent_block, .slot = i,
+        };
+        if(!vd.is_valid) page_error.code = RRDENG_READ_DESCRIPTOR;
 
         if(worker)
             worker_is_busy(UV_EVENT_DBENGINE_EXTENT_PAGE_ALLOCATION);
@@ -1280,6 +1532,7 @@ static bool epdl_populate_pages_from_extent_data(
                     epdl_extent_loading_error_log(ctx, epdl, &header->descr[i], log, NDLP_ERR);
 
                     pgd = PGD_EMPTY;
+                    page_error.code = RRDENG_READ_PAYLOAD;
                     stats_load_invalid_page++;
                 }
                 else {
@@ -1299,6 +1552,7 @@ static bool epdl_populate_pages_from_extent_data(
                     epdl_extent_loading_error_log(ctx, epdl, &header->descr[i], log, NDLP_ERR);
 
                     pgd = PGD_EMPTY;
+                    page_error.code = RRDENG_READ_PAYLOAD;
                     stats_load_invalid_page++;
                 }
                 else {
@@ -1310,24 +1564,44 @@ static bool epdl_populate_pages_from_extent_data(
             }
         }
 
+        if(pgd == PGD_EMPTY && !page_error.code) page_error.code = RRDENG_READ_PAYLOAD;
+        if(pgd != PGD_EMPTY && pgd_slots_used(pgd) != vd.entries && !page_error.code)
+            page_error.code = RRDENG_READ_DESCRIPTOR;
+        if(page_error.code) epdl_page_read_error(pd_list, page_error);
+
         if(worker)
             worker_is_busy(UV_EVENT_DBENGINE_EXTENT_PAGE_POPULATION);
 
-        PGC_ENTRY page_entry = {
-                .hot = false,
-                .section = (Word_t)ctx,
-                .metric_id = metric_id,
-                .start_time_s = vd.start_time_s,
-                .end_time_s = vd.end_time_s,
-                .update_every_s = (uint32_t) vd.update_every_s,
-                .size = pgd_memory_footprint(pgd), // the footprint of the entire PGD, for accurate memory management
-                .data = pgd,
-        };
-
         bool added = true;
-        PGC_PAGE *page = pgc_page_add_and_acquire(main_cache, page_entry, &added);
+        PGC_PAGE *page = cache_extent_page(ctx, metric_id, &vd, pgd, page_error, epdl->extent_size, &added);
         if (false == added) {
-            pgd_free(pgd);
+            PGD *fresh = pgd;
+            RRDENG_PAGE_PROVENANCE *existing = pgc_page_custom_data(main_cache, page);
+            rrdeng_page_provenance_lock(existing);
+            PGD *cached = pgc_page_data(page);
+            bool failed_cache = existing->error.code != RRDENG_READ_OK || cached == PGD_EMPTY ||
+                existing->origin == RRDENG_PAGE_UNVERIFIED || existing->origin == RRDENG_PAGE_FAILED ||
+                existing->first != vd.start_time_s || existing->last < vd.end_time_s ||
+                existing->cadence != vd.update_every_s || existing->entries < vd.entries ||
+                (cached != PGD_EMPTY && pgd_type(cached) != header->descr[i].type);
+            RRDENG_PAGE_LOCATION cached_location = rrdeng_page_provenance_location(existing);
+            rrdeng_page_provenance_unlock(existing);
+            if(fresh != PGD_EMPTY) {
+                RRDENG_PAGE_LOCATION selected_location = {
+                    .file = page_error.file, .block = page_error.block, .slot = i,
+                    .bytes = epdl->extent_size,
+                };
+                for(struct page_details *pd = pd_list; pd; pd = pd->load.next) {
+                    bool replaced = pd->exact_replay &&
+                                    !rrdeng_page_location_equal(cached_location, selected_location);
+                    if(!pd->demand || pd->error.code || (!failed_cache && !replaced)) continue;
+                    void *source = header->compression_algorithm == RRDENG_COMPRESSION_NONE ?
+                        data + payload_offset + page_offset : uncompressed_buf + page_offset;
+                    pd->private_page = pgd_create_from_disk_data(header->descr[i].type, source, vd.page_length);
+                    if(pd->private_page == PGD_EMPTY) pd->error.code = RRDENG_READ_PAYLOAD;
+                }
+            }
+            pgd_free(fresh);
             pgd = pgc_page_data(page);
             stats_cache_hit_while_inserting++;
             stats_data_from_main_cache++;
@@ -1369,17 +1643,32 @@ static bool epdl_populate_pages_from_extent_data(
         //
         // Taking all the references first keeps the count above 0 for the whole loop, so the
         // page never becomes evictable while we still need it.
-        for(struct page_details *pd = pd_list->load.next; pd ; pd = pd->load.next)
+        for(struct page_details *pd = pd_list->load.next; pd ; pd = pd->load.next) {
             pgc_page_dup(main_cache, page);
+        }
 
         PDC_PAGE_STATUS status = PDC_PAGE_READY | tags | (pgd_is_empty(pgd) ? PDC_PAGE_EMPTY : 0);
         for(struct page_details *pd = pd_list; pd ; pd = pd->load.next) {
+            PGD *selected = pd->private_page ? pd->private_page : pgd;
+            if(pd->demand && !pd->error.code &&
+               (selected == PGD_EMPTY || pgd_slots_used(selected) < vd.entries ||
+                !pdc_page_matches_descriptor(pd, &vd)))
+                pd->error = (RRDENG_READ_ERROR){ .code = RRDENG_READ_DESCRIPTOR,
+                    .file = epdl->datafile->fileno, .block = epdl->extent_block, .slot = i };
+            pd->extent_slot = i;
             pd->page = page;
             pdc_page_status_set(pd, status);
         }
 
         if(worker)
             worker_is_busy(UV_EVENT_DBENGINE_EXTENT_PAGE_LOOKUP);
+    }
+
+    if(!have_read_error && epdl->successors) {
+        bool compressed = header->compression_algorithm != RRDENG_COMPRESSION_NONE;
+        cache_extent_successors(epdl, header, compressed ? uncompressed_buf : data + payload_offset,
+                                compressed ? uncompressed_payload_length : payload_length, now_s,
+                                compressed ? &stats_load_compressed : &stats_load_uncompressed, &stats_data_from_extent);
     }
 
     if(stats_data_from_main_cache)
@@ -1415,14 +1704,17 @@ static bool epdl_populate_pages_from_extent_data(
     return true;
 }
 
-static inline void *datafile_extent_read(struct rrdengine_instance *ctx, uv_file file, uint32_t block, unsigned size_bytes)
+static inline void *datafile_extent_read(struct rrdengine_instance *ctx, uv_file file, uint32_t block,
+                                        unsigned size_bytes, int *read_error)
 {
+    *read_error = 0;
     if (unlikely(!rrdeng_valid_extent_disk_size(size_bytes))) {
         nd_log_limit_static_global_var(erl, 1, 0);
         nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR,
                      "DBENGINE: refusing to read extent at offset %" PRIu64 " with invalid size %u",
                      BLOCK_TO_OFFSET(block), size_bytes);
         ctx_io_error(ctx);
+        *read_error = UV_EINVAL;
         return NULL;
     }
 
@@ -1435,6 +1727,7 @@ static inline void *datafile_extent_read(struct rrdengine_instance *ctx, uv_file
     uv_buf_t iov = uv_buf_init(buffer, real_io_size);
     int ret = uv_fs_read(NULL, &request, file, &iov, 1, (int64_t) BLOCK_TO_OFFSET(block), NULL);
     if (unlikely(ret < 0 || (unsigned)ret != real_io_size)) {
+        *read_error = ret < 0 ? ret : UV_EIO;
         ctx_io_error(ctx);
         posix_memalign_freez(buffer);
         buffer = NULL;
@@ -1475,7 +1768,7 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         not_loaded_pages_tag = PDC_PAGE_CANCELLED;
         goto cleanup;
     }
-
+    epdl_pending_del(epdl);
     bool extent_found_in_cache = false;
 
     void *extent_compressed_data = NULL;
@@ -1485,9 +1778,14 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
             PGC_SEARCH_EXACT);
 
     if(extent_cache_page) {
+        if(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page)) {
+            epdl_read_error(epdl, RRDENG_READ_EXTENT, 0);
+            pgc_page_release(extent_cache, extent_cache_page);
+            not_loaded_pages_tag = PDC_PAGE_FAILED_INVALID_EXTENT;
+            statistics_counter = &rrdeng_cache_efficiency_stats.pages_load_fail_invalid_extent;
+            goto cleanup;
+        }
         extent_compressed_data = pgc_page_data(extent_cache_page);
-        internal_fatal(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page),
-                       "DBENGINE: cache size does not match the expected size");
 
         loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_CACHE;
         not_loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_CACHE;
@@ -1497,12 +1795,15 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         if(worker)
             worker_is_busy(UV_EVENT_DBENGINE_EXTENT_MMAP);
 
-        void *extent_data = datafile_extent_read(ctx, epdl->datafile->file, epdl->extent_block, epdl->extent_size);
+        int read_error;
+        void *extent_data = datafile_extent_read(ctx, epdl->datafile->file,
+                                               epdl->extent_block, epdl->extent_size, &read_error);
 
         // The checksum is verified once, here, so the extent cache holds only verified extents and its hits skip it.
         // A failing extent is not cached: the next query reads it from disk again, so a transient bad read recovers.
         if(extent_data != NULL && unlikely(!extent_checksum_is_valid(extent_data, epdl->extent_size))) {
             ctx_io_error(ctx);
+            epdl_read_error(epdl, RRDENG_READ_CHECKSUM, 0);
             epdl_extent_loading_error_log(ctx, epdl, NULL, "CRC32 checksum FAILED", NDLP_ERR);
             datafile_extent_read_free(extent_data);
 
@@ -1513,7 +1814,6 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         }
 
         if(extent_data != NULL) {
-
             void *tmp = dbengine_extent_alloc(epdl->extent_size);
             memcpy(tmp, extent_data, epdl->extent_size);
             datafile_extent_read_free(extent_data);
@@ -1536,8 +1836,13 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
 
             if (!added) {
                 dbengine_extent_free(extent_data, epdl->extent_size);
-                internal_fatal(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page),
-                               "DBENGINE: cache size does not match the expected size");
+                if(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page)) {
+                    epdl_read_error(epdl, RRDENG_READ_EXTENT, 0);
+                    pgc_page_release(extent_cache, extent_cache_page);
+                    not_loaded_pages_tag = PDC_PAGE_FAILED_INVALID_EXTENT;
+                    statistics_counter = &rrdeng_cache_efficiency_stats.pages_load_fail_invalid_extent;
+                    goto cleanup;
+                }
             }
 
             extent_compressed_data = pgc_page_data(extent_cache_page);
@@ -1545,6 +1850,7 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
             loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_DISK;
             not_loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_DISK;
         }
+        else epdl_read_error(epdl, RRDENG_READ_IO, read_error);
     }
 
     if(extent_compressed_data) {
@@ -1587,11 +1893,11 @@ cleanup:
     for(EPDL *ep = epdl, *next = NULL; ep ; ep = next) {
         next = ep->query.next;
 
-        completion_mark_complete_a_job(&ep->pdc->page_completion);
-        pdc_release_and_destroy_if_unreferenced(ep->pdc, true, false);
-
         // Free the Judy that holds the requested pagelist and the extents
+        PDC *pdc = ep->pdc;
         epdl_destroy(ep);
+        completion_mark_complete_a_job(&pdc->page_completion);
+        pdc_release_and_destroy_if_unreferenced(pdc, true, false);
     }
 
     if(worker)

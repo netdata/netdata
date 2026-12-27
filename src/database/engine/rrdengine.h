@@ -10,6 +10,7 @@
 #include <openssl/evp.h>
 #include "../rrd.h"
 #include "rrddiskprotocol.h"
+#include "read-types.h"
 #include "rrdenginelib.h"
 #include "datafile.h"
 #include "journalfile.h"
@@ -55,7 +56,8 @@ struct rrdengine_instance;
 #define MAX_PAGES_PER_EXTENT (109) /* TODO: can go higher only when journal supports bigger than 4KiB transactions */
 #define DEFAULT_PAGES_PER_EXTENT (109)
 
-#define MAX_EXTENT_UNCOMPRESSED_SIZE (MAX_PAGES_PER_EXTENT * (RRDENG_BLOCK_SIZE + RRDENG_GORILLA_32BIT_BUFFER_SIZE))
+#define MAX_EXTENT_UNCOMPRESSED_SIZE \
+    (MAX_PAGES_PER_EXTENT * (RRDENG_BLOCK_SIZE + 2 * RRDENG_GORILLA_32BIT_BUFFER_SIZE + sizeof(double)))
 
 static inline size_t rrdeng_min_extent_disk_size(void) {
     return sizeof(struct rrdeng_df_extent_header) +
@@ -152,6 +154,7 @@ typedef struct page_details_control {
     STORAGE_PRIORITY priority;
 
     time_t optimal_end_time_s;
+    struct page_details *demand_page;
 } PDC;
 
 PDC *pdc_get(void);
@@ -182,6 +185,11 @@ struct page_details {
     time_t last_time_s;
     uint32_t update_every_s;
     PDC_PAGE_STATUS status;
+    RRDENG_READ_ERROR error;
+    uint32_t extent_slot;
+    bool demand;
+    bool exact_replay;
+    struct pgd *private_page;
 
     struct {
         struct page_details *prev;
@@ -268,6 +276,9 @@ struct rrdeng_collect_handle {
     usec_t page_start_time_ut;
     usec_t page_end_time_ut;
     usec_t update_every_ut;
+    double counter_value;
+    uint8_t type;                             // selected base or counter encoding for the next append
+    bool counter_initialized;
     time_t hot_time_s;                        // the hot time this handle stored in the MRG and has not cleared yet
 };
 
@@ -450,6 +461,11 @@ struct rrdengine_instance {
     } njfv2idx;
 
     struct {
+        SPINLOCK lock;
+        struct rrdeng_read_promise *head;
+    } read_promises;
+
+    struct {
         PAD64(unsigned) last_fileno;                       // newest index of datafile and journalfile
         PAD64(unsigned) last_flush_fileno;                 // newest index of datafile received data
 
@@ -609,6 +625,15 @@ typedef struct validated_page_descriptor {
     uint8_t type;
     bool is_valid;
 } VALIDATED_PAGE_DESCRIPTOR;
+
+static inline bool pdc_page_matches_descriptor(const struct page_details *pd, const VALIDATED_PAGE_DESCRIPTOR *vd) {
+    // Merged readers may infer different intervals for the same legacy singleton timestamp.
+    bool inferred_singleton = vd->entries == 1 && vd->start_time_s == vd->end_time_s &&
+                              !rrdeng_page_type_is_counter(vd->type) && pd->update_every_s;
+    return pd->first_time_s == vd->start_time_s &&
+           (pd->exact_replay ? pd->last_time_s <= vd->end_time_s : pd->last_time_s == vd->end_time_s) &&
+           (pd->update_every_s == vd->update_every_s || inferred_singleton);
+}
 
 #define page_entries_by_time(start_time_s, end_time_s, update_every_s) \
         ((update_every_s) ? (((end_time_s) - ((start_time_s) - (update_every_s))) / (update_every_s)) : 1)

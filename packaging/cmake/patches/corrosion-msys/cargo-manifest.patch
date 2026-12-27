@@ -1,0 +1,8 @@
+--- a/cmake/CorrosionGenerator.cmake
++++ b/cmake/CorrosionGenerator.cmake
+@@ -244,4 +244,5 @@
+         string(JSON pkg_name GET "${pkg}" "name")
+         string(JSON pkg_manifest_path GET "${pkg}" "manifest_path")
++        netdata_windows_path_to_runtime_path(pkg_manifest_path "${pkg_manifest_path}")
+         string(JSON pkg_version GET "${pkg}" "version")
+         list(APPEND available_package_names "${pkg_name}")

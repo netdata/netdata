@@ -714,6 +714,49 @@ int rrdlabels_walkthrough_read_string(RRDLABELS *labels, int (*callback)(STRING 
     return ret;
 }
 
+size_t rrdlabels_pairs_dup(RRDLABELS *labels, STRING **pairs, size_t capacity)
+{
+    if (unlikely(!labels))
+        return 0;
+
+    spinlock_lock(&labels->spinlock);
+
+    size_t total = JudyLCount(labels->JudyL, 0, -1, PJE0);
+    if (total <= capacity) {
+        RRDLABEL *lb;
+        RRDLABEL_SRC ls;
+        lfe_start_nolock(labels, lb, ls)
+        {
+            *pairs++ = string_dup(lb->index.key);
+            *pairs++ = string_dup(lb->index.value);
+        }
+        lfe_done_nolock();
+    }
+
+    spinlock_unlock(&labels->spinlock);
+    return total;
+}
+
+STRING *rrdlabels_value_dup(RRDLABELS *labels, const char *name, size_t length)
+{
+    if (unlikely(!labels))
+        return NULL;
+
+    STRING *value = NULL;
+    RRDLABEL *lb;
+    RRDLABEL_SRC ls;
+    lfe_start_read(labels, lb, ls)
+    {
+        if (string_strlen(lb->index.key) == length && !memcmp(string2str(lb->index.key), name, length)) {
+            value = string_dup(lb->index.value);
+            break;
+        }
+    }
+    lfe_done(labels);
+
+    return value;
+}
+
 static SIMPLE_PATTERN_RESULT rrdlabels_walkthrough_read_sp(RRDLABELS *labels, SIMPLE_PATTERN_RESULT (*callback)(const char *name, const char *value, RRDLABEL_SRC ls, void *data), void *data)
 {
     SIMPLE_PATTERN_RESULT ret = SP_NOT_MATCHED;
@@ -2349,6 +2392,70 @@ static int rrdlabels_unittest_subset(void) {
 #undef UT_EXPECT
 }
 
+static size_t rrdlabels_unittest_strings(void) {
+    size_t entries = 0;
+    string_statistics(NULL, NULL, NULL, &entries, NULL, NULL, NULL, NULL, NULL);
+    return entries;
+}
+
+static int rrdlabels_unittest_pairs_dup(void) {
+    int errors = 0;
+#define UT_EXPECT(condition, message) do { \
+    if (!(condition)) { fprintf(stderr, "rrdlabels pairs: %s\n", message); errors++; } \
+} while (0)
+    enum { COUNT = 3 };
+    STRING *pairs[2 * (COUNT + 1)];
+    memset(pairs, 0xff, sizeof(pairs));
+    STRING *untouched = pairs[0];
+    size_t strings = rrdlabels_unittest_strings();
+
+    UT_EXPECT(rrdlabels_pairs_dup(NULL, pairs, COUNT) == 0, "a NULL set has no labels");
+    RRDLABELS *labels = rrdlabels_create();
+    UT_EXPECT(rrdlabels_pairs_dup(labels, NULL, 0) == 0, "an empty set needs no room");
+    UT_EXPECT(rrdlabels_pairs_dup(labels, pairs, COUNT) == 0, "an empty set has no labels");
+    UT_EXPECT(pairs[0] == untouched, "without labels nothing is written");
+
+    rrdlabels_add(labels, "pair_name_1", "pair value 1", RRDLABEL_SRC_AUTO);
+    rrdlabels_add(labels, "pair_name_2", "pair value 2", RRDLABEL_SRC_CONFIG);
+    rrdlabels_add(labels, "pair_name_3", "pair value 3", RRDLABEL_SRC_K8S);
+    UT_EXPECT(rrdlabels_unittest_strings() == strings + 2 * COUNT, "the strings of this test must be its own");
+
+    UT_EXPECT(!rrdlabels_value_dup(NULL, "pair_name_1", 11), "a NULL set has no value");
+    UT_EXPECT(!rrdlabels_value_dup(labels, "pair_name_10", 12), "a longer name is another one");
+    UT_EXPECT(!rrdlabels_value_dup(labels, "pair_name_1", 10), "a shorter name is another one");
+    UT_EXPECT(!rrdlabels_value_dup(labels, "pair_name_4", 11), "a name that no label has gives no value");
+    STRING *second = rrdlabels_value_dup(labels, "pair_name_2x", 11);
+    UT_EXPECT(!strcmp(string2str(second), "pair value 2"), "only the given length of the name counts");
+    string_freez(second);
+
+    UT_EXPECT(rrdlabels_pairs_dup(labels, NULL, 0) == COUNT, "no room gives the number of labels");
+    UT_EXPECT(rrdlabels_pairs_dup(labels, pairs, COUNT - 1) == COUNT, "too little room gives the number of labels");
+    UT_EXPECT(rrdlabels_pairs_dup(labels, pairs, COUNT) == COUNT, "the exact room is enough");
+    UT_EXPECT(pairs[2 * COUNT] == untouched, "nothing is written after the last label");
+
+    // without the set, only the references of the last call keep the strings
+    rrdlabels_destroy(labels);
+    UT_EXPECT(rrdlabels_unittest_strings() == strings + 2 * COUNT, "the caller owns a reference on each string");
+    unsigned found = 0;
+    for (size_t i = 0; i < COUNT; i++) {
+        const char *name = string2str(pairs[2 * i]), *value = string2str(pairs[2 * i + 1]);
+        for (unsigned n = 1; n <= COUNT; n++) {
+            char expected_name[32], expected_value[32];
+            snprintfz(expected_name, sizeof(expected_name) - 1, "pair_name_%u", n);
+            snprintfz(expected_value, sizeof(expected_value) - 1, "pair value %u", n);
+            if (!strcmp(name, expected_name) && !strcmp(value, expected_value))
+                found |= 1U << n;
+        }
+    }
+    UT_EXPECT(found == 0xe, "every label comes once, with its own value");
+
+    for (size_t i = 0; i < 2 * COUNT; i++)
+        string_freez(pairs[i]);
+    UT_EXPECT(rrdlabels_unittest_strings() == strings, "no call may leave a reference behind");
+    return errors;
+#undef UT_EXPECT
+}
+
 // Two threads compare the same two label sets with the arguments swapped, as HEALTH and
 // /api/v1/alarm_variables do for an alert on one chart that references another.
 struct rrdlabels_unittest_common_count_thread {
@@ -2469,6 +2576,7 @@ int rrdlabels_unittest(void) {
     errors += rrdlabels_unittest_remove_unmarked_positions();
     errors += rrdlabels_unittest_change_detection();
     errors += rrdlabels_unittest_subset();
+    errors += rrdlabels_unittest_pairs_dup();
     errors += rrdlabels_unittest_pattern_check();
     errors += rrdlabels_unittest_common_count_lock_order();
 

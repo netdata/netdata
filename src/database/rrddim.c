@@ -269,9 +269,8 @@ static void rrddim_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     string_freez(rd->name);
     uuidmap_free(rd->uuid);
 
-    if(rd->destroy_lock.locked)
-        spinlock_unlock(&rd->destroy_lock);
-
+    // This clears destroy_lock too. Do not unlock it here: the thread that locked it does not count it any more, see
+    // svc_hand_over_destroy_lock().
     memset(rd, 0, sizeof(RRDDIM));
 }
 

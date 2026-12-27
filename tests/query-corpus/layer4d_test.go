@@ -22,6 +22,7 @@ package corpus
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -161,25 +162,34 @@ func TestLayer4ThreeTierJoin(t *testing.T) {
 		return perTierRetention(t, doc)
 	}
 
+	// the ladder the whole case rests on: each tier reaches further back
+	// than the one below it. The Agent deletes old files one by one in the
+	// background, so on a busy host the ladder comes, and moves, after the
+	// last sample. Wait until it has stopped.
+	settled := func(tiers []daemon.Retention) bool {
+		return len(tiers) >= 3 && tiers[0].LastEntry >= lastT-60
+	}
+	ladder := func(tiers []daemon.Retention) bool {
+		return tiers[0].FirstEntry > tiers[1].FirstEntry && tiers[1].FirstEntry > tiers[2].FirstEntry
+	}
 	var tiers []daemon.Retention
-	for i := 0; i < 120; i++ {
+	for i, still := 0, 0; i < 120 && still < 5; i++ {
+		before := tiers
 		tiers = probe()
-		if len(tiers) >= 3 && tiers[0].LastEntry >= lastT-60 {
-			break
+		if settled(tiers) && ladder(tiers) && slices.Equal(tiers, before) {
+			still++
+		} else {
+			still = 0
 		}
 		time.Sleep(time.Second)
-		if i == 119 {
-			t.Fatalf("ingest did not settle: per_tier %+v", tiers)
-		}
+	}
+	if !settled(tiers) {
+		t.Fatalf("ingest did not settle: per_tier %+v", tiers)
 	}
 
-	// the ladder the whole case rests on: each tier reaches further back
-	// than the one below it. If this does not hold, the sizing needs
-	// revisiting - it does NOT mean the join is broken.
-	if len(tiers) < 3 {
-		t.Fatalf("expected 3 tiers, got %d: %+v", len(tiers), tiers)
-	}
-	if !(tiers[0].FirstEntry > tiers[1].FirstEntry && tiers[1].FirstEntry > tiers[2].FirstEntry) {
+	// If this does not hold, the sizing needs revisiting - it does NOT mean
+	// the join is broken.
+	if !ladder(tiers) {
 		t.Fatalf("no three-tier ladder — tier0 first=t0%+d, tier1 first=t0%+d, tier2 first=t0%+d; "+
 			"quota/grouping sizing needs revisiting",
 			tiers[0].FirstEntry-fixture.T0, tiers[1].FirstEntry-fixture.T0, tiers[2].FirstEntry-fixture.T0)
@@ -188,6 +198,13 @@ func TestLayer4ThreeTierJoin(t *testing.T) {
 		tiers[2].FirstEntry-fixture.T0, tiers[1].FirstEntry-fixture.T0,
 		tiers[0].FirstEntry-fixture.T0, tiers[0].LastEntry-fixture.T0)
 	completeSetup()
+
+	if *promTierAudit {
+		t.Run("promql-counter-retention", func(t *testing.T) { checkPromRetainedCounter(t, dd, lastT) })
+	}
+	if *promRequireAutoTiers {
+		t.Run("promql-retained-prefix", func(t *testing.T) { checkPromRetainedPrefix(t, dd, lastT) })
+	}
 
 	t.Run("grid", func(t *testing.T) {
 		const contract = "L4/three-tier-join-grid"

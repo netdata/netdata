@@ -2502,6 +2502,100 @@ int dictionary_unittest_benchmark(void) {
     return 0;
 }
 
+// ----------------------------------------------------------------------------
+// dictionary_acquired_item_next()
+
+#define NEXT_EXPECT(condition, message) do {                                    \
+        if(!(condition)) {                                                      \
+            fprintf(stderr, "ACQUIRED ITEM NEXT: %s: FAILED\n", message);       \
+            errors++;                                                           \
+        }                                                                       \
+    } while(0)
+
+// step to the next item, release the one before it, and check the name of the new one (NULL for the end)
+static size_t dictionary_unittest_next_step(DICTIONARY *dict, DICTIONARY_ITEM **item, const char *expected) {
+    size_t errors = 0;
+    DICTIONARY_ITEM *next = dictionary_acquired_item_next(dict, *item);
+    dictionary_acquired_item_release(dict, *item);
+    *item = next;
+
+    const char *name = next ? item_get_name(next) : NULL;
+    if((name == NULL) != (expected == NULL) || (name && strcmp(name, expected) != 0)) {
+        fprintf(stderr, "ACQUIRED ITEM NEXT: got '%s', expected '%s': FAILED\n",
+                name ? name : "(end)", expected ? expected : "(end)");
+        errors++;
+    }
+
+    return errors;
+}
+
+static size_t dictionary_unittest_acquired_item_next(void) {
+    size_t errors = 0;
+    struct dictionary_stats stats = {};
+    DICTIONARY_ITEM *item = NULL;
+
+    fprintf(stderr, "\nTesting the walk over acquired items:\n");
+
+    NEXT_EXPECT(!dictionary_acquired_item_next(NULL, NULL), "a NULL dictionary has no items");
+
+    DICTIONARY *dict = dictionary_create_advanced(DICT_OPTION_NONE, &stats, 0);
+    errors += dictionary_unittest_next_step(dict, &item, NULL);
+
+    const char *names[] = { "a", "b", "c", "d", "e" };
+    for(size_t i = 0; i < _countof(names); i++)
+        dictionary_set(dict, names[i], names[i], 2);
+
+    // a complete walk holds one item at a time, and nothing at its end
+    for(size_t i = 0; i < _countof(names); i++) {
+        errors += dictionary_unittest_next_step(dict, &item, names[i]);
+        errors += unittest_check_item("NEXT", dict, item, names[i], names[i], 1, ITEM_FLAG_NONE, true, true, true);
+        errors += unittest_check_dictionary("next", dict, 5, 5, 0, 1, 0);
+    }
+    errors += dictionary_unittest_next_step(dict, &item, NULL);
+    errors += unittest_check_dictionary("next at the end", dict, 5, 5, 0, 0, 0);
+
+#ifdef DICT_WITH_STATS
+    size_t traversals = stats.ops.traversals;
+#endif
+    for(size_t i = 0; i < _countof(names); i++)
+        errors += dictionary_unittest_next_step(dict, &item, names[i]);
+    errors += dictionary_unittest_next_step(dict, &item, NULL);
+#ifdef DICT_WITH_STATS
+    NEXT_EXPECT(stats.ops.traversals == traversals + 1, "a walk is one traversal in the statistics");
+#endif
+    NEXT_EXPECT(dictionary_inflight(dict) == 0, "every step leaves the API of the dictionary");
+
+    // deleted: the first item, the one that the walk stands on, and the one after it
+    dictionary_del(dict, "a");
+    errors += dictionary_unittest_next_step(dict, &item, "b");
+    dictionary_del(dict, "b");
+    dictionary_del(dict, "c");
+    errors += dictionary_unittest_next_step(dict, &item, "d");
+
+    // deleted while somebody else holds it: it is still in the list, but the walk skips it
+    DICTIONARY_ITEM *held = dictionary_get_and_acquire_item(dict, "e");
+    dictionary_del(dict, "e");
+    dictionary_set(dict, "f", "f", 2);
+    errors += dictionary_unittest_next_step(dict, &item, "f");
+    dictionary_acquired_item_release(dict, held);
+
+    // no lock is held between the steps: the thread that walks can add, also an item with a name that was deleted
+    dictionary_set(dict, "b", "b", 2);
+    errors += dictionary_unittest_next_step(dict, &item, "b");
+    errors += dictionary_unittest_next_step(dict, &item, NULL);
+
+    // the items of a dictionary that is destroyed during the walk
+    errors += dictionary_unittest_next_step(dict, &item, "d");
+    dictionary_destroy(dict);
+    NEXT_EXPECT(!dictionary_acquired_item_next(dict, NULL), "a destroyed dictionary has no first item");
+    NEXT_EXPECT(!dictionary_acquired_item_next(dict, item), "a destroyed dictionary has no next item");
+    dictionary_acquired_item_release(dict, item);
+    cleanup_destroyed_dictionaries(false);
+
+    fprintf(stderr, "The walk over acquired items: %s\n", errors ? "FAILED" : "OK");
+    return errors;
+}
+
 int dictionary_unittest(size_t entries) {
     if(entries < 10) entries = 10;
 
@@ -2654,6 +2748,7 @@ int dictionary_unittest(size_t entries) {
     fprintf(stderr, "\nTesting dictionary packed length bounds\n");
     errors += dictionary_unittest_reject_unrepresentable_lengths();
 
+    errors += dictionary_unittest_acquired_item_next();
     errors += dictionary_unittest_views();
     errors += dictionary_unittest_threads();
     errors += dictionary_unittest_view_threads();

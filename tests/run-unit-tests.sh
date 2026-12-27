@@ -22,7 +22,11 @@ c_unit_tests() {
   echo "Running C code unit tests"
 
   ASAN_OPTIONS=detect_leaks=0 \
-  "$HOME"/netdata/usr/sbin/netdata -W unittest
+  "$HOME"/netdata/usr/sbin/netdata -W unittest || return 1
+
+  # A process of its own: it re-initializes the process-wide dbengine page allocators.
+  ASAN_OPTIONS=detect_leaks=0 \
+  "$HOME"/netdata/usr/sbin/netdata -W counter-page-tests
 }
 
 system_info_unit_test() {

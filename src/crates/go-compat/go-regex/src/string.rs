@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Go AST flag spans and canonical serialization, derived from syntax/regexp.go; see NOTICE.
+use super::{
+    runes,
+    syntax::{FOLD_CASE, Id, NON_GREEDY, Op, Tree, WAS_DOLLAR},
+};
+use std::io::Write as _;
+
+const I: u8 = 1;
+const M: u8 = 2;
+const S: u8 = 4;
+const OFF: u8 = 8;
+const PRECEDENCE: u8 = 16;
+const NEG_SHIFT: u8 = 5;
+
+fn span(flags: &mut [u8], start: Id, last: Id, required: u8) {
+    flags[start] = required;
+    flags[last] |= OFF;
+}
+
+fn calc(tree: &Tree) -> (Vec<u8>, u8, u8) {
+    let mut flags = vec![0; tree.nodes.len()];
+    let mut needs = vec![(0u8, 0u8); tree.nodes.len()];
+    let mut pending = vec![(tree.root, false)];
+    while let Some((id, finish)) = pending.pop() {
+        let node = &tree.nodes[id];
+        if !finish {
+            pending.push((id, true));
+            pending.extend(node.children.iter().rev().map(|&id| (id, false)));
+            continue;
+        }
+        needs[id] = match node.op {
+            Op::Literal if node.runes.iter().any(|&rune| runes::fold(rune) != rune) => {
+                if node.flags & FOLD_CASE != 0 {
+                    (I, 0)
+                } else {
+                    (0, I)
+                }
+            }
+            Op::Class => {
+                let incompatible = super::unicode::SIMPLE_FOLD.iter().any(|&(rune, folded)| {
+                    runes::contains(&node.class, rune) && !runes::contains(&node.class, folded)
+                });
+                (0, if incompatible { I } else { 0 })
+            }
+            Op::AnyNotNL => (0, S),
+            Op::Any => (S, 0),
+            Op::BeginLine | Op::EndLine => (M, 0),
+            Op::EndText if node.flags & WAS_DOLLAR != 0 => (0, M),
+            Op::Capture | Op::Star | Op::Plus | Op::Quest | Op::Repeat => needs[node.children[0]],
+            Op::Concat | Op::Alternate => {
+                let (mut must, mut cant, mut all_cant) = (0, 0, 0);
+                let (mut start, mut last) = (0, 0);
+                let mut conflict = false;
+                for (index, &child) in node.children.iter().enumerate() {
+                    let (sub_must, sub_cant) = needs[child];
+                    if must & sub_cant != 0 || sub_must & cant != 0 {
+                        if must != 0 {
+                            span(&mut flags, node.children[start], node.children[last], must);
+                        }
+                        must = 0;
+                        cant = 0;
+                        start = index;
+                        conflict = true;
+                    }
+                    must |= sub_must;
+                    cant |= sub_cant;
+                    all_cant |= sub_cant;
+                    if sub_must != 0 {
+                        last = index;
+                    }
+                    if must == 0 && start == index {
+                        start += 1;
+                    }
+                }
+                if conflict {
+                    if must != 0 {
+                        span(&mut flags, node.children[start], node.children[last], must);
+                    }
+                    (0, all_cant)
+                } else {
+                    (must, cant)
+                }
+            }
+            _ => (0, 0),
+        };
+    }
+    let (must, cant) = needs[tree.root];
+    (flags, must, cant)
+}
+
+fn escape(output: &mut Vec<u8>, rune: u32, force: bool) {
+    if crate::is_print(rune) {
+        if force || rune < 128 && b"\\.+*?()|[]{}^$".contains(&(rune as u8)) {
+            output.push(b'\\');
+        }
+        output.extend_from_slice(&runes::text(&[rune]));
+        return;
+    }
+    match rune {
+        7 => output.extend_from_slice(b"\\a"),
+        12 => output.extend_from_slice(b"\\f"),
+        10 => output.extend_from_slice(b"\\n"),
+        13 => output.extend_from_slice(b"\\r"),
+        9 => output.extend_from_slice(b"\\t"),
+        11 => output.extend_from_slice(b"\\v"),
+        rune if rune < 0x100 => write!(output, "\\x{rune:02x}").unwrap(),
+        rune => write!(output, "\\x{{{rune:x}}}").unwrap(),
+    }
+}
+
+fn range(output: &mut Vec<u8>, lo: u32, hi: u32) {
+    escape(output, lo, lo == u32::from(b'-'));
+    if hi != lo {
+        if hi != lo + 1 {
+            output.push(b'-');
+        }
+        escape(output, hi, hi == u32::from(b'-'));
+    }
+}
+
+enum WriteFrame {
+    Node(Id, u8),
+    Bytes(Vec<u8>),
+}
+
+pub fn canonical(tree: &Tree) -> Vec<u8> {
+    let (flags, mut must, cant) = calc(tree);
+    must |= (cant & !I) << NEG_SHIFT;
+    if must != 0 {
+        must |= OFF;
+    }
+    let mut pending = vec![WriteFrame::Node(tree.root, must)];
+    let mut output = Vec::new();
+    while let Some(frame) = pending.pop() {
+        let WriteFrame::Node(id, mut active) = frame else {
+            if let WriteFrame::Bytes(bytes) = frame {
+                output.extend_from_slice(&bytes);
+            }
+            continue;
+        };
+        let node = &tree.nodes[id];
+        active |= flags[id];
+        if active & PRECEDENCE != 0 && active & !(OFF | PRECEDENCE) != 0 && active & OFF != 0 {
+            active &= !PRECEDENCE;
+        }
+        if active & !(OFF | PRECEDENCE) != 0 {
+            output.extend_from_slice(b"(?");
+            for (flag, byte) in [(I, b'i'), (M, b'm'), (S, b's')] {
+                if active & flag != 0 {
+                    output.push(byte);
+                }
+            }
+            if active & ((M | S) << NEG_SHIFT) != 0 {
+                output.push(b'-');
+                if active & (M << NEG_SHIFT) != 0 {
+                    output.push(b'm');
+                }
+                if active & (S << NEG_SHIFT) != 0 {
+                    output.push(b's');
+                }
+            }
+            output.push(b':');
+        }
+        if active & OFF != 0 {
+            pending.push(WriteFrame::Bytes(b")".to_vec()));
+        }
+        if active & PRECEDENCE != 0 {
+            output.extend_from_slice(b"(?:");
+            pending.push(WriteFrame::Bytes(b")".to_vec()));
+        }
+        match node.op {
+            Op::NoMatch => output.extend_from_slice(br"[^\x00-\x{10FFFF}]"),
+            Op::Empty => output.extend_from_slice(b"(?:)"),
+            Op::Literal => {
+                for &rune in &node.runes {
+                    escape(&mut output, rune, false);
+                }
+            }
+            Op::Class => {
+                output.push(b'[');
+                if node.class.is_empty() {
+                    output.extend_from_slice(br"^\x00-\x{10FFFF}");
+                } else if node.class.len() > 1
+                    && node.class[0].0 == 0
+                    && node.class.last().unwrap().1 == runes::MAX_RUNE
+                {
+                    output.push(b'^');
+                    for pair in node.class.windows(2) {
+                        range(&mut output, pair[0].1 + 1, pair[1].0 - 1);
+                    }
+                } else {
+                    for &(lo, hi) in &node.class {
+                        range(&mut output, lo, hi);
+                    }
+                }
+                output.push(b']');
+            }
+            Op::Any | Op::AnyNotNL => output.push(b'.'),
+            Op::BeginLine => output.push(b'^'),
+            Op::EndLine => output.push(b'$'),
+            Op::BeginText => output.extend_from_slice(br"\A"),
+            Op::EndText if node.flags & WAS_DOLLAR != 0 => output.push(b'$'),
+            Op::EndText => output.extend_from_slice(br"\z"),
+            Op::WordBoundary => output.extend_from_slice(br"\b"),
+            Op::NoWordBoundary => output.extend_from_slice(br"\B"),
+            Op::Capture => {
+                if node.name.is_empty() {
+                    output.push(b'(');
+                } else {
+                    output.extend_from_slice(b"(?P<");
+                    output.extend_from_slice(&node.name);
+                    output.push(b'>');
+                }
+                pending.push(WriteFrame::Bytes(b")".to_vec()));
+                if tree.nodes[node.children[0]].op != Op::Empty {
+                    pending.push(WriteFrame::Node(node.children[0], flags[node.children[0]]));
+                }
+            }
+            Op::Star | Op::Plus | Op::Quest | Op::Repeat => {
+                let mut suffix = Vec::new();
+                match node.op {
+                    Op::Star => suffix.push(b'*'),
+                    Op::Plus => suffix.push(b'+'),
+                    Op::Quest => suffix.push(b'?'),
+                    _ if node.max == Some(node.min) => write!(suffix, "{{{}}}", node.min).unwrap(),
+                    _ => {
+                        write!(suffix, "{{{},", node.min).unwrap();
+                        if let Some(max) = node.max {
+                            write!(suffix, "{max}").unwrap();
+                        }
+                        suffix.push(b'}');
+                    }
+                }
+                if node.flags & NON_GREEDY != 0 {
+                    suffix.push(b'?');
+                }
+                pending.push(WriteFrame::Bytes(suffix));
+                let child = &tree.nodes[node.children[0]];
+                let precedence =
+                    child.op > Op::Capture || child.op == Op::Literal && child.runes.len() > 1;
+                pending.push(WriteFrame::Node(
+                    node.children[0],
+                    if precedence { PRECEDENCE } else { 0 },
+                ));
+            }
+            Op::Concat => {
+                for &child in node.children.iter().rev() {
+                    pending.push(WriteFrame::Node(
+                        child,
+                        if tree.nodes[child].op == Op::Alternate {
+                            PRECEDENCE
+                        } else {
+                            0
+                        },
+                    ));
+                }
+            }
+            Op::Alternate => {
+                for (index, &child) in node.children.iter().enumerate().rev() {
+                    pending.push(WriteFrame::Node(child, 0));
+                    if index > 0 {
+                        pending.push(WriteFrame::Bytes(b"|".to_vec()));
+                    }
+                }
+            }
+            Op::LeftParen | Op::VerticalBar => unreachable!("completed regex tree"),
+        }
+    }
+    output
+}

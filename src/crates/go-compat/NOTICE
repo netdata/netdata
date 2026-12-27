@@ -1,0 +1,90 @@
+The crates in this directory are distributed under GPL-3.0-or-later.
+
+go-regex
+--------
+
+The owned regex syntax, canonical rendering, simplification and metadata program
+derive from grafana/regexp f7b3be9d18538c56fb03caa6088db55404e784e8,
+syntax/parse.go, regexp.go, compile.go, simplify.go and perl_groups.go;
+the standard-syntax profile derives from the corresponding Go 1.27.1 sources.
+One-pass eligibility and prefix handling derive from the Grafana module's
+onepass.go. Copyright 2011, 2013, 2014 The Go Authors. All rights reserved.
+Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+Selector optimization behavior derives from the pinned Prometheus
+model/labels/regexp.go. Copyright The Prometheus Authors. Licensed under
+Apache-2.0; see LICENSE-APACHE-2.0.
+
+Unicode property, simple-fold and lowercase tables derive from Go 1.27.1
+unicode, using Unicode 17.0.0. NFKD tables and stream-safe decomposition behavior
+derive from golang.org/x/text v0.41.0, unicode/norm, with Unicode 17.0.0.
+Copyright 2009, 2011 The Go Authors. All rights reserved. Licensed under the
+Go BSD license; see LICENSE-GO-BSD.
+
+Regex execution uses regex-automata 0.4.16's Thompson Builder and PikeVM;
+UTF-8 range encoding uses regex-syntax 0.8.11. Both dependencies are licensed
+under MIT OR Apache-2.0 and retain their notices in their Cargo source packages.
+
+The printability table derives from Go 1.27.1, strconv.IsPrint, using Unicode 17.0.0,
+the rune decoder follows unicode/utf8, and quoted text derives from strconv/quote.go
+and fmt/format.go. Copyright 2009 The Go Authors.
+Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+go-std
+------
+
+In-place and resumable sorting and heap updates derive from Go 1.27.1
+slices/sort.go, slices/zsortanyfunc.go, sort/{sort,zsortinterface}.go and
+container/heap/heap.go. Copyright 2009, 2022 The Go Authors.
+All rights reserved. Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+Numerical normalization and logarithms derive from Go 1.27.1 math/bits.go,
+frexp.go, log10.go and log_amd64.s. Public square root follows math/sqrt.go's
+compiler primitive. Copyright 2009, 2010 The Go Authors. All rights reserved.
+Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+Base-two exponential reduction and general scaling derive from Go 1.27.1
+math/exp.go and ldexp.go. Copyright 2009 The Go Authors. Licensed under the
+Go BSD license; see LICENSE-GO-BSD. The exponential polynomial retains this
+notice from math/exp.go:
+
+Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+Power, remainder and min/max algorithms derive from Go 1.27.1 math/pow.go, mod.go,
+modf.go, dim.go and dim_amd64.s. The natural exponential follows exp_amd64.s and
+exp_amd64.go, including both arithmetic branches and scaling order. Copyright 2009, 2010, 2017
+The Go Authors. Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+Circular and hyperbolic functions derive from Go 1.27.1 math/sin.go, tan.go,
+atan.go, atan2.go, asin.go, sinh.go, tanh.go, asinh.go, acosh.go, atanh.go,
+log1p.go and trig_reduce.go. Float rounding follows floor.go and floor_amd64.s.
+UTC calendar arithmetic derives from time/time.go, and the text of UTC times from
+time/format_rfc3339.go and format.go's integer padding. Copyright 2009, 2012, 2018
+The Go Authors. Licensed under the Go BSD license; see LICENSE-GO-BSD.
+Log1p retains the Sun Microsystems permission notice above.
+The circular/tanh approximations retain the Cephes attribution and permission:
+
+Cephes Math Library Release 2.8: June, 2000
+Copyright 1984, 1987, 1989, 1992, 2000 by Stephen L. Moshier.
+Some software in this archive may be from the book Methods and Programs for
+Mathematical Functions (Prentice-Hall or Simon & Schuster International, 1989)
+or from the Cephes Mathematical Library, a commercial product. In either event,
+it is copyrighted by the author. What you see here may be used freely but it
+comes with no support or guarantee.
+
+Float-only numeric grammar, hexadecimal conversion and underscore validation derive from
+golang/go commit 862c888e612ac346c7c4d99c9392bdfd265f33b0 (Go 1.27.1),
+src/internal/strconv/atof.go and atoi.go.
+Copyright 2009, 2025, 2026 The Go Authors.
+Licensed under the Go BSD license; see LICENSE-GO-BSD.
+
+The layout of general and fixed binary64 text derives from the same Go commit,
+src/internal/strconv/ftoa.go.
+Copyright 2009, 2025, 2026 The Go Authors. Licensed under the Go BSD license;
+see LICENSE-GO-BSD. OpenMetrics numeric label text derives from the pinned
+Prometheus model/labels/float.go. Copyright The Prometheus Authors.
+Licensed under Apache-2.0; see LICENSE-APACHE-2.0.

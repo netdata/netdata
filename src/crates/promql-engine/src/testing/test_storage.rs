@@ -1,0 +1,1504 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::testing::samples::{Sample, SampleValue};
+use crate::{
+    base::accounting::QueryAccounting,
+    frontend::ast::Matcher,
+    model::point::Row,
+    storage::{
+        Control, CursorNext, LabelRef, Series, StorageError, TimeBounds, VectorCursor,
+        matches_checked,
+    },
+};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+#[cfg(test)]
+pub(crate) const FULL_LABEL_HASH_COLLISION_VALUES: [&[u8]; 2] = [
+    b"Aaaaa\x00\x00\x00\x00\x00\x00\x00\x00",
+    b"Bbbbb\x1d\x3c\xa5\x95\x96\x2f\x43\xdd",
+];
+
+#[cfg(test)]
+pub(crate) mod group_preparation {
+    use super::*;
+    use crate::{
+        frontend::{
+            ast::{ParsedExpression, ParserOptions},
+            parser,
+        },
+        model::label_hash,
+        model::result::OwnedLabels,
+        plan::descriptors::Descriptor,
+    };
+
+    pub(crate) type RawLabels = Vec<(Vec<u8>, Vec<u8>)>;
+    pub(crate) type RawCase = (Vec<Descriptor>, Vec<(u64, RawLabels)>, Vec<usize>, String);
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct Identity {
+        labels: RawLabels,
+        buffers: Vec<(usize, usize)>,
+        ordinal: usize,
+        hash: u64,
+        kinds: u8,
+    }
+
+    pub(crate) fn raw(labels: &OwnedLabels) -> RawLabels {
+        labels
+            .0
+            .iter()
+            .map(|label| (label.name.to_vec(), label.value.to_vec()))
+            .collect()
+    }
+
+    pub(crate) fn identities(rows: &[Descriptor]) -> Vec<Identity> {
+        rows.iter()
+            .map(|row| Identity {
+                labels: raw(&row.labels),
+                buffers: row
+                    .labels
+                    .0
+                    .iter()
+                    .map(|label| (label.name.as_ptr() as usize, label.value.as_ptr() as usize))
+                    .collect(),
+                ordinal: row.ordinal,
+                hash: row.hash,
+                kinds: row.kinds,
+            })
+            .collect()
+    }
+
+    pub(crate) fn expression(source: &str, account: &QueryAccounting) -> ParsedExpression {
+        let parsed = parser::parse_in(
+            source.as_bytes(),
+            ParserOptions {
+                experimental_functions: true,
+                ..ParserOptions::default()
+            },
+            Some(account),
+        );
+        assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+        let owned = source.as_bytes().to_vec();
+        ParsedExpression {
+            source: owned,
+            arena: parsed.arena,
+            root: parsed.root.unwrap(),
+        }
+    }
+
+    pub(crate) fn rows(raw: Vec<RawLabels>, account: &QueryAccounting) -> Vec<Descriptor> {
+        let count = raw.len();
+        let mut result = Vec::new();
+        for (position, fields) in raw.into_iter().enumerate() {
+            let mut labels = OwnedLabels::new();
+            for (name, value) in fields {
+                labels.push(&name, &value);
+            }
+            let hash = label_hash::full(&labels, account).unwrap();
+            result.push(Descriptor {
+                labels,
+                ordinal: 100 + 3 * (count - position),
+                hash,
+                kinds: (position % 3 + 1) as u8,
+            });
+        }
+        result
+    }
+
+    pub(crate) fn population(
+        count: usize,
+        width: usize,
+        fields: usize,
+        unique: bool,
+        account: &QueryAccounting,
+    ) -> Vec<Descriptor> {
+        assert!(fields >= 4);
+        rows(
+            (0..count)
+                .rev()
+                .map(|index| {
+                    let mut labels = vec![
+                        (b"__name__".to_vec(), b"m".to_vec()),
+                        (b"id".to_vec(), index.to_string().into_bytes()),
+                        (
+                            b"job".to_vec(),
+                            format!(
+                                "{}:{:06}",
+                                "x".repeat(width),
+                                if unique { index } else { 0 }
+                            )
+                            .into_bytes(),
+                        ),
+                        (b"pad".to_vec(), vec![b'p'; 16]),
+                    ];
+                    labels.extend(
+                        (4..fields)
+                            .map(|field| (format!("tag{field:03}").into_bytes(), vec![b'z'; 64])),
+                    );
+                    labels
+                })
+                .collect(),
+            account,
+        )
+    }
+
+    pub(crate) fn query(operator: &str, fields: usize, without: bool) -> String {
+        let grouping = if without {
+            format!(
+                "without(id,pad{})",
+                (4..fields)
+                    .map(|field| format!(",tag{field:03}"))
+                    .collect::<String>()
+            )
+        } else {
+            "by(job)".into()
+        };
+        format!(
+            "{operator} {grouping}({},m)",
+            if operator == "quantile" { "0.5" } else { "2" }
+        )
+    }
+
+    pub(crate) fn raw_case(case: usize, reverse: bool, account: &QueryAccounting) -> RawCase {
+        let fields: &[&[(&[u8], &[u8])]] = &[
+            &[(b"a", b"b\xffc\xffd")],
+            &[(b"a", b"b"), (b"c", b"d")],
+            &[(b"a", b"b\xffc\xffd")],
+            &[(b"c", b"d"), (b"a", b"b")],
+            &[(b"a", b"e")],
+            &[],
+        ];
+        let (grouping, selected, without): (&str, &[&[u8]], bool) = match case {
+            0 => ("", &[], false),
+            1 => ("by()", &[], false),
+            2 => ("by(missing)", &[b"missing"], false),
+            3 => ("by(a,c,a)", &[b"a", b"c"], false),
+            4 => (
+                "by(other,__type__,__unit__,__name__)",
+                &[b"other", b"__type__", b"__unit__", b"__name__"],
+                false,
+            ),
+            _ => (
+                "without(id,other,__type__,__unit__)",
+                &[b"id", b"other", b"__type__", b"__unit__"],
+                true,
+            ),
+        };
+        let mut input = Vec::new();
+        for position in 0..6 {
+            let index = if reverse { 5 - position } else { position };
+            let mut labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
+            labels.extend(
+                fields[index]
+                    .iter()
+                    .map(|(name, value)| (name.to_vec(), value.to_vec())),
+            );
+            labels.extend([
+                (b"other".to_vec(), b"x".to_vec()),
+                (b"__type__".to_vec(), b"counter".to_vec()),
+                (b"__unit__".to_vec(), b"bytes".to_vec()),
+                (b"id".to_vec(), index.to_string().into_bytes()),
+            ]);
+            input.push(labels);
+        }
+        let mut expected = Vec::<(u64, RawLabels)>::new();
+        let mut bindings = Vec::new();
+        for labels in &input {
+            let kept: RawLabels = labels
+                .iter()
+                .filter(|(name, _)| {
+                    if without {
+                        name != b"__name__" && !selected.contains(&name.as_slice())
+                    } else {
+                        selected.contains(&name.as_slice())
+                    }
+                })
+                .cloned()
+                .collect();
+            let hash = if case <= 1 {
+                0
+            } else {
+                let mut bytes = Vec::new();
+                for (name, value) in &kept {
+                    bytes.extend_from_slice(name);
+                    bytes.push(255);
+                    bytes.extend_from_slice(value);
+                    bytes.push(255);
+                }
+                label_hash::bytes(&bytes, account)
+            };
+            let position = expected
+                .iter()
+                .position(|(prior, _)| *prior == hash)
+                .unwrap_or_else(|| {
+                    expected.push((hash, kept));
+                    expected.len() - 1
+                });
+            bindings.push(position);
+        }
+        if case == 2 {
+            assert_eq!(expected[0].0, 0xef46_db37_51d8_e999);
+        }
+        if matches!(case, 3 | 5) {
+            assert_eq!(expected.len(), 4);
+        }
+        (rows(input, account), expected, bindings, grouping.into())
+    }
+}
+
+/// Cancels once this thread has charged `remaining` work units, then counts the units charged
+/// after the cancellation. Unlike `interrupt_after_work`, it sees streaming row charges when
+/// they happen, not when the row is flushed.
+struct UnitInterruption {
+    remaining: u64,
+    after: Option<u64>,
+    cancellation: crate::storage::Cancellation,
+}
+
+thread_local! {
+    static UNIT_INTERRUPTION: std::cell::RefCell<Option<UnitInterruption>> = const { std::cell::RefCell::new(None) };
+    static UNIT_TRANSFER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A look of the test storage at the control. It does not count as one of the engine: a provider may
+/// have none.
+fn provider_check(control: &Control) -> Result<(), crate::storage::Interrupted> {
+    control.check_at(std::time::Instant::now)
+}
+
+thread_local! {
+    /// The work of this thread since the engine last looked at a control, and the most there was.
+    static STRETCH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn control_checked() {
+    STRETCH.set((0, STRETCH.get().1));
+    CHECKS.set(CHECKS.get() + 1);
+}
+
+thread_local! {
+    /// The points folded into windows on this thread, and the most windows that one point was in.
+    static WINDOW_WORK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+pub(crate) fn window_work_observed(work: &crate::functions::range::rolling::WindowWork) {
+    let (folds, windows) = WINDOW_WORK.get();
+    WINDOW_WORK.set((folds + work.folds, windows.max(work.max_windows)));
+}
+
+/// Returns the operation's result with its folds and its most windows of one point.
+pub(crate) fn window_work<R>(operation: impl FnOnce() -> R) -> (R, (u64, u64)) {
+    WINDOW_WORK.set((0, 0));
+    let result = operation();
+    (result, WINDOW_WORK.take())
+}
+
+/// Returns the operation's result and how often it looked at a control.
+pub(crate) fn control_checks<R>(operation: impl FnOnce() -> R) -> (R, u64) {
+    let before = CHECKS.get();
+    let result = operation();
+    (result, CHECKS.get() - before)
+}
+
+/// Returns the operation's result and the most work it did without a look at the control.
+pub(crate) fn longest_stretch<R>(operation: impl FnOnce() -> R) -> (R, u64) {
+    STRETCH.set((0, 0));
+    let result = operation();
+    (result, STRETCH.get().1)
+}
+
+/// Adds to the stretch what a loop does without counting it as work.
+pub(crate) fn stretched(amount: u64) {
+    let (stretch, longest) = STRETCH.get();
+    let stretch = stretch.saturating_add(amount);
+    STRETCH.set((stretch, longest.max(stretch)));
+}
+
+pub(crate) fn units_observed(amount: u64) {
+    if UNIT_TRANSFER.get() != 0 {
+        return;
+    }
+    stretched(amount);
+    UNIT_INTERRUPTION.with_borrow_mut(|entry| {
+        let Some(entry) = entry else { return };
+        match &mut entry.after {
+            Some(after) => *after += amount,
+            None if amount >= entry.remaining => {
+                entry.after = Some(amount - entry.remaining);
+                entry.remaining = 0;
+                entry.cancellation.cancel();
+            }
+            None => entry.remaining -= amount,
+        }
+    });
+}
+
+/// Work moved between counters (row flush and absorb) was observed when it was charged.
+pub(crate) struct UnitTransfer;
+
+impl Drop for UnitTransfer {
+    fn drop(&mut self) {
+        UNIT_TRANSFER.set(UNIT_TRANSFER.get() - 1);
+    }
+}
+
+pub(crate) fn unit_transfer() -> UnitTransfer {
+    UNIT_TRANSFER.set(UNIT_TRANSFER.get() + 1);
+    UnitTransfer
+}
+
+/// Returns the operation's result and the work charged after the cancellation, if it landed.
+pub(crate) fn interrupt_after_units<R>(
+    control: &Control,
+    remaining: u64,
+    operation: impl FnOnce() -> R,
+) -> (R, Option<u64>) {
+    UNIT_INTERRUPTION.with_borrow_mut(|entry| {
+        *entry = Some(UnitInterruption {
+            remaining,
+            after: None,
+            cancellation: control.cancellation.clone(),
+        })
+    });
+    let result = operation();
+    let after =
+        UNIT_INTERRUPTION.with_borrow_mut(|entry| entry.take().and_then(|entry| entry.after));
+    (result, after)
+}
+
+struct WorkInterruption {
+    query: usize,
+    remaining: u64,
+    cancellation: crate::storage::Cancellation,
+}
+
+thread_local! {
+    static WORK_INTERRUPTION: std::cell::RefCell<Option<WorkInterruption>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn work_observed(account: &QueryAccounting, amount: u64) {
+    WORK_INTERRUPTION.with_borrow_mut(|entry| {
+        if let Some(entry) = entry
+            && entry.query == account.test_identity()
+        {
+            entry.remaining = entry.remaining.saturating_sub(amount);
+            if entry.remaining == 0 {
+                entry.cancellation.cancel();
+            }
+        }
+    });
+}
+
+pub(crate) fn interrupt_during<R>(
+    account: &QueryAccounting,
+    control: &Control,
+    operation: impl FnOnce() -> R,
+) -> R {
+    interrupt_after_work(account, control, 8192, operation)
+}
+
+pub(crate) fn interrupt_after_work<R>(
+    account: &QueryAccounting,
+    control: &Control,
+    remaining: u64,
+    operation: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<WorkInterruption>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORK_INTERRUPTION.with_borrow_mut(|entry| *entry = self.0.take());
+        }
+    }
+
+    // Inject at actual observed work, independently of worker scheduling.
+    let previous = WORK_INTERRUPTION.with_borrow_mut(|entry| {
+        entry.replace(WorkInterruption {
+            query: account.test_identity(),
+            remaining,
+            cancellation: control.cancellation.clone(),
+        })
+    });
+    let _restore = Restore(previous);
+    operation()
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SampleOwnerCounts {
+    pub created: u64,
+    pub released: u64,
+}
+
+#[cfg(test)]
+struct SampleOwnerObservation {
+    query: usize,
+    counts: SampleOwnerCounts,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SAMPLE_OWNER_OBSERVATION: std::cell::RefCell<Option<SampleOwnerObservation>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn observe_sample_owners<R>(
+    account: &QueryAccounting,
+    operation: impl FnOnce() -> R,
+) -> (R, SampleOwnerCounts) {
+    struct Restore(Option<SampleOwnerObservation>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| *entry = self.0.take());
+        }
+    }
+
+    let previous = SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| {
+        entry.replace(SampleOwnerObservation {
+            query: account.test_identity(),
+            counts: SampleOwnerCounts::default(),
+        })
+    });
+    let _restore = Restore(previous);
+    let value = operation();
+    let counts = SAMPLE_OWNER_OBSERVATION.with_borrow(|entry| entry.as_ref().unwrap().counts);
+    (value, counts)
+}
+
+#[cfg(test)]
+pub(crate) fn sample_owner_created(account: &QueryAccounting) {
+    SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| {
+        if let Some(entry) = entry
+            && entry.query == account.test_identity()
+        {
+            entry.counts.created += 1;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn sample_owner_resized(account: &QueryAccounting, previous: u64, next: u64) {
+    if previous == 0 || next != 0 {
+        return;
+    }
+    SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| {
+        if let Some(entry) = entry
+            && entry.query == account.test_identity()
+        {
+            entry.counts.released += 1;
+        }
+    });
+}
+
+#[cfg(test)]
+struct LabelObservation {
+    cancellation: crate::storage::Cancellation,
+    cancel_at: Option<usize>,
+    reads: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LABEL_OBSERVATION: std::cell::RefCell<Option<LabelObservation>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn observe_label_reads<R>(
+    control: &Control,
+    cancel_at: Option<usize>,
+    operation: impl FnOnce() -> R,
+) -> (R, usize) {
+    struct Restore(Option<LabelObservation>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LABEL_OBSERVATION.with_borrow_mut(|entry| *entry = self.0.take());
+        }
+    }
+
+    let previous = LABEL_OBSERVATION.with_borrow_mut(|entry| {
+        entry.replace(LabelObservation {
+            cancellation: control.cancellation.clone(),
+            cancel_at,
+            reads: 0,
+        })
+    });
+    let _restore = Restore(previous);
+    let value = operation();
+    let reads = LABEL_OBSERVATION.with_borrow(|entry| entry.as_ref().unwrap().reads);
+    (value, reads)
+}
+
+#[cfg(test)]
+fn label_observed() {
+    LABEL_OBSERVATION.with_borrow_mut(|entry| {
+        if let Some(entry) = entry {
+            entry.reads += 1;
+            if entry.cancel_at == Some(entry.reads) {
+                entry.cancellation.cancel();
+            }
+        }
+    });
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct CursorCounts {
+    pub opened: AtomicUsize,
+    pub closed: AtomicUsize,
+    pub active: AtomicUsize,
+    pub peak: AtomicUsize,
+    pub next_calls: AtomicUsize,
+    pub samples_returned: AtomicUsize,
+    #[cfg(test)]
+    pub peak_pinned_pages: AtomicUsize,
+    /// The bounds of every cursor, in the order of their openings.
+    #[cfg(test)]
+    pub bounds: std::sync::Mutex<Vec<TimeBounds>>,
+}
+
+pub(crate) struct GeneratedSeries {
+    pub count: usize,
+    pub page_size: usize,
+    pub sample: fn(usize) -> Sample,
+    pub counters: Arc<CursorCounts>,
+    /// The page acquisition of a cursor with this ordinal (from 0) fails; so does the read that finds the
+    /// end of the data when it comes at this ordinal.
+    pub fail_page: Option<usize>,
+    /// Physical page fault that remains stable when a vector replays an earlier interval; the page after
+    /// the last stands for the read that finds the end of the data.
+    pub fail_position: Option<usize>,
+    #[cfg(test)]
+    pub cancel_position: Option<usize>,
+    #[cfg(test)]
+    pub fail_acquisition: Option<usize>,
+    /// A replay of the vector that starts at this bound fails.
+    #[cfg(test)]
+    pub fail_window_ms: Option<i64>,
+    pub failure_message: Option<&'static [u8]>,
+    pub fail_open: bool,
+    /// Terminal next fails after the opening interval has been consumed. This is the fault of the read that
+    /// finds the end of the data inside a pinned page: that read acquires no page, so `fail_page` cannot reach it.
+    pub fail_terminal: bool,
+}
+
+impl GeneratedSeries {
+    pub(crate) fn new(count: usize, page_size: usize, sample: fn(usize) -> Sample) -> Self {
+        Self {
+            count,
+            page_size,
+            sample,
+            counters: Arc::new(CursorCounts::default()),
+            fail_page: None,
+            fail_position: None,
+            #[cfg(test)]
+            cancel_position: None,
+            #[cfg(test)]
+            fail_acquisition: None,
+            #[cfg(test)]
+            fail_window_ms: None,
+            failure_message: None,
+            fail_open: false,
+            fail_terminal: false,
+        }
+    }
+
+    fn failure_message(&self) -> &'static [u8] {
+        self.failure_message.unwrap_or(b"injected page failure")
+    }
+
+    fn opened(&self) -> usize {
+        let acquisition = self.counters.opened.fetch_add(1, Ordering::Relaxed);
+        let active = self.counters.active.fetch_add(1, Ordering::Relaxed) + 1;
+        self.counters.peak.fetch_max(active, Ordering::Relaxed);
+        acquisition + 1
+    }
+
+    /// First index at or after `start` whose timestamp is at or after `time_ms`.
+    fn landing(&self, start: usize, time_ms: i64) -> usize {
+        let (mut low, mut high) = (start.min(self.count), self.count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if (self.sample)(middle).time_ms < time_ms {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
+
+/// Bounded-point owner with PGC-style page identities and no decoded page array.
+pub(crate) struct GeneratedVector<'a> {
+    source: &'a GeneratedSeries,
+    opening_start: i64,
+    opening_end: i64,
+    /// Permanent lower bound; nothing below it stays retained.
+    from_ms: i64,
+    /// First retained point.
+    from: usize,
+    /// Forward decoder position: the next unread point.
+    forward: usize,
+    /// Last timestamp the forward decoder delivered.
+    to: Option<i64>,
+    /// Active replay decoder position and its first member.
+    replay: usize,
+    replay_first: i64,
+    /// The single current point view both decoders borrow.
+    decoded: Option<usize>,
+    current: Option<Sample>,
+    /// PGC ownership: pinned pages and this cursor's page-load ordinal.
+    pins: BTreeSet<usize>,
+    acquisitions: usize,
+    #[cfg(test)]
+    acquisition: usize,
+}
+
+impl GeneratedVector<'_> {
+    /// Landing search over the retained suffix; the streaming path never seeks.
+    fn lower_bound(&self, time_ms: i64) -> usize {
+        self.source.landing(self.from, time_ms)
+    }
+
+    fn time_at(&self, index: usize) -> Option<i64> {
+        (index < self.source.count).then(|| (self.source.sample)(index).time_ms)
+    }
+
+    /// Acquire one page. Retained pages stay pinned and are never re-acquired.
+    fn load(
+        &mut self,
+        index: usize,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<(), StorageError> {
+        let page = index / self.source.page_size;
+        if self.pins.contains(&page) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if self.source.cancel_position == Some(page) {
+            control.cancellation.cancel();
+        }
+        // U5 keeps the cancellation poll at page load, never per sample.
+        provider_check(control)?;
+        let acquisition = self.acquisitions;
+        self.acquisitions += 1;
+        self.source
+            .counters
+            .next_calls
+            .fetch_add(1, Ordering::Relaxed);
+        if self.source.fail_page == Some(acquisition)
+            || self.source.fail_position == Some(page)
+            || self.fail_first_acquisition(acquisition)
+        {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec(),
+            ));
+        }
+        work(1);
+        self.pins.insert(page);
+        #[cfg(test)]
+        self.source
+            .counters
+            .peak_pinned_pages
+            .fetch_max(self.pins.len(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Finding that no point follows within the opening bounds is a provider read too: it counts and fails
+    /// as a page read at the forward position would. The position past the data is the page after the last.
+    /// A pinned page is not read again: a provider can reuse a retained page that covers the position.
+    fn probe_end(&self) -> Result<(), StorageError> {
+        let (count, page_size) = (self.source.count, self.source.page_size);
+        let page = if self.forward < count {
+            self.forward / page_size
+        } else {
+            count.div_ceil(page_size)
+        };
+        if self.pins.contains(&page) {
+            return Ok(());
+        }
+        self.source
+            .counters
+            .next_calls
+            .fetch_add(1, Ordering::Relaxed);
+        if self.source.fail_page == Some(self.acquisitions)
+            || self.source.fail_position == Some(page)
+            || self.fail_first_acquisition(self.acquisitions)
+        {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn fail_first_acquisition(&self, acquisition: usize) -> bool {
+        acquisition == 0 && self.source.fail_acquisition == Some(self.acquisition)
+    }
+
+    #[cfg(not(test))]
+    fn fail_first_acquisition(&self, _: usize) -> bool {
+        false
+    }
+
+    /// Retain one decoded point; an already retained successor is never decoded twice.
+    fn decode(&mut self, index: usize, work: &mut dyn FnMut(u64)) {
+        if self.decoded == Some(index) {
+            return;
+        }
+        self.current = Some((self.source.sample)(index));
+        self.decoded = Some(index);
+        work(1);
+    }
+
+    /// Drop every pinned page that ends below the permanent lower bound.
+    fn trim(&mut self, from_ms: i64) {
+        let count = self.source.count;
+        if count == 0 {
+            self.pins.clear();
+            return;
+        }
+        let (page_size, sample) = (self.source.page_size, self.source.sample);
+        self.pins.retain(|page| {
+            let last = ((page + 1) * page_size).min(count) - 1;
+            sample(last).time_ms >= from_ms
+        });
+    }
+
+    /// The engine asks a cursor for no time outside its opening bounds; a real provider can refuse one.
+    fn within_opening(&self, time_ms: i64) -> Result<(), StorageError> {
+        if time_ms < self.opening_start || time_ms > self.opening_end {
+            return Err(StorageError::Invalid("time outside the opening bounds"));
+        }
+        Ok(())
+    }
+
+    fn point(&self) -> CursorNext<'_> {
+        CursorNext::Point(self.current.as_ref().expect("decoded point").as_ref())
+    }
+
+    fn terminal(&self) -> Result<CursorNext<'_>, StorageError> {
+        if self.source.fail_terminal {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec(),
+            ));
+        }
+        Ok(CursorNext::End)
+    }
+
+    fn next_impl(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.within_opening(until_ms)?;
+        let Some(time_ms) = self.time_at(self.forward) else {
+            self.probe_end()?;
+            return self.terminal();
+        };
+        if time_ms > self.opening_end {
+            self.probe_end()?;
+            return self.terminal();
+        }
+        self.load(self.forward, control, &mut *work)?;
+        self.decode(self.forward, &mut *work);
+        if time_ms > until_ms {
+            // Interior-empty: the decoded successor stays in the forward decoder.
+            return Ok(CursorNext::BeforeNext);
+        }
+        self.to = Some(time_ms);
+        self.forward += 1;
+        self.source
+            .counters
+            .samples_returned
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(self.point())
+    }
+
+    fn release_impl(
+        &mut self,
+        from_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<(), StorageError> {
+        if from_ms < self.from_ms {
+            return Ok(());
+        }
+        // The release of everything is at one past the end.
+        self.within_opening(from_ms.saturating_sub(1).max(self.opening_start))?;
+        // An identical release still advances a forward decoder that lags the lower bound.
+        let target = self.lower_bound(from_ms);
+        // The point at from_ms stays unconsumed; unread points below it are discarded.
+        let mut forward = self.forward;
+        while forward < target {
+            self.load(forward, control, &mut *work)?;
+            forward += 1;
+        }
+        // Commit the new lower snapshot only after the whole advance succeeded.
+        self.forward = forward;
+        self.from = target;
+        self.from_ms = from_ms;
+        self.replay = target;
+        if self.decoded.is_some_and(|index| index < target) {
+            self.decoded = None;
+            self.current = None;
+        }
+        self.trim(from_ms);
+        Ok(())
+    }
+
+    fn window_impl(&mut self, first_ms: i64) -> Result<(), StorageError> {
+        #[cfg(test)]
+        if self.source.fail_window_ms == Some(first_ms) {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec(),
+            ));
+        }
+        if first_ms < self.from_ms {
+            return Err(StorageError::Invalid("replay before retained lower bound"));
+        }
+        self.within_opening(first_ms)?;
+        self.replay = self.from;
+        self.replay_first = first_ms;
+        Ok(())
+    }
+
+    fn window_next_impl(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.within_opening(until_ms)?;
+        let Some(to) = self.to else {
+            return Ok(CursorNext::End);
+        };
+        let mut replay = self.replay;
+        while let Some(time_ms) = self.time_at(replay) {
+            if time_ms >= self.replay_first {
+                break;
+            }
+            self.load(replay, control, &mut *work)?;
+            replay += 1;
+        }
+        self.replay = replay;
+        let Some(time_ms) = self.time_at(replay) else {
+            return Ok(CursorNext::End);
+        };
+        if time_ms > to || time_ms > until_ms {
+            return Ok(CursorNext::End);
+        }
+        self.load(replay, control, &mut *work)?;
+        self.decode(replay, &mut *work);
+        self.replay = replay + 1;
+        self.source
+            .counters
+            .samples_returned
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(self.point())
+    }
+}
+
+impl VectorCursor for GeneratedVector<'_> {
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
+        self.next_impl(until_ms, row.control, &mut |amount| row.work(amount))
+    }
+
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        self.release_impl(from_ms, row.control, &mut |amount| row.work(amount))
+    }
+
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), StorageError> {
+        self.window_impl(first_ms)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        row: &mut Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.window_next_impl(until_ms, row.control, &mut |amount| row.work(amount))
+    }
+}
+
+impl Drop for GeneratedVector<'_> {
+    fn drop(&mut self) {
+        self.source.counters.closed.fetch_add(1, Ordering::Relaxed);
+        self.source.counters.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Series for GeneratedSeries {
+    type Vector<'a> = GeneratedVector<'a>;
+
+    fn label_count(&self) -> usize {
+        0
+    }
+
+    fn label(&self, _: usize) -> LabelRef<'_> {
+        panic!("unlabelled generated series")
+    }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        provider_check(control)?;
+        if self.fail_open {
+            return Err(StorageError::Provider(self.failure_message().to_vec()));
+        }
+        let acquisition = self.opened();
+        #[cfg(test)]
+        self.counters.bounds.lock().unwrap().push(bounds);
+        let mut vector = GeneratedVector {
+            source: self,
+            opening_start: bounds.start_ms,
+            opening_end: bounds.end_ms,
+            from_ms: bounds.start_ms,
+            from: 0,
+            forward: 0,
+            to: None,
+            replay: 0,
+            replay_first: bounds.start_ms,
+            decoded: None,
+            current: None,
+            pins: BTreeSet::new(),
+            acquisitions: 0,
+            #[cfg(test)]
+            acquisition,
+        };
+        // The landing reads the generator: a generator that panics does so with the cursor open.
+        let start = self.landing(0, bounds.start_ms);
+        (vector.from, vector.forward, vector.replay) = (start, start, start);
+        Ok(vector)
+    }
+}
+
+/// A provider operation of a `ScriptedSeries` cursor: cursors are numbered from 1 in opening order, the
+/// reads of one cursor from 0.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VectorOperation {
+    Open(usize),
+    Next(usize, usize),
+    Release(usize, i64),
+    Window(usize, i64),
+    WindowNext(usize, usize),
+    Close(usize),
+}
+
+/// A generated series that records every provider operation of its cursors and can fail or cancel at
+/// one of them. A failing operation is recorded and does not reach the generated cursor.
+#[cfg(test)]
+pub(crate) struct ScriptedSeries {
+    pub source: GeneratedSeries,
+    pub failure: Option<VectorOperation>,
+    pub cancel_at: Option<VectorOperation>,
+    pub cancellation: crate::storage::Cancellation,
+    pub message: &'static [u8],
+    pub operations: std::cell::RefCell<Vec<VectorOperation>>,
+}
+
+#[cfg(test)]
+impl ScriptedSeries {
+    pub(crate) fn new(source: GeneratedSeries, control: &Control, message: &'static [u8]) -> Self {
+        Self {
+            source,
+            failure: None,
+            cancel_at: None,
+            cancellation: control.cancellation.clone(),
+            message,
+            operations: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn observe(&self, operation: VectorOperation) -> Result<(), StorageError> {
+        self.operations.borrow_mut().push(operation);
+        if self.cancel_at == Some(operation) {
+            self.cancellation.cancel();
+        }
+        if self.failure == Some(operation) {
+            return Err(StorageError::Provider(self.message.to_vec()));
+        }
+        Ok(())
+    }
+}
+
+/// The first read of a pass over one window: the forward read's first `Next`, then for each later pass the
+/// first `WindowNext` after its `Window`.
+#[cfg(test)]
+pub(crate) fn pass_first_read(operations: &[VectorOperation], pass: usize) -> VectorOperation {
+    let mut passes = 0;
+    let mut started = false;
+    for &operation in operations {
+        match operation {
+            VectorOperation::Next(..) if !started => {
+                started = true;
+                passes += 1;
+                if passes == pass {
+                    return operation;
+                }
+            }
+            VectorOperation::Window(..) => passes += 1,
+            VectorOperation::WindowNext(..) if passes == pass => return operation,
+            _ => {}
+        }
+    }
+    panic!("pass {pass} reads no point")
+}
+
+#[cfg(test)]
+pub(crate) struct ScriptedVector<'a> {
+    inner: GeneratedVector<'a>,
+    owner: &'a ScriptedSeries,
+    ordinal: usize,
+    next_calls: usize,
+    window_next_calls: usize,
+}
+
+#[cfg(test)]
+impl VectorCursor for ScriptedVector<'_> {
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
+        let operation = VectorOperation::Next(self.ordinal, self.next_calls);
+        self.next_calls += 1;
+        self.owner.observe(operation)?;
+        self.inner.next(until_ms, row)
+    }
+
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Release(self.ordinal, from_ms))?;
+        self.inner.release(from_ms, row)
+    }
+
+    fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Window(self.ordinal, first_ms))?;
+        self.inner.window(first_ms, row)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        row: &mut Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let operation = VectorOperation::WindowNext(self.ordinal, self.window_next_calls);
+        self.window_next_calls += 1;
+        self.owner.observe(operation)?;
+        self.inner.window_next(until_ms, row)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ScriptedVector<'_> {
+    fn drop(&mut self) {
+        self.owner
+            .observe(VectorOperation::Close(self.ordinal))
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+impl Series for ScriptedSeries {
+    type Vector<'a> = ScriptedVector<'a>;
+
+    fn label_count(&self) -> usize {
+        0
+    }
+
+    fn label(&self, _: usize) -> LabelRef<'_> {
+        panic!("unlabelled scripted series")
+    }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        let ordinal = self.source.counters.opened.load(Ordering::Relaxed) + 1;
+        self.observe(VectorOperation::Open(ordinal))?;
+        Ok(ScriptedVector {
+            inner: self.source.vector_cursor(bounds, control)?,
+            owner: self,
+            ordinal,
+            next_calls: 0,
+            window_next_calls: 0,
+        })
+    }
+}
+
+pub(crate) fn counter(index: usize) -> Sample {
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(index as f64 + 1.0),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn adjacent_counter(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::Float(f64::from_bits(0x3ff0_0000_0000_0000 + index as u64 % 2)),
+        ..counter(index)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn subnormal_counter(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::Float(f64::from_bits(index as u64 + 1)),
+        ..counter(index)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn prefix_ladder(index: usize) -> Sample {
+    let position = index % 17;
+    Sample {
+        value: SampleValue::Float(if position == 0 {
+            0.0
+        } else {
+            f64::from_bits(1 << (4 * (position - 1)))
+        }),
+        ..counter(index)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn mad_prefix_ladder(index: usize) -> Sample {
+    let position = index % 35;
+    Sample {
+        // A strict zero majority makes both deviation medians retain the full ladder.
+        value: SampleValue::Float(if position < 19 {
+            0.0
+        } else {
+            f64::from_bits(1 << (4 * (position - 19)))
+        }),
+        ..counter(index)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn two_classes(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::Float(if index.is_multiple_of(2) { 1.0 } else { 2.0 }),
+        ..counter(index)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FixtureCounts {
+    pub scopes_opened: AtomicUsize,
+    pub scopes_closed: AtomicUsize,
+    pub selections_opened: AtomicUsize,
+    pub selections_closed: AtomicUsize,
+    pub series_opened: AtomicUsize,
+    pub series_closed: AtomicUsize,
+    /// The most series that were open at one time.
+    #[cfg(test)]
+    pub series_open_peak: AtomicUsize,
+}
+
+pub(crate) struct FixtureSeries {
+    pub labels: Vec<(Vec<u8>, Vec<u8>)>,
+    pub source: GeneratedSeries,
+}
+
+pub(crate) struct FixtureProvider {
+    pub series: Vec<FixtureSeries>,
+    pub counts: Arc<FixtureCounts>,
+    pub filter_selectors: bool,
+}
+
+pub(crate) struct FixtureQuery<'a> {
+    provider: &'a FixtureProvider,
+}
+
+pub(crate) struct FixtureSelection<'a> {
+    provider: &'a FixtureProvider,
+    index: usize,
+    matchers: Option<Vec<Option<Matcher>>>,
+    /// The matching of the test storage is not work of the query.
+    account: QueryAccounting,
+}
+
+pub(crate) struct FixtureHandle<'a> {
+    data: &'a FixtureSeries,
+    counts: &'a FixtureCounts,
+}
+
+impl crate::storage::Provider for FixtureProvider {
+    type Query<'a> = FixtureQuery<'a>;
+
+    fn open(
+        &self,
+        _bounds: crate::storage::TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Query<'_>, StorageError> {
+        provider_check(control)?;
+        self.counts.scopes_opened.fetch_add(1, Ordering::Relaxed);
+        Ok(FixtureQuery { provider: self })
+    }
+}
+
+impl crate::storage::QueryProvider for FixtureQuery<'_> {
+    type Selection<'a>
+        = FixtureSelection<'a>
+    where
+        Self: 'a;
+
+    fn select(
+        &self,
+        request: crate::storage::SelectionRequest<'_>,
+        control: &Control,
+    ) -> Result<Self::Selection<'_>, StorageError> {
+        provider_check(control)?;
+        let account = crate::base::accounting::QueryAccounting::default();
+        let matchers = if self.provider.filter_selectors {
+            let mut copies = Vec::new();
+            for matcher in request.matchers {
+                provider_check(control)?;
+                copies.push(
+                    matcher
+                        .as_ref()
+                        .map(|matcher| matcher.copy_for(Some(&account))),
+                );
+            }
+            Some(copies)
+        } else {
+            None
+        };
+        let selection = FixtureSelection {
+            provider: self.provider,
+            index: 0,
+            matchers,
+            account,
+        };
+        self.provider
+            .counts
+            .selections_opened
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(selection)
+    }
+}
+
+impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
+    type Series = FixtureHandle<'a>;
+
+    fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
+        loop {
+            provider_check(control)?;
+            let Some(data) = self.provider.series.get(self.index) else {
+                return Ok(None);
+            };
+            self.index += 1;
+            if let Some(matchers) = &self.matchers {
+                let labels = Vec::from_iter(
+                    data.labels
+                        .iter()
+                        .map(|(name, value)| LabelRef { name, value }),
+                );
+                if !matches_checked(&labels, matchers, Some(&self.account)) {
+                    continue;
+                }
+            }
+            let counts = &self.provider.counts;
+            let _opened = counts.series_opened.fetch_add(1, Ordering::Relaxed) + 1;
+            #[cfg(test)]
+            counts.series_open_peak.fetch_max(
+                _opened - counts.series_closed.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            return Ok(Some(FixtureHandle {
+                data,
+                counts: &self.provider.counts,
+            }));
+        }
+    }
+}
+
+impl Series for FixtureHandle<'_> {
+    type Vector<'a>
+        = GeneratedVector<'a>
+    where
+        Self: 'a;
+
+    fn label_count(&self) -> usize {
+        self.data.labels.len()
+    }
+
+    fn label(&self, index: usize) -> LabelRef<'_> {
+        #[cfg(test)]
+        label_observed();
+        LabelRef {
+            name: &self.data.labels[index].0,
+            value: &self.data.labels[index].1,
+        }
+    }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        self.data.source.vector_cursor(bounds, control)
+    }
+}
+
+impl Drop for FixtureQuery<'_> {
+    fn drop(&mut self) {
+        self.provider
+            .counts
+            .scopes_closed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for FixtureSelection<'_> {
+    fn drop(&mut self) {
+        self.provider
+            .counts
+            .selections_closed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for FixtureHandle<'_> {
+    fn drop(&mut self) {
+        self.counts.series_closed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl FixtureProvider {
+    pub(crate) fn new(count: usize, page_size: usize, series_count: usize) -> Self {
+        let cursors = Arc::new(CursorCounts::default());
+        let series = (0..series_count)
+            .map(|index| {
+                let mut source = GeneratedSeries::new(count, page_size, counter);
+                source.counters = cursors.clone();
+                FixtureSeries {
+                    labels: vec![
+                        (b"__name__".to_vec(), b"counter_total".to_vec()),
+                        (b"instance".to_vec(), index.to_string().into_bytes()),
+                        (b"job".to_vec(), b"worker".to_vec()),
+                    ],
+                    source,
+                }
+            })
+            .collect();
+        Self {
+            series,
+            counts: Arc::new(FixtureCounts::default()),
+            filter_selectors: false,
+        }
+    }
+
+    pub(crate) fn assert_closed(&self) {
+        assert_eq!(
+            self.counts.scopes_opened.load(Ordering::Relaxed),
+            self.counts.scopes_closed.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            self.counts.selections_opened.load(Ordering::Relaxed),
+            self.counts.selections_closed.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            self.counts.series_opened.load(Ordering::Relaxed),
+            self.counts.series_closed.load(Ordering::Relaxed)
+        );
+        for series in &self.series {
+            assert_eq!(
+                series.source.counters.opened.load(Ordering::Relaxed),
+                series.source.counters.closed.load(Ordering::Relaxed)
+            );
+            assert_eq!(series.source.counters.active.load(Ordering::Relaxed), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod generated_vector_release_tests {
+    use super::*;
+    use crate::base::accounting::QueryAccounting;
+
+    /// release(from) leaves the forward decoder at the first point at or after from,
+    /// including when the requested bound equals the current permanent bound.
+    #[test]
+    fn identical_release_still_advances_a_lagging_forward_decoder() {
+        let source = GeneratedSeries::new(8, 2, counter);
+        let control = Control::default();
+        let account = QueryAccounting::default();
+        let mut row = Row::new(&control, &account);
+        let mut vector = source
+            .vector_cursor(
+                TimeBounds {
+                    start_ms: 0,
+                    end_ms: 8000,
+                },
+                &control,
+            )
+            .unwrap();
+        assert!(matches!(
+            vector.next(8000, &mut row).unwrap(),
+            CursorNext::Point(_)
+        ));
+        vector.release(3000, &mut row).unwrap();
+        vector.release(3000, &mut row).unwrap();
+        let mut seen = Vec::new();
+        while let CursorNext::Point(point) = vector.next(8000, &mut row).unwrap() {
+            seen.push(point.time_ms);
+        }
+        assert!(seen.iter().all(|time| *time >= 3000), "{seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");
+        assert_eq!(seen.first().copied(), Some(3000), "{seen:?}");
+    }
+}
+
+#[cfg(test)]
+mod work_injection_tests {
+    use super::*;
+    use crate::{base::accounting::QueryAccounting, storage::Interrupted};
+
+    #[test]
+    fn injection_is_query_specific_nested_and_unwind_scoped() {
+        let outer = QueryAccounting::default();
+        let inner = QueryAccounting::default();
+        let first = Control::default();
+        let second = Control::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupt_during(&outer, &first, || {
+                inner.work(20_000);
+                assert!(first.check().is_ok());
+                outer.work(8191);
+                assert!(first.check().is_ok());
+                interrupt_during(&inner, &second, || {
+                    inner.work(8192);
+                    assert_eq!(second.check(), Err(Interrupted::Cancelled));
+                });
+                assert!(first.check().is_ok());
+                outer.work(1);
+                assert_eq!(first.check(), Err(Interrupted::Cancelled));
+                panic!("work fixture unwind");
+            })
+        }));
+        assert!(result.is_err());
+        let after = Control::default();
+        interrupt_during(&outer, &after, || {
+            inner.work(8192);
+            assert!(after.check().is_ok());
+        });
+        outer.work(8192);
+        assert!(after.check().is_ok());
+    }
+}

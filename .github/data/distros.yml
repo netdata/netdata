@@ -30,7 +30,10 @@ arch_data:  # Mapping of per-architecture matrix behavior.
     qemu: false
     runner: &arm-runner ubuntu-24.04-arm
   armhfp: *arm
-  armv6l: *arm
+  # Alpine's ARMv6 Rust link probe hangs on the ARM64 runners.
+  armv6l:
+    qemu: true
+    runner: *x86-runner
   armv7l: *arm
   arm64: &arm64
     qemu: false

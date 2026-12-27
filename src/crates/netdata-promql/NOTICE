@@ -1,0 +1,9 @@
+This crate is distributed under GPL-3.0-or-later. The PromQL engine that it uses, and the crates that reproduce Go, have
+notices of their own: src/crates/promql-engine/NOTICE and src/crates/go-compat/NOTICE.
+
+HTTP time/duration parsing and scalar/sample JSON number projections derive from prometheus/prometheus, commit
+5241a27fe3c6983549fccc32f6e65917408c63cd (Prometheus v3.15.0), web/api/v1/api.go, util/jsonutil/marshal.go
+and promql/value.go. Copyright The Prometheus Authors. Licensed under Apache-2.0; see LICENSE-APACHE-2.0.
+
+HTTP RFC3339 parsing follows Go 1.27.1 time/format.go and time/format_rfc3339.go's accepted fallback syntax.
+Copyright 2009, 2022 The Go Authors. Licensed under the Go BSD license; see LICENSE-GO-BSD.

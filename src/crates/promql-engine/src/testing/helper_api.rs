@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Entry points of the conformance helper programs (`src/bin`): thin calls into the live kernels and the test
+//! vocabulary the helpers print. Nothing here is part of the product; the Agent build does not compile it.
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::{
+    base::accounting::QueryAccounting,
+    eval::execution::{CompileError, CompiledQuery, EngineOptions},
+    frontend::{
+        Span,
+        ast::{Matcher, ParserOptions, ValueType},
+        parser::{ParseOutput, parse_in, parse_metric_selector_in},
+        token::TokenKind,
+    },
+    histogram::{
+        AllFloatBucketIterator, Bucket, FloatBucketIterator, FloatHistogram, FloatHistogramRef,
+        HistogramArithmetic, HistogramError, HistogramFunctionResult, NativeHistogramInfo,
+        ReverseFloatBucketIterator, Span as BucketSpan, ZeroCount,
+        counter::{custom_bounds_match_with, detect_reset_with, zero_count_for_threshold_with},
+        functions::{histogram_fraction_with, histogram_quantile_with, histogram_stdvar_with},
+        layout::{compact_float_pair_with, reduce_float_in_place_with},
+        work::{HistogramEvaluationError, HistogramWork},
+    },
+    model::{annotations::AnnotationBuilder, point::Row},
+    plan::time::Timestamp,
+    storage::{Control, LabelsRef, matches_checked},
+};
+use go_std::math::sqrt;
+
+/// As in `resultType` of the Prometheus HTTP API.
+pub fn type_name(kind: ValueType) -> &'static str {
+    kind.name()
+}
+
+impl TokenKind {
+    /// The Go lexer's item name, for the frontend helper's token dump.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::EQL => "EQL",
+            Self::BLANK => "BLANK",
+            Self::COLON => "COLON",
+            Self::COMMA => "COMMA",
+            Self::COMMENT => "COMMENT",
+            Self::DURATION => "DURATION",
+            Self::EOF => "EOF",
+            Self::ERROR => "ERROR",
+            Self::IDENTIFIER => "IDENTIFIER",
+            Self::LEFT_BRACE => "LEFT_BRACE",
+            Self::LEFT_BRACKET => "LEFT_BRACKET",
+            Self::LEFT_PAREN => "LEFT_PAREN",
+            Self::OPEN_HIST => "OPEN_HIST",
+            Self::CLOSE_HIST => "CLOSE_HIST",
+            Self::METRIC_IDENTIFIER => "METRIC_IDENTIFIER",
+            Self::NUMBER => "NUMBER",
+            Self::RIGHT_BRACE => "RIGHT_BRACE",
+            Self::RIGHT_BRACKET => "RIGHT_BRACKET",
+            Self::RIGHT_PAREN => "RIGHT_PAREN",
+            Self::SPACE => "SPACE",
+            Self::STRING => "STRING",
+            Self::TIMES => "TIMES",
+            Self::SUM_DESC => "SUM_DESC",
+            Self::COUNT_DESC => "COUNT_DESC",
+            Self::SCHEMA_DESC => "SCHEMA_DESC",
+            Self::OFFSET_DESC => "OFFSET_DESC",
+            Self::NEGATIVE_OFFSET_DESC => "NEGATIVE_OFFSET_DESC",
+            Self::BUCKETS_DESC => "BUCKETS_DESC",
+            Self::NEGATIVE_BUCKETS_DESC => "NEGATIVE_BUCKETS_DESC",
+            Self::ZERO_BUCKET_DESC => "ZERO_BUCKET_DESC",
+            Self::ZERO_BUCKET_WIDTH_DESC => "ZERO_BUCKET_WIDTH_DESC",
+            Self::CUSTOM_VALUES_DESC => "CUSTOM_VALUES_DESC",
+            Self::COUNTER_RESET_HINT_DESC => "COUNTER_RESET_HINT_DESC",
+            Self::ADD => "ADD",
+            Self::DIV => "DIV",
+            Self::EQLC => "EQLC",
+            Self::EQL_REGEX => "EQL_REGEX",
+            Self::GTE => "GTE",
+            Self::GTR => "GTR",
+            Self::TRIM_UPPER => "TRIM_UPPER",
+            Self::TRIM_LOWER => "TRIM_LOWER",
+            Self::LAND => "LAND",
+            Self::LOR => "LOR",
+            Self::LSS => "LSS",
+            Self::LTE => "LTE",
+            Self::LUNLESS => "LUNLESS",
+            Self::MOD => "MOD",
+            Self::MUL => "MUL",
+            Self::NEQ => "NEQ",
+            Self::NEQ_REGEX => "NEQ_REGEX",
+            Self::POW => "POW",
+            Self::SUB => "SUB",
+            Self::AT => "AT",
+            Self::ATAN2 => "ATAN2",
+            Self::AVG => "AVG",
+            Self::BOTTOMK => "BOTTOMK",
+            Self::COUNT => "COUNT",
+            Self::COUNT_VALUES => "COUNT_VALUES",
+            Self::GROUP => "GROUP",
+            Self::MAX => "MAX",
+            Self::MIN => "MIN",
+            Self::QUANTILE => "QUANTILE",
+            Self::STDDEV => "STDDEV",
+            Self::STDVAR => "STDVAR",
+            Self::SUM => "SUM",
+            Self::TOPK => "TOPK",
+            Self::LIMITK => "LIMITK",
+            Self::LIMIT_RATIO => "LIMIT_RATIO",
+            Self::BOOL => "BOOL",
+            Self::BY => "BY",
+            Self::GROUP_LEFT => "GROUP_LEFT",
+            Self::GROUP_RIGHT => "GROUP_RIGHT",
+            Self::FILL => "FILL",
+            Self::FILL_LEFT => "FILL_LEFT",
+            Self::FILL_RIGHT => "FILL_RIGHT",
+            Self::IGNORING => "IGNORING",
+            Self::OFFSET => "OFFSET",
+            Self::SMOOTHED => "SMOOTHED",
+            Self::ANCHORED => "ANCHORED",
+            Self::ON => "ON",
+            Self::WITHOUT => "WITHOUT",
+            Self::START => "START",
+            Self::END => "END",
+            Self::STEP => "STEP",
+            Self::RANGE => "RANGE",
+            Self::MAX_OF => "MAX_OF",
+            Self::MIN_OF => "MIN_OF",
+            Self::UNKNOWN_COUNTER_RESET => "UNKNOWN_COUNTER_RESET",
+            Self::COUNTER_RESET => "COUNTER_RESET",
+            Self::NOT_COUNTER_RESET => "NOT_COUNTER_RESET",
+            Self::GAUGE_TYPE => "GAUGE_TYPE",
+        }
+    }
+}
+
+impl NativeHistogramInfo {
+    /// The Go annotation constructor's name, for the kernel helper's output.
+    pub fn identity(self) -> &'static str {
+        match self {
+            Self::QuantileNaNResult => "NativeHistogramQuantileNaNResultInfo",
+            Self::QuantileNaNSkew => "NativeHistogramQuantileNaNSkewInfo",
+            Self::FractionNaNs => "NativeHistogramFractionNaNsInfo",
+        }
+    }
+}
+
+/// The raw and positioned text the product's annotation builder makes for `info` at `start` of `query`.
+pub fn native_histogram_annotation(
+    info: NativeHistogramInfo,
+    metric_name: &[u8],
+    query: &[u8],
+    start: isize,
+) -> (Vec<u8>, Vec<u8>) {
+    let account = QueryAccounting::default();
+    let mut builder = AnnotationBuilder::new();
+    // The builder reads the position as `span.start as isize`; a negative start wraps and back.
+    let span = Span {
+        start: start as usize,
+        end: start as usize,
+    };
+    builder.add(info.annotation(), metric_name, span, query, &account);
+    let notes = builder.finish();
+    let note = notes.iter().next().expect("one annotation");
+    (note.raw_message.to_vec(), note.message.to_vec())
+}
+
+/// The live in-place reduction of one bucket layout to a coarser exponential schema.
+pub fn reduce_float_in_place(
+    spans: &mut Option<Vec<BucketSpan>>,
+    buckets: &mut Option<Vec<f64>>,
+    origin: i32,
+    target: i32,
+) -> Result<(), HistogramError> {
+    reduce_float_in_place_with(spans, buckets, origin, target, inert())
+        .map_err(HistogramEvaluationError::arithmetic)
+}
+
+/// Go's `sort.Sort` order through the live sort program.
+pub fn sort_by<T>(data: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    go_std::sort::sort_by_with(data, compare, || ());
+}
+
+// Histogram kernels: each entry runs the live `_with` kernel with inert work.
+
+/// Work without a control or an account.
+fn inert() -> HistogramWork<'static> {
+    HistogramWork::default()
+}
+
+impl FloatHistogram {
+    pub fn add(
+        &mut self,
+        other: FloatHistogramRef<'_>,
+    ) -> Result<HistogramArithmetic, HistogramError> {
+        self.add_or_sub_with(other, false, inert())
+            .map_err(HistogramEvaluationError::arithmetic)
+    }
+
+    pub fn sub(
+        &mut self,
+        other: FloatHistogramRef<'_>,
+    ) -> Result<HistogramArithmetic, HistogramError> {
+        self.add_or_sub_with(other, true, inert())
+            .map_err(HistogramEvaluationError::arithmetic)
+    }
+
+    pub fn kahan_add(
+        &mut self,
+        other: FloatHistogramRef<'_>,
+        correction: &mut Option<Self>,
+    ) -> Result<HistogramArithmetic, HistogramError> {
+        self.kahan_add_with(other, correction, inert())
+            .map_err(HistogramEvaluationError::arithmetic)
+    }
+
+    /// Compact paired counts; correction span headers follow the upstream helper's lifecycle.
+    pub fn kahan_compact(&mut self, max_empty: i64, correction: &mut Self) {
+        compact_float_pair_with(
+            &mut self.positive_buckets,
+            &mut self.positive_spans,
+            Some(&mut correction.positive_buckets),
+            max_empty,
+            inert(),
+        );
+        compact_float_pair_with(
+            &mut self.negative_buckets,
+            &mut self.negative_spans,
+            Some(&mut correction.negative_buckets),
+            max_empty,
+            inert(),
+        );
+    }
+
+    pub fn compact(&mut self, max_empty_buckets: i64) {
+        compact_float_pair_with(
+            &mut self.positive_buckets,
+            &mut self.positive_spans,
+            None,
+            max_empty_buckets,
+            inert(),
+        );
+        compact_float_pair_with(
+            &mut self.negative_buckets,
+            &mut self.negative_spans,
+            None,
+            max_empty_buckets,
+            inert(),
+        );
+    }
+
+    pub fn detect_reset(&self, previous: FloatHistogramRef<'_>) -> bool {
+        self.as_ref().detect_reset(previous)
+    }
+
+    pub fn zero_count_for_threshold(
+        &self,
+        threshold: f64,
+        correction: Option<FloatHistogramRef<'_>>,
+    ) -> ZeroCount {
+        self.as_ref()
+            .zero_count_for_threshold(threshold, correction)
+    }
+
+    pub fn bucket_iterator(
+        &self,
+        positive: bool,
+        start: f64,
+        target: i32,
+    ) -> FloatBucketIterator<'_> {
+        self.as_ref().bucket_iterator(positive, start, target)
+    }
+
+    pub fn reverse_bucket_iterator(&self, positive: bool) -> ReverseFloatBucketIterator<'_> {
+        self.as_ref().reverse_bucket_iterator(positive)
+    }
+
+    pub fn all_bucket_iterator(&self, reverse: bool) -> AllFloatBucketIterator<'_> {
+        self.as_ref().all_bucket_iterator(reverse)
+    }
+
+    pub fn zero_bucket(&self) -> Bucket {
+        self.as_ref().zero_bucket()
+    }
+
+    pub fn copy_to_schema(&self, target: i32) -> Self {
+        if target == self.schema {
+            return self.copy();
+        }
+        self.as_ref().copy_to_schema(target)
+    }
+
+    /// Copy only the fields that upstream uses for this schema.
+    pub fn copy(&self) -> Self {
+        self.copy_with(inert())
+    }
+
+    pub fn copy_to(&self, destination: &mut Self) {
+        self.as_ref().copy_fields_to_with(destination, inert());
+        destination.custom_values = if self.uses_custom_buckets() {
+            self.custom_values.as_ref().cloned()
+        } else {
+            None
+        };
+    }
+
+    pub fn mul(&mut self, factor: f64) {
+        self.mul_with(factor, inert());
+    }
+
+    pub fn div(&mut self, divisor: f64) {
+        self.div_with(divisor, inert());
+    }
+
+    pub fn trim_buckets(&mut self, threshold: f64, upper_trim: bool) -> &mut Self {
+        self.trim_buckets_with(threshold, upper_trim, inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+
+    pub fn equals(&self, other: FloatHistogramRef<'_>) -> bool {
+        self.as_ref().equals(other)
+    }
+
+    pub fn has_overflow(&self) -> bool {
+        self.as_ref().has_overflow()
+    }
+}
+
+impl<'a> FloatHistogramRef<'a> {
+    pub fn detect_reset(self, previous: FloatHistogramRef<'_>) -> bool {
+        detect_reset_with(self, previous, inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+
+    pub fn zero_count_for_threshold(
+        self,
+        threshold: f64,
+        correction: Option<FloatHistogramRef<'_>>,
+    ) -> ZeroCount {
+        zero_count_for_threshold_with(self, threshold, correction, inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+
+    pub fn bucket_iterator(
+        self,
+        positive: bool,
+        start: f64,
+        target: i32,
+    ) -> FloatBucketIterator<'a> {
+        FloatBucketIterator::new(self, positive, start, target)
+    }
+
+    pub fn reverse_bucket_iterator(self, positive: bool) -> ReverseFloatBucketIterator<'a> {
+        ReverseFloatBucketIterator::new(self, positive)
+    }
+
+    pub fn all_bucket_iterator(self, reverse: bool) -> AllFloatBucketIterator<'a> {
+        AllFloatBucketIterator::new(self, reverse)
+    }
+
+    pub fn zero_bucket(self) -> Bucket {
+        self.zero_bucket_with(inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+
+    pub fn copy_to_schema(self, target: i32) -> FloatHistogram {
+        self.copy_to_schema_with(target, inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+
+    pub fn copy_to(self, destination: &mut FloatHistogram) {
+        self.copy_to_with(destination, inert());
+    }
+
+    pub fn to_owned(self) -> FloatHistogram {
+        self.to_owned_in()
+    }
+
+    pub(crate) fn to_owned_in(self) -> FloatHistogram {
+        self.to_owned_with(inert())
+    }
+
+    pub fn equals(self, other: Self) -> bool {
+        self.equals_with(other, inert())
+    }
+
+    pub fn has_overflow(self) -> bool {
+        self.has_overflow_with(inert())
+    }
+}
+
+#[cfg(feature = "fixtures")]
+impl crate::histogram::IntegerHistogramRef<'_> {
+    pub fn to_float_into(self, destination: &mut FloatHistogram) {
+        self.to_float_into_with(destination, inert());
+    }
+}
+
+impl<'a> FloatBucketIterator<'a> {
+    pub fn new(histogram: FloatHistogramRef<'a>, positive: bool, start: f64, target: i32) -> Self {
+        Self::new_with(histogram, positive, start, target, inert())
+            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
+    }
+}
+
+impl<'a> ReverseFloatBucketIterator<'a> {
+    pub fn new(histogram: FloatHistogramRef<'a>, positive: bool) -> Self {
+        Self::new_with(histogram, positive, inert())
+    }
+}
+
+pub fn custom_bounds_match(left: Option<&[f64]>, right: Option<&[f64]>) -> bool {
+    custom_bounds_match_with(left, right, inert())
+}
+
+pub fn histogram_quantile(q: f64, h: FloatHistogramRef<'_>) -> HistogramFunctionResult {
+    histogram_quantile_with(q, h, inert()).unwrap()
+}
+
+pub fn histogram_fraction(
+    lower: f64,
+    upper: f64,
+    h: FloatHistogramRef<'_>,
+) -> HistogramFunctionResult {
+    histogram_fraction_with(lower, upper, h, inert()).unwrap()
+}
+
+pub fn histogram_stdvar(h: FloatHistogramRef<'_>) -> f64 {
+    histogram_stdvar_with(h, inert()).unwrap()
+}
+
+pub fn histogram_stddev(h: FloatHistogramRef<'_>) -> f64 {
+    sqrt(histogram_stdvar(h))
+}
+
+// Query entry points of the query helper.
+
+impl CompiledQuery {
+    pub fn compile(
+        source: &[u8],
+        options: EngineOptions,
+        control: &Control,
+    ) -> Result<CompiledQuery, CompileError> {
+        catch_unwind(AssertUnwindSafe(|| {
+            let account = QueryAccounting::default();
+            control.check().map_err(CompileError::Interrupted)?;
+            Self::compile_in(source, options, &account)
+        }))
+        .unwrap_or(Err(CompileError::Internal))
+    }
+}
+
+// What only the engine makes, for the tests of a data source.
+
+pub fn row<'a>(control: &'a Control, account: &'a QueryAccounting) -> Row<'a> {
+    Row::new(control, account)
+}
+
+pub fn releasing<T>(row: &mut Row, read: impl FnOnce(&mut Row) -> T) -> (T, Option<i64>) {
+    row.releasing(read)
+}
+
+pub fn evaluator_milliseconds(time: Timestamp) -> i64 {
+    time.evaluator_milliseconds()
+}
+
+pub fn fraction_below(bucket: Bucket, value: f64, linear: bool) -> f64 {
+    bucket.fraction_below(value, linear)
+}
+
+// Frontend entry points of the frontend helper.
+
+/// Whether labels in the order of their names match all of the matchers.
+pub fn matches(labels: LabelsRef<'_>, matchers: &[Option<Matcher>]) -> bool {
+    matches_checked(labels, matchers, None)
+}
+
+/// Whether the regular expression of the matcher is valid. A matcher without one has none to compile.
+pub fn is_compiled(matcher: &Matcher) -> bool {
+    matcher.compiled.is_some()
+}
+
+pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
+    parse_in(input, options, None)
+}
+
+/// As the parameter `match[]`.
+pub fn parse_selector(input: &[u8]) -> ParseOutput {
+    parse_metric_selector_in(input, ParserOptions::default(), None)
+}
+
+// Numeric entry points of the kernel helper.
+
+pub use go_std::math::{modulo, pow};

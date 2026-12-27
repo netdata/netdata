@@ -1,0 +1,20 @@
+[package]
+name = "netdata-agent"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# A small Agent written in Rust, for the tests of this crate and of the crates that use it. It defines the C functions,
+# so it must never get into the daemon.
+fake = []
+# The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
+agent-tests = []
+
+[build-dependencies]
+c-header.workspace = true

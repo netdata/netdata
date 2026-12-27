@@ -203,7 +203,7 @@ func c4cEqualRateRows(after, before int64) []stream.ReplayRow {
 
 // perTierRetention extracts db.per_tier by its explicit tier ID. Missing,
 // duplicate, fractional or malformed entries cannot silently become epoch zero.
-func perTierRetention(t *testing.T, doc map[string]any) []daemon.Retention {
+func perTierRetention(t testing.TB, doc map[string]any) []daemon.Retention {
 	t.Helper()
 
 	db, ok := doc["db"].(map[string]any)

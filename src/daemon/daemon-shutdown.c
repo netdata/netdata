@@ -6,6 +6,9 @@
 #include "daemon/daemon-shutdown-watcher.h"
 #include "static_threads.h"
 #include "common.h"
+#ifdef ENABLE_PROMQL
+#include "web/api/promql/operations.h"
+#endif
 #include "web/api/queries/weights.h"
 
 #include <curl/curl.h>
@@ -214,6 +217,9 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
 
     watcher_thread_start();
     watcher_shutdown_begin();
+#ifdef ENABLE_PROMQL
+    promql_operations_shutdown();
+#endif
 
 #ifdef ENABLE_DBENGINE
     if(!abnormal && dbengine_enabled) {

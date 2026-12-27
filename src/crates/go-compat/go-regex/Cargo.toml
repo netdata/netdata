@@ -1,0 +1,18 @@
+[package]
+name = "go-regex"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Entry points that only the PromQL conformance harness's helper programs and the unit tests use.
+fixtures = []
+
+[dependencies]
+regex-automata = "0.4.16"
+regex-syntax = "0.8.11"

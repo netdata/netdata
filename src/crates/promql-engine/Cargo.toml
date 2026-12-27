@@ -1,0 +1,41 @@
+[package]
+name = "netdata-promql-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+autobins = false
+
+[lints]
+workspace = true
+
+[features]
+fixtures = ["dep:serde_json", "go-regex/fixtures", "go-std/fixtures"]
+
+[dependencies]
+go-regex = { workspace = true }
+go-std = { workspace = true }
+serde_json = { workspace = true, optional = true }
+twox-hash = { workspace = true, features = ["xxhash64"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "promql-frontend-fixture"
+path = "src/bin/frontend_fixture/main.rs"
+required-features = ["fixtures"]
+
+[[bin]]
+name = "promql-kernel-fixture"
+path = "src/bin/kernel_fixture.rs"
+required-features = ["fixtures"]
+
+[[bin]]
+name = "promql-query-fixture"
+path = "src/bin/query_fixture.rs"
+required-features = ["fixtures"]

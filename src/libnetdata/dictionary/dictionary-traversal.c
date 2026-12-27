@@ -170,6 +170,36 @@ void dictionary_foreach_done(DICTFE *dfe) {
 }
 
 // ----------------------------------------------------------------------------
+// traversal of acquired items, without a lock between the steps
+
+DICT_ITEM_CONST DICTIONARY_ITEM *dictionary_acquired_item_next(DICTIONARY *dict, DICT_ITEM_CONST DICTIONARY_ITEM *after) {
+    if(unlikely(!dict)) return NULL;
+
+    dictionary_api_enter(dict);
+
+    if(!after)
+        DICTIONARY_STATS_TRAVERSALS_PLUS1(dict);
+
+    ll_recursive_lock(dict, DICTIONARY_LOCK_READ);
+
+    DICTIONARY_ITEM *item = NULL;
+    // dictionary_destroy() sets the flag while holding this lock
+    if(likely(!is_dictionary_destroyed(dict))) {
+        // the caller's reference keeps `after` in the list, even when it is deleted
+        item = after ? after->next : dict->items.list;
+
+        // skip all the deleted items
+        while(item && !item_check_and_acquire(dict, item))
+            item = item->next;
+    }
+
+    ll_recursive_unlock(dict, DICTIONARY_LOCK_READ);
+    dictionary_api_exit(dict);
+
+    return item;
+}
+
+// ----------------------------------------------------------------------------
 // API - walk through the dictionary.
 // The dictionary is locked for reading while this happens
 // do not use other dictionary calls while walking the dictionary - deadlock!

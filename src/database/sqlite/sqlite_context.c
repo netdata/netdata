@@ -216,8 +216,8 @@ done:
 // LABEL LIST
 #define CTX_GET_LABEL_LIST  "SELECT l.label_key, l.label_value, l.source_type FROM meta.chart_label l WHERE l.chart_id = @id"
 
-// returns true when every row was read (also when there are none)
-bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data)
+// returns true when every row was read (also when there are none); row_cb() returns false to stop the read
+bool ctx_get_label_list(nd_uuid_t *chart_uuid, bool (*row_cb)(SQL_CLABEL_DATA *, void *), void *data)
 {
     sqlite3_stmt *res = NULL;
     bool complete = false;
@@ -236,7 +236,8 @@ bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *
         label_data.label_key = (char *) sqlite3_column_text(res, 0);
         label_data.label_value = (char *) sqlite3_column_text(res, 1);
         label_data.label_source = sqlite3_column_int(res, 2);
-        dict_cb(&label_data, data);
+        if(!row_cb(&label_data, data))
+            goto done;
     }
     complete = (rc == SQLITE_DONE);
 

@@ -1,0 +1,13 @@
+[package]
+name = "c-header"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+cbindgen = { version = "0.28.0", default-features = false }
