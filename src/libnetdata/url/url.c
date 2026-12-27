@@ -291,6 +291,13 @@ static const char *url_request_header_value(
     return NULL;
 }
 
+bool url_request_has_header(const char *request, const char *name) {
+    const char *headers_end;
+    const char *line = url_request_header_lines(request, &headers_end);
+    size_t value_len;
+    return line && url_request_header_value(&line, headers_end, name, strlen(name), &value_len);
+}
+
 // The body framing of a POST/PUT request with a complete header section. Fails when Content-Length is missing,
 // is not a plain decimal number, or appears more than once with different values (RFC 9112 6.3).
 static bool url_request_content_length(const char *begin, size_t *payload_offset, size_t *content_length) {

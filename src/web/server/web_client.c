@@ -766,22 +766,35 @@ static bool web_client_method_is_partial(const char *request, size_t length) {
     return false;
 }
 
-// Header lines before the malformed one were already dispatched and may have enabled keep-alive; a client that sent
-// a malformed header section gets its 400 and the connection is closed.
-static HTTP_VALIDATION http_request_malformed_header(struct web_client *w) {
+// Rejects a request because of its header section. Header lines may have been dispatched already and may have enabled
+// keep-alive; the client gets its error response and the connection is closed, so that no byte following the header
+// section is read as another request.
+static HTTP_VALIDATION http_request_reject_headers(struct web_client *w, HTTP_VALIDATION reason) {
     web_client_disable_keepalive(w);
     w->header_parse_tries = 0;
     w->header_parse_last_size = 0;
     w->header_parse_expected_size = 0;
     web_client_disable_wait_receive(w);
-    return HTTP_VALIDATION_MALFORMED_HEADER;
+    return reason;
 }
 
-// A POST/PUT keeps waiting for its body after the header section is complete, and its header lines are parsed only
-// once the body has arrived. Check their syntax once, when the section completes (the body framing state leaves 0),
-// so a malformed request is rejected without waiting for a body that may never be framed.
-static bool http_request_headers_completed_malformed(struct web_client *w, const char *request, size_t expected_before) {
-    return !expected_before && w->header_parse_expected_size && !http_header_section_is_valid(request);
+// Transfer codings are not implemented for requests, and Content-Length does not frame a request that has one
+// (RFC 9112 6.3), so the end of such a request is unknown, whatever its method.
+static bool http_request_has_transfer_encoding(const char *request) {
+    return url_request_has_header(request, "Transfer-Encoding");
+}
+
+// A request can be incomplete although its header section is complete: a POST/PUT waits for its body, and its header
+// lines are parsed only once the body has arrived. Check the section when it completes, so a request that will be
+// rejected is rejected without waiting for bytes that may never arrive. An incomplete section passes.
+static HTTP_VALIDATION http_request_check_headers(const char *request) {
+    if(!http_header_section_is_valid(request))
+        return HTTP_VALIDATION_MALFORMED_HEADER;
+
+    if(http_request_has_transfer_encoding(request))
+        return HTTP_VALIDATION_TRANSFER_ENCODING;
+
+    return HTTP_VALIDATION_OK;
 }
 
 /**
@@ -824,8 +837,12 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
                                                                   &w->payload, &w->header_parse_expected_size);
 
         if(!is_it_valid) {
-            if(http_request_headers_completed_malformed(w, request, expected_before))
-                return http_request_malformed_header(w);
+            // the body framing state leaves 0 when the header section of a POST/PUT completes
+            if(!expected_before && w->header_parse_expected_size) {
+                HTTP_VALIDATION headers = http_request_check_headers(request);
+                if(headers != HTTP_VALIDATION_OK)
+                    return http_request_reject_headers(w, headers);
+            }
 
             if(w->header_parse_tries > HTTP_REQ_MAX_HEADER_FETCH_TRIES) {
                 netdata_log_info(
@@ -862,8 +879,10 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
 
         return HTTP_VALIDATION_NOT_SUPPORTED;
     } else if (!is_it_valid) {
-        if(http_request_headers_completed_malformed(w, request, expected_before))
-            return http_request_malformed_header(w);
+        // the first receive may already have the whole header section, for any method
+        HTTP_VALIDATION headers = http_request_check_headers(request);
+        if(headers != HTTP_VALIDATION_OK)
+            return http_request_reject_headers(w, headers);
 
         web_client_enable_wait_receive(w);
         return HTTP_VALIDATION_INCOMPLETE;
@@ -882,7 +901,7 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
     if(request_line_end < request_end &&
        (*request_line_end == '\n' ||
         (*request_line_end == '\r' && request_line_end + 1 < request_end && request_line_end[1] != '\n')))
-        return http_request_malformed_header(w);
+        return http_request_reject_headers(w, HTTP_VALIDATION_MALFORMED_HEADER);
 
     s = url_find_protocol(s, request_line_end);
 
@@ -910,6 +929,10 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
             // is it again \r\n ? (header end)
             if(unlikely(*s == '\r' && s[1] == '\n')) {
                 // a valid complete HTTP request found
+
+                // before any outcome that may keep the connection open
+                if(http_request_has_transfer_encoding(request))
+                    return http_request_reject_headers(w, HTTP_VALIDATION_TRANSFER_ENCODING);
 
                 char c = *ue;
                 *ue = '\0';
@@ -944,7 +967,7 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
             // another header line
             char *line_end = http_header_parse_line(w, s);
             if(!line_end)
-                return http_request_malformed_header(w);
+                return http_request_reject_headers(w, HTTP_VALIDATION_MALFORMED_HEADER);
 
             s = line_end;
         }
@@ -1680,6 +1703,13 @@ void web_client_process_request_from_web_server(struct web_client *w) {
 
             buffer_flush(w->response.data);
             buffer_strcat(w->response.data, "Malformed request header...\r\n");
+            w->response.code = HTTP_RESP_BAD_REQUEST;
+            break;
+
+        case HTTP_VALIDATION_TRANSFER_ENCODING:
+
+            buffer_flush(w->response.data);
+            buffer_strcat(w->response.data, "Transfer-Encoding is not supported in requests, use Content-Length.\r\n");
             w->response.code = HTTP_RESP_BAD_REQUEST;
             break;
 
