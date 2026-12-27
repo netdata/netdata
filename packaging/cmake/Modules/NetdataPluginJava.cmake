@@ -51,7 +51,9 @@ if(ENABLE_PLUGIN_JAVA)
             DESTINATION ${LIBCONFIG_DEST}
             FILES_MATCHING PATTERN "*.conf")
 
-    install(FILES src/collectors/java.plugin/opentelemetry-javaagent.properties
+    configure_file(src/collectors/java.plugin/opentelemetry-javaagent.properties.in
+                   opentelemetry-javaagent.properties @ONLY)
+    install(FILES "${CMAKE_BINARY_DIR}/opentelemetry-javaagent.properties"
             COMPONENT plugin-java
             DESTINATION ${STOCK_DATA_DEST}/java)
 

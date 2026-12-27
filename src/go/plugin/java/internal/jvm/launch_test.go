@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package monitor
+package jvm
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,7 +44,7 @@ func TestParseLaunch(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			if test.refusal != "" {
-				test.application = protocol.UnnamedApplication
+				test.application = UnnamedApplication
 			}
 			application, refusal := parseLaunch([]byte(test.cmdline))
 			require.Equal(t, [2]string{test.application, test.refusal}, [2]string{application, refusal})

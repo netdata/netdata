@@ -3,282 +3,206 @@
 package java
 
 import (
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-func TestMissingScanAndRetirement(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	c := fixtureCollector(runtime, h)
-	j := openTestJournal(t, runtime)
-	p := h.processes[0]
-	pending, err := c.reconcile(j, h.processes, "")
-	require.NoError(t, err)
-	req := completeAttempt(t, c, j, pending, protocol.AttachResult{
-		Status: protocol.Attached,
-	})
-	require.Equal(t, p.Instance(), req.Instance())
-	dir := filepath.Join(runtime.ProcDir, "42")
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	for _, tc := range []struct {
-		stat   string
-		retire bool
+func TestRefreshDescribesJVM(t *testing.T) {
+	outcome := func(status string) protocol.AttachResult {
+		return protocol.AttachResult{
+			Status: status,
+			Detail: "helper",
+		}
+	}
+	for name, test := range map[string]struct {
+		marked  bool
+		agent   bool
+		attempt protocol.AttachResult
+		change  func(*host, *Collector)
+
+		status   string
+		detail   string
+		restart  bool
+		admitted bool
+		pending  bool
 	}{
-		{"unreadable stat", false}, {"42 (java) S " + strings.Repeat("0 ", 18) + "9876", false},
-		{"42 (java) Z " + strings.Repeat("0 ", 18) + "9876", true},
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"), []byte(tc.stat), 0600))
-		_, err = c.reconcile(j, nil, "")
-		require.NoError(t, err)
-		assert.Equal(t, tc.retire, len(c.credentials) == 0)
-		assert.Equal(t, tc.retire, len(j.state.Attempts) == 0)
-		assert.Equal(t, tc.retire, len(applications(c)) == 0)
-	}
-}
-
-func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	c := fixtureCollector(runtime, h)
-	old := h.processes[0]
-	j := openTestJournal(t, runtime)
-
-	// Occupy all but one slot with existing loads, then admit the original JVM.
-	var peers []protocol.Process
-	for i := 1; i < maxProducers; i++ {
-		p := old
-		p.PID += i
-		p.PriorLoad = true
-		peers = append(peers, p)
-	}
-	scan := func(p protocol.Process, active string) []protocol.Process {
-		t.Helper()
-		pending, err := c.reconcile(j, append(peers, p), active)
-		require.NoError(t, err)
-		return pending
-	}
-	req, err := c.dispatch(t.Context(), j, scan(old, ""))
-	require.NoError(t, err)
-	require.NotNil(t, req)
-	require.Len(t, c.credentials, 1)
-
-	// A directory in place of stat prevents even root from reading local birth ticks.
-	require.NoError(t, os.MkdirAll(filepath.Join(runtime.ProcDir, strconv.Itoa(old.PID), "stat"), 0700))
-	next := old
-	next.StartTime++
-	scan(next, old.Instance())
-	_, active := j.state.Attempts[old.Instance()]
-	require.True(t, active, "keep an in-flight attempt until acknowledgement")
-	require.NoError(t, c.acknowledge(j, old.Instance(), protocol.AttachResult{
-		Status: protocol.Attached,
-	}))
-
-	pending := scan(next, "")
-	_, retained := readState(t, runtime).Attempts[old.Instance()]
-	require.False(t, retained)
-	require.NotContains(t, c.targets, old.Instance())
-	require.Empty(t, c.credentials)
-	req, err = c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	require.NotNil(t, req, "the replacement must be able to use the released slot")
-	require.Equal(t, next.Instance(), req.Instance())
-}
-
-func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
-	for name, tc := range map[string]struct {
-		markerOnly bool
-	}{
-		"earlier scan":                         {},
-		"later marker without process details": {markerOnly: true},
+		"new":                       {status: statusQueued, pending: true},
+		"loaded before the restart": {marked: true, agent: true, status: protocol.Attached, restart: true, admitted: true},
+		"marker without agent":      {marked: true, status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true},
+		"agent without marker":      {agent: true, status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true},
+		"loading":                   {attempt: outcome(statusAttaching), status: statusAttaching, detail: "helper", restart: true, admitted: true},
+		"loaded in this run":        {marked: true, agent: true, attempt: outcome(protocol.Attached), status: protocol.Attached, detail: "helper", restart: true, admitted: true},
+		"marker removed after a load": {
+			agent: true, attempt: outcome(protocol.Attached),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"marker and agent thread gone after a load": {
+			attempt: outcome(protocol.Attached),
+			status:  protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"marker removed after an unconfirmed load": {
+			agent: true, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"unconfirmed":          {marked: true, attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper", restart: true, admitted: true},
+		"helper did not start": {attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper"},
+		"refused":              {attempt: outcome(protocol.Blocked), status: protocol.Blocked, detail: "helper"},
+		"loaded by another installation after a refusal": {
+			marked: true, agent: true, attempt: outcome(protocol.Blocked),
+			status: protocol.Attached, restart: true, admitted: true,
+		},
+		"excluded": {
+			change: func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
+			status: statusExcluded, detail: detailExcluded,
+		},
+		"excluded after a load": {
+			marked: true, agent: true,
+			change: func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
+			status: statusExcluded, detail: detailExcluded, restart: true,
+		},
+		"excluded after a load and without its marker": {
+			attempt: outcome(protocol.Attached),
+			change:  func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
+			status:  statusExcluded, detail: detailExcluded, restart: true,
+		},
+		"unsupported": {
+			marked: true, agent: true,
+			change: func(h *host, _ *Collector) { h.proc.WriteOf(h.jvm.PID, "status", fakeproc.Status(0, 0)) },
+			status: statusUnsupported, detail: "Root-owned JVMs are unsupported", restart: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			runtime, h := runtimeFixture(t)
-			c := fixtureCollector(runtime, h)
-			p := h.processes[0]
-			j := openTestJournal(t, runtime)
-			req := completeAttempt(t, c, j, h.processes, protocol.AttachResult{
-				Status: protocol.Attached,
-			})
-			require.Equal(t, p.Instance(), req.Instance())
-			require.NoError(t, os.MkdirAll(filepath.Join(runtime.ProcDir, strconv.Itoa(p.PID), "stat"), 0700))
-			other := p
-			if tc.markerOnly {
-				other.StartTime++
-				other.Application, other.PriorLoad = "", true
+			h := newHost(t)
+			c := h.collector()
+			if test.marked {
+				h.mark(h.jvm.ID)
+			}
+			if test.agent {
+				h.proc.StartAgent(h.jvm.PID)
+			}
+			if test.change != nil {
+				test.change(h, c)
+			}
+			require.NoError(t, c.Init(t.Context()))
+			tried := make(attempts)
+			if test.attempt.Status != "" {
+				tried[h.jvm.ID] = test.attempt
+			}
+			pending := c.refresh(t.Context(), tried)
+
+			require.Len(t, c.targets, 1)
+			got := c.targets[h.jvm.ID]
+			assert.Equal(t, targetState{
+				Process:     got.Process,
+				Status:      test.status,
+				Detail:      test.detail,
+				MayBeLoaded: test.restart,
+			}, got)
+			assert.Equal(t, h.jvm.ID, got.ID)
+			assert.Equal(t, test.admitted, c.ingress.Admitted(testInstance))
+			if test.pending {
+				assert.Equal(t, []jvm.Process{h.jvm}, pending)
 			} else {
-				other.StartTime--
-			}
-			_, err := c.reconcile(j, []protocol.Process{other}, "")
-			require.NoError(t, err)
-			require.Equal(t, protocol.Attached, j.state.Attempts[p.Instance()].Status)
-			require.Len(t, c.credentials, 1)
-			require.Equal(t, "Unverified", c.targets[p.Instance()].Status)
-		})
-	}
-}
-
-func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	c := fixtureCollector(runtime, h)
-	j := openTestJournal(t, runtime)
-	// The first candidate has no marker. All prior attempts sort after it.
-	found := h.processes
-	for i := range maxProducers {
-		p := h.processes[0]
-		p.PID += i + 1
-		p.PriorLoad = true
-		if i == 0 {
-			p.Eligible, p.Reason = false, "Java executable has been replaced"
-		}
-		writeProcessStat(t, runtime, p, "S")
-		found = append(found, p)
-	}
-	pending, err := c.reconcile(j, found, "")
-	require.NoError(t, err)
-	req, err := c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	assert.Nil(t, req, "all producer slots are occupied by possible loads")
-	assert.Empty(t, c.credentials)
-	rows := applications(c)
-	require.Len(t, rows, maxProducers+1)
-	assert.Equal(t, "Deferred", rows[0].Status)
-	assert.False(t, rows[0].Restart)
-	for _, row := range rows[1:] {
-		assert.True(t, row.Restart)
-	}
-	s, err := readJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	require.Len(t, s.Attempts, maxProducers)
-	for _, a := range s.Attempts {
-		assert.Empty(t, a.Token)
-	}
-	// A later partial discovery must not free a slot or issue credentials.
-	pending, err = c.reconcile(j, h.processes, "")
-	require.NoError(t, err)
-	req, err = c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	assert.Nil(t, req)
-	assert.Empty(t, c.credentials)
-	// A confirmed exit permits exactly the unmarked candidate.
-	writeProcessStat(t, runtime, found[1], "Z")
-	pending, err = c.reconcile(j, h.processes, "")
-	require.NoError(t, err)
-	req, err = c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	require.NotNil(t, req)
-	assert.Equal(t, found[0].PID, req.PID)
-}
-
-func TestMarkerPreservesKnownOutcomes(t *testing.T) {
-	for _, outcome := range []string{protocol.Attached, protocol.Unknown} {
-		t.Run(outcome, func(t *testing.T) {
-			runtime, h := runtimeFixture(t)
-			c := fixtureCollector(runtime, h)
-			j := openTestJournal(t, runtime)
-			pending, err := c.reconcile(j, h.processes, "")
-			require.NoError(t, err)
-			completeAttempt(t, c, j, pending, protocol.AttachResult{
-				Status: outcome,
-			})
-			p := h.processes[0]
-			p.PriorLoad = true
-			marker := protocol.Process{
-				PID:       p.PID,
-				StartTime: p.StartTime,
-				BootID:    p.BootID,
-				PriorLoad: true,
-			}
-			for _, scan := range []protocol.Process{marker, p} {
-				pending, err = c.reconcile(j, []protocol.Process{scan}, "")
-				require.NoError(t, err)
 				assert.Empty(t, pending)
-				rows := applications(c)
-				require.Len(t, rows, 1)
-				assert.Equal(t, p.Application, rows[0].Name)
-				assert.True(t, rows[0].Restart)
-				assert.Len(t, c.credentials, 1)
-				assert.Equal(t, outcome, j.state.Attempts[p.Instance()].Status)
 			}
 		})
 	}
 }
 
-func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
-	for name, tc := range map[string]struct {
-		markerOnly bool
-	}{
-		"complete process details":       {},
-		"marker without process details": {markerOnly: true},
+func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
+	h := newHost(t)
+	h.load(h.jvm.ID)
+	c := h.collector()
+	tried := make(attempts)
+	require.Empty(t, c.refresh(t.Context(), tried))
+
+	// Still running, but not recognizable as a JVM.
+	h.proc.WriteOf(h.jvm.PID, "comm", "renamed\n")
+	require.Empty(t, c.refresh(t.Context(), tried))
+	assert.Equal(t, targetState{
+		Process:     h.jvm,
+		Status:      statusUnverified,
+		Detail:      detailMissing,
+		MayBeLoaded: true,
+	}, c.targets[h.jvm.ID])
+	assert.True(t, c.ingress.Admitted(testInstance))
+
+	// A failed list proves nothing.
+	h.proc.Remove(h.jvm.PID)
+	h.proc.Remove(1)
+	require.Empty(t, c.refresh(t.Context(), tried))
+	assert.True(t, c.ingress.Admitted(testInstance))
+
+	h.proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+	require.Empty(t, c.refresh(t.Context(), tried))
+	assert.Empty(t, c.targets)
+	assert.Empty(t, c.ingress.Instances())
+}
+
+func TestMarkedProcessThatWasNeverListed(t *testing.T) {
+	h := newHost(t)
+	h.load(h.jvm.ID)
+	h.proc.WriteOf(h.jvm.PID, "comm", "renamed\n")
+	for include, want := range map[string]targetState{
+		"*":             {Status: statusUnverified, Detail: detailMissing},
+		testApplication: {Status: statusExcluded, Detail: detailExcluded},
 	} {
-		t.Run(name, func(t *testing.T) {
-			runtime, h := runtimeFixture(t)
-			c := fixtureCollector(runtime, h)
-			j := openTestJournal(t, runtime)
-			p := h.processes[0]
-			req := completeAttempt(t, c, j, h.processes, protocol.AttachResult{
-				Status: protocol.Blocked,
-			})
-			require.Equal(t, p.Instance(), req.Instance())
-			// A second state directory loaded the JVM after our original refusal.
-			if tc.markerOnly {
-				p = protocol.Process{
-					BootID:    p.BootID,
-					PID:       p.PID,
-					StartTime: p.StartTime,
-				}
-			}
-			p.PriorLoad = true
-			pending, err := c.reconcile(j, []protocol.Process{p}, "")
-			require.NoError(t, err)
-			require.Empty(t, pending)
-			after, err := readJournal(runtime.StateDir, testBootID)
-			require.NoError(t, err)
-			a := after.Attempts[p.Instance()]
-			assert.Empty(t, a.Token)
-			assert.Equal(t, protocol.Unknown, a.Status)
-			assert.True(t, applications(c)[0].Restart)
-			assert.Empty(t, c.credentials)
-		})
+		c := h.collector()
+		c.Include = include
+		require.NoError(t, c.Init(t.Context()))
+		require.Empty(t, c.refresh(t.Context(), make(attempts)))
+		want.Process = jvm.Process{
+			ID:          h.jvm.ID,
+			Application: jvm.UnnamedApplication,
+		}
+		want.MayBeLoaded = true
+		assert.Equal(t, map[procfs.ID]targetState{h.jvm.ID: want}, c.targets)
+		assert.Empty(t, c.ingress.Instances(), "only its own export can identify the application")
 	}
 }
 
-func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	c := fixtureCollector(runtime, h)
-	j := openTestJournal(t, runtime)
-	var found []protocol.Process
-	for i := range maxAttempts {
-		p := h.processes[0]
-		p.PID += i
-		token, err := newToken()
-		require.NoError(t, err)
-		j.state.Attempts[p.Instance()] = attempt{
-			Process: p,
-			Token:   token,
-			Status:  protocol.Blocked,
-		}
-		found = append(found, p)
-	}
-	require.NoError(t, j.save())
-	extra := h.processes[0]
-	extra.PID += maxAttempts
-	extra.PriorLoad = true
-	_, err := c.reconcile(j, append(found, extra), "")
+func TestReusedPIDStartsAnew(t *testing.T) {
+	h := newHost(t)
+	h.load(h.jvm.ID)
+	c := h.collector()
+	tried := make(attempts)
+	require.Empty(t, c.refresh(t.Context(), tried))
+	require.True(t, c.ingress.Admitted(testInstance))
+
+	h.proc.Remove(h.jvm.PID)
+	next := h.jvm
+	next.StartTime--
+	h.proc.Add(next)
+	require.Equal(t, []jvm.Process{next}, c.refresh(t.Context(), tried))
+	require.Len(t, c.targets, 1)
+	require.Empty(t, c.ingress.Instances())
+}
+
+func TestLoadedPIDs(t *testing.T) {
+	h := newHost(t)
+	unmarked := fakeproc.JVM(fakeproc.PID+1, testAccount, testApplication)
+	h.proc.Add(unmarked)
+	h.proc.StartAgent(unmarked.PID)
+	unconfirmed := fakeproc.JVM(fakeproc.PID+2, testAccount, testApplication)
+	h.proc.Add(unconfirmed)
+	h.mark(unconfirmed.ID)
+	exited := fakeproc.JVM(fakeproc.PID+3, testAccount, testApplication)
+	h.mark(exited.ID)
+
+	pids, err := loadedPIDs(t.Context(), h.proc.Dir, h.markers)
 	require.NoError(t, err)
-	after, err := readJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	assert.True(t, after.Attempts[extra.Instance()].Process.PriorLoad)
-	candidate := extra
-	candidate.PID++
-	candidate.PriorLoad = false
-	req, err := c.dispatch(t.Context(), j, []protocol.Process{candidate})
-	require.NoError(t, err)
-	assert.Nil(t, req)
+	require.Equal(t, []int{unmarked.PID, unconfirmed.PID}, pids)
+
+	_, err = loadedPIDs(t.Context(), h.proc.Dir, h.proc.Dir+"/uptime")
+	require.ErrorContains(t, err, "cannot read the Java load history")
+	h.proc.Remove(1)
+	_, err = loadedPIDs(t.Context(), h.proc.Dir, h.markers)
+	require.ErrorIs(t, err, jvm.ErrHidden)
 }

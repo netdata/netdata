@@ -17,25 +17,10 @@ import (
 // The native supervisor owns a shorter deadline and reaps the same-UID child.
 const helperTimeout = 35 * time.Second
 
-// helper performs the operations that need root.
-type helper interface {
-	discover(context.Context) ([]protocol.Process, error)
-	attach(context.Context, protocol.AttachRequest) protocol.AttachResult
-}
+const maxResponseSize = 4096
 
-// nativeHelper runs nd-java-monitor through ndsudo.
-type nativeHelper struct{}
-
-func (nativeHelper) discover(ctx context.Context) ([]protocol.Process, error) {
-	var response protocol.Discovery
-	err := callHelper(ctx, protocol.DiscoverCommand, nil, &response)
-	if err == nil && response.Version != protocol.DiscoveryVersion {
-		return nil, fmt.Errorf("incompatible Java helper protocol")
-	}
-	return response.Processes, err
-}
-
-func (nativeHelper) attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+// attachWithHelper runs nd-java-monitor through ndsudo.
+func attachWithHelper(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
 	var response protocol.AttachResult
 	if err := callHelper(ctx, protocol.AttachCommand, req, &response); err != nil {
 		return protocol.AttachResult{
@@ -52,9 +37,8 @@ func (nativeHelper) attach(ctx context.Context, req protocol.AttachRequest) prot
 	return response
 }
 
-// callHelper exchanges JSON with the helper over pipes, so no secret enters argv
-// or logs. ndsudo's caller cannot reliably signal root. Closing the pipe is what
-// stops the helper.
+// callHelper exchanges JSON with the helper over pipes. ndsudo's caller cannot
+// reliably signal root. Closing the pipe is what stops the helper.
 func callHelper(parent context.Context, command string, request, response any) error {
 	ctx, cancel := context.WithTimeout(parent, helperTimeout)
 	defer cancel()
@@ -81,24 +65,19 @@ func callHelper(parent context.Context, command string, request, response any) e
 	}
 	_ = input.Close()
 	_ = outputWriter.Close()
-	// EOF withdraws either operation. Discovery has no request body but
-	// needs the same control pipe until the job stops or the helper exits.
-	var waits []<-chan error
-	if request != nil {
-		written := make(chan error, 1)
-		go func() { written <- json.NewEncoder(inputWriter).Encode(request) }()
-		waits = append(waits, written)
-	}
+	// The pipe stays open after the request, because EOF withdraws it.
+	written := make(chan error, 1)
+	go func() { written <- json.NewEncoder(inputWriter).Encode(request) }()
 	var data []byte
 	decoded := make(chan error, 1)
 	go func() {
 		var err error
-		data, err = io.ReadAll(io.LimitReader(output, protocol.MaxResponseSize+1))
+		data, err = io.ReadAll(io.LimitReader(output, maxResponseSize+1))
 		decoded <- err
 	}()
 	waited := make(chan error, 1)
 	go func() { waited <- process.Wait() }()
-	for _, done := range append(waits, decoded, waited) {
+	for _, done := range []<-chan error{written, decoded, waited} {
 		select {
 		case err := <-done:
 			if err != nil {
@@ -108,7 +87,7 @@ func callHelper(parent context.Context, command string, request, response any) e
 			return ctx.Err()
 		}
 	}
-	if len(data) > protocol.MaxResponseSize {
+	if len(data) > maxResponseSize {
 		return fmt.Errorf("oversized Java helper response")
 	}
 	return json.Unmarshal(data, response)

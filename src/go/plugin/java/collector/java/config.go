@@ -5,18 +5,11 @@ package java
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
-
-// RuntimeConfig holds paths the plugin supplies. A job cannot change them.
-type RuntimeConfig struct {
-	StateDir string
-	ProcDir  string
-}
 
 type Config struct {
 	LiveInstrumentation bool   `yaml:"live_instrumentation" json:"live_instrumentation"`
@@ -29,16 +22,8 @@ func defaultConfig() *Config {
 	}
 }
 
-// validate returns the application selection of a valid configuration.
-func (c *Collector) validate() (matcher.Matcher, error) {
-	if !filepath.IsAbs(c.runtime.StateDir) || !filepath.IsAbs(c.runtime.ProcDir) {
-		return nil, errors.New("absolute state and procfs paths are required")
-	}
-	return parseInclude(c.Include)
-}
-
 // selects reports whether the job may monitor this JVM.
-func (c *Collector) selects(p protocol.Process) bool {
+func (c *Collector) selects(p jvm.Process) bool {
 	return c.LiveInstrumentation && c.included.MatchString(p.Application)
 }
 

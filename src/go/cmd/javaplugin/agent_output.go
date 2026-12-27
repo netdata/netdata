@@ -12,7 +12,7 @@ const agentWriteTimeout = 5 * time.Second
 
 // agentOutput ends the plugin when the Agent stops reading its output.
 // A wedged parent cannot be allowed to leave an injector running indefinitely.
-// Exit releases the helper control pipe. The next owner recovers the journal.
+// Exit releases the helper control pipe. The load markers remain for the next owner.
 type agentOutput struct{ dst io.Writer }
 
 func (o agentOutput) Write(p []byte) (int, error) {

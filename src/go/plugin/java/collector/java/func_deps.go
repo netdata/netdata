@@ -18,19 +18,23 @@ type functionDeps struct {
 	collector *Collector
 }
 
-func (d functionDeps) Applications() []javafunc.Application {
+func (d functionDeps) Applications() ([]javafunc.Application, error) {
 	c := d.collector
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.LiveInstrumentation {
-		return nil
+		return nil, nil
+	}
+	if c.listErr != nil {
+		return nil, c.listErr
 	}
 	observed := make(map[string]ingest.Application)
 	for _, app := range c.ingress.Snapshot(c.now(), sourceMaxAge) {
 		observed[app.Instance] = app
 	}
 	rows := make([]javafunc.Application, 0, len(c.targets))
-	for instance, target := range c.targets {
+	for id, target := range c.targets {
+		instance := id.String()
 		row := javafunc.Application{
 			Name:       target.Application,
 			Instance:   instance,
@@ -42,9 +46,7 @@ func (d functionDeps) Applications() []javafunc.Application {
 			Restart:    target.MayBeLoaded,
 			Detail:     target.Detail,
 		}
-		if !c.selects(target.Process) {
-			row.Status, row.Detail = statusExcluded, detailExcluded
-		} else if app, ok := observed[instance]; ok {
+		if app, ok := observed[instance]; ok {
 			row.Status = exportStatus(target.Status, app)
 			row.HTTP, row.Pools = app.HTTP, app.Pools
 			if !app.LastSeen.IsZero() {
@@ -54,7 +56,7 @@ func (d functionDeps) Applications() []javafunc.Application {
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b javafunc.Application) int { return cmp.Compare(a.PID, b.PID) })
-	return rows
+	return rows, nil
 }
 
 // exportStatus replaces an attachment outcome with what the JVM has exported since.

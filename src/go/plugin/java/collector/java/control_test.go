@@ -4,104 +4,75 @@ package java
 
 import (
 	"context"
-	"errors"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-type waitingHelper struct {
-	*fixtureHelper
-	scans   atomic.Int32
-	started chan struct{}
-	stopped chan struct{}
-}
-
-func (h *waitingHelper) discover(ctx context.Context) ([]protocol.Process, error) {
-	if h.scans.Add(1) == 2 {
-		return nil, errors.New("temporary discovery failure")
-	}
-	return h.fixtureHelper.discover(ctx)
-}
-
-func (h *waitingHelper) attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-	close(h.started)
-	<-ctx.Done()
-	close(h.stopped)
-	return protocol.AttachResult{
-		Status: protocol.Unknown,
-	}
-}
-
-func TestDiscoveryRunsImmediatelyThenEveryMinute(t *testing.T) {
+func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := &waitingHelper{
-			fixtureHelper: &fixtureHelper{},
-		}
-		c := New(RuntimeConfig{})
-		c.helper = h
-		c.LiveInstrumentation = true
+		h := newHost(t)
+		c := h.collector()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- c.control(ctx, &journal{}, nil) }()
-
+		go func() { done <- c.control(ctx, nil) }()
 		synctest.Wait()
-		require.EqualValues(t, 1, h.scans.Load())
-		// The second scan fails. A failed discovery uses the same delay.
-		for scan := 2; scan <= 3; scan++ {
+		require.Len(t, h.attached(), 1)
+
+		init := fakeproc.Stat("systemd", "S", 1)
+		for minute, change := range []func(){
+			func() {},
+			// A failed list uses the same delay.
+			func() { h.proc.WriteOf(1, "stat", init) },
+		} {
+			h.proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, testAccount, testApplication))
 			time.Sleep(59 * time.Second)
 			synctest.Wait()
-			require.EqualValues(t, scan-1, h.scans.Load())
+			require.Len(t, h.attached(), minute+1)
+			change()
 			time.Sleep(time.Second)
 			synctest.Wait()
-			require.EqualValues(t, scan, h.scans.Load())
+			require.Len(t, h.attached(), minute+2)
+			h.proc.Remove(1)
 		}
 		cancel()
 		require.NoError(t, <-done)
 	})
 }
 
-func TestWithdrawalWhileAttaching(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	helper := &waitingHelper{
-		fixtureHelper: h,
-		started:       make(chan struct{}),
-		stopped:       make(chan struct{}),
+func TestStopWhileAttaching(t *testing.T) {
+	h := newHost(t)
+	c := h.collector()
+	c.listInterval = 20 * time.Millisecond
+	started, stopped := make(chan struct{}), make(chan struct{})
+	c.attach = func(ctx context.Context, _ protocol.AttachRequest) protocol.AttachResult {
+		// A second JVM must appear in the list while this load is running.
+		h.proc.Add(fakeproc.JVM(fakeproc.PID+1, testAccount, "other.jar"))
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return protocol.AttachResult{
+			Status: protocol.Unknown,
+		}
 	}
-	c := fixtureCollector(runtime, h)
-	c.helper = helper
-	c.scanInterval = 20 * time.Millisecond
-	done := make(chan error, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	go func() { done <- c.Run(ctx, func() {}) }()
+	stop := h.run(c)
+	<-started
+	require.Eventually(t, func() bool {
+		rows := applications(t, c)
+		return len(rows) == 2 && rows[0].Status == statusAttaching && rows[1].Status == statusQueued
+	}, 5*time.Second, 10*time.Millisecond)
+	stop()
 	select {
-	case <-helper.started:
-	case <-ctx.Done():
-		t.Fatal("helper did not start")
-	}
-	require.Eventually(t, func() bool { return helper.scans.Load() >= 3 }, time.Second, 10*time.Millisecond)
-	before := readState(t, runtime)
-	require.Equal(t, protocol.Unknown, before.Attempts[h.processes[0].Instance()].Status)
-	cancel()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("withdrawal blocked")
-	}
-	require.Empty(t, c.credentials)
-	require.Empty(t, applications(c))
-	select {
-	case <-helper.stopped:
+	case <-stopped:
 	default:
-		t.Fatal("worker survived owner")
+		t.Fatal("the job must wait for the helper")
 	}
-	require.Equal(t, before, readState(t, runtime))
+	require.Empty(t, c.ingress.Instances())
+	require.Empty(t, applications(t, c))
 }

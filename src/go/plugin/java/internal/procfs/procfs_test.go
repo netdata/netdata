@@ -51,21 +51,74 @@ func TestStartTime(t *testing.T) {
 	}
 }
 
-func TestBootID(t *testing.T) {
-	const id = "11111111-1111-1111-1111-111111111111"
-	root := t.TempDir()
-	path := filepath.Join(root, "sys/kernel/random/boot_id")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+func TestParseID(t *testing.T) {
+	tests := map[string]struct {
+		text string
+		want ID
+		ok   bool
+	}{
+		"valid":             {text: "42:12345", want: ID{PID: 42, StartTime: 12345}, ok: true},
+		"empty":             {},
+		"no start time":     {text: "42"},
+		"zero PID":          {text: "0:1"},
+		"zero start time":   {text: "42:0"},
+		"signed PID":        {text: "+42:1"},
+		"negative PID":      {text: "-42:1"},
+		"leading zero":      {text: "042:1"},
+		"surrounding space": {text: " 42:1"},
+		"further field":     {text: "42:1:1"},
+		"path":              {text: "42:1/../1"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := ParseID(test.text)
+			assert.Equal(t, test.ok, ok)
+			assert.Equal(t, test.want, got)
+			if test.ok {
+				assert.Equal(t, test.text, got.String())
+			}
+		})
+	}
+}
 
-	_, err := BootID(root)
-	require.ErrorIs(t, err, os.ErrNotExist)
+func TestExited(t *testing.T) {
+	// No process has this PID, which exceeds the kernel's maximum.
+	const pid = 1 << 23
+	running := strings.Repeat("0 ", 18) + "7 0"
+	tests := map[string]struct {
+		pid  int
+		stat string
+		want bool
+	}{
+		"same process":                   {pid: pid, stat: "1 (java) S " + running, want: false},
+		"reused PID":                     {pid: pid, stat: "1 (java) S " + strings.Repeat("0 ", 18) + "8 0", want: true},
+		"zombie":                         {pid: pid, stat: "1 (java) Z " + running, want: true},
+		"unreadable entry":               {pid: pid, stat: "broken", want: false},
+		"no such process":                {pid: pid, want: true},
+		"hidden entry of a live process": {pid: os.Getpid(), want: false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if test.stat != "" {
+				path := Path(root, test.pid, "stat")
+				require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(test.stat), 0o600))
+			}
+			assert.Equal(t, test.want, Exited(root, ID{PID: test.pid, StartTime: 7}))
+		})
+	}
+}
 
-	require.NoError(t, os.WriteFile(path, []byte("\n"), 0o600))
-	_, err = BootID(root)
-	require.Error(t, err)
+func TestReadBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(path, []byte("12345"), 0o600))
 
-	require.NoError(t, os.WriteFile(path, []byte(id+"\n"), 0o600))
-	got, err := BootID(root)
+	got, err := ReadBounded(path, 5)
 	require.NoError(t, err)
-	assert.Equal(t, id, got)
+	assert.Equal(t, "12345", string(got))
+
+	got, err = ReadBounded(path, 4)
+	require.ErrorIs(t, err, ErrTooLarge)
+	assert.Equal(t, "1234", string(got))
 }

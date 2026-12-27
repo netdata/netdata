@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
@@ -13,7 +14,7 @@ const usage = `java.plugin monitors local Java applications for Netdata.
 The Netdata Agent starts the plugin. Opt in through Dynamic Configuration or java/java.conf.
 
 java.plugin [OPTION]
-      --status    List recorded JVMs that may need a restart to unload monitoring
+      --status    List running JVMs that need a restart to unload monitoring
   -v, --version   Show the Netdata version
   -h, --help      Show this help`
 
@@ -45,11 +46,11 @@ func parseCommand(args []string) command {
 	}
 }
 
-func printStatus(stateDir string) error {
-	pids, err := java.ResidualPIDs(stateDir)
+func printStatus() error {
+	pids, err := java.LoadedPIDs(context.Background())
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Recorded live JVMs that may require restart to unload monitoring: %v\n", pids)
+	fmt.Printf("Running JVMs that need a restart to unload monitoring: %v\n", pids)
 	return nil
 }

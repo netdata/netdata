@@ -6,20 +6,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// One request fits a process identity, a 256-bit token and a single
-// PEM-encoded loopback certificate.
-const maxRequest = 4096
+// maxRequest fits the largest process identity and application name.
+const maxRequest = 512
 
 // cancelOnWithdrawal waits for the caller to withdraw its request. Only one
 // request is legal, so either a closed pipe or any further input withdraws it,
@@ -67,24 +64,9 @@ func readRequest(input *bufio.Reader) (protocol.AttachRequest, error) {
 }
 
 func validateRequest(req protocol.AttachRequest) error {
-	if req.Version != protocol.Version || req.Port != protocol.ReceiverPort ||
-		req.PID <= 0 || req.StartTime == 0 || len(req.BootID) != procfs.BootIDLength ||
-		req.UID == 0 || req.GID == 0 ||
-		req.Application == "" || req.Application != displayName(req.Application) ||
-		!protocol.ValidToken(req.Token) {
+	if req.Version != protocol.Version || req.PID <= 0 || req.StartTime == 0 || req.UID == 0 || req.GID == 0 ||
+		!jvm.ValidName(req.Application) {
 		return errors.New("invalid attach request")
-	}
-	return validateCertificate(req.Certificate)
-}
-
-func validateCertificate(certificate string) error {
-	block, rest := pem.Decode([]byte(certificate))
-	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 {
-		return errors.New("invalid receiver certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || cert.VerifyHostname(protocol.ReceiverHost) != nil || cert.CheckSignatureFrom(cert) != nil {
-		return errors.New("expected a self-signed loopback certificate")
 	}
 	return nil
 }

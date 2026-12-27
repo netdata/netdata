@@ -5,20 +5,24 @@ to `netdata-installer.sh` or configure CMake with `-DENABLE_PLUGIN_JAVA=ON`. Bot
 native packages reject the option.
 
 The source build installs two executables in `plugins.d`. The long-running `java.plugin` receives metrics and publishes
-charts. It invokes `nd-java-monitor` through the fixed `ndsudo` commands `java-discover-v1` for process discovery and
-`java-attach-v1` for supervised attachment. When enabled, discovery runs on startup and one minute after each scan
-finishes. Metric collection runs every second.
+charts. It lists Java processes without privileges when it starts and every minute after that. Only for a load it invokes
+`nd-java-monitor` through the fixed `ndsudo` command `java-attach-v2`. Metric collection runs every second.
 
 The private bundle lives under `usr/share/netdata/java`.
 
 - `runtime/` and `attach/NetdataAttach.class` run the Attach client as the application user.
-- `opentelemetry-javaagent.jar` is the upstream agent. Its license and configuration template use the same basename with
-  the extensions `.LICENSE` and `.properties`.
-- `netdata-javaagent-extension.jar` configures HTTP aggregation and observes HikariCP pools.
+- `opentelemetry-javaagent.jar` is the upstream agent. Its license and its settings use the same basename with the
+  extensions `.LICENSE` and `.properties`. One settings file serves every JVM and contains no secrets.
+- `netdata-javaagent-extension.jar` names the exporting process, configures HTTP aggregation and observes HikariCP pools.
 - `VERSIONS` records the runtime, agent, extension and protocol versions checked before attachment.
 
-The source installer must run as root to set up privileges. Use a root-owned installation prefix. The helper and every
-directory above it must be free of symlinks and group or other write access.
+The source installer must run as root to set up privileges. It grants `java.plugin` the file capability
+`cap_net_bind_service=p`, which needs `setcap` from the `libcap` tools. The plugin receives the exports on the reserved
+port 338 of `127.0.0.1`, so that no ordinary account can open it while Netdata is stopped. Without the capability, the
+plugin starts but an enabled job fails.
+
+Use a root-owned installation prefix. The helper and every directory above it must be free of symlinks and group or other
+write access.
 
 Two stock configuration files install under `usr/lib/netdata/conf.d`.
 
@@ -52,8 +56,9 @@ following.
   license and embedded `META-INF/licenses` report.
 - Run `python3 packaging/installer/tests/test_java_delivery.py -v` on Linux. Verify a fresh source installation leaves
   monitoring off. Repeat live monitoring tests with isolated applications.
-- Replace `java.plugin` with a copy of the same version during collection. Check that restarting Netdata restores
-  application metrics with the original state file and no second agent load in the running JVM.
+- Replace `java.plugin` with a copy of the same version during collection. A copy loses the file capability, so grant it
+  again with `setcap cap_net_bind_service=p`. Check that restarting Netdata restores application metrics without a
+  second agent load in the running JVM.
 
 ## Running the standalone Java tests
 
@@ -69,5 +74,6 @@ classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
 "$jdk/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
     -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
 "$jdk/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
+"$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest
 ```

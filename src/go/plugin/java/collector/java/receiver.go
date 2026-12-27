@@ -8,12 +8,15 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -27,6 +30,7 @@ func (c *Collector) newReceiverServer() *http.Server {
 	mux.HandleFunc("POST "+protocol.MetricsPath, c.handleExport)
 	return &http.Server{
 		Handler:           mux,
+		ConnContext:       withAccount,
 		MaxHeaderBytes:    8192,
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       4 * time.Second,
@@ -37,10 +41,11 @@ func (c *Collector) newReceiverServer() *http.Server {
 }
 
 func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
-	// Authenticate before reading anything the sender controls.
-	hash, admitted, ok := c.authenticate(r)
-	if !ok {
-		http.Error(w, "unrecognized Java credential", http.StatusUnauthorized)
+	// Recognize the JVM before reading anything else that the sender controls.
+	id, err := c.recognize(r)
+	if err != nil {
+		w.Header().Set("Connection", "close")
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	export, status, err := decodeExport(w, r)
@@ -48,13 +53,9 @@ func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	if !admitted.matches(export) {
-		http.Error(w, "Java resource does not match credential", http.StatusForbidden)
-		return
-	}
-	response, ok := c.ingestExport(r, hash, admitted, export)
+	response, ok := c.ingestExport(r, id, export)
 	if !ok {
-		http.Error(w, "Java credential retired", http.StatusUnauthorized)
+		http.Error(w, "Java process no longer monitored", http.StatusForbidden)
 		return
 	}
 	data, _ := proto.Marshal(response)
@@ -62,13 +63,59 @@ func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func (c *Collector) authenticate(r *http.Request) (tokenHash, admission, bool) {
-	token := r.Header.Get(protocol.TokenHeader)
-	hash := hashToken(token)
+var errUnrecognized = errors.New("unrecognized Java process")
+
+// recognize returns the JVM that sent the request. The kernel names the account
+// that owns the connection, and procfs confirms that this account runs the
+// reported process. The marker proves that Netdata loaded the agent into it.
+func (c *Collector) recognize(r *http.Request) (procfs.ID, error) {
+	id, ok := procfs.ParseID(r.Header.Get(protocol.ProcessHeader))
+	if !ok {
+		return procfs.ID{}, errUnrecognized
+	}
+	account := r.Context().Value(accountKey{}).(uint32)
+	status, err := procfs.ReadStatus(procfs.Path(c.procDir, id.PID, ""))
+	if err != nil || status.Mixed || status.UID != account {
+		return procfs.ID{}, errUnrecognized
+	}
+	// Read after the account. The marked process existed before the request, so
+	// the account belongs to it when it still exists now.
+	if start, err := procfs.StartTime(c.procDir, id.PID); err != nil || start != id.StartTime {
+		return procfs.ID{}, errUnrecognized
+	}
+	if marked, err := marker.Exists(c.markerDir, id); err != nil || !marked {
+		return procfs.ID{}, errUnrecognized
+	}
 	c.mu.Lock()
-	admitted, ok := c.credentials[hash]
+	admitted := c.ingress.Admitted(id.String())
 	c.mu.Unlock()
-	return hash, admitted, ok && protocol.ValidToken(token)
+	if !admitted && !c.adopt(id) {
+		return procfs.ID{}, errUnrecognized
+	}
+	return id, nil
+}
+
+// ownsMarkedJVM reports whether any export of this account can be accepted. It
+// reads the markers, because clients can connect before the first list.
+func (c *Collector) ownsMarkedJVM(account uint32) bool {
+	marked, err := marker.Living(c.procDir, c.markerDir)
+	return err == nil && slices.ContainsFunc(marked, func(id procfs.ID) bool {
+		status, err := procfs.ReadStatus(procfs.Path(c.procDir, id.PID, ""))
+		return err == nil && status.UID == account
+	})
+}
+
+// adopt admits a JVM that was loaded before this job started, without waiting
+// for the next list of processes. Its application name comes from procfs.
+func (c *Collector) adopt(id procfs.ID) bool {
+	p, err := jvm.Inspect(c.procDir, id.PID)
+	if err != nil || p == nil || p.ID != id || !p.Eligible || !c.selects(*p) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ingress.Restore(id.String(), p.Application)
+	return true
 }
 
 // decodeExport returns the HTTP status to reply with when it refuses the request.
@@ -101,26 +148,21 @@ func decodeExport(w http.ResponseWriter, r *http.Request) (*collectorv1.ExportMe
 	return export, http.StatusOK, nil
 }
 
-func (a admission) matches(export *collectorv1.ExportMetricsServiceRequest) bool {
-	instance, application, ok := ingest.Identity(export)
-	return ok && application == a.application && instance == a.instance
-}
-
 // ingestExport stores the export and prepares the reply. It fails when the
-// admission was revoked while the request was being read.
+// admission ended while the request was being read.
 func (c *Collector) ingestExport(
 	r *http.Request,
-	hash tokenHash,
-	admitted admission,
+	id procfs.ID,
 	export *collectorv1.ExportMetricsServiceRequest,
 ) (*collectorv1.ExportMetricsServiceResponse, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, ok := c.credentials[hash]; !ok || current != admitted || r.Context().Err() != nil {
+	instance := id.String()
+	if !c.ingress.Admitted(instance) || r.Context().Err() != nil {
 		return nil, false
 	}
 	response := &collectorv1.ExportMetricsServiceResponse{}
-	if result, err := c.ingress.Ingest(export, c.now()); err != nil {
+	if result, err := c.ingress.Ingest(instance, export, c.now()); err != nil {
 		response.PartialSuccess = &collectorv1.ExportMetricsPartialSuccess{
 			RejectedDataPoints: int64(result.Rejected),
 			ErrorMessage:       "Unsupported or invalid Java metric data",

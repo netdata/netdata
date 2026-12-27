@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"path/filepath"
+	"runtime/debug"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -30,15 +30,23 @@ func init() {
 }
 
 func main() {
+	// The file capability makes Go run in secure mode, where a panic prints no
+	// stack trace by default.
+	debug.SetTraceback("single")
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
-	cmd := parseCommand(os.Args)
-	switch cmd {
+	switch parseCommand(os.Args) {
 	case commandHelp:
 		fmt.Println(usage)
 		return
 	case commandVersion:
 		fmt.Printf("%s.plugin, version: %s\n", executable.Name, buildinfo.Version)
+		return
+	case commandStatus:
+		if err := printStatus(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -46,15 +54,6 @@ func main() {
 
 	if lvl := pluginconfig.EnvLogLevel(); lvl != "" {
 		logger.Level.SetByName(lvl)
-	}
-
-	stateDir := filepath.Join(pluginconfig.StateDir(), "java")
-	if cmd == commandStatus {
-		if err := printStatus(stateDir); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
 	}
 
 	if terminal.IsTerminal() || !startedByCompatibleAgent(os.Args) {
@@ -67,7 +66,7 @@ func main() {
 		PluginConfigDir:     pluginconfig.ConfigDir(),
 		CollectorsConfigDir: pluginconfig.CollectorsDir(),
 		VarLibDir:           pluginconfig.VarLibDir(),
-		ModuleRegistry:      collectorapi.Registry{"java": java.Creator(java.RuntimeConfig{StateDir: stateDir})},
+		ModuleRegistry:      collectorapi.Registry{"java": java.Creator()},
 		RunModePolicy:       policy.Agent(false),
 		DiscoveryProviders: []discovery.ProviderFactory{
 			discoveryproviders.File(),

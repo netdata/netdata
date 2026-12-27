@@ -3,93 +3,80 @@
 package java
 
 import (
-	"context"
-
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // maxProducers bounds the JVMs on one host that are or may be instrumented.
 const maxProducers = 6
 
-// dispatch returns a request for at most one candidate, after persisting its
-// uncertain outcome. Only then may the helper contact the JVM.
-func (c *Collector) dispatch(
-	ctx context.Context,
-	j *journal,
-	pending []protocol.Process,
-) (*protocol.AttachRequest, error) {
-	producers := 0
-	for _, a := range j.state.Attempts {
-		if a.mayBeLoaded() {
-			producers++
-		}
+// dispatch returns a request for the first pending JVM and the JVMs that remain.
+// Nothing is loaded when the markers cannot be read.
+func (c *Collector) dispatch(tried attempts, pending []jvm.Process) (*protocol.AttachRequest, []jvm.Process) {
+	if len(pending) == 0 {
+		return nil, nil
 	}
-	for _, p := range pending {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if _, exists := j.state.Attempts[p.Instance()]; p.PriorLoad || exists {
-			continue
-		}
-		if producers >= maxProducers || len(j.state.Attempts) >= maxAttempts {
-			c.setTarget(targetState{
+	marked, err := marker.Living(c.procDir, c.markerDir)
+	if err != nil {
+		c.setListError(err)
+		return nil, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(marked) >= maxProducers {
+		for _, p := range pending {
+			c.targets[p.ID] = targetState{
 				Process: p,
 				Status:  statusDeferred,
 				Detail:  detailDeferred,
-			})
-			continue
+			}
 		}
-		if !c.selects(p) {
-			continue
-		}
-		return c.beginAttempt(j, p)
+		return nil, nil
 	}
-	return nil, nil
-}
-
-func (c *Collector) beginAttempt(j *journal, p protocol.Process) (*protocol.AttachRequest, error) {
-	token, err := newToken()
-	if err != nil {
-		return nil, err
+	p := pending[0]
+	attempt := protocol.AttachResult{
+		Status: statusAttaching,
+		Detail: detailUnconfirmed,
 	}
-	a := attempt{
-		Process: p,
-		Token:   token,
-		Status:  protocol.Unknown,
-		Detail:  detailUnconfirmed,
-	}
-	j.state.Attempts[p.Instance()] = a
-	if err := j.save(); err != nil {
-		return nil, err
-	}
-	c.admit(a)
-	c.setTarget(targetState{
-		Process:     p,
-		Status:      statusAttaching,
-		Detail:      a.Detail,
-		MayBeLoaded: true,
-	})
+	tried[p.ID] = attempt
+	c.targets[p.ID] = c.describe(p, false, attempt)
+	// The agent starts to export before the helper answers.
+	c.ingress.Admit(p.ID.String(), p.Application)
 	return &protocol.AttachRequest{
 		Version:     protocol.Version,
 		PID:         p.PID,
+		StartTime:   p.StartTime,
 		UID:         p.UID,
 		GID:         p.GID,
-		StartTime:   p.StartTime,
-		BootID:      p.BootID,
 		Application: p.Application,
-		Token:       a.Token,
-		Port:        j.state.Port,
-		Certificate: j.state.Receiver.Certificate,
-	}, nil
+	}, pending[1:]
 }
 
-func (c *Collector) acknowledge(j *journal, instance string, outcome protocol.AttachResult) error {
-	a := j.state.Attempts[instance]
-	a.Status, a.Detail = outcome.Status, outcome.Detail
-	if !a.mayBeLoaded() {
-		c.revoke(instance)
+// settle records the outcome of an attachment. The marker, not the outcome,
+// tells whether the agent may have been loaded.
+func (c *Collector) settle(tried attempts, id procfs.ID, outcome protocol.AttachResult) {
+	tried[id] = outcome
+	marked, err := marker.Exists(c.markerDir, id)
+	marked = marked || err != nil
+	c.mu.Lock()
+	t, ok := c.targets[id]
+	c.mu.Unlock()
+	if !ok {
+		return
 	}
-	j.state.Attempts[instance] = a
-	c.settleTarget(instance, a)
-	return j.save()
+	if t.Status == statusAttaching {
+		// Without the lock, because the target decides how many threads this reads.
+		t = c.describe(t.Process, marked, outcome)
+	} else {
+		// A list has replaced the attaching status in the meantime.
+		t.MayBeLoaded = marked || outcome.Status == protocol.Attached
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.targets[id] = t
+	if !t.collectable() {
+		c.revoke(id)
+	}
 }

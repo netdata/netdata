@@ -4,6 +4,7 @@ package javafunc
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -14,11 +15,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-type fixture struct{ reads int }
+type fixture struct {
+	reads int
+	err   error
+}
 
-func (f *fixture) Applications() []Application {
+func (f *fixture) Applications() ([]Application, error) {
 	f.reads++
-	return []Application{{Name: "checkout.jar", Instance: "instance", PID: 12, Status: "Collecting", HTTP: "Collecting", Pools: "1 observed", LastSample: "2026-01-03T00:00:00Z", Restart: true}}
+	return []Application{{Name: "checkout.jar", Instance: "instance", PID: 12, Status: "Collecting", HTTP: "Collecting", Pools: "1 observed", LastSample: "2026-01-03T00:00:00Z", Restart: true}}, f.err
 }
 
 func TestRegistration(t *testing.T) {
@@ -107,6 +111,15 @@ func TestRejectPayloadBeforeRefresh(t *testing.T) {
 	refresh := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013"}
 	require.Equal(t, 200, handler.HandleRaw(t.Context(), refresh).RawResponse["status"])
 	require.Equal(t, 1, source.reads)
+}
+
+func TestUnavailableHost(t *testing.T) {
+	response := NewRouter(&fixture{err: errors.New("hidden processes")}).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method:      "applications",
+		Permissions: "0x13",
+	})
+	require.Equal(t, 503, response.Status)
+	require.Contains(t, response.Message, "hidden processes")
 }
 
 func functionSchema(t *testing.T) *jsonschema.Schema {

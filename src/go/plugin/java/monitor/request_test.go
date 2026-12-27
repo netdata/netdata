@@ -5,58 +5,43 @@ package monitor
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
-	"net"
+	"math"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-const testBootID = "11111111-1111-1111-1111-111111111111"
-
-func testRequest(t *testing.T) protocol.AttachRequest {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	cert := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	require.NoError(t, err)
+func testRequest() protocol.AttachRequest {
 	return protocol.AttachRequest{
 		Version:     protocol.Version,
-		PID:         42,
-		StartTime:   1,
+		PID:         fakeproc.PID,
+		StartTime:   12345,
 		UID:         1001,
 		GID:         1002,
-		BootID:      testBootID,
 		Application: "orders.jar",
-		Token:       strings.Repeat("ab", 32),
-		Port:        protocol.ReceiverPort,
-		Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
 	}
 }
 
 func TestReadRequest(t *testing.T) {
-	req := testRequest(t)
+	req := testRequest()
 	encoded, err := json.Marshal(req)
+	require.NoError(t, err)
+	largest := protocol.AttachRequest{
+		Version:     math.MaxInt,
+		PID:         math.MaxInt,
+		StartTime:   math.MaxUint64,
+		UID:         math.MaxUint32,
+		GID:         math.MaxUint32,
+		Application: strings.Repeat("a", 128),
+	}
+	encodedLargest, err := json.Marshal(largest)
 	require.NoError(t, err)
 	tests := map[string]struct {
 		frame   string
@@ -64,6 +49,7 @@ func TestReadRequest(t *testing.T) {
 		wantErr bool
 	}{
 		"complete":        {frame: string(encoded) + "\n", want: req},
+		"largest process": {frame: string(encodedLargest) + "\n", want: largest},
 		"largest":         {frame: "{}" + strings.Repeat(" ", maxRequest-3) + "\n"},
 		"too large":       {frame: "{}" + strings.Repeat(" ", maxRequest-2) + "\n", wantErr: true},
 		"unknown field":   {frame: "{\"path\":\"/bad\"}\n", wantErr: true},
@@ -96,21 +82,17 @@ func TestValidateRequest(t *testing.T) {
 		change  func(*protocol.AttachRequest)
 		wantErr string
 	}{
-		"valid":       {change: func(*protocol.AttachRequest) {}},
-		"version":     {change: func(r *protocol.AttachRequest) { r.Version++ }, wantErr: invalid},
-		"port":        {change: func(r *protocol.AttachRequest) { r.Port++ }, wantErr: invalid},
-		"pid":         {change: func(r *protocol.AttachRequest) { r.PID = 0 }, wantErr: invalid},
-		"start time":  {change: func(r *protocol.AttachRequest) { r.StartTime = 0 }, wantErr: invalid},
-		"boot ID":     {change: func(r *protocol.AttachRequest) { r.BootID = "" }, wantErr: invalid},
-		"uid":         {change: func(r *protocol.AttachRequest) { r.UID = 0 }, wantErr: invalid},
-		"gid":         {change: func(r *protocol.AttachRequest) { r.GID = 0 }, wantErr: invalid},
-		"token":       {change: func(r *protocol.AttachRequest) { r.Token = "x;otel.javaagent.extensions=/bad" }, wantErr: invalid},
-		"name":        {change: func(r *protocol.AttachRequest) { r.Application = "orders\notel.traces.exporter=otlp" }, wantErr: invalid},
-		"certificate": {change: func(r *protocol.AttachRequest) { r.Certificate += "\nother" }, wantErr: "invalid receiver certificate"},
+		"valid":      {change: func(*protocol.AttachRequest) {}},
+		"version":    {change: func(r *protocol.AttachRequest) { r.Version++ }, wantErr: invalid},
+		"pid":        {change: func(r *protocol.AttachRequest) { r.PID = 0 }, wantErr: invalid},
+		"start time": {change: func(r *protocol.AttachRequest) { r.StartTime = 0 }, wantErr: invalid},
+		"uid":        {change: func(r *protocol.AttachRequest) { r.UID = 0 }, wantErr: invalid},
+		"gid":        {change: func(r *protocol.AttachRequest) { r.GID = 0 }, wantErr: invalid},
+		"name":       {change: func(r *protocol.AttachRequest) { r.Application = "orders\nbilling" }, wantErr: invalid},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			req := testRequest(t)
+			req := testRequest()
 			test.change(&req)
 			err := validateRequest(req)
 			if test.wantErr == "" {
@@ -138,7 +120,7 @@ func TestCancelOnWithdrawal(t *testing.T) {
 			require.NoError(t, err)
 			defer r.Close()
 			defer w.Close()
-			require.NoError(t, json.NewEncoder(w).Encode(testRequest(t)))
+			require.NoError(t, json.NewEncoder(w).Encode(testRequest()))
 			reader := bufio.NewReaderSize(r, maxRequest)
 			_, err = readRequestWithin(reader, time.Second)
 			require.NoError(t, err)

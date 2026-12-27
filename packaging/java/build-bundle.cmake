@@ -57,8 +57,8 @@ run_tool("${CMAKE_COMMAND}" -E env "JAVA_HOME=${jdk}" "MAVEN_SKIP_RC=1" "MAVEN_O
 
 configure_file("${bundle}/downloads/opentelemetry-javaagent.jar" "${bundle}/install/opentelemetry-javaagent.jar" COPYONLY)
 configure_file("${bundle}/downloads/opentelemetry-javaagent.LICENSE" "${bundle}/install/opentelemetry-javaagent.LICENSE" COPYONLY)
-configure_file("${bundle}/extension-build/netdata-javaagent-extension-1.0.jar"
+configure_file("${bundle}/extension-build/netdata-javaagent-extension-2.0.jar"
                "${bundle}/install/netdata-javaagent-extension.jar" COPYONLY)
 file(WRITE "${bundle}/install/VERSIONS"
-     "Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 1.0\nNetdata Java protocol 1\n")
+     "Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 2.0\nNetdata Java protocol 2\n")
 file(WRITE "${bundle}/complete" "complete\n")

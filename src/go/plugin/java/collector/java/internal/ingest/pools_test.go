@@ -40,16 +40,16 @@ func TestBadPoolSnapshotPreservesHTTP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			req := readFixture(t, "2.34.0")
-			_, err := s.Ingest(req, observed)
+			req := readFixture(t)
+			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			require.Len(t, s.Collect(observed, maxAge), 1)
 			now := observed.Add(time.Second)
 			at(req, now)
 			change(req.ResourceMetrics[0].ScopeMetrics[1])
-			result, err := s.Ingest(req, now)
+			result, err := s.Ingest(fixtureInstance, req, now)
 			require.Error(t, err)
-			assert.Equal(t, 2, result.Accepted)
+			assert.Equal(t, 3, result.Accepted)
 			rows := s.Collect(now, maxAge)
 			require.Len(t, rows, 1)
 			assert.NotNil(t, rows[0].Interval)
@@ -71,7 +71,7 @@ func addPool(scope, template *metricsv1.ScopeMetrics, n int) {
 }
 
 func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
-	req := readFixture(t, "2.34.0")
+	req := readFixture(t)
 	r := req.ResourceMetrics[0]
 	r.ScopeMetrics = r.ScopeMetrics[1:]
 	scope := r.ScopeMetrics[0]
@@ -89,7 +89,7 @@ func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
 	marker.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: 1}
 	g.DataPoints = append(g.DataPoints, marker)
 	s := admittedStore()
-	_, err := s.Ingest(req, observed)
+	_, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	assert.Contains(t, s.Snapshot(observed, maxAge)[0].Pools, "pool limit reached")
 	assert.Len(t, s.Collect(observed, maxAge)[0].PoolSamples, 16)
@@ -97,13 +97,13 @@ func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
 	addPool(scope, template, 16)
 	now := observed.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.Error(t, err)
 	assert.Empty(t, s.Collect(now, maxAge))
 	r.ScopeMetrics[0] = template
 	now = now.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	pools := s.Collect(now, maxAge)[0].PoolSamples
 	require.Len(t, pools, 1)
@@ -111,7 +111,7 @@ func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
 }
 
 func TestAllStatusCodesFitOneJobExport(t *testing.T) {
-	req := readFixture(t, "2.34.0")
+	req := readFixture(t)
 	r := req.ResourceMetrics[0]
 	h := r.ScopeMetrics[0].Metrics[0].GetHistogram()
 	base := h.DataPoints[0]
@@ -135,8 +135,8 @@ func TestAllStatusCodesFitOneJobExport(t *testing.T) {
 	t.Logf("Serialized fixture with 1002 status histograms and 16 pools uses %d bytes", proto.Size(req))
 	require.Less(t, proto.Size(req), 384<<10)
 	s := admittedStore()
-	result, err := s.Ingest(req, observed)
+	result, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
-	assert.Equal(t, Result{Accepted: 1066}, result)
+	assert.Equal(t, Result{Accepted: 1067}, result)
 	assert.Contains(t, s.Snapshot(observed, maxAge)[0].HTTP, "7014 requests, 1400 5xx, 14 unclassified")
 }

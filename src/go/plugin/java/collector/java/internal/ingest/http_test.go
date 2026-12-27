@@ -24,19 +24,19 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 		*p.Sum = 0
 		clear(p.BucketCounts)
 	}
-	_, err := s.Ingest(req, observed)
+	_, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	// The true zero is superseded before the job's first tick.
 	p := hist.DataPoints[0]
 	p.Count, p.BucketCounts[2], *p.Sum = 1, 1, .02
 	now := observed.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	// A jittering second export reaches the same tick.
 	now = now.Add(900 * time.Millisecond)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	rows := s.Collect(now, maxAge)
 	require.Len(t, rows, 1)
@@ -69,7 +69,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	detail.Metrics[0].Name = "netdata.http.detail"
 	scopes.ScopeMetrics = append(scopes.ScopeMetrics, cross, observer, detail)
 	at(req, now)
-	result, err := s.Ingest(req, now)
+	result, err := s.Ingest(fixtureInstance, req, now)
 	require.Error(t, err)
 	assert.Equal(t, Result{Accepted: 3, Rejected: 1}, result)
 	got = s.Collect(now, maxAge)[0].Interval
@@ -88,7 +88,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	hist.DataPoints = append(hist.DataPoints, unclassified)
 	now = now.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	got = s.Collect(now, maxAge)[0].Interval
 	assert.Equal(t, httpTotals{Requests: 2, Unclassified: 2}, got.httpTotals)
@@ -174,18 +174,18 @@ func TestRejectHTTPWithoutAffectingPools(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			req := readFixture(t, "2.34.0")
-			_, err := s.Ingest(req, observed)
+			req := readFixture(t)
+			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			now := observed.Add(time.Second)
 			at(req, now)
 			scope := req.ResourceMetrics[0].ScopeMetrics[0]
 			hist := scope.Metrics[0].GetHistogram()
 			change(observation{scope: scope, hist: hist, point: hist.DataPoints[0]})
-			result, err := s.Ingest(req, now)
+			result, err := s.Ingest(fixtureInstance, req, now)
 			require.Error(t, err)
 			assert.Positive(t, result.Rejected)
-			assert.Equal(t, 4, result.Accepted)
+			assert.Equal(t, 5, result.Accepted)
 			rows := s.Collect(now, maxAge)
 			require.Len(t, rows, 1)
 			assert.Nil(t, rows[0].Interval)
@@ -207,7 +207,7 @@ func TestGapsAndRecovery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
 			req := httpOnly(t)
-			_, err := s.Ingest(req, observed)
+			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			now := observed.Add(change.delay)
 			at(req, now)
@@ -218,7 +218,7 @@ func TestGapsAndRecovery(t *testing.T) {
 			p.Count += 5
 			p.BucketCounts[0] += 5
 			*p.Sum += .01
-			_, err = s.Ingest(req, now)
+			_, err = s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
 			assert.Empty(t, s.Collect(now, maxAge))
 			now = now.Add(time.Second)
@@ -226,7 +226,7 @@ func TestGapsAndRecovery(t *testing.T) {
 			p.Count++
 			p.BucketCounts[0]++
 			*p.Sum += .002
-			_, err = s.Ingest(req, now)
+			_, err = s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
 			got := s.Collect(now, maxAge)[0].Interval
 			assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, got.httpTotals)
@@ -243,17 +243,17 @@ func TestLateAndDisorderedSamplesCannotReplay(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			req := readFixture(t, "2.34.0")
-			_, err := s.Ingest(req, observed)
+			req := readFixture(t)
+			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			require.Len(t, s.Collect(observed, maxAge), 1)
 			at(req, observed.Add(offset))
-			_, err = s.Ingest(req, observed)
+			_, err = s.Ingest(fixtureInstance, req, observed)
 			require.Error(t, err)
 			assert.Empty(t, s.Collect(observed, maxAge))
 			now := observed.Add(time.Second)
 			at(req, now)
-			_, err = s.Ingest(req, now)
+			_, err = s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
 			assert.Empty(t, s.Collect(now.Add(2*time.Second), maxAge), "a delayed collection cannot backfill a missed slot")
 			assert.Empty(t, s.Collect(now, maxAge), "rolling back the job clock cannot revive pending samples")

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ingest validates the private Java exporter protocol. The receiver
-// authenticates one process per request and serializes access with admission.
+// recognizes one process per request and serializes access with admission.
 package ingest
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -52,6 +53,8 @@ type appState struct {
 	http    httpState
 	pools   poolState
 	pending [2]frame
+	// presence is the time of the newest presence measurement.
+	presence uint64
 	// Set by Restore until the signal's first sample since then.
 	resumeHTTP  bool
 	resumePools bool
@@ -93,6 +96,11 @@ func (s *Store) Restore(instance, application string) {
 
 func (s *Store) Remove(instance string) { delete(s.apps, instance) }
 
+func (s *Store) Admitted(instance string) bool { return s.apps[instance] != nil }
+
+// Instances lists the admitted JVMs.
+func (s *Store) Instances() []string { return slices.Collect(maps.Keys(s.apps)) }
+
 // Snapshot describes the most recent source observations without advancing
 // the chart reader. LastSeen survives an outage until the process retires.
 func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
@@ -104,7 +112,7 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 			HTTP:     a.http.status(now, maxAge),
 			Pools:    a.pools.status(now, maxAge),
 		}
-		stamp := max(a.http.last.stamp, a.pools.stamp)
+		stamp := max(a.http.last.stamp, a.pools.stamp, a.presence)
 		if stamp != 0 {
 			app.LastSeen = time.Unix(0, int64(stamp))
 			app.Fresh = current(stamp, now, maxAge)
@@ -149,34 +157,19 @@ func current(stamp uint64, now time.Time, maxAge time.Duration) bool {
 	return elapsed >= 0 && elapsed < maxAge
 }
 
-// Identity validates the entire resource envelope produced by HttpViews.
-func Identity(req *collectorv1.ExportMetricsServiceRequest) (instance, application string, ok bool) {
-	if len(req.GetResourceMetrics()) != 1 {
-		return "", "", false
-	}
-	resource := req.ResourceMetrics[0]
-	attrs := resource.GetResource().GetAttributes()
-	if len(attrs) != 2 || resource.GetSchemaUrl() != "" || resource.GetResource().GetDroppedAttributesCount() != 0 {
-		return "", "", false
-	}
-	for _, attr := range attrs {
-		switch attr.GetKey() {
-		case "service.name":
-			application = attr.GetValue().GetStringValue()
-		case "service.instance.id":
-			instance = attr.GetValue().GetStringValue()
-		}
-	}
-	return instance, application, application != "" && instance != ""
-}
-
 // Ingest validates complete snapshots independently. A missing HTTP stream
 // makes the aggregate ambiguous, but cannot invalidate pool measurements.
-func (s *Store) Ingest(req *collectorv1.ExportMetricsServiceRequest, now time.Time) (Result, error) {
+func (s *Store) Ingest(
+	instance string,
+	req *collectorv1.ExportMetricsServiceRequest,
+	now time.Time,
+) (Result, error) {
 	var result Result
-	instance, name, valid := Identity(req)
 	app := s.apps[instance]
-	if !valid || app == nil || app.name != name {
+	if app == nil {
+		return result, fmt.Errorf("unexpected Java process")
+	}
+	if !validResource(req.GetResourceMetrics()) {
 		return result, fmt.Errorf("unexpected Java resource")
 	}
 	var http httpExport
@@ -188,6 +181,13 @@ func (s *Store) Ingest(req *collectorv1.ExportMetricsServiceRequest, now time.Ti
 				http.add(scope, metric, now)
 			case metricPoolConnections, metricPoolLimit, metricPoolPending:
 				pools.add(scope, metric, now)
+			case metricPresence:
+				if stamp, ok := presenceTime(scope, metric, now); ok {
+					app.presence = max(app.presence, stamp)
+					result.Accepted++
+				} else {
+					result.Rejected += max(1, pointCount(metric))
+				}
 			}
 		}
 	}
@@ -202,6 +202,16 @@ func (s *Store) Ingest(req *collectorv1.ExportMetricsServiceRequest, now time.Ti
 		return result, fmt.Errorf("rejected %d unsupported or inconsistent Java data points", result.Rejected)
 	}
 	return result, nil
+}
+
+// validResource expects a resource without attributes, as ProcessIdentity leaves it.
+// The receiver knows the process already.
+func validResource(resources []*metricsv1.ResourceMetrics) bool {
+	if len(resources) != 1 || resources[0].GetSchemaUrl() != "" {
+		return false
+	}
+	resource := resources[0].GetResource()
+	return len(resource.GetAttributes()) == 0 && resource.GetDroppedAttributesCount() == 0
 }
 
 // pointCount also counts the points of metric types that are not accepted.

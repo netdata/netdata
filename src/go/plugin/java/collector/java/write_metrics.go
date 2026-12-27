@@ -23,7 +23,7 @@ func (m *collectorMetrics) writeCycle(apps []ingest.Application) {
 	exported := make(map[string]ingest.Application, len(apps))
 	for _, app := range apps {
 		exported[app.Instance] = app
-		if m.observed[app.Instance] == nil {
+		if seen := m.observed[app.Instance]; seen == nil || seen.application != app.Name {
 			m.observed[app.Instance] = &observedSignals{
 				application: app.Name,
 			}

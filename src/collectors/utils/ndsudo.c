@@ -46,12 +46,7 @@ struct command {
 } allowed_commands[] = {
 #ifdef NDSUDO_JAVA_HELPER
     {
-        .name = "java-discover-v1",
-        .params = "discover",
-        .search = {NDSUDO_JAVA_HELPER, NULL},
-    },
-    {
-        .name = "java-attach-v1",
+        .name = "java-attach-v2",
         .params = "attach",
         .search = {NDSUDO_JAVA_HELPER, NULL},
     },
@@ -783,7 +778,7 @@ static bool trusted_java_helper(void) {
 
 bool check_command_specific_params(const char *cmd, int argc, char **argv, char *err, size_t err_size) {
 #ifdef NDSUDO_JAVA_HELPER
-    if (strcmp(cmd, "java-discover-v1") == 0 || strcmp(cmd, "java-attach-v1") == 0) {
+    if (strcmp(cmd, "java-attach-v2") == 0) {
         if (argc != (strcmp(argv[1], "--test") == 0 ? 3 : 2)) {
             snprintf(err, err_size, "%s takes no arguments", cmd);
             return false;

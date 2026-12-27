@@ -41,6 +41,26 @@ printf '%s\n' "$NETDATA_CMAKE_OPTIONS"
                 self.assertIn('-DENABLE_PLUGIN_JAVA=' + ('On' if enabled else 'Off'), result.stdout.split())
 
 
+    def test_source_installer_grants_reserved_port(self):
+        installer = (ROOT / 'netdata-installer.sh').read_text()
+        begin = installer.index('  if [ "${ENABLE_JAVA}" -eq 1 ]; then', installer.index('admin_group='))
+        end = installer.index('\n  fi\n', begin) + len('\n  fi\n')
+        prefix = ('run() { printf "%s\\n" "$*"; [ "$1" != setcap ] || [ -z "$TEST_SETCAP_FAIL" ]; }\n'
+                  'warning() { printf "warning\\n"; }\nNETDATA_PREFIX=/prefix\n')
+        plugins = f'/prefix/{PLUGINS}'
+        commands = [f'chmod 0755 {plugins}/nd-java-monitor',
+                    f'setcap cap_net_bind_service=p {plugins}/java.plugin']
+        for name, environment, expected in (
+                ('enabled', {'ENABLE_JAVA': '1'}, commands),
+                ('setcap fails', {'ENABLE_JAVA': '1', 'TEST_SETCAP_FAIL': '1'}, [*commands, 'warning']),
+                ('disabled', {'ENABLE_JAVA': '0'}, [])):
+            with self.subTest(case=name):
+                result = subprocess.run(['/bin/sh', '-c', prefix + installer[begin:end]],
+                                        capture_output=True, text=True, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
 class JavaDeliveryTests(unittest.TestCase):
     def configure(self, *options, reject=False):
@@ -101,13 +121,13 @@ endif()
         build = self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DDEFAULT_FEATURE_STATE=OFF',
                                '-DENABLE_PLUGIN_SCRIPTS=OFF')
         subprocess.run(['cmake', '--build', build, '--target', 'ndsudo'], check=True, capture_output=True)
-        for name in ('discover', 'attach'):
-            result = subprocess.run([build / 'ndsudo', '--test', f'java-{name}-v1', 'extra'],
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn('takes no arguments', result.stderr)
-            old = subprocess.run([build / 'ndsudo', '--test', f'java-{name}'], capture_output=True)
-            self.assertEqual(old.returncode, 3)
+        result = subprocess.run([build / 'ndsudo', '--test', 'java-attach-v2', 'extra'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('takes no arguments', result.stderr)
+        for name in ('java-attach', 'java-attach-v1', 'java-discover-v1'):
+            old = subprocess.run([build / 'ndsudo', '--test', name], capture_output=True)
+            self.assertEqual(old.returncode, 3, name)
 
         bundle = build / 'java-bundle/install'
         bundle_files = ('runtime/bin/java', 'attach/NetdataAttach.class', 'opentelemetry-javaagent.jar',
@@ -128,6 +148,9 @@ endif()
         self.assertIn('live_instrumentation: false', (stage / JOB_CONFIG).read_text())
         for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
             self.assertTrue((stage / DATA / name).is_file(), name)
+        # Every JVM loads the extension from the path of the final installation.
+        settings = (stage / DATA / 'opentelemetry-javaagent.properties').read_text().splitlines()
+        self.assertIn('otel.javaagent.extensions=/usr/share/netdata/java/netdata-javaagent-extension.jar', settings)
         for path in (PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', DATA / 'runtime/bin/java'):
             self.assertEqual((stage / path).stat().st_mode & 0o7777, 0o755)
         for path in (stage / DATA).rglob('*'):
