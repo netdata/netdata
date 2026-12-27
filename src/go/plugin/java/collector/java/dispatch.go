@@ -59,18 +59,22 @@ func (c *Collector) dispatch(tried attempts, pending []jvm.Process) (*protocol.A
 func (c *Collector) settle(tried attempts, id procfs.ID, outcome protocol.AttachResult) {
 	tried[id] = outcome
 	marked, err := marker.Exists(c.markerDir, id)
+	marked = marked || err != nil
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	t, ok := c.targets[id]
+	c.mu.Unlock()
 	if !ok {
 		return
 	}
-	marked = marked || err != nil
-	// A list may have replaced the attaching status in the meantime.
 	if t.Status == statusAttaching {
+		// Without the lock, because the target decides how many threads this reads.
 		t = c.describe(t.Process, marked, outcome)
+	} else {
+		// A list has replaced the attaching status in the meantime.
+		t.MayBeLoaded = marked || outcome.Status == protocol.Attached
 	}
-	t.MayBeLoaded = marked
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.targets[id] = t
 	if !t.collectable() {
 		c.revoke(id)

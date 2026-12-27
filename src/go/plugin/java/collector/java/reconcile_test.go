@@ -39,9 +39,21 @@ func TestRefreshDescribesJVM(t *testing.T) {
 		"agent without marker":      {agent: true, status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true},
 		"loading":                   {attempt: outcome(statusAttaching), status: statusAttaching, detail: "helper", restart: true, admitted: true},
 		"loaded in this run":        {marked: true, agent: true, attempt: outcome(protocol.Attached), status: protocol.Attached, detail: "helper", restart: true, admitted: true},
-		"unconfirmed":               {marked: true, attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper", restart: true, admitted: true},
-		"helper did not start":      {attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper"},
-		"refused":                   {attempt: outcome(protocol.Blocked), status: protocol.Blocked, detail: "helper"},
+		"marker removed after a load": {
+			agent: true, attempt: outcome(protocol.Attached),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"marker and agent thread gone after a load": {
+			attempt: outcome(protocol.Attached),
+			status:  protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"marker removed after an unconfirmed load": {
+			agent: true, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, admitted: true,
+		},
+		"unconfirmed":          {marked: true, attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper", restart: true, admitted: true},
+		"helper did not start": {attempt: outcome(protocol.Unknown), status: protocol.Unknown, detail: "helper"},
+		"refused":              {attempt: outcome(protocol.Blocked), status: protocol.Blocked, detail: "helper"},
 		"loaded by another installation after a refusal": {
 			marked: true, agent: true, attempt: outcome(protocol.Blocked),
 			status: protocol.Attached, restart: true, admitted: true,
@@ -54,6 +66,11 @@ func TestRefreshDescribesJVM(t *testing.T) {
 			marked: true, agent: true,
 			change: func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
 			status: statusExcluded, detail: detailExcluded, restart: true,
+		},
+		"excluded after a load and without its marker": {
+			attempt: outcome(protocol.Attached),
+			change:  func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
+			status:  statusExcluded, detail: detailExcluded, restart: true,
 		},
 		"unsupported": {
 			marked: true, agent: true,

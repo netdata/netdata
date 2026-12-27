@@ -50,7 +50,7 @@ func (c *Collector) refresh(ctx context.Context, tried attempts) []jvm.Process {
 func (c *Collector) describe(p jvm.Process, marked bool, attempt protocol.AttachResult) targetState {
 	t := targetState{
 		Process:     p,
-		MayBeLoaded: marked || attempt.Status == statusAttaching,
+		MayBeLoaded: marked || attempt.Status == statusAttaching || attempt.Status == protocol.Attached,
 	}
 	if marked && attempt.Status == protocol.Blocked {
 		// Another installation has loaded the agent since the refusal.
@@ -61,19 +61,20 @@ func (c *Collector) describe(p jvm.Process, marked bool, attempt protocol.Attach
 		t.Status, t.Detail = statusExcluded, detailExcluded
 	case !p.Eligible:
 		t.Status, t.Detail = statusUnsupported, p.Reason
+	case attempt.Status == statusAttaching:
+		t.Status, t.Detail = attempt.Status, attempt.Detail
+	case !marked && (attempt.Status == protocol.Attached || jvm.HasAgentThread(c.procDir, p.PID)):
+		// Somebody removed the marker, and the receiver accepts only marked JVMs.
+		t.Status, t.Detail, t.MayBeLoaded = protocol.Unknown, detailPriorLoad, true
 	case attempt.Status != "":
 		t.Status, t.Detail = attempt.Status, attempt.Detail
-	case !jvm.HasAgentThread(c.procDir, p.PID):
+	case !marked:
 		t.Status = statusQueued
-		if marked {
-			// An earlier version loaded the agent, or the load never finished.
-			t.Status, t.Detail = protocol.Unknown, detailPriorLoad
-		}
-	case marked:
+	case jvm.HasAgentThread(c.procDir, p.PID):
 		t.Status = protocol.Attached
 	default:
-		// The receiver accepts only marked JVMs.
-		t.Status, t.Detail, t.MayBeLoaded = protocol.Unknown, detailPriorLoad, true
+		// An earlier version loaded the agent, or the load never finished.
+		t.Status, t.Detail = protocol.Unknown, detailPriorLoad
 	}
 	return t
 }

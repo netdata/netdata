@@ -64,6 +64,20 @@ func TestRefusedLoadIsNotRepeated(t *testing.T) {
 	require.Empty(t, tried)
 }
 
+func TestLoadWithoutMarkerNeedsRestart(t *testing.T) {
+	h := newHost(t)
+	c := h.collector()
+	tried := make(attempts)
+	req, _ := c.dispatch(tried, c.refresh(t.Context(), tried))
+	require.NotNil(t, req)
+	// Somebody removed the marker right after the load.
+	c.settle(tried, req.ID(), protocol.AttachResult{Status: protocol.Attached})
+	row := applications(t, c)[0]
+	assert.Equal(t, protocol.Unknown, row.Status)
+	assert.Equal(t, detailPriorLoad, row.Detail)
+	assert.True(t, row.Restart)
+}
+
 func TestUnreadableMarkersStopQueuedLoads(t *testing.T) {
 	h := newHost(t)
 	c := h.collector()
