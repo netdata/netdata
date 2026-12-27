@@ -154,7 +154,6 @@ bool dyncfg_waiting_for_template(DYNCFG *df);
 
 void dyncfg_load_all(void);
 bool dyncfg_file_save(const char *id, DYNCFG *df);
-bool dyncfg_file_delete(const char *id);
 struct dyncfg_file_edit;
 struct dyncfg_file_edit *dyncfg_file_prepare_save(const char *id, const DYNCFG *df);
 struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id);

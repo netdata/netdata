@@ -163,8 +163,8 @@ change, DynCfg renames the new record into place. When it rejects the change, Dy
 record. If it cannot put back a record it moved aside, the API returns HTTP 500, the log names the file
 that holds it, and changes to that ID are blocked until you repair it and restart the Agent.
 
-While an inline handler applies a change, DynCfg refuses other changes to the same ID. Retry a change
-that returns HTTP 503.
+While an inline handler applies a change, DynCfg refuses other changes to the same ID, normally with
+HTTP 503 and a message to retry. A blocked ID also returns HTTP 503, but its message asks for a repair.
 
 A save can still fail after a change was applied: when that last rename fails, or for plugins, whose
 changes are saved after they reply. The API then returns HTTP 500 and the change stays active in

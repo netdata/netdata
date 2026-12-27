@@ -640,6 +640,11 @@ static void dyncfg_file_unittest_unlink(const char *d_name) {
     unlink(filename);
 }
 
+static bool dyncfg_file_delete(const char *id) {
+    struct dyncfg_file_edit *edit = dyncfg_file_prepare_delete(id);
+    return edit && dyncfg_file_commit(edit, NULL);
+}
+
 static void dyncfg_file_unittest_remove(const char *id) {
     dictionary_del(dyncfg_globals.nodes, id);
     dictionary_garbage_collect(dyncfg_globals.nodes);

@@ -492,11 +492,6 @@ bool dyncfg_file_save(const char *id, DYNCFG *df) {
     return edit && dyncfg_file_commit(edit, df);
 }
 
-bool dyncfg_file_delete(const char *id) {
-    struct dyncfg_file_edit *edit = dyncfg_file_prepare_delete(id);
-    return edit && dyncfg_file_commit(edit, NULL);
-}
-
 bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size) {
     buffer_flush(payload);
     buffer_need_bytes(payload, expected_size);
