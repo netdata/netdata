@@ -63,43 +63,43 @@ static bool query_metric_tier_overlaps_timeframe(QUERY_METRIC *qm, size_t tier, 
            qm->tiers[tier].db_last_time_s >= after_wanted;
 }
 
-static long query_plan_points_density_weight(time_t db_update_every_s, time_t after_wanted, time_t before_wanted) {
+static int64_t query_plan_points_density_weight(time_t db_update_every_s, time_t after_wanted, time_t before_wanted) {
     if(db_update_every_s <= 0 || before_wanted <= after_wanted)
-        return -LONG_MAX;
+        return -INT64_MAX;
 
     uint64_t duration_s = (uint64_t)(before_wanted - after_wanted);
 
-    if(duration_s > (uint64_t)LONG_MAX / QUERY_PLAN_POINTS_WEIGHT_SCALE)
-        return LONG_MAX;
+    if(duration_s > (uint64_t)INT64_MAX / QUERY_PLAN_POINTS_WEIGHT_SCALE)
+        return INT64_MAX;
 
-    return (long)((duration_s * QUERY_PLAN_POINTS_WEIGHT_SCALE) / (uint64_t)db_update_every_s);
+    return (int64_t)((duration_s * QUERY_PLAN_POINTS_WEIGHT_SCALE) / (uint64_t)db_update_every_s);
 }
 
-static long query_plan_minimum_acceptable_points_weight(size_t points_wanted) {
+static int64_t query_plan_minimum_acceptable_points_weight(size_t points_wanted) {
     if(!points_wanted)
         return 0;
 
-    if((uint64_t)points_wanted > (uint64_t)LONG_MAX / QUERY_PLAN_POINTS_WEIGHT_SCALE)
-        return LONG_MAX;
+    if((uint64_t)points_wanted > (uint64_t)INT64_MAX / QUERY_PLAN_POINTS_WEIGHT_SCALE)
+        return INT64_MAX;
 
     uint64_t wanted_scaled = (uint64_t)points_wanted * QUERY_PLAN_POINTS_WEIGHT_SCALE;
 
     if(wanted_scaled > UINT64_MAX / QUERY_PLAN_ACCEPTABLE_POINTS_NUMERATOR)
-        return LONG_MAX;
+        return INT64_MAX;
 
     uint64_t acceptable_scaled =
         (wanted_scaled * QUERY_PLAN_ACCEPTABLE_POINTS_NUMERATOR + QUERY_PLAN_ACCEPTABLE_POINTS_DENOMINATOR - 1) /
         QUERY_PLAN_ACCEPTABLE_POINTS_DENOMINATOR;
 
-    if(acceptable_scaled > (uint64_t)LONG_MAX)
-        return LONG_MAX;
+    if(acceptable_scaled > (uint64_t)INT64_MAX)
+        return INT64_MAX;
 
-    return (long)acceptable_scaled;
+    return (int64_t)acceptable_scaled;
 }
 
 static bool query_plan_points_density_is_better(
-    size_t tier, long weight, bool acceptable,
-    size_t best_tier, long best_weight, bool best_acceptable) {
+    size_t tier, int64_t weight, bool acceptable,
+    size_t best_tier, int64_t best_weight, bool best_acceptable) {
     if(acceptable) {
         if(!best_acceptable)
             return true;
@@ -130,10 +130,10 @@ static size_t query_metric_best_tier_for_timeframe(QUERY_METRIC *qm, time_t afte
         // when selecting tiers, aim for a resolution of at least QUERY_PLAN_MIN_POINTS points
         points_wanted = (before_wanted - after_wanted) > QUERY_PLAN_MIN_POINTS ? QUERY_PLAN_MIN_POINTS : before_wanted - after_wanted;
 
-    long minimum_acceptable_weight = query_plan_minimum_acceptable_points_weight(points_wanted);
+    int64_t minimum_acceptable_weight = query_plan_minimum_acceptable_points_weight(points_wanted);
 
     size_t best_tier = 0;
-    long best_weight = -LONG_MAX;
+    int64_t best_weight = -INT64_MAX;
     bool best_acceptable = false;
     bool found_candidate = false;
 
@@ -142,12 +142,12 @@ static size_t query_metric_best_tier_for_timeframe(QUERY_METRIC *qm, time_t afte
         time_t update_every_s = qm->tiers[tier].db_update_every_s;
 
         if(!query_metric_tier_overlaps_timeframe(qm, tier, after_wanted, before_wanted)) {
-            qm->tiers[tier].weight = -LONG_MAX;
+            qm->tiers[tier].weight = -INT64_MAX;
             continue;
         }
 
         qm->tiers[tier].weight = query_plan_points_density_weight(update_every_s, after_wanted, before_wanted);
-        if(qm->tiers[tier].weight == -LONG_MAX)
+        if(qm->tiers[tier].weight == -INT64_MAX)
             continue;
 
         bool acceptable = qm->tiers[tier].weight >= minimum_acceptable_weight;
@@ -623,7 +623,7 @@ static int query_plan_unittest_expect_best_tier(
 
     for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++)
         fprintf(stderr,
-                " tier %zu: first %" PRId64 ", last %" PRId64 ", update_every %" PRId64 ", weight %ld\n",
+                " tier %zu: first %" PRId64 ", last %" PRId64 ", update_every %" PRId64 ", weight %" PRId64 "\n",
                 tier,
                 (int64_t)qm->tiers[tier].db_first_time_s,
                 (int64_t)qm->tiers[tier].db_last_time_s,
@@ -1076,6 +1076,27 @@ int query_plan_unittest(void) {
 
         errors += query_plan_unittest_expect_best_tier(
             "50 percent tolerance includes exact threshold", &qm, 100, 400, 60, 1);
+    }
+
+    // scaled by QUERY_PLAN_POINTS_WEIGHT_SCALE, both of the next cases need weights above INT32_MAX
+    {
+        QUERY_METRIC qm = {0};
+        query_plan_unittest_set_tier(&qm, 0, 1, 10000, 1);
+        query_plan_unittest_set_tier(&qm, 1, 1, 10000, 10);
+        query_plan_unittest_set_tier(&qm, 2, 1, 10000, 3600);
+
+        errors += query_plan_unittest_expect_best_tier(
+            "window above 2147 seconds keeps tier densities apart", &qm, 1000, 3148, 300, 1);
+    }
+
+    {
+        QUERY_METRIC qm = {0};
+        query_plan_unittest_set_tier(&qm, 0, 1, 20000, 1);
+        query_plan_unittest_set_tier(&qm, 1, 1, 20000, 4);
+        query_plan_unittest_set_tier(&qm, 2, 1, 20000, 3600);
+
+        errors += query_plan_unittest_expect_best_tier(
+            "minimum acceptable points above 2147 rejects a sparser tier", &qm, 1000, 11000, 10000, 0);
     }
 
     {
