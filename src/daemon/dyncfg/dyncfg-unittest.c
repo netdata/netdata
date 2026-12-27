@@ -2655,6 +2655,19 @@ static void dyncfg_inline_live_unittest(void) {
     dyncfg_file_unittest_unlink(INLINE_LIVE_FILE);
     inline_live_test_expect(&t, update, "{\"v\":12}", DYNCFG_RESP_ACCEPTED, 1, "save after the other file is gone");
 
+#ifndef OS_WINDOWS
+    // a rejected Remove puts back a symlink, not its target
+    char target[PATH_MAX];
+    struct stat link_st;
+    snprintfz(target, sizeof(target), "%s/unittest-live-target", dir);
+    dyncfg_file_unittest_check(rename(file, target) == 0 && symlink("unittest-live-target", file) == 0, "symlink fixture");
+    t.reject = HTTP_RESP_BAD_REQUEST;
+    inline_live_test_expect(&t, remove, NULL, t.reject, 1, "a rejected Remove keeps a symlinked record");
+    t.reject = 0;
+    dyncfg_file_unittest_check(lstat(file, &link_st) == 0 && S_ISLNK(link_st.st_mode), "the record is still a symlink");
+    dyncfg_file_unittest_check(unlink(file) == 0 && rename(target, file) == 0, "undo the symlink fixture");
+#endif
+
     // the record cannot go back, because another file took its name
     t.reject = HTTP_RESP_BAD_REQUEST;
     t.during = inline_live_test_during_foreign_file;

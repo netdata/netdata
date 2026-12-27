@@ -287,11 +287,12 @@ static char *write_temporary(const char *target, const struct stat *old, const c
     return NULL;
 }
 
-// A new record must not replace a file that appeared meanwhile. rename()
-// replaces it, so it is only for storage without hard links.
-static bool publish_new(const char *tmp, const char *target) {
+// Gives a temporary file a name that must be free. rename() would replace a
+// file that appears after the check, so it is only for storage without hard
+// links. linkat() does not follow a record that is a symlink.
+static bool move_to_free_name(const char *tmp, const char *target) {
 #ifndef OS_WINDOWS
-    if(link(tmp, target) == 0) {
+    if(linkat(AT_FDCWD, tmp, AT_FDCWD, target, 0) == 0) {
         remove_temporary(tmp);
         return true;
     }
@@ -434,7 +435,7 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
     }
     else {
         if(edit->create) {
-            if(!publish_new(edit->tmp, edit->target))
+            if(!move_to_free_name(edit->tmp, edit->target))
                 ok = save_error("create", edit->target);
         }
         else if(os_rename(edit->tmp, edit->target) != 0)
@@ -469,7 +470,7 @@ static void inventory_block(const char *name) {
 bool dyncfg_file_abort(struct dyncfg_file_edit *edit) {
     bool ok = true;
     if(edit->remove) {
-        if(edit->tmp && (!name_is_free(edit->target) || os_rename(edit->tmp, edit->target) != 0)) {
+        if(edit->tmp && !move_to_free_name(edit->tmp, edit->target)) {
             nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot restore '%s', its content is in '%s'",
                    edit->target, edit->tmp);
             inventory_block(edit->name);
