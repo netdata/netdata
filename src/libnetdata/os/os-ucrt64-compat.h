@@ -680,6 +680,11 @@ typedef struct {
 #define lstat(path, buf) stat(path, buf)
 #endif
 
+// ── realpath() ── POSIX, absent from UCRT64 ──────────────────────────────────
+// Implemented in os.c: resolves symlinks and junctions of an existing path to an
+// absolute path with forward slashes, as the callers split it on '/'.
+char *realpath(const char *path, char *resolved_path);
+
 // ── struct rusage / getrusage() / RUSAGE_SELF ── POSIX resource usage, absent ─
 // <sys/resource.h> does not exist on UCRT64.  Return an all-zeros struct so
 // callers (e.g. apps.plugin CPU accounting) compile and produce zero-usage output

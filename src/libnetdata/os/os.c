@@ -163,6 +163,69 @@ int os_rename(const char *oldpath, const char *newpath) {
     return -1;
 }
 
+char *realpath(const char *path, char *resolved_path) {
+    if (!path || !*path) {
+        errno = path ? ENOENT : EINVAL;
+        return NULL;
+    }
+
+    // no prefix translation: the callers open() the same path, and the CRT does not translate it either
+    wchar_t *path_w = os_utf8_to_utf16_strdupz(path);
+    if (!path_w) {
+        errno = EINVAL;
+        return NULL;
+    }
+
+    // FILE_FLAG_BACKUP_SEMANTICS is needed to open directories
+    HANDLE handle = CreateFileW(path_w, FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD error = (handle == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    freez(path_w);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = nd_errno_from_win32(error);
+        return NULL;
+    }
+
+    wchar_t final_w[PATH_MAX + 8]; // the \\?\UNC\ prefix is removed below
+    DWORD length = GetFinalPathNameByHandleW(handle, final_w, _countof(final_w),
+                                             FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    error = length ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    if (!length || length >= _countof(final_w)) {
+        errno = length ? ENAMETOOLONG : nd_errno_from_win32(error);
+        return NULL;
+    }
+
+    // \\?\C:\dir -> C:\dir, \\?\UNC\server\share -> \\server\share
+    wchar_t *start = final_w;
+    if (!wcsncmp(start, L"\\\\?\\UNC\\", 8)) {
+        start += 6;
+        *start = L'\\';
+    }
+    else if (!wcsncmp(start, L"\\\\?\\", 4))
+        start += 4;
+
+    for (wchar_t *w = start; *w; w++)
+        if (*w == L'\\')
+            *w = L'/';
+
+    char utf8[PATH_MAX];
+    if (WideCharToMultiByte(CP_UTF8, 0, start, -1, utf8, sizeof(utf8), NULL, NULL) <= 0) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+
+    // like POSIX, the caller releases a returned allocation with free()
+    char *dst = resolved_path ? resolved_path : malloc(PATH_MAX);
+    if (!dst) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    memcpy(dst, utf8, strlen(utf8) + 1);
+    return dst;
+}
+
 // Build a protected (non-inheriting) security descriptor from a POSIX mode.
 //
 // SYSTEM and the local Administrators group always keep full access, so the
