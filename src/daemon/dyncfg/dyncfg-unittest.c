@@ -2469,8 +2469,11 @@ static void inline_live_test_remove_temporary_files(void) {
     DIR *dir = opendir(dyncfg_globals.dir);
     struct dirent *entry;
     while(dir && (entry = readdir(dir)))
-        if(strstartswith(entry->d_name, ".dyncfg-"))
-            dyncfg_file_unittest_unlink(entry->d_name);
+        if(strstartswith(entry->d_name, ".dyncfg-")) {
+            char path[PATH_MAX];
+            snprintfz(path, sizeof(path), "%s/%s", dyncfg_globals.dir, entry->d_name);
+            dyncfg_file_unittest_check(remove(path) == 0, "remove a temporary file");
+        }
     if(dir)
         closedir(dir);
 }
@@ -2608,14 +2611,17 @@ static void dyncfg_inline_live_unittest(void) {
     t.during = inline_live_test_during_unregister;
     inline_live_test_expect(&t, update, "{\"v\":10}", HTTP_RESP_SERVICE_UNAVAILABLE, 1, "the job was unregistered");
     dyncfg_status_unittest_check(!dyncfg_lookup(INLINE_LIVE_JOB), update, "a job without a record does not become an orphan");
+    dictionary_del(dyncfg_globals.nodes, INLINE_LIVE_JOB);
     t.reject = 0;
 
     // a directory under the name of the record
     inline_live_test_expect(&t, add, "{\"v\":11}", DYNCFG_RESP_ACCEPTED, 1, "Add before the last cases");
     inline_live_test_during_break(&t);
     code = inline_live_test_request(&t, remove, NULL);
-    dyncfg_status_unittest_check(code == failed && t.exists && rmdir(file) == 0 &&
-                                 dyncfg_save_unittest_temporary_files() == 0, remove, "Remove does not move a directory");
+    bool kept = rmdir(file) == 0;
+    dyncfg_status_unittest_check(code == failed && t.exists && kept && dyncfg_save_unittest_temporary_files() == 0,
+                                 remove, "Remove does not move a directory");
+    inline_live_test_remove_temporary_files();
     inline_live_test_reset(&t, &(struct inline_live_test){ .exists = true, .payload = "{\"v\":11}" });
     inline_live_test_expect(&t, update, "{\"v\":12}", DYNCFG_RESP_ACCEPTED, 1, "save after the repair");
 

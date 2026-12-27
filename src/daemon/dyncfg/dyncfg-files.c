@@ -20,6 +20,7 @@ static struct {
 struct file_owner {
     const char *id;
     const char *alias;
+    // Atomic after startup: IDs that escape to one name do not share a guard.
     bool unsafe;
     bool pending; // the name is reserved, but nothing is saved yet
 };
@@ -104,11 +105,11 @@ static bool file_target(const char *id, const char *canonical, char **name, bool
         return true;
 
     const struct file_owner *owner = dictionary_acquired_item_value(item);
-    bool safe = !owner->unsafe && !strcmp(owner->id, id);
+    bool safe = !__atomic_load_n(&owner->unsafe, __ATOMIC_RELAXED) && !strcmp(owner->id, id);
     if(safe && owner->alias) {
         const DICTIONARY_ITEM *alias = dictionary_get_and_acquire_item(inventory.paths, owner->alias);
         const struct file_owner *other = alias ? dictionary_acquired_item_value(alias) : NULL;
-        safe = other && !other->unsafe && !strcmp(other->id, id);
+        safe = other && !__atomic_load_n(&other->unsafe, __ATOMIC_RELAXED) && !strcmp(other->id, id);
         dictionary_acquired_item_release(inventory.paths, alias);
     }
     if(safe && name)
@@ -131,7 +132,7 @@ bool dyncfg_file_present(const char *id) {
     if(!item)
         return false;
     const struct file_owner *owner = dictionary_acquired_item_value(item);
-    bool present = !owner->pending && !strcmp(owner->id, id);
+    bool present = !__atomic_load_n(&owner->pending, __ATOMIC_RELAXED) && !strcmp(owner->id, id);
     dictionary_acquired_item_release(inventory.paths, item);
     return present;
 }
@@ -426,7 +427,7 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
             df->dyncfg.modified_ut = edit->modified_ut;
             struct file_owner *owner = edit->claimed ? dictionary_get(inventory.paths, edit->canonical) : NULL;
             if(owner)
-                owner->pending = false;
+                __atomic_store_n(&owner->pending, false, __ATOMIC_RELAXED);
         }
         else {
             remove_partial(edit->tmp);
@@ -441,7 +442,7 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
 static void inventory_block(const char *name) {
     struct file_owner *owner = inventory.paths && name ? dictionary_get(inventory.paths, name) : NULL;
     if(owner)
-        owner->unsafe = true;
+        __atomic_store_n(&owner->unsafe, true, __ATOMIC_RELAXED);
 }
 
 // False when a record that was moved aside could not be put back. What is now
