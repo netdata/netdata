@@ -654,7 +654,7 @@ int buffer_unittest(void) {
     // fragments starting at a deeper level close only what they opened
     for(int depth = 1; depth <= 2; depth++) {
         for(int anonymous = 0; anonymous <= 1; anonymous++) {
-            // leave valid nodes at the levels below the fragment
+            // the levels below the fragment are a mix of empty and left over nodes
             buffer_flush(wb);
             buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
             buffer_json_member_add_array(wb, "a");
@@ -669,11 +669,13 @@ int buffer_unittest(void) {
             buffer_json_add_array_item_uint64(wb, 1);
             buffer_json_finalize(wb);
             errors += buffer_expect(wb, anonymous ? "{\"o\":{\"a\":[1]}}" : "\"o\":{\"a\":[1]}");
+            errors += (wb->json.depth != -1);
         }
     }
 
 #ifndef NETDATA_INTERNAL_CHECKS
     // without an initialized document there is nothing to close (this is fatal with internal checks)
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     buffer_flush(wb);
     buffer_strcat(wb, "text");
     buffer_json_finalize(wb);
