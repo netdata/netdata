@@ -1708,6 +1708,9 @@ void web_client_process_request_from_web_server(struct web_client *w) {
 
         case HTTP_VALIDATION_TRANSFER_ENCODING:
 
+            // the URL has not been decoded, and a request without one is not logged
+            buffer_flush(w->url_as_received);
+            buffer_strcat(w->url_as_received, "unsupported transfer encoding");
             buffer_flush(w->response.data);
             buffer_strcat(w->response.data, "Transfer-Encoding is not supported in requests, use Content-Length.\r\n");
             w->response.code = HTTP_RESP_BAD_REQUEST;

@@ -388,6 +388,12 @@ int web_client_header_parsing_unittest(void)
                 "split transfer encoding case %zu: not rejected after a split at %zu bytes",
                 i,
                 first);
+            WEB_CLIENT_TEST(
+                !web_client_has_wait_receive(w) && w->header_parse_tries == 0 && w->header_parse_last_size == 0 &&
+                    w->header_parse_expected_size == 0,
+                "split transfer encoding case %zu: receive state was not reset after a split at %zu bytes",
+                i,
+                first);
         }
     }
 
