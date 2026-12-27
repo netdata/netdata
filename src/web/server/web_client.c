@@ -966,6 +966,24 @@ void web_client_add_data_response_headers(struct web_client *w) {
                   "Content-Security-Policy: sandbox\r\n");
 }
 
+// HTTP clients do not read a body after these statuses: anything sent after the header
+// would be taken as the beginning of the next response on the same connection
+static void web_client_drop_body_if_not_allowed(struct web_client *w) {
+    if(w->response.code != HTTP_RESP_NO_CONTENT &&
+       w->response.code != HTTP_RESP_RESET_CONTENT &&
+       w->response.code != HTTP_RESP_NOT_MODIFIED)
+        return;
+
+    buffer_flush(w->response.data);
+
+    // no body to compress or to send in chunks
+    w->response.zoutput = false;
+    web_client_flag_clear(w, WEB_CLIENT_CHUNKED_TRANSFER);
+
+    // the connection is closed after a response without a body
+    web_client_disable_keepalive(w);
+}
+
 void web_client_build_http_header(struct web_client *w) {
     if(unlikely(w->response.code != HTTP_RESP_OK))
         buffer_no_cacheable(w->response.data);
@@ -1660,6 +1678,7 @@ void web_client_process_request_from_web_server(struct web_client *w) {
 
     w->response.sent = 0;
 
+    web_client_drop_body_if_not_allowed(w);
     web_client_send_http_header(w);
 
     // enable sending immediately if we have data
