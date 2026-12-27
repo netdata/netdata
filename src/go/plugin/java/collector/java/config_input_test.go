@@ -10,7 +10,7 @@ import (
 )
 
 func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
-	validator := Creator().InputValidator
+	validator := Creator(nil).InputValidator
 	for name, input := range map[string]string{
 		"duplicate opt-in":    "live_instrumentation: false\nlive_instrumentation: true",
 		"duplicate include":   "include: '*'\ninclude: orders.jar",
@@ -50,6 +50,14 @@ func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
 		t.Run(name, func(t *testing.T) { require.Error(t, validator.ValidateFile([]byte(input))) })
 	}
 	require.Error(t, validator.ValidateJob([]byte("live_instrumentation: true"), "application/json"))
-	require.Error(t, validator.ValidateJob([]byte(`{"live_instrumentation":false,"live_instrumentation":true}`), "application/json"))
-	require.NoError(t, validator.ValidateFile([]byte("jobs: [{name: java, update_every: 1, live_instrumentation: true, include: '!billing*.jar *'}]")))
+	require.Error(
+		t,
+		validator.ValidateJob([]byte(`{"live_instrumentation":false,"live_instrumentation":true}`), "application/json"),
+	)
+	require.NoError(
+		t,
+		validator.ValidateFile(
+			[]byte("jobs: [{name: java, update_every: 1, live_instrumentation: true, include: '!billing*.jar *'}]"),
+		),
+	)
 }

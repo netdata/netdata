@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -65,18 +66,33 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env .
 	require.NoError(t, os.Mkdir(lib, 0700))
 	require.NoError(t, os.CopyFS(stock, os.DirFS("../../plugin/java/config")))
 	if liveFile {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "java/java.conf"), []byte("jobs:\n  - name: java\n    live_instrumentation: true\n"), 0600))
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(dir, "java/java.conf"),
+				[]byte("jobs:\n  - name: java\n    live_instrumentation: true\n"),
+				0600,
+			),
+		)
 	}
 	// Send QUIT before canceling the child. Bare EOF is a protocol failure.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonChild$")
-	cmd.Env = []string{"JAVA_TEST_DAEMON=1", "NETDATA_USER_CONFIG_DIR=" + dir, "NETDATA_STOCK_CONFIG_DIR=" + stock, "NETDATA_LIB_DIR=" + lib, "NETDATA_DYNCFG_RESTORE=" + restore}
+	cmd.Env = []string{
+		"JAVA_TEST_DAEMON=1",
+		"NETDATA_USER_CONFIG_DIR=" + dir,
+		"NETDATA_STOCK_CONFIG_DIR=" + stock,
+		"NETDATA_LIB_DIR=" + lib,
+		"NETDATA_DYNCFG_RESTORE=" + restore,
+	}
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	d := &testDaemon{in: in}
+	d := &testDaemon{
+		in: in,
+	}
 	cmd.Stdout = &d.out
 	cmd.Stderr = &d.stderr
 	require.NoError(t, cmd.Start())
@@ -163,13 +179,22 @@ func TestDaemonStockJob(t *testing.T) {
 	preview := d.request(t, "preview", job+"userconfig java", 200, live)
 	require.Contains(t, preview, "live_instrumentation: true")
 	require.Contains(t, preview, "orders*.jar")
-	d.request(t, "invalid", job+"update restore-v1 "+gen+" 3", 400, `{"live_instrumentation":false,"live_instrumentation":true}`)
+	d.request(
+		t,
+		"invalid",
+		job+"update restore-v1 "+gen+" 3",
+		400,
+		`{"live_instrumentation":false,"live_instrumentation":true}`,
+	)
 	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
 	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
 	require.NotContains(t, info, `"data"`)
-	table := d.request(t, "data", "java:applications", 200)
-	require.Contains(t, table, `"columns"`)
-	require.Contains(t, table, `"data":[]`)
+	// The table lists the JVMs of this host, which needs procfs.
+	if runtime.GOOS == "linux" {
+		table := d.request(t, "data", "java:applications", 200)
+		require.Contains(t, table, `"columns"`)
+		require.Contains(t, table, `"data":[`)
+	}
 	d.request(t, "post", "java:applications", 400, "")
 }
 
@@ -188,7 +213,13 @@ func TestDaemonBlocksInvalidSavedJob(t *testing.T) {
 	d := startDaemon(t, "1", true)
 	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
 	job := "config " + jobID + " "
-	d.request(t, "invalid", job+"restore "+gen+" 1 enabled saved", 422, `{"live_instrumentation":false,"live_instrumentation":true}`)
+	d.request(
+		t,
+		"invalid",
+		job+"restore "+gen+" 1 enabled saved",
+		422,
+		`{"live_instrumentation":false,"live_instrumentation":true}`,
+	)
 	d.request(t, "restart", job+"restart restore-v1 "+gen+" 2", 503)
 	require.NotContains(t, d.out.String(), "status running")
 }
@@ -215,11 +246,14 @@ func TestDaemonPreviewRoundTripsInclude(t *testing.T) {
 	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
 	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
 	// Unquoted, YAML would read the leading ! as a tag.
-	want := java.Config{LiveInstrumentation: true, Include: "!billing*.jar *"}
+	want := java.Config{
+		LiveInstrumentation: true,
+		Include:             "!billing*.jar *",
+	}
 	payload, err := json.Marshal(want)
 	require.NoError(t, err)
 	preview := d.request(t, "include", job+"userconfig java", 200, string(payload))
-	creator := java.Creator()
+	creator := java.Creator(nil)
 	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
 	var file struct {
 		Jobs []java.Config `yaml:"jobs"`

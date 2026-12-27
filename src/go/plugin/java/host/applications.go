@@ -1,39 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"cmp"
 	"slices"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
-type functionDeps struct {
-	collector *Collector
-}
-
-func (d functionDeps) Applications() ([]javafunc.Application, error) {
-	c := d.collector
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.LiveInstrumentation {
-		return nil, nil
+// Applications describes every JVM of the host, whether or not a job monitors it.
+func (h *Host) Applications() ([]javafunc.Application, error) {
+	if h.failed() {
+		return nil, ErrStopped
 	}
-	if c.listErr != nil {
-		return nil, c.listErr
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.listErr != nil {
+		return nil, h.listErr
 	}
 	observed := make(map[string]ingest.Application)
-	for _, app := range c.ingress.Snapshot(c.now(), sourceMaxAge) {
-		observed[app.Instance] = app
+	if h.registration != nil {
+		for _, app := range h.registration.ingress.Snapshot(h.sys.Now(), SourceMaxAge) {
+			observed[app.Instance] = app
+		}
 	}
-	rows := make([]javafunc.Application, 0, len(c.targets))
-	for id, target := range c.targets {
+	rows := make([]javafunc.Application, 0, len(h.targets))
+	for id, target := range h.targets {
 		instance := id.String()
 		row := javafunc.Application{
 			Name:       target.Application,
@@ -73,12 +69,4 @@ func exportStatus(outcome string, app ingest.Application) string {
 		return statusWaitingForData
 	}
 	return outcome
-}
-
-func javaFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
-	}
-	return c.funcRouter
 }

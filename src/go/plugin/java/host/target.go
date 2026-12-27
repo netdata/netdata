@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
 // targetState is what the applications Function shows for one JVM.
@@ -26,9 +25,10 @@ const (
 
 // Reasons not to monitor a JVM.
 const (
-	statusExcluded    = "Excluded"
-	statusUnsupported = "Unsupported"
-	statusUnverified  = "Unverified"
+	statusNotMonitored = "Not monitored"
+	statusExcluded     = "Excluded"
+	statusUnsupported  = "Unsupported"
+	statusUnverified   = "Unverified"
 )
 
 // Export activity of a JVM that may be loaded.
@@ -39,6 +39,7 @@ const (
 )
 
 const (
+	detailNoJob       = "The Java job is off or not running"
 	detailDeferred    = "Host monitoring limit reached"
 	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
 	detailExcluded    = "Not selected by the include setting"
@@ -51,33 +52,27 @@ func (t targetState) collectable() bool {
 	return t.MayBeLoaded && t.Status != statusExcluded && t.Status != statusUnsupported
 }
 
+// unmonitored describes a JVM while there is no registration.
+func unmonitored(p jvm.Process, mayBeLoaded bool) targetState {
+	t := targetState{
+		Process:     p,
+		Status:      statusNotMonitored,
+		Detail:      detailNoJob,
+		MayBeLoaded: mayBeLoaded,
+	}
+	if p.Reason != "" {
+		t.Status, t.Detail = statusUnsupported, p.Reason
+	}
+	return t
+}
+
 // setListError reports a changed cause once.
-func (c *Collector) setListError(err error) {
-	c.mu.Lock()
-	previous := c.listErr
-	c.listErr = err
-	c.mu.Unlock()
+func (h *Host) setListError(err error) {
+	h.mu.Lock()
+	previous := h.listErr
+	h.listErr = err
+	h.mu.Unlock()
 	if err != nil && (previous == nil || previous.Error() != err.Error()) {
-		c.Warningf("Java applications are not listed and no agent is loaded: %v", err)
+		h.log.Warningf("Java applications are not listed and no agent is loaded: %v", err)
 	}
-}
-
-// revoke refuses further exports and forgets what the JVM has reported. The
-// caller holds mu.
-func (c *Collector) revoke(id procfs.ID) {
-	instance := id.String()
-	c.ingress.Remove(instance)
-	delete(c.metrics.observed, instance)
-}
-
-// release revokes every JVM and clears the displayed state when the job stops.
-func (c *Collector) release() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, instance := range c.ingress.Instances() {
-		c.ingress.Remove(instance)
-	}
-	clear(c.metrics.observed)
-	clear(c.targets)
-	c.listErr = nil
 }

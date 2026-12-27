@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 )
 
 // poolRetirementExports is how many exports without pools prove that the last
 // one has closed. The producer exports every second.
-const poolRetirementExports = int(sourceMaxAge / time.Second)
+const poolRetirementExports = int(host.SourceMaxAge / time.Second)
 
 // writeCycle publishes one cycle. Omitting an entire chart allows the Agent to
 // interpolate through missing seconds on recovery. Emit gaps for each previously

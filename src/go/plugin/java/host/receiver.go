@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"compress/gzip"
@@ -25,9 +25,9 @@ const (
 	maxExportSize       = 384 << 10
 )
 
-func (c *Collector) newReceiverServer() *http.Server {
+func (reg *Registration) newReceiverServer() *http.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+protocol.MetricsPath, c.handleExport)
+	mux.HandleFunc("POST "+protocol.MetricsPath, reg.handleExport)
 	return &http.Server{
 		Handler:           mux,
 		ConnContext:       withAccount,
@@ -40,9 +40,9 @@ func (c *Collector) newReceiverServer() *http.Server {
 	}
 }
 
-func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
+func (reg *Registration) handleExport(w http.ResponseWriter, r *http.Request) {
 	// Recognize the JVM before reading anything else that the sender controls.
-	id, err := c.recognize(r)
+	id, err := reg.recognize(r)
 	if err != nil {
 		w.Header().Set("Connection", "close")
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -53,7 +53,7 @@ func (c *Collector) handleExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	response, ok := c.ingestExport(r, id, export)
+	response, ok := reg.ingestExport(r, id, export)
 	if !ok {
 		http.Error(w, "Java process no longer monitored", http.StatusForbidden)
 		return
@@ -68,28 +68,29 @@ var errUnrecognized = errors.New("unrecognized Java process")
 // recognize returns the JVM that sent the request. The kernel names the account
 // that owns the connection, and procfs confirms that this account runs the
 // reported process. The marker proves that Netdata loaded the agent into it.
-func (c *Collector) recognize(r *http.Request) (procfs.ID, error) {
+func (reg *Registration) recognize(r *http.Request) (procfs.ID, error) {
+	h := reg.host
 	id, ok := procfs.ParseID(r.Header.Get(protocol.ProcessHeader))
 	if !ok {
 		return procfs.ID{}, errUnrecognized
 	}
 	account := r.Context().Value(accountKey{}).(uint32)
-	status, err := procfs.ReadStatus(procfs.Path(c.procDir, id.PID, ""))
+	status, err := procfs.ReadStatus(procfs.Path(h.sys.ProcDir, id.PID, ""))
 	if err != nil || status.Mixed || status.UID != account {
 		return procfs.ID{}, errUnrecognized
 	}
 	// Read after the account. The marked process existed before the request, so
 	// the account belongs to it when it still exists now.
-	if start, err := procfs.StartTime(c.procDir, id.PID); err != nil || start != id.StartTime {
+	if start, err := procfs.StartTime(h.sys.ProcDir, id.PID); err != nil || start != id.StartTime {
 		return procfs.ID{}, errUnrecognized
 	}
-	if marked, err := marker.Exists(c.markerDir, id); err != nil || !marked {
+	if marked, err := marker.Exists(h.sys.MarkerDir, id); err != nil || !marked {
 		return procfs.ID{}, errUnrecognized
 	}
-	c.mu.Lock()
-	admitted := c.ingress.Admitted(id.String())
-	c.mu.Unlock()
-	if !admitted && !c.adopt(id) {
+	h.mu.Lock()
+	admitted := reg.ingress.Admitted(id.String())
+	h.mu.Unlock()
+	if !admitted && !reg.adopt(id) {
 		return procfs.ID{}, errUnrecognized
 	}
 	return id, nil
@@ -97,24 +98,29 @@ func (c *Collector) recognize(r *http.Request) (procfs.ID, error) {
 
 // ownsMarkedJVM reports whether any export of this account can be accepted. It
 // reads the markers, because clients can connect before the first list.
-func (c *Collector) ownsMarkedJVM(account uint32) bool {
-	marked, err := marker.Living(c.procDir, c.markerDir)
+func (h *Host) ownsMarkedJVM(account uint32) bool {
+	marked, err := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
 	return err == nil && slices.ContainsFunc(marked, func(id procfs.ID) bool {
-		status, err := procfs.ReadStatus(procfs.Path(c.procDir, id.PID, ""))
+		status, err := procfs.ReadStatus(procfs.Path(h.sys.ProcDir, id.PID, ""))
 		return err == nil && status.UID == account
 	})
 }
 
 // adopt admits a JVM that was loaded before this job started, without waiting
 // for the next list of processes. Its application name comes from procfs.
-func (c *Collector) adopt(id procfs.ID) bool {
-	p, err := jvm.Inspect(c.procDir, id.PID)
-	if err != nil || p == nil || p.ID != id || !p.Eligible || !c.selects(*p) {
+func (reg *Registration) adopt(id procfs.ID) bool {
+	h := reg.host
+	p, err := jvm.Inspect(h.sys.ProcDir, id.PID)
+	if err != nil || p == nil || p.ID != id || !p.Eligible || !reg.selects(p.Application) {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.ingress.Restore(id.String(), p.Application)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.registration != reg {
+		// The job has ended while the request was being checked.
+		return false
+	}
+	reg.ingress.Restore(id.String(), p.Application)
 	return true
 }
 
@@ -150,19 +156,20 @@ func decodeExport(w http.ResponseWriter, r *http.Request) (*collectorv1.ExportMe
 
 // ingestExport stores the export and prepares the reply. It fails when the
 // admission ended while the request was being read.
-func (c *Collector) ingestExport(
+func (reg *Registration) ingestExport(
 	r *http.Request,
 	id procfs.ID,
 	export *collectorv1.ExportMetricsServiceRequest,
 ) (*collectorv1.ExportMetricsServiceResponse, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	h := reg.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	instance := id.String()
-	if !c.ingress.Admitted(instance) || r.Context().Err() != nil {
+	if !reg.ingress.Admitted(instance) || r.Context().Err() != nil {
 		return nil, false
 	}
 	response := &collectorv1.ExportMetricsServiceResponse{}
-	if result, err := c.ingress.Ingest(instance, export, c.now()); err != nil {
+	if result, err := reg.ingress.Ingest(instance, export, h.sys.Now()); err != nil {
 		response.PartialSuccess = &collectorv1.ExportMetricsPartialSuccess{
 			RejectedDataPoints: int64(result.Rejected),
 			ErrorMessage:       "Unsupported or invalid Java metric data",

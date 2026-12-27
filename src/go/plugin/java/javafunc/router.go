@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package javafunc serves the Java applications Function from the collector's
-// current state. It never triggers discovery or attachment.
+// Package javafunc serves the Java applications Function from the current state
+// of the host part. It never triggers a list or an attachment.
 package javafunc
 
 import (
@@ -29,13 +29,22 @@ type router struct {
 	deps Deps
 }
 
-func NewRouter(deps Deps) funcapi.RawMethodHandler {
+// Provider makes the Function available with or without a job.
+func Provider(deps Deps) funcapi.ProcessFunctionProvider {
+	return funcapi.ProcessFunctionProvider{
+		ID:         "java",
+		Functions:  methods,
+		NewHandler: func() funcapi.MethodHandler { return newRouter(deps) },
+	}
+}
+
+func newRouter(deps Deps) funcapi.RawMethodHandler {
 	return &router{
 		deps: deps,
 	}
 }
 
-func Methods() []funcapi.FunctionConfig {
+func methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		{
 			ID:           methodApplications,

@@ -8,23 +8,17 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
 type Config struct {
 	LiveInstrumentation bool   `yaml:"live_instrumentation" json:"live_instrumentation"`
-	Include             string `yaml:"include" json:"include"`
+	Include             string `yaml:"include"              json:"include"`
 }
 
 func defaultConfig() *Config {
 	return &Config{
 		Include: "*",
 	}
-}
-
-// selects reports whether the job may monitor this JVM.
-func (c *Collector) selects(p jvm.Process) bool {
-	return c.LiveInstrumentation && c.included.MatchString(p.Application)
 }
 
 // parseInclude refuses patterns that can never select an application.

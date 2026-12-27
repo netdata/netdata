@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //go:build linux || darwin
 
-package java
+package host
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -60,10 +61,10 @@ func TestAttachWithHelper(t *testing.T) {
 	defer cancel()
 	require.Equal(t, protocol.AttachResult{
 		Status: protocol.Attached,
-		Detail: testApplication,
+		Detail: fakehost.Application,
 	}, attachWithHelper(ctx, protocol.AttachRequest{
 		PID:         answeredPID,
-		Application: testApplication,
+		Application: fakehost.Application,
 	}))
 
 	done := make(chan protocol.AttachResult, 1)

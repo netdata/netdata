@@ -14,14 +14,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/pkg/safewriter"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -61,13 +65,19 @@ func main() {
 		return
 	}
 
+	// The host part outlives jobs and restarts of the job manager.
+	javaHost := host.New(host.LocalSystem())
 	a := agent.New(agent.Config{
 		Name:                executable.Name,
 		PluginConfigDir:     pluginconfig.ConfigDir(),
 		CollectorsConfigDir: pluginconfig.CollectorsDir(),
 		VarLibDir:           pluginconfig.VarLibDir(),
-		ModuleRegistry:      collectorapi.Registry{"java": java.Creator()},
-		RunModePolicy:       policy.Agent(false),
+		ModuleRegistry: collectorapi.Registry{
+			"java": java.Creator(javaHost),
+		},
+		ProcessFunctions: []funcapi.ProcessFunctionProvider{javafunc.Provider(javaHost)},
+		Services:         []composition.ProcessService{javaHost},
+		RunModePolicy:    policy.Agent(false),
 		DiscoveryProviders: []discovery.ProviderFactory{
 			discoveryproviders.File(),
 			discoveryproviders.Dummy(),

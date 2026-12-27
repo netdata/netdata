@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package host owns what exists once per host, whatever the job says: the list of
+// JVMs, the receiver, the agent loads with their limit and the data of the
+// applications Function. It knows neither job settings nor charts.
+package host
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+)
+
+// SourceMaxAge is how long after its export a JVM still counts as reporting.
+const SourceMaxAge = 5 * time.Second
+
+// ErrStopped reports that the host part ended without a request. Only a new
+// process starts it again.
+var ErrStopped = errors.New("Java monitoring has stopped after an internal error, restart Netdata")
+
+// System is what the host part uses of the operating system.
+type System struct {
+	ProcDir   string
+	MarkerDir string
+	Now       func() time.Time
+	// Interval separates two lists, and two attempts to open a failed receiver.
+	Interval time.Duration
+	Listen   func(network, address string) (net.Listener, error)
+	// NewPeerLookup fails when the kernel cannot name the owner of a connection.
+	NewPeerLookup func() (peercred.Lookup, error)
+	// Attach loads the agent into one JVM.
+	Attach func(context.Context, protocol.AttachRequest) protocol.AttachResult
+}
+
+// LocalSystem is the host that the plugin runs on.
+func LocalSystem() System {
+	return System{
+		ProcDir:       procfs.Root,
+		MarkerDir:     marker.Dir,
+		Now:           time.Now,
+		Interval:      time.Minute,
+		Listen:        listenReserved,
+		NewPeerLookup: peercred.New,
+		Attach:        attachWithHelper,
+	}
+}
+
+// Host is a process service. It works before Run starts and after it has ended,
+// but then lists no JVMs.
+type Host struct {
+	log *logger.Logger
+	sys System
+	// listNow requests a list before the next one is due.
+	listNow chan struct{}
+	// stopped is closed when Run ends without a request.
+	stopped chan struct{}
+
+	// loads keeps a list from missing a load that starts or ends meanwhile. It
+	// guards the attempts and the queue of the registration.
+	loads sync.Mutex
+
+	// Admission, removal, new observations and the displayed state share one
+	// commit boundary. mu guards everything below.
+	mu           sync.Mutex
+	registration *Registration
+	targets      map[procfs.ID]targetState
+	// listErr is the reason why targets are not up to date.
+	listErr error
+}
+
+func New(sys System) *Host {
+	return &Host{
+		log:     logger.New().With("component", "java host"),
+		sys:     sys,
+		listNow: make(chan struct{}, 1),
+		stopped: make(chan struct{}),
+		targets: make(map[procfs.ID]targetState),
+	}
+}
+
+// Run lists the JVMs until ctx ends.
+func (h *Host) Run(ctx context.Context) {
+	defer func() {
+		// The framework recovers from a panic, but never calls Run again.
+		if ctx.Err() == nil {
+			close(h.stopped)
+		}
+	}()
+	nextList := time.NewTimer(0)
+	defer nextList.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.listNow:
+		case <-nextList.C:
+		}
+		h.refresh(ctx)
+		nextList.Reset(h.sys.Interval)
+	}
+}
+
+func (h *Host) requestList() {
+	select {
+	case h.listNow <- struct{}{}:
+	default:
+	}
+}
+
+// failed reports whether Run has ended without a request.
+func (h *Host) failed() bool {
+	select {
+	case <-h.stopped:
+		return true
+	default:
+		return false
+	}
+}

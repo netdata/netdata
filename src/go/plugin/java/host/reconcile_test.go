@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"testing"
@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
@@ -25,7 +26,8 @@ func TestRefreshDescribesJVM(t *testing.T) {
 		marked  bool
 		agent   bool
 		attempt protocol.AttachResult
-		change  func(*host, *Collector)
+		selects func(string) bool
+		change  func(*fakehost.Host)
 
 		status   string
 		detail   string
@@ -59,150 +61,165 @@ func TestRefreshDescribesJVM(t *testing.T) {
 			status: protocol.Attached, restart: true, admitted: true,
 		},
 		"excluded": {
-			change: func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
-			status: statusExcluded, detail: detailExcluded,
+			selects: nothing,
+			status:  statusExcluded, detail: detailExcluded,
 		},
 		"excluded after a load": {
 			marked: true, agent: true,
-			change: func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
-			status: statusExcluded, detail: detailExcluded, restart: true,
+			selects: nothing,
+			status:  statusExcluded, detail: detailExcluded, restart: true,
 		},
 		"excluded after a load and without its marker": {
 			attempt: outcome(protocol.Attached),
-			change:  func(_ *host, c *Collector) { c.Include = "!" + testApplication + " *" },
+			selects: nothing,
 			status:  statusExcluded, detail: detailExcluded, restart: true,
 		},
 		"unsupported": {
 			marked: true, agent: true,
-			change: func(h *host, _ *Collector) { h.proc.WriteOf(h.jvm.PID, "status", fakeproc.Status(0, 0)) },
+			change: func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0)) },
 			status: statusUnsupported, detail: "Root-owned JVMs are unsupported", restart: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHost(t)
-			c := h.collector()
+			f, h := newHost(t)
 			if test.marked {
-				h.mark(h.jvm.ID)
+				f.Mark(f.JVM.ID)
 			}
 			if test.agent {
-				h.proc.StartAgent(h.jvm.PID)
+				f.Proc.StartAgent(f.JVM.PID)
 			}
 			if test.change != nil {
-				test.change(h, c)
+				test.change(f)
 			}
-			require.NoError(t, c.Init(t.Context()))
-			tried := make(attempts)
+			if test.selects == nil {
+				test.selects = everything
+			}
+			reg := enroll(h, test.selects)
 			if test.attempt.Status != "" {
-				tried[h.jvm.ID] = test.attempt
+				reg.tried[f.JVM.ID] = test.attempt
 			}
-			pending := c.refresh(t.Context(), tried)
+			h.refresh(t.Context())
 
-			require.Len(t, c.targets, 1)
-			got := c.targets[h.jvm.ID]
+			require.Len(t, h.targets, 1)
+			got := h.targets[f.JVM.ID]
 			assert.Equal(t, targetState{
 				Process:     got.Process,
 				Status:      test.status,
 				Detail:      test.detail,
 				MayBeLoaded: test.restart,
 			}, got)
-			assert.Equal(t, h.jvm.ID, got.ID)
-			assert.Equal(t, test.admitted, c.ingress.Admitted(testInstance))
+			assert.Equal(t, f.JVM.ID, got.ID)
+			assert.Equal(t, test.admitted, reg.ingress.Admitted(fakehost.Instance))
 			if test.pending {
-				assert.Equal(t, []jvm.Process{h.jvm}, pending)
+				assert.Equal(t, []jvm.Process{f.JVM}, reg.pending)
 			} else {
-				assert.Empty(t, pending)
+				assert.Empty(t, reg.pending)
 			}
 		})
 	}
 }
 
 func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	c := h.collector()
-	tried := make(attempts)
-	require.Empty(t, c.refresh(t.Context(), tried))
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	reg := enroll(h, everything)
+	h.refresh(t.Context())
+	require.Empty(t, reg.pending)
 
 	// Still running, but not recognizable as a JVM.
-	h.proc.WriteOf(h.jvm.PID, "comm", "renamed\n")
-	require.Empty(t, c.refresh(t.Context(), tried))
+	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")
+	h.refresh(t.Context())
+	require.Empty(t, reg.pending)
 	assert.Equal(t, targetState{
-		Process:     h.jvm,
+		Process:     f.JVM,
 		Status:      statusUnverified,
 		Detail:      detailMissing,
 		MayBeLoaded: true,
-	}, c.targets[h.jvm.ID])
-	assert.True(t, c.ingress.Admitted(testInstance))
+	}, h.targets[f.JVM.ID])
+	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
 	// A failed list proves nothing.
-	h.proc.Remove(h.jvm.PID)
-	h.proc.Remove(1)
-	require.Empty(t, c.refresh(t.Context(), tried))
-	assert.True(t, c.ingress.Admitted(testInstance))
+	f.Proc.Remove(f.JVM.PID)
+	f.Proc.Remove(1)
+	h.refresh(t.Context())
+	require.Empty(t, reg.pending)
+	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
-	h.proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
-	require.Empty(t, c.refresh(t.Context(), tried))
-	assert.Empty(t, c.targets)
-	assert.Empty(t, c.ingress.Instances())
+	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+	h.refresh(t.Context())
+	require.Empty(t, reg.pending)
+	assert.Empty(t, h.targets)
+	assert.Empty(t, reg.ingress.Instances())
 }
 
 func TestMarkedProcessThatWasNeverListed(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	h.proc.WriteOf(h.jvm.PID, "comm", "renamed\n")
-	for include, want := range map[string]targetState{
-		"*":             {Status: statusUnverified, Detail: detailMissing},
-		testApplication: {Status: statusExcluded, Detail: detailExcluded},
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")
+	for name, test := range map[string]struct {
+		selects func(string) bool
+		want    targetState
+	}{
+		"every application": {selects: everything, want: targetState{
+			Status: statusUnverified,
+			Detail: detailMissing,
+		}},
+		"no application": {selects: nothing, want: targetState{
+			Status: statusExcluded,
+			Detail: detailExcluded,
+		}},
 	} {
-		c := h.collector()
-		c.Include = include
-		require.NoError(t, c.Init(t.Context()))
-		require.Empty(t, c.refresh(t.Context(), make(attempts)))
+		reg := enroll(h, test.selects)
+		clear(h.targets)
+		h.refresh(t.Context())
+		require.Empty(t, reg.pending)
+		want := test.want
 		want.Process = jvm.Process{
-			ID:          h.jvm.ID,
+			ID:          f.JVM.ID,
 			Application: jvm.UnnamedApplication,
 		}
 		want.MayBeLoaded = true
-		assert.Equal(t, map[procfs.ID]targetState{h.jvm.ID: want}, c.targets)
-		assert.Empty(t, c.ingress.Instances(), "only its own export can identify the application")
+		assert.Equal(t, map[procfs.ID]targetState{f.JVM.ID: want}, h.targets, name)
+		assert.Empty(t, reg.ingress.Instances(), "only its own export can identify the application")
 	}
 }
 
 func TestReusedPIDStartsAnew(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	c := h.collector()
-	tried := make(attempts)
-	require.Empty(t, c.refresh(t.Context(), tried))
-	require.True(t, c.ingress.Admitted(testInstance))
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	reg := enroll(h, everything)
+	h.refresh(t.Context())
+	require.Empty(t, reg.pending)
+	require.True(t, reg.ingress.Admitted(fakehost.Instance))
 
-	h.proc.Remove(h.jvm.PID)
-	next := h.jvm
+	f.Proc.Remove(f.JVM.PID)
+	next := f.JVM
 	next.StartTime--
-	h.proc.Add(next)
-	require.Equal(t, []jvm.Process{next}, c.refresh(t.Context(), tried))
-	require.Len(t, c.targets, 1)
-	require.Empty(t, c.ingress.Instances())
+	f.Proc.Add(next)
+	h.refresh(t.Context())
+	require.Equal(t, []jvm.Process{next}, reg.pending)
+	require.Len(t, h.targets, 1)
+	require.Empty(t, reg.ingress.Instances())
 }
 
 func TestLoadedPIDs(t *testing.T) {
-	h := newHost(t)
-	unmarked := fakeproc.JVM(fakeproc.PID+1, testAccount, testApplication)
-	h.proc.Add(unmarked)
-	h.proc.StartAgent(unmarked.PID)
-	unconfirmed := fakeproc.JVM(fakeproc.PID+2, testAccount, testApplication)
-	h.proc.Add(unconfirmed)
-	h.mark(unconfirmed.ID)
-	exited := fakeproc.JVM(fakeproc.PID+3, testAccount, testApplication)
-	h.mark(exited.ID)
+	f, _ := newHost(t)
+	unmarked := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.Application)
+	f.Proc.Add(unmarked)
+	f.Proc.StartAgent(unmarked.PID)
+	unconfirmed := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.Application)
+	f.Proc.Add(unconfirmed)
+	f.Mark(unconfirmed.ID)
+	exited := fakeproc.JVM(fakeproc.PID+3, fakehost.Account, fakehost.Application)
+	f.Mark(exited.ID)
 
-	pids, err := loadedPIDs(t.Context(), h.proc.Dir, h.markers)
+	pids, err := loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)
 	require.NoError(t, err)
 	require.Equal(t, []int{unmarked.PID, unconfirmed.PID}, pids)
 
-	_, err = loadedPIDs(t.Context(), h.proc.Dir, h.proc.Dir+"/uptime")
+	_, err = loadedPIDs(t.Context(), f.Proc.Dir, f.Proc.Dir+"/uptime")
 	require.ErrorContains(t, err, "cannot read the Java load history")
-	h.proc.Remove(1)
-	_, err = loadedPIDs(t.Context(), h.proc.Dir, h.markers)
+	f.Proc.Remove(1)
+	_, err = loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)
 	require.ErrorIs(t, err, jvm.ErrHidden)
 }
