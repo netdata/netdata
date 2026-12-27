@@ -304,7 +304,12 @@ void query_target_release(QUERY_TARGET *qt) {
     // consumed by idle pool entries and get every later query rejected. So a target
     // that grew large gives its arrays back instead of hoarding them; only modest
     // ones are worth keeping hot.
-    if(query_target_memory_bytes(qt) > QUERY_TARGET_POOL_MAX_RETAINED_BYTES)
+    //
+    // A target the budget refused gives its arrays back too, whatever their size:
+    // with a small configured budget, even modest pooled arrays can be enough to
+    // get the next small query refused.
+    if(qt->internal.cancelled == QUERY_TARGET_CANCEL_OUT_OF_MEMORY ||
+       query_target_memory_bytes(qt) > QUERY_TARGET_POOL_MAX_RETAINED_BYTES)
         query_target_free_arrays(qt);
 
     if (qt->internal.queries > 1000) {
