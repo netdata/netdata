@@ -38,7 +38,6 @@ pacman -S --noconfirm --needed \
     mingw64/mingw-w64-x86_64-go \
     mingw64/mingw-w64-x86_64-libuv \
     mingw64/mingw-w64-x86_64-lz4 \
-    mingw64/mingw-w64-x86_64-nsis \
     mingw64/mingw-w64-x86_64-openssl \
     mingw64/mingw-w64-x86_64-pcre2 \
     mingw64/mingw-w64-x86_64-zlib \
