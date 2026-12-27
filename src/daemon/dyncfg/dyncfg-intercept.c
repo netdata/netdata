@@ -42,12 +42,12 @@ ENUM_STR_MAP_DEFINE(DYNCFG_CMDS) = {
 
 ENUM_STR_DEFINE_FUNCTIONS(DYNCFG_CMDS, DYNCFG_CMD_NONE, "none");
 
-static void dyncfg_log_user_action(DYNCFG *df, struct dyncfg_call *dc) {
+static void dyncfg_log_user_action(DYNCFG_TYPE config_type, struct dyncfg_call *dc) {
     if(dc->cmd == DYNCFG_CMD_USERCONFIG || dc->cmd == DYNCFG_CMD_GET || dc->cmd == DYNCFG_CMD_SCHEMA)
         return;
 
     const char *type;
-    switch(df->type) {
+    switch(config_type) {
         default:
         case DYNCFG_TYPE_SINGLE:
             type = "on";
@@ -236,6 +236,15 @@ static int dyncfg_complete_add(DYNCFG *parent, struct dyncfg_call *dc, BUFFER *w
 static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, struct dyncfg_delivery **delivery) {
     CLEAN_DYNCFG_GUARD guard = dyncfg_lock(dc->child ? dc->child : dc->id);
     DYNCFG *df = dyncfg_lookup(dc->id);
+    if(!df && dc->cmd == DYNCFG_CMD_REMOVE && dc->sync_result && !dc->binding && DYNCFG_RESP_SUCCESS(code)) {
+        // An inline handler unregisters the job it removes. Without a saved
+        // record that already dropped the node. A failed first save can still
+        // leave a file behind, which would restore the job on restart.
+        if(!dyncfg_file_delete(dc->id))
+            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
+        dyncfg_log_user_action(DYNCFG_TYPE_JOB, dc);
+        return code;
+    }
     DYNCFG *parent = df ? dyncfg_parent(df) : NULL;
     if(!df || df->registration.binding != dc->binding ||
        (df->registration.parent && (!parent || parent->registration.binding != df->registration.parent)) ||
@@ -245,7 +254,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
     if(dc->cmd == DYNCFG_CMD_ADD) {
         code = dyncfg_complete_add(df, dc, wb, code, delivery);
         if(DYNCFG_RESP_SUCCESS(code))
-            dyncfg_log_user_action(df, dc);
+            dyncfg_log_user_action(df->type, dc);
         return code;
     }
 
@@ -289,7 +298,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
         }
         else if(dc->cmd == DYNCFG_CMD_REMOVE) {
             if(dyncfg_file_delete(dc->id)) {
-                dyncfg_log_user_action(df, dc);
+                dyncfg_log_user_action(df->type, dc);
                 RRDHOST *host = dyncfg_rrdhost(df);
                 if(host && dc->binding)
                     nrpc_method_unregister(rrdhost_nrpc_owner(host), string2str(df->function), NRPC_SOURCE_DAEMON);
@@ -303,7 +312,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
             df->dyncfg.user_disabled = old_disabled;
             code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not save configuration");
         }
-        dyncfg_log_user_action(df, dc);
+        dyncfg_log_user_action(df->type, dc);
     }
     if(dc->binding) {
         r->mutation = DYNCFG_CMD_NONE;
@@ -742,7 +751,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
                     };
                     uuid_copy(dc.transaction.uuid, *req->call_id);
 
-                    dyncfg_log_user_action(df, &dc);
+                    dyncfg_log_user_action(df->type, &dc);
                 }
             }
 

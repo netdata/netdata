@@ -1115,6 +1115,114 @@ static void dyncfg_inline_save_unittest(void) {
     dyncfg_file_unittest_remove(id);
 }
 
+// Like health: Add registers the job and Remove unregisters it, both before
+// the edit completes.
+struct inline_remove_test {
+    struct inline_test_state state; // inline_test_call() resets it
+    int remove_code;
+    bool keep_node;
+};
+
+static int inline_remove_test_handler(const char *transaction __maybe_unused, const char *id, DYNCFG_CMDS cmd,
+                                      const char *name, BUFFER *payload __maybe_unused, usec_t *stop __maybe_unused,
+                                      bool *cancelled __maybe_unused, BUFFER *wb, HTTP_ACCESS access __maybe_unused,
+                                      const char *source __maybe_unused, void *data);
+
+static void inline_remove_test_register(struct inline_remove_test *t, const char *id, DYNCFG_TYPE type) {
+    bool job = type == DYNCFG_TYPE_JOB;
+    dyncfg_add(&(struct dyncfg_add_inline_spec){
+        .host = localhost, .id = id, .path = "/unittests", .status = DYNCFG_STATUS_ACCEPTED, .type = type,
+        .source_type = job ? DYNCFG_SOURCE_TYPE_DYNCFG : DYNCFG_SOURCE_TYPE_INTERNAL, .source = "fixture",
+        .cmds = job ? DYNCFG_CMD_UPDATE | DYNCFG_CMD_REMOVE : DYNCFG_CMD_ADD,
+        .view_access = HTTP_ACCESS_NONE, .edit_access = HTTP_ACCESS_NONE,
+        .cb = inline_remove_test_handler, .data = t,
+    });
+}
+
+static int inline_remove_test_handler(const char *transaction __maybe_unused, const char *id, DYNCFG_CMDS cmd,
+                                      const char *name, BUFFER *payload __maybe_unused, usec_t *stop __maybe_unused,
+                                      bool *cancelled __maybe_unused, BUFFER *wb, HTTP_ACCESS access __maybe_unused,
+                                      const char *source __maybe_unused, void *data) {
+    struct inline_remove_test *t = data;
+    t->state.calls++;
+
+    if(cmd == DYNCFG_CMD_ADD) {
+        char job[256];
+        snprintfz(job, sizeof(job), "%s:%s", id, name);
+        inline_remove_test_register(t, job, DYNCFG_TYPE_JOB);
+        return dyncfg_default_response(wb, DYNCFG_RESP_ACCEPTED, "");
+    }
+
+    if(!t->keep_node)
+        dyncfg_del(localhost, id);
+    return dyncfg_default_response(wb, t->remove_code, "");
+}
+
+static void dyncfg_inline_remove_unittest(void) {
+    const char *id = "unittest:inline_remove";
+    const char *job = "unittest:inline_remove:job";
+    const char *name = "unittest%3Ainline_remove%3Ajob.dyncfg";
+    const char *add = "config unittest:inline_remove add job";
+    const char *remove = "config unittest:inline_remove:job remove";
+    struct inline_remove_test t = { .remove_code = HTTP_RESP_OK };
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    buffer_strcat(payload, "{}");
+    payload->content_type = CT_APPLICATION_JSON;
+    inline_remove_test_register(&t, id, DYNCFG_TYPE_TEMPLATE);
+
+    const char *dir = dyncfg_globals.dir;
+    char missing[PATH_MAX], file[PATH_MAX];
+    snprintfz(missing, sizeof(missing), "%s/missing", dir);
+    snprintfz(file, sizeof(file), "%s/%s", dir, name);
+
+    // The first save fails, so the job is listed without a saved record.
+    dyncfg_globals.dir = missing;
+    inline_test_call(&t.state, add, payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    dyncfg_globals.dir = dir;
+    DYNCFG *df = dyncfg_lookup(job);
+    dyncfg_status_unittest_check(df && df->current.status == DYNCFG_STATUS_INCOMPLETE && !dyncfg_file_present(job),
+                                 job, "a failed first save leaves an incomplete job");
+
+    t.keep_node = true;
+    t.remove_code = HTTP_RESP_BAD_REQUEST;
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_BAD_REQUEST, 1);
+    dyncfg_status_unittest_check(dyncfg_lookup(job) != NULL, job, "a rejected Remove keeps the job");
+
+    t.keep_node = false;
+    t.remove_code = HTTP_RESP_OK;
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_OK, 1);
+    dyncfg_status_unittest_check(!dyncfg_lookup(job), job, "Remove deletes an unsaved job");
+
+    // A handler that fails after its node is gone did not complete the Remove.
+    inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
+    t.remove_code = HTTP_RESP_INTERNAL_SERVER_ERROR;
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 1);
+
+    // A file that a failed save left behind is not ours to delete, and it can
+    // restore the job on restart.
+    inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
+    t.remove_code = HTTP_RESP_OK;
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(name, "leftover", 8), "leftover fixture");
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    dyncfg_file_unittest_check(dyncfg_file_unittest_matches(name, "leftover"), "Remove keeps an untracked file");
+    dyncfg_file_unittest_unlink(name);
+
+    // A saved record that cannot be deleted still fails the Remove.
+    t.remove_code = HTTP_RESP_OK;
+    inline_test_call(&t.state, add, payload, DYNCFG_RESP_ACCEPTED, 1);
+    dyncfg_globals.dir = file;
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    dyncfg_globals.dir = dir;
+    dyncfg_status_unittest_check(dyncfg_file_present(job), job, "a failed deletion keeps the saved record");
+
+    // With the storage back, Remove deletes both the record and the job.
+    inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_OK, 1);
+    dyncfg_status_unittest_check(!dyncfg_lookup(job) && !dyncfg_file_present(job), job, "Remove deletes a saved job");
+
+    dyncfg_del(localhost, id);
+}
+
 // Hold real nRPC completions at the plugin boundary. These tests can reorder
 // registration, health and results without relying on scheduler timing.
 struct restore_test_reply {
@@ -2241,6 +2349,7 @@ int dyncfg_unittest(void) {
     dyncfg_save_unittest();
     dyncfg_status_unittest();
     dyncfg_inline_save_unittest();
+    dyncfg_inline_remove_unittest();
     dyncfg_loaded_access_unittest();
     dyncfg_legacy_single_unittest();
     dyncfg_restore_scan_unittest();
