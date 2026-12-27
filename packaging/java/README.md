@@ -56,8 +56,9 @@ following.
   license and embedded `META-INF/licenses` report.
 - Run `python3 packaging/installer/tests/test_java_delivery.py -v` on Linux. Verify a fresh source installation leaves
   monitoring off. Repeat live monitoring tests with isolated applications.
-- Replace `java.plugin` with a copy of the same version during collection. Check that restarting Netdata restores
-  application metrics without a second agent load in the running JVM.
+- Replace `java.plugin` with a copy of the same version during collection. A copy loses the file capability, so grant it
+  again with `setcap cap_net_bind_service=p`. Check that restarting Netdata restores application metrics without a
+  second agent load in the running JVM.
 
 ## Running the standalone Java tests
 

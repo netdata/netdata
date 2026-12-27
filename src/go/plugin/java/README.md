@@ -55,8 +55,8 @@ secret exists. The receiver recognizes the sender in two steps.
 - For each new connection, the kernel [names the account](collector/java/internal/peercred/) that owns the other end.
   This needs the kernel module `tcp_diag` and netlink sockets. Without them, the job fails with the cause.
   The receiver closes connections of root and connections that the client has closed in the meantime. It also closes
-  connections of accounts without a running JVM that has a load marker. One account can hold only half of the places,
-  so idle connections of one application don't lock out the others.
+  connections of accounts without a running JVM that has a load marker. One account can hold 8 of the 16 places, so its
+  idle connections alone don't lock out other accounts. Applications of the same account share these places.
 - The extension adds the PID and the start time of its process to every export. Before it reads the body, the receiver
   checks in `/proc` that this process exists and belongs to the account. The process must have a load marker, and the
   job must select its application. The application name also comes from `/proc`.

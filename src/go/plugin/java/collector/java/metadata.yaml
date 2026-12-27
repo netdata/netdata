@@ -29,7 +29,8 @@ modules:
         method_description: |
           With your permission, Netdata finds eligible running JVMs and loads the OpenTelemetry Java agent into
           each one. The application sends metrics to Netdata over a local connection every second. Netdata checks
-          which account and process own the connection, so it needs no password or token.
+          which account owns the connection and that the reported JVM belongs to this account, so it needs no
+          password or token.
           You can enable this without changing application launch commands or setting up an exporter.
 
           The integration collects HTTP totals and durations without URL or route labels. A HikariCP pool
@@ -47,8 +48,10 @@ modules:
           Only grant this operation to trusted accounts. They can invoke the helper independently
           of the Java job settings. Authorized Dynamic Configuration editors can opt in for this host.
 
-          `java.plugin` needs the capability `CAP_NET_BIND_SERVICE` to receive metrics on a port that
-          ordinary accounts cannot open.
+          `java.plugin` needs the capability `CAP_NET_BIND_SERVICE` to receive metrics on TCP port 338, which
+          ordinary accounts cannot open. If the host lowers `net.ipv4.ip_unprivileged_port_start` to 338 or
+          less, any local account can open this port while Netdata does not use it and read the metrics that
+          loaded agents send.
           Netdata skips root-owned JVMs.
           The application must allow dynamic agent loading.
       default_behavior:
