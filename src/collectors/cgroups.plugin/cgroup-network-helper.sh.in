@@ -166,6 +166,12 @@ then
     fatal "Either --pid or --cgroup is required"
 fi
 
+case "${pid}" in
+    *[!0-9]*) fatal "Invalid pid '${pid}'";;
+    "" | *[1-9]*) ;;
+    *) fatal "Invalid pid '${pid}'";; # only zeros
+esac
+
 # -----------------------------------------------------------------------------
 
 set_source() {
@@ -193,6 +199,33 @@ proc_pid_fdinfo_iff() {
     grep "^iff:.*" "${NETDATA_HOST_PREFIX}/proc/${p}/fdinfo"/* 2>/dev/null | cut -f 2
 }
 
+# print the pids listed in a cgroup.procs file, one per line
+# cgroup.procs is a regular file with one decimal pid per line and is never a symbolic link,
+# so a link is not read and any other line is ignored.
+# The kernel shows processes outside the reader's pid namespace as 0. They are skipped too: 'lsns -p 0' lists every namespace.
+cgroup_procs_pids() {
+    local f="${1}" p content
+
+    if [ -L "${f}" ] || [ ! -f "${f}" ]
+    then
+        return 1
+    fi
+
+    # Read the file once. 'read' on the file itself seeks back after every line,
+    # and the kernel may have changed the list of pids by then.
+    content="$(cat "${f}" 2>/dev/null)"
+
+    printf '%s\n' "${content}" | while IFS= read -r p
+    do
+        case "${p}" in
+            *[!0-9]*) ;;
+            *[1-9]*) echo "${p}";;
+        esac
+    done
+
+    return 0
+}
+
 find_tun_tap_interfaces_for_cgroup() {
     local c="${1}" # the cgroup path
     [ -d "${c}/emulator" ] && c="${c}/emulator" # check for 'emulator' subdirectory
@@ -200,15 +233,15 @@ find_tun_tap_interfaces_for_cgroup() {
 
     # for each pid of the cgroup
     # find any tun/tap devices linked to the pid
-    if [ -f "${c}" ]
+    local p pids
+    if pids="$(cgroup_procs_pids "${c}")"
     then
-        local p
-        for p in $(< "${c}" )
+        printf '%s\n' "${pids}" | while IFS= read -r p
         do
-            proc_pid_fdinfo_iff "${p}"
+            [ -n "${p}" ] && proc_pid_fdinfo_iff "${p}"
         done
     else
-        debug "Cannot find file '${c}', not searching for tun/tap interfaces."
+        debug "Cannot use file '${c}', not searching for tun/tap interfaces."
     fi
 }
 
@@ -292,10 +325,12 @@ netnsid_find_all_interfaces_for_pid() {
 netnsid_find_all_interfaces_for_cgroup() {
     local c="${1}" # the cgroup path
 
-    if [ -f "${c}/cgroup.procs" ]; then
-        netnsid_find_all_interfaces_for_pid "$(head -n 1 "${c}/cgroup.procs" 2>/dev/null)"
+    local pids
+    if pids="$(cgroup_procs_pids "${c}/cgroup.procs")"; then
+        # the first pid of the cgroup
+        netnsid_find_all_interfaces_for_pid "$(printf '%s\n' "${pids}" | head -n 1)"
     else
-        debug "Cannot find file '${c}/cgroup.procs', not searching for netnsid interfaces."
+        debug "Cannot use file '${c}/cgroup.procs', not searching for netnsid interfaces."
     fi
 }
 
