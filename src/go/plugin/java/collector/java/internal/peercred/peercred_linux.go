@@ -7,12 +7,17 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 // tcpEstablished is TCP_ESTABLISHED in the kernel's enumeration of socket states.
 const tcpEstablished = 1
+
+// probeTimeout ends the probe on a host that drops local connections without an
+// answer. The kernel would try for more than a minute.
+const probeTimeout = 2 * time.Second
 
 // socket is one end of a connection as the kernel describes it.
 type socket struct {
@@ -71,7 +76,7 @@ func probe() error {
 		return err
 	}
 	defer listener.Close()
-	client, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	client, err := net.DialTimeout("tcp4", listener.Addr().String(), probeTimeout)
 	if err != nil {
 		return err
 	}

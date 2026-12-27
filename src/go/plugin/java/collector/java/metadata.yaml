@@ -266,10 +266,12 @@ modules:
             when: The job fails to start after you enable live instrumentation.
             cause: |
               Netdata asks the kernel which account sends the metrics. The message names what prevents it:
-              the kernel module `tcp_diag` is not available, or a security policy denies netlink sockets.
+              the kernel module `tcp_diag` is not available, a security policy denies netlink sockets, or a
+              timeout shows that the host blocks connections to 127.0.0.1.
             fix: |
-              Install or load the module with `sudo modprobe tcp_diag`, or allow the Netdata service to use
-              netlink sockets. Then restart Netdata.
+              Install or load the module with `sudo modprobe tcp_diag`, allow the Netdata service to use
+              netlink sockets, or allow connections to 127.0.0.1 in the firewall and the `IPAddressDeny`
+              settings of the service. Then restart Netdata.
           - error: the Netdata account cannot see other processes, /proc is mounted with hidepid
             when: The Java applications table shows this reason instead of rows.
             cause: The host hides the processes of other accounts, so Netdata cannot find JVMs.
