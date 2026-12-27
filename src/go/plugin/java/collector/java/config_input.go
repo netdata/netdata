@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -81,28 +81,17 @@ func validateSetting(name string, value *yaml.Node) error {
 		if !isScalar(value, "!!bool", "true") && !isScalar(value, "!!bool", "false") {
 			return errors.New("live_instrumentation must be true or false")
 		}
-	case "exclude_uids":
-		return validateExcludeUIDs(value)
+	case "include":
+		// An unquoted leading ! makes the first pattern a YAML tag.
+		if !isScalar(value, "!!str", value.Value) {
+			return errors.New("include must be a string in quotes")
+		}
+		_, err := parseInclude(value.Value)
+		return err
 	default:
-		return errors.New("unsupported Java job setting")
+		return fmt.Errorf("unsupported Java job setting %q", name)
 	}
 	return nil
-}
-
-func validateExcludeUIDs(list *yaml.Node) error {
-	if !isSequence(list) {
-		return errExcludeUIDs
-	}
-	uids := make([]uint32, 0, len(list.Content))
-	for _, item := range list.Content {
-		uid, err := strconv.ParseUint(item.Value, 10, 32)
-		if err != nil || !isScalar(item, "!!int", strconv.FormatUint(uid, 10)) {
-			return errExcludeUIDs
-		}
-		uids = append(uids, uint32(uid))
-	}
-	_, err := indexUIDs(uids)
-	return err
 }
 
 // isPlain refuses anchors and explicit tags, which change a value's meaning.

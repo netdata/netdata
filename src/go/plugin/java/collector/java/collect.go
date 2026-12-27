@@ -26,7 +26,7 @@ func (c *Collector) collect(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if target, ok := c.targets[app.Instance]; ok && c.allows(target.UID) {
+		if target, ok := c.targets[app.Instance]; ok && c.selects(target.Process) {
 			published = append(published, app)
 		}
 	}

@@ -126,10 +126,11 @@ modules:
               allow `java = yes` in the `[plugins]` section of `netdata.conf`.
           - title: Choose which applications to monitor
             description: |
-              Set exclusions before enabling live instrumentation. Netdata can contact candidate JVMs
-              to verify the runtime and telemetry settings before deciding whether to load the agent.
+              Set `include` before enabling live instrumentation. By default, Netdata monitors every
+              eligible application. It can contact the JVMs you include to verify the runtime and
+              telemetry settings before deciding whether to load the agent.
               JVMs younger than ten seconds wait for another scan.
-              Check **Java applications** in Live for the result.
+              Check **Java applications** in Live for the result. It also lists the applications you left out.
       configuration:
         file:
           name: java/java.conf
@@ -138,7 +139,7 @@ modules:
           description: |
             Edit the Java job in Dynamic Configuration or use `java/java.conf` in the Agent configuration
             directory. Restart Netdata after file changes. A saved UI configuration takes precedence over
-            the entire file job, including exclusions. The earlier experimental activation file is ignored.
+            the entire file job, including `include`. The earlier experimental activation file is ignored.
 
             One job named `java` controls monitoring on this host. Test and preview check the configuration
             without contacting JVMs. Enable and Restart use the current settings.
@@ -176,10 +177,25 @@ modules:
                 load. To resume monitoring after an upgrade, enable live instrumentation again.
               required: false
               default_value: "false"
-            - name: exclude_uids
-              description: Skip Linux service accounts by numeric UID. Use unique decimal integers from 1 to 4294967294.
+            - name: include
+              description: "Applications to monitor, as a [simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the JAR file name, such as `orders-1.4.jar`. Start a pattern with `!` to exclude the applications it matches; the default, `*`, monitors every eligible application."
+              detailed_description: |
+                Separate patterns with spaces. Netdata checks them from left to right and the first match
+                decides, so put exclusions before the patterns they narrow. Matching is case-sensitive.
+
+                | Value | Monitored applications |
+                | --- | --- |
+                | `*` | Every eligible application |
+                | `orders*.jar billing*.jar` | Only orders and billing |
+                | `!billing*.jar *` | Every eligible application except billing |
+
+                At least one pattern must select applications. In `java.conf`, put the value in quotes.
+
+                Names come from the JAR passed to `java -jar`. Letters, digits, dots, hyphens and underscores
+                stay as they are, any other character becomes `_`, and long names are cut at 128 characters.
+                Applications with the same JAR name, such as `app.jar`, are always selected together.
               required: false
-              default_value: "[]"
+              default_value: "*"
         examples:
           folding:
             enabled: false
@@ -191,13 +207,20 @@ modules:
                 jobs:
                   - name: java
                     live_instrumentation: true
-            - name: Exclude a service account
-              description: Skip processes running as user ID 1001. Changing the list cannot unload an agent already in memory.
+            - name: Monitor selected applications
+              description: Monitor only the orders application, whatever version its JAR name carries.
               config: |
                 jobs:
                   - name: java
                     live_instrumentation: true
-                    exclude_uids: [1001]
+                    include: 'orders*.jar'
+            - name: Exclude an application
+              description: Monitor every eligible application except billing. Excluding it later cannot unload an agent already in memory.
+              config: |
+                jobs:
+                  - name: java
+                    live_instrumentation: true
+                    include: '!billing*.jar *'
     troubleshooting:
       errors:
         list:

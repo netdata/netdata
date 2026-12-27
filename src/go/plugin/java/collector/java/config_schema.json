@@ -10,20 +10,19 @@
         "type": "boolean",
         "default": false
       },
-      "exclude_uids": {
-        "title": "Excluded service account UIDs",
-        "description": "Skip applications owned by these numeric Linux user IDs.",
-        "type": "array",
-        "uniqueItems": true,
-        "items": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967294
-        },
-        "default": []
+      "include": {
+        "title": "Applications to monitor",
+        "description": "Applications to monitor, as a [simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the JAR file name, such as `orders-1.4.jar`. Start a pattern with `!` to exclude the applications it matches; the default, `*`, monitors every eligible application.",
+        "type": "string",
+        "minLength": 1,
+        "default": "*"
       }
     },
     "additionalProperties": false
   },
-  "uiSchema": {}
+  "uiSchema": {
+    "include": {
+      "ui:help": "Separate patterns with spaces. Netdata checks them from left to right and the first match decides, so put exclusions before the patterns they narrow. Matching is case-sensitive.\n\n- `orders*.jar billing*.jar` monitors only these applications.\n- `!billing*.jar *` monitors every eligible application except billing.\n\nThe **Application** column of the Java applications table shows the names to match. An application that Netdata already instrumented keeps the agent in memory after you exclude it. Restart the application to unload it."
+    }
+  }
 }

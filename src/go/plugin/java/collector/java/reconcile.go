@@ -85,7 +85,7 @@ func (c *Collector) observe(j *journal, p protocol.Process, inFlight string) (ta
 		MayBeLoaded: exists && a.mayBeLoaded(),
 	}
 	switch {
-	case !c.allows(p.UID):
+	case !c.selects(p):
 		target.Status, target.Detail = statusExcluded, detailExcluded
 		c.revoke(instance)
 	case markerOnly:
@@ -166,7 +166,7 @@ func (c *Collector) retireMissing(j *journal, scan scanIndex, inFlight string) b
 			changed = true
 			continue
 		}
-		if !c.allows(a.Process.UID) {
+		if !c.selects(a.Process) {
 			c.revoke(instance)
 		}
 		c.setTarget(targetState{

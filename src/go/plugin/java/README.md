@@ -12,15 +12,15 @@ Passive JVM monitoring in `apps.plugin` runs independently.
 through the [Go Agent](../agent/README.md). Use **Dynamic Configuration** to edit the Java job
 or copy the [stock configuration](config/java/java.conf) to `java/java.conf` in the Agent configuration
 directory. Set `live_instrumentation` to `true` to inspect and instrument eligible local JVMs.
-Set `exclude_uids` first to skip specific Linux service accounts. Loading can stall requests for
+Set `include` first to choose the applications by JAR file name. Loading can stall requests for
 a second or longer. Each instrumented JVM uses additional memory and CPU.
 
 The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its module.
 
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file
-and replaces the whole job, including exclusions. Check the effective settings in the UI.
+and replaces the whole job, including `include`. Check the effective settings in the UI.
 The plugin requires an Agent that restores saved choices before starting a job. Earlier development
-builds used a separate activation file. Its settings are ignored. Reapply any exclusions before opting in.
+builds used a separate activation file. Its settings are ignored. Set `include` before opting in.
 
 The stock job runs with instrumentation off. Test and configuration preview check settings without
 contacting JVMs. Enable and Restart reuse the current settings. The job starts discovery only when
@@ -45,7 +45,7 @@ enabled with live instrumentation on.
    on whole-second ticks. The read-only [Java applications Function](collector/java/javafunc/router.go)
    reads a [snapshot](collector/java/func_deps.go) without triggering discovery or attachment.
 
-The collector enforces the opt-in, account exclusions and dispatch limits. Treat the Netdata service
+The collector enforces the opt-in, the application selection and dispatch limits. Treat the Netdata service
 account and callers allowed to invoke these `ndsudo` operations as trusted. They can invoke the helper
 independently of the job. The helper checks the bundle and target and runs the Attach client as the
 application user.

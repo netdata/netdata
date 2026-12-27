@@ -41,7 +41,7 @@ const (
 const (
 	detailDeferred             = "Host monitoring limit reached"
 	detailUnconfirmed          = "Load unconfirmed. No repeat attempt until application restart."
-	detailExcluded             = "Service account excluded by job configuration"
+	detailExcluded             = "Not selected by the include setting"
 	detailChanged              = "Process credentials or application changed"
 	detailPriorLoad            = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing              = "Process missing from discovery"

@@ -4,8 +4,12 @@ package java
 
 import (
 	"errors"
-	"math"
+	"fmt"
 	"path/filepath"
+	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // RuntimeConfig holds paths the plugin supplies. A job cannot change them.
@@ -15,39 +19,38 @@ type RuntimeConfig struct {
 }
 
 type Config struct {
-	LiveInstrumentation bool     `yaml:"live_instrumentation" json:"live_instrumentation"`
-	ExcludeUIDs         []uint32 `yaml:"exclude_uids" json:"exclude_uids"`
+	LiveInstrumentation bool   `yaml:"live_instrumentation" json:"live_instrumentation"`
+	Include             string `yaml:"include" json:"include"`
 }
 
 func defaultConfig() *Config {
 	return &Config{
-		ExcludeUIDs: []uint32{},
+		Include: "*",
 	}
 }
 
-// validate returns the excluded UIDs of a valid configuration.
-func (c *Collector) validate() (map[uint32]bool, error) {
+// validate returns the application selection of a valid configuration.
+func (c *Collector) validate() (matcher.Matcher, error) {
 	if !filepath.IsAbs(c.runtime.StateDir) || !filepath.IsAbs(c.runtime.ProcDir) {
 		return nil, errors.New("absolute state and procfs paths are required")
 	}
-	return indexUIDs(c.ExcludeUIDs)
+	return parseInclude(c.Include)
 }
 
-func (c *Collector) allows(uid uint32) bool {
-	return c.LiveInstrumentation && !c.excludedUIDs[uid]
+// selects reports whether the job may monitor this JVM.
+func (c *Collector) selects(p protocol.Process) bool {
+	return c.LiveInstrumentation && c.included.MatchString(p.Application)
 }
 
-var errExcludeUIDs = errors.New("exclude_uids must be a list of unique decimal UIDs from 1 to 4294967294")
-
-// indexUIDs refuses root, which is never monitored, and the UID that Linux
-// reserves for "no user".
-func indexUIDs(uids []uint32) (map[uint32]bool, error) {
-	seen := make(map[uint32]bool, len(uids))
-	for _, uid := range uids {
-		if uid == 0 || uid == math.MaxUint32 || seen[uid] {
-			return nil, errExcludeUIDs
-		}
-		seen[uid] = true
+// parseInclude refuses patterns that can never select an application.
+func parseInclude(expr string) (matcher.Matcher, error) {
+	patterns := strings.Fields(expr)
+	if len(patterns) == 0 {
+		return nil, errors.New("include must not be empty, use '*' to monitor every eligible application")
 	}
-	return seen, nil
+	included, err := matcher.NewSimplePatternListMatcher(patterns)
+	if err != nil {
+		return nil, fmt.Errorf("invalid include pattern: %w", err)
+	}
+	return included, nil
 }

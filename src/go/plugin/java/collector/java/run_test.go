@@ -156,7 +156,7 @@ func TestJobReplacementChangesAdmissionsWithoutReloading(t *testing.T) {
 	stop()
 	require.Equal(t, http.StatusUnauthorized, export(first))
 
-	excluded, stop := startFixture(t, runtime, h, p.UID)
+	excluded, stop := startFixture(t, runtime, h, "!"+p.Application, "*")
 	require.Equal(t, http.StatusUnauthorized, export(excluded))
 	waitForRow(t, excluded, func(row javafunc.Application) bool { return row.Status == "Excluded" && row.Restart })
 	stop()

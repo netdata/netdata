@@ -42,7 +42,7 @@ func (d functionDeps) Applications() []javafunc.Application {
 			Restart:    target.MayBeLoaded,
 			Detail:     target.Detail,
 		}
-		if !c.allows(target.UID) {
+		if !c.selects(target.Process) {
 			row.Status, row.Detail = statusExcluded, detailExcluded
 		} else if app, ok := observed[instance]; ok {
 			row.Status = exportStatus(target.Status, app)

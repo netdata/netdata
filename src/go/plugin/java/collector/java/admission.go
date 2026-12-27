@@ -24,7 +24,7 @@ func (c *Collector) admit(a attempt) { c.grant(a, c.ingress.Admit) }
 func (c *Collector) restore(a attempt) { c.grant(a, c.ingress.Restore) }
 
 func (c *Collector) grant(a attempt, admitProducer func(instance, application string)) {
-	if !a.mayBeLoaded() || a.Process.PriorLoad || !c.allows(a.Process.UID) {
+	if !a.mayBeLoaded() || a.Process.PriorLoad || !c.selects(a.Process) {
 		return
 	}
 	c.mu.Lock()

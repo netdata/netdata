@@ -12,27 +12,26 @@ import (
 func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
 	validator := Creator(RuntimeConfig{}).InputValidator
 	for name, input := range map[string]string{
-		"duplicate opt-in":     "live_instrumentation: false\nlive_instrumentation: true",
-		"duplicate exclusions": "exclude_uids: [1001]\nexclude_uids: []",
-		"ambiguous boolean":    "live_instrumentation: yes",
-		"quoted boolean":       "live_instrumentation: 'true'",
-		"null boolean":         "live_instrumentation:",
-		"tagged boolean":       "live_instrumentation: !!bool true",
-		"anchor":               "live_instrumentation: &a true",
-		"alias":                "exclude_uids: [&id 1001, *id]",
-		"merge":                "<<: {live_instrumentation: true}",
-		"unknown":              "activation: live",
-		"name":                 "name: second",
-		"cadence":              "update_every: 2",
-		"fractional cadence":   "update_every: 1.0",
-		"null exclusions":      "exclude_uids: null",
-		"mixed list":           "exclude_uids: [10001, '10002']",
-		"octal":                "exclude_uids: [01001]",
-		"negative":             "exclude_uids: [-1]",
-		"root":                 "exclude_uids: [0]",
-		"sentinel":             "exclude_uids: [4294967295]",
-		"overflow":             "exclude_uids: [4294967296]",
-		"duplicate":            "exclude_uids: [10001, 10001]",
+		"duplicate opt-in":    "live_instrumentation: false\nlive_instrumentation: true",
+		"duplicate include":   "include: '*'\ninclude: orders.jar",
+		"ambiguous boolean":   "live_instrumentation: yes",
+		"quoted boolean":      "live_instrumentation: 'true'",
+		"null boolean":        "live_instrumentation:",
+		"tagged boolean":      "live_instrumentation: !!bool true",
+		"anchor":              "live_instrumentation: &a true",
+		"merge":               "<<: {live_instrumentation: true}",
+		"unknown":             "activation: live",
+		"name":                "name: second",
+		"cadence":             "update_every: 2",
+		"fractional cadence":  "update_every: 1.0",
+		"null include":        "include:",
+		"empty include":       "include: ' '",
+		"list include":        "include: ['orders.jar']",
+		"numeric include":     "include: 2026",
+		"include read as tag": "include: !billing.jar orders.jar",
+		"exclusions only":     "include: '!billing.jar'",
+		"bare exclusion mark": "include: '! *'",
+		"broken glob":         "include: 'orders[.jar'",
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Error(t, validator.ValidateJob([]byte(input), "application/yaml"))
@@ -52,5 +51,5 @@ func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
 	}
 	require.Error(t, validator.ValidateJob([]byte("live_instrumentation: true"), "application/json"))
 	require.Error(t, validator.ValidateJob([]byte(`{"live_instrumentation":false,"live_instrumentation":true}`), "application/json"))
-	require.NoError(t, validator.ValidateFile([]byte("jobs: [{name: java, update_every: 1, live_instrumentation: true, exclude_uids: [1, 1001]}]")))
+	require.NoError(t, validator.ValidateFile([]byte("jobs: [{name: java, update_every: 1, live_instrumentation: true, include: '!billing*.jar *'}]")))
 }

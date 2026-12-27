@@ -14,7 +14,7 @@ func TestExcludedJobSkipsPendingCandidate(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	p := h.processes[0]
 	c := fixtureCollector(runtime, h)
-	c.ExcludeUIDs = []uint32{p.UID}
+	c.Include = "!" + p.Application + " *"
 	require.NoError(t, c.Init(t.Context()))
 	j := openTestJournal(t, runtime)
 	req, err := c.dispatch(t.Context(), j, []protocol.Process{p})

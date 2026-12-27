@@ -155,13 +155,13 @@ func TestDaemonStockJob(t *testing.T) {
 	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
 	d.wait(t, `FUNCTION GLOBAL "java:applications" 5 [^\n]+ 0x0013 100 1`)
 	get := job + "get restore-v1 " + gen + " 2"
-	const off = `{"live_instrumentation":false,"exclude_uids":[]}`
+	const off = `{"live_instrumentation":false,"include":"*"}`
 	require.JSONEq(t, off, d.request(t, "stock", get, 200))
-	const live = `{"live_instrumentation":true,"exclude_uids":[10001]}`
+	const live = `{"live_instrumentation":true,"include":"orders*.jar"}`
 	d.request(t, "check", job+"test java", 200, live)
 	preview := d.request(t, "preview", job+"userconfig java", 200, live)
 	require.Contains(t, preview, "live_instrumentation: true")
-	require.Contains(t, preview, "10001")
+	require.Contains(t, preview, "orders*.jar")
 	d.request(t, "invalid", job+"update restore-v1 "+gen+" 3", 400, `{"live_instrumentation":false,"live_instrumentation":true}`)
 	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
 	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
@@ -178,7 +178,7 @@ func TestDaemonSavedOffSupersedesLiveFile(t *testing.T) {
 	job := "config " + jobID + " "
 	d.request(t, "pending", job+"enable restore-v1 "+gen+" 1", 503)
 	require.NoFileExists(t, filepath.Join(d.state, "state.json"))
-	const off = `{"live_instrumentation":false,"exclude_uids":[10001]}`
+	const off = `{"live_instrumentation":false,"include":"orders*.jar"}`
 	d.request(t, "restore", job+"restore "+gen+" 2 enabled saved", 202, off)
 	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
 	require.JSONEq(t, off, d.request(t, "saved", job+"get restore-v1 "+gen+" 3", 200))
@@ -208,20 +208,17 @@ func TestDaemonStopsRespawnOnBinaryReplacement(t *testing.T) {
 	d.wait(t, "(?m)^DISABLE$")
 }
 
-func TestDaemonPreviewRoundTripsExclusions(t *testing.T) {
+func TestDaemonPreviewRoundTripsInclude(t *testing.T) {
 	d := startDaemon(t, "1", false)
 	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
 	job := "config " + jobID + " "
 	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
 	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
-	// The preview expands a compact JSON array into one YAML line per UID.
-	want := java.Config{LiveInstrumentation: true, ExcludeUIDs: make([]uint32, 2500)}
-	for i := range want.ExcludeUIDs {
-		want.ExcludeUIDs[i] = uint32(1000 + i)
-	}
+	// Unquoted, YAML would read the leading ! as a tag.
+	want := java.Config{LiveInstrumentation: true, Include: "!billing*.jar *"}
 	payload, err := json.Marshal(want)
 	require.NoError(t, err)
-	preview := d.request(t, "uids", job+"userconfig java", 200, string(payload))
+	preview := d.request(t, "include", job+"userconfig java", 200, string(payload))
 	creator := java.Creator(java.RuntimeConfig{})
 	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
 	var file struct {

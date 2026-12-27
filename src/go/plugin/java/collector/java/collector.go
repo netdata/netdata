@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -49,6 +50,7 @@ func New(runtime RuntimeConfig) *Collector {
 	c := &Collector{
 		Config:       *defaultConfig(),
 		runtime:      runtime,
+		included:     matcher.TRUE(),
 		store:        store,
 		now:          time.Now,
 		helper:       nativeHelper{},
@@ -70,10 +72,10 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	runtime      RuntimeConfig
-	excludedUIDs map[uint32]bool
-	store        metrix.CollectorStore
-	funcRouter   funcapi.MethodHandler
+	runtime    RuntimeConfig
+	included   matcher.Matcher
+	store      metrix.CollectorStore
+	funcRouter funcapi.MethodHandler
 
 	now          func() time.Time
 	helper       helper
@@ -93,11 +95,11 @@ type Collector struct {
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	excluded, err := c.validate()
+	included, err := c.validate()
 	if err != nil {
 		return err
 	}
-	c.excludedUIDs = excluded
+	c.included = included
 	return nil
 }
 

@@ -39,7 +39,7 @@ func (c *Collector) dispatch(
 			})
 			continue
 		}
-		if !c.allows(p.UID) {
+		if !c.selects(p) {
 			continue
 		}
 		return c.beginAttempt(j, p)

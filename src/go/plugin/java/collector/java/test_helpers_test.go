@@ -114,10 +114,12 @@ func fixtureCollector(runtime RuntimeConfig, helper *fixtureHelper) *Collector {
 	return c
 }
 
-func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, excluded ...uint32) (*Collector, func()) {
+func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, include ...string) (*Collector, func()) {
 	t.Helper()
 	c := fixtureCollector(runtime, helper)
-	c.ExcludeUIDs = excluded
+	if len(include) > 0 {
+		c.Include = strings.Join(include, " ")
+	}
 	require.NoError(t, c.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
