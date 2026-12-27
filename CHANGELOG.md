@@ -872,6 +872,23 @@
 - Fix(go.d/mssql): do not open closed databases or cause errors when reading backups ([#25865](https://github.com/netdata/netdata/issues/25865))
 - Fix(database): preserve gaps after missing percentage readings ([#25858](https://github.com/netdata/netdata/issues/25858))
 - Regenerate integrations docs ([#25863](https://github.com/netdata/netdata/issues/25863))
+- Refactor(go.d/mssql): sort the Function files by what they hold ([#25870](https://github.com/netdata/netdata/issues/25870))
+- Refactor(go.d/mssql): write repeated Function code once ([#25871](https://github.com/netdata/netdata/issues/25871))
+- Test(go.d/mssql): cover all Functions of the integration page, and share test setup ([#25872](https://github.com/netdata/netdata/issues/25872))
+- Aclk: check space and validate frames in the MQTT/WebSocket client ([#25852](https://github.com/netdata/netdata/issues/25852))
+- Aclk: close the socket as soon as the connection is dropped ([#25867](https://github.com/netdata/netdata/issues/25867))
+- Update systemd journal SDK to v0.12.0 in netflow-plugin ([#25787](https://github.com/netdata/netdata/issues/25787))
+- Ndsudo: run commands from / with a fixed umask ([#25876](https://github.com/netdata/netdata/issues/25876))
+- Fix(go.d/functions-validation): make the database scripts work again ([#25875](https://github.com/netdata/netdata/issues/25875))
+- Docs(go.d/mysql): correct the Functions text of the integration page ([#25878](https://github.com/netdata/netdata/issues/25878))
+- Refactor(go.d/mssql): make the server type and Plan History easier to follow ([#25879](https://github.com/netdata/netdata/issues/25879))
+- Test(go.d/mssql): share the setup of the tests and cover all Functions ([#25880](https://github.com/netdata/netdata/issues/25880))
+- Feat(go.d/mysql): readable column names in deadlock-info and error-info ([#25882](https://github.com/netdata/netdata/issues/25882))
+- Dyncfg: give configurations loaded from disk the default access masks ([#25857](https://github.com/netdata/netdata/issues/25857))
+- Fix(go.d/mysql): honor the timeouts of deadlock-info and error-info ([#25883](https://github.com/netdata/netdata/issues/25883))
+- Regenerate integrations docs ([#25874](https://github.com/netdata/netdata/issues/25874))
+- Fix(go.d): exit with status 0 when a restart needs a fresh process ([#25866](https://github.com/netdata/netdata/issues/25866))
+- Dyncfg: preserve the saved configuration when a save fails ([#25877](https://github.com/netdata/netdata/issues/25877))
 
 ## [2.13.0] - 2026-11-19
 
