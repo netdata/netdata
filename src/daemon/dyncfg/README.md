@@ -158,9 +158,12 @@ when the API offers that option. Otherwise repair the saved file locally and res
 
 DynCfg then writes the new record, or moves the old one aside for Remove, before it calls an inline
 handler. If that fails, the API returns HTTP 500 and nothing changes. When the handler accepts the
-change, DynCfg renames the new record into place. When it rejects the change, the previous record
-stays. While an inline handler applies a change, another change to the same ID returns HTTP 503.
-Retry it.
+change, DynCfg renames the new record into place. When it rejects the change, DynCfg keeps the previous
+record. If it cannot put back a record it moved aside, the API returns HTTP 500, the log names the file
+that holds it, and changes to that ID are blocked until you repair it and restart the Agent.
+
+While an inline handler applies a change, DynCfg refuses other changes to the same ID. Retry a change
+that returns HTTP 503.
 
 A save can still fail after a change was applied: when that last rename fails, or for plugins, whose
 changes are saved after they reply. The API then returns HTTP 500 and the change stays active in

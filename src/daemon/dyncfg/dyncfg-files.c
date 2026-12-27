@@ -21,6 +21,7 @@ struct file_owner {
     const char *id;
     const char *alias;
     bool unsafe;
+    bool pending; // the name is reserved, but nothing is saved yet
 };
 
 static void file_owner_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
@@ -92,7 +93,7 @@ static bool file_target(const char *id, const char *canonical, char **name, bool
 
     const DICTIONARY_ITEM *item = inventory.paths ? dictionary_get_and_acquire_item(inventory.paths, canonical) : NULL;
     if(!item && create && inventory.paths) {
-        struct file_owner claim = {.id = id};
+        struct file_owner claim = {.id = id, .pending = true};
         item = dictionary_set_and_acquire_item(inventory.paths, canonical, &claim, sizeof(claim));
         if(!item)
             return false;
@@ -130,7 +131,7 @@ bool dyncfg_file_present(const char *id) {
     if(!item)
         return false;
     const struct file_owner *owner = dictionary_acquired_item_value(item);
-    bool present = !strcmp(owner->id, id);
+    bool present = !owner->pending && !strcmp(owner->id, id);
     dictionary_acquired_item_release(inventory.paths, item);
     return present;
 }
@@ -375,6 +376,13 @@ struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id) {
     if(!name_is_free(filename)) {
         if(inventory.paths && !name)
             return NULL;
+        // rename() also moves directories
+        struct stat st;
+        if(lstat(filename, &st) == 0 && S_ISDIR(st.st_mode)) {
+            errno = EISDIR;
+            save_error("remove", filename);
+            return NULL;
+        }
         tmp = temporary_name(filename);
         if(!tmp || os_rename(filename, tmp) != 0) {
             save_error("remove", filename);
@@ -416,6 +424,9 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
             df->dyncfg.saves = edit->saves;
             df->dyncfg.created_ut = edit->created_ut;
             df->dyncfg.modified_ut = edit->modified_ut;
+            struct file_owner *owner = edit->claimed ? dictionary_get(inventory.paths, edit->canonical) : NULL;
+            if(owner)
+                owner->pending = false;
         }
         else {
             remove_partial(edit->tmp);
@@ -427,13 +438,22 @@ bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
     return ok;
 }
 
-// False when a record that was moved aside could not be put back.
+static void inventory_block(const char *name) {
+    struct file_owner *owner = inventory.paths && name ? dictionary_get(inventory.paths, name) : NULL;
+    if(owner)
+        owner->unsafe = true;
+}
+
+// False when a record that was moved aside could not be put back. What is now
+// under its name is not ours, so block changes until the next scan.
 bool dyncfg_file_abort(struct dyncfg_file_edit *edit) {
     bool ok = true;
     if(edit->remove) {
         if(edit->tmp && (!name_is_free(edit->target) || os_rename(edit->tmp, edit->target) != 0)) {
             nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot restore '%s', its content is in '%s'",
                    edit->target, edit->tmp);
+            inventory_block(edit->name);
+            inventory_block(edit->canonical);
             ok = false;
         }
     }
