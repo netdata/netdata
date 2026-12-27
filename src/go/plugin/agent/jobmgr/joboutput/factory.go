@@ -654,6 +654,7 @@ func (f *Factory) buildV2(
 		IsStock:          config.SourceType() == confgroup.TypeStock,
 		FunctionOnly:     functionOnly,
 		StoreFirst:       creator.StoreFirst,
+		UseTickTime:      creator.UseTickTime,
 		Publication:      f.config.Publication,
 	}
 	if f.runtimeStaging {

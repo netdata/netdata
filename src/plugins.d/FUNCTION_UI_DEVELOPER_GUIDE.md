@@ -999,6 +999,12 @@ Always handle the info request first:
 - `accepted_params` determines which parameters the function accepts
 - `required_params` generates filter UI and validates execution
 
+For a GET-only snapshot such as `java:applications`, return `"v": 1` in both the info and data
+responses. Cloud can switch to POST on the next refresh if either response advertises v3.
+Cloud also sends time bounds on metadata requests, for example `info after:-900 before:0`.
+Accept these hints on info even when `has_history` is false. Leave `accepted_params` empty
+if the data request takes no arguments. Test several refreshes after the initial load.
+
 ### Accepted Option Forms
 
 Functions may describe existing alternate input forms in `required_params`:

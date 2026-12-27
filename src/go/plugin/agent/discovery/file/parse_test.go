@@ -477,3 +477,32 @@ jobs:
 		})
 	}
 }
+
+type strictFileInput struct{}
+
+func (strictFileInput) ValidateJob([]byte, string) error { return nil }
+func (strictFileInput) ValidateFile(data []byte) error {
+	if strings.Count(string(data), "name:") > 1 {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
+func TestCollectorFileValidationBeforeDecode(t *testing.T) {
+	reg := confgroup.Registry{"module": {InputValidator: strictFileInput{}}}
+	tmp := newTmpDir(t, "parse-raw-*")
+	defer tmp.cleanup()
+	file := tmp.join("module.conf")
+	tmp.writeString(file, "jobs:\n  - name: one\n    name: two\n")
+	_, err := parse(reg, file)
+	require.ErrorIs(t, err, os.ErrInvalid)
+	tmp.writeString(file, "jobs:\n  - name: one\n")
+	group, err := parse(reg, file)
+	require.NoError(t, err)
+	require.Len(t, group.Configs, 1)
+	require.Equal(t, "one", group.Configs[0].Name())
+	other := tmp.join("other.conf")
+	tmp.writeString(other, "- module: module\n  name: one\n")
+	_, err = parse(reg, other)
+	require.ErrorContains(t, err, "requires its own configuration file")
+}

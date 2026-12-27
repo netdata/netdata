@@ -15,6 +15,16 @@ const (
 	Priority           = chartengine.Priority
 )
 
+// ConfigInputValidator checks syntax that would be lost decoding configuration
+// into a map, such as duplicate keys. Methods must be side-effect free, must
+// not retain input and must return only operator-safe diagnostics.
+type ConfigInputValidator interface {
+	// ValidateFile checks the complete module file, including its jobs list.
+	ValidateFile(data []byte) error
+	// ValidateJob checks one DynCfg payload, including previews and saved replay.
+	ValidateJob(data []byte, contentType string) error
+}
+
 // Defaults is a set of module default parameters.
 type Defaults struct {
 	UpdateEvery        int
@@ -57,6 +67,7 @@ type (
 		Create             func() CollectorV1
 		CreateV2           func() CollectorV2
 		JobConfigSchema    string
+		InputValidator     ConfigInputValidator
 		Config             func() any
 		JobConfigLifecycle JobConfigLifecycle
 
@@ -73,6 +84,10 @@ type (
 		// V2 charts. It is fixed for all jobs of this collector and defaults to false.
 		// V1 charts and framework self-metrics retain their own options.
 		StoreFirst bool
+
+		// UseTickTime stamps completed V2 intervals at the whole second of the
+		// scheduled tick. Ordinary scrapes and self metrics use actual start time.
+		UseTickTime bool
 
 		// Optional: SharedFunctions declares static job-backed Functions shared
 		// by all jobs of this module. InstancePolicy controls whether they are

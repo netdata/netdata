@@ -3,6 +3,8 @@
 package joboutput
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
@@ -69,4 +71,31 @@ func TestDynCfgRequestSourceUsesQuotedProtocolGrammar(t *testing.T) {
 			require.Equal(t, want, netdataapi.ValidSingleQuotedProtocolField(value))
 		})
 	}
+}
+
+type strictJobInput struct{}
+
+func (strictJobInput) ValidateFile([]byte) error { return nil }
+func (strictJobInput) ValidateJob(data []byte, contentType string) error {
+	if contentType == "application/json" && strings.Count(string(data), `"option_str"`) > 1 {
+		return errors.New("duplicate option")
+	}
+	return nil
+}
+
+func TestDynCfgValidatesOriginalJobInput(t *testing.T) {
+	controller, _, _, _, state := newDynCfgJobTestHarness(t)
+	creator := controller.modules["module"]
+	creator.InputValidator = strictJobInput{}
+	controller.modules["module"] = creator
+	for _, command := range []string{"test", "userconfig"} {
+		result, err := controller.Handle(t.Context(), DynCfgJobRequest{
+			Args:       []string{"go.d:collector:module", command, "job"},
+			HasPayload: true, ContentType: "application/json",
+			Payload: []byte(`{"option_str":"one","option_str":"two"}`),
+		})
+		require.NoError(t, err)
+		require.Equal(t, messageResult(400, "duplicate option"), result)
+	}
+	require.Zero(t, state.collectorCleanup, "invalid input must not construct a probe")
 }

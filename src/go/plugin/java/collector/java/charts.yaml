@@ -1,0 +1,108 @@
+version: v1
+context_namespace: java
+groups:
+  - family: HTTP
+    metrics:
+      - http_requests
+      - http_server_errors
+      - http_unclassified_responses
+      - duration_le_5ms
+      - duration_le_10ms
+      - duration_le_25ms
+      - duration_le_50ms
+      - duration_le_75ms
+      - duration_le_100ms
+      - duration_le_250ms
+      - duration_le_500ms
+      - duration_le_750ms
+      - duration_le_1000ms
+      - duration_le_2500ms
+      - duration_le_5000ms
+      - duration_le_7500ms
+      - duration_le_10000ms
+      - duration_inf
+    chart_defaults:
+      instances:
+        by_labels: [application, instance]
+    charts:
+      - title: Completed HTTP server requests
+        context: http_requests
+        units: requests/s
+        dimensions:
+          - selector: http_requests
+            name: requests
+      - title: HTTP server error responses
+        context: http_server_errors
+        units: responses/s
+        dimensions:
+          - selector: http_server_errors
+            name: 5xx
+      - title: HTTP responses without a status code
+        context: http_unclassified_responses
+        units: responses/s
+        dimensions:
+          - selector: http_unclassified_responses
+            name: unclassified
+      - title: HTTP server request duration in seconds
+        context: http_request_duration
+        units: requests/s
+        type: heatmap
+        # The receiver has already differenced comparable source histograms.
+        algorithm: absolute
+        dimensions:
+          - selector: duration_le_5ms
+            name: "0.005"
+          - selector: duration_le_10ms
+            name: "0.01"
+          - selector: duration_le_25ms
+            name: "0.025"
+          - selector: duration_le_50ms
+            name: "0.05"
+          - selector: duration_le_75ms
+            name: "0.075"
+          - selector: duration_le_100ms
+            name: "0.1"
+          - selector: duration_le_250ms
+            name: "0.25"
+          - selector: duration_le_500ms
+            name: "0.5"
+          - selector: duration_le_750ms
+            name: "0.75"
+          - selector: duration_le_1000ms
+            name: "1"
+          - selector: duration_le_2500ms
+            name: "2.5"
+          - selector: duration_le_5000ms
+            name: "5"
+          - selector: duration_le_7500ms
+            name: "7.5"
+          - selector: duration_le_10000ms
+            name: "10"
+          - selector: duration_inf
+            name: "+Inf"
+  - family: Connection pools
+    metrics: [hikari_active_connections, hikari_idle_connections, hikari_pending_requests, hikari_limit]
+    chart_defaults:
+      instances:
+        by_labels: [application, instance, pool_id]
+    charts:
+      - title: Pool connections
+        context: pool_connections
+        units: connections
+        dimensions:
+          - selector: hikari_active_connections
+            name: active
+          - selector: hikari_idle_connections
+            name: idle
+      - title: Requests waiting for a pool connection
+        context: pool_pending_requests
+        units: requests
+        dimensions:
+          - selector: hikari_pending_requests
+            name: waiting
+      - title: Maximum pool connections
+        context: pool_connection_limit
+        units: connections
+        dimensions:
+          - selector: hikari_limit
+            name: limit
