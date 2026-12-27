@@ -36,8 +36,20 @@ public final class ProcessIdentityTest {
         }
     }
 
+    /** The thread must sleep again, or it would use a full core of the application. */
+    private static void testInterruptedThread() throws Exception {
+        Thread thread = Thread.getAllStackTraces().keySet().stream()
+                .filter(other -> other.getName().equals(ProcessIdentity.THREAD)).findAny().orElseThrow();
+        thread.interrupt();
+        for (int i = 0; i < 500 && (thread.isInterrupted() || thread.getState() != Thread.State.WAITING); i++) {
+            Thread.sleep(10);
+        }
+        require(!thread.isInterrupted() && thread.getState() == Thread.State.WAITING);
+    }
+
     public static void main(String[] args) throws Exception {
         testProcessId();
         testNamedThread();
+        testInterruptedThread();
     }
 }

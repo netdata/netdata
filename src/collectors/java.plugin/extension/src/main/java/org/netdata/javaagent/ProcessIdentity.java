@@ -31,7 +31,11 @@ public final class ProcessIdentity implements AutoConfigurationCustomizerProvide
     /** Any account can see the name of this idle thread in /proc, even when no export arrives. */
     static void startNamedThread() {
         Thread thread = new Thread(null, () -> {
-            while (true) LockSupport.park();
+            while (true) {
+                LockSupport.park();
+                // Clear an interrupt by the application. Otherwise park would return at once from then on.
+                Thread.interrupted();
+            }
         }, THREAD, 0, false);
         thread.setDaemon(true);
         thread.setContextClassLoader(null);
