@@ -1241,7 +1241,7 @@ int mqtt_wss_client_timeout_unittest(void) {
     // A dropped connection: the socket is really closed (the peer sees it), and servicing the client
     // again reports the drop instead of using the fd number the SSL object still holds.
     int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+    if (sock_create_loopback_pair(sv)) {
         mqtt_wss_client client = mqtt_wss_new(NULL, NULL);
         MQTT_WSS_TEST(client != NULL, "cannot create a client");
         if (client) {
@@ -1259,8 +1259,8 @@ int mqtt_wss_client_timeout_unittest(void) {
             mqtt_wss_destroy(client);
         }
         else
-            close(sv[0]);
-        close(sv[1]);
+            sock_close(sv[0]);
+        sock_close(sv[1]);
     }
     else
         MQTT_WSS_TEST(false, "cannot create a socket pair");
