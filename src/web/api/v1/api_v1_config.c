@@ -3,6 +3,8 @@
 #include "web/api/v2/api_v2_calls.h"
 
 int api_v1_config(RRDHOST *host, struct web_client *w, char *url __maybe_unused) {
+    web_client_add_data_response_headers(w);
+
     char *action = "tree";
     char *path = "/";
     char *id = NULL;

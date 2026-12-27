@@ -684,6 +684,36 @@ static inline const DICTIONARY_ITEM *pluginsd_call_acquire(PARSER *parser, const
     return item;
 }
 
+// Functions reply with data. The content type and the status of the reply are
+// chosen by the plugin (or the child), and they end up in our own HTTP response:
+// anything that is not a data format is served as plain text.
+static inline HTTP_CONTENT_TYPE pluginsd_function_result_content_type(const char *format) {
+    HTTP_CONTENT_TYPE content_type = content_type_string2id(format);
+
+    switch(content_type) {
+        case CT_APPLICATION_JSON:
+        case CT_APPLICATION_YAML:
+        case CT_TEXT_YAML:
+        case CT_TEXT_PLAIN:
+            return content_type;
+
+        default:
+            return CT_TEXT_PLAIN;
+    }
+}
+
+// Only final statuses are accepted. Informational and redirect statuses change how
+// the web server frames the response; 304 is the exception, because the logs
+// plugins return it when there are no new entries.
+static inline int pluginsd_function_result_status(const char *status) {
+    int code = (status && *status) ? str2i(status) : 0;
+
+    if((code >= 200 && code <= 299) || code == HTTP_RESP_NOT_MODIFIED || (code >= 400 && code <= 599))
+        return code;
+
+    return HTTP_RESP_BACKEND_RESPONSE_INVALID;
+}
+
 PARSER_RC pluginsd_function_result_begin(char **words, size_t num_words, PARSER *parser) {
     char *transaction = get_word(words, num_words, 1);
     char *status = get_word(words, num_words, 2);
@@ -699,9 +729,7 @@ PARSER_RC pluginsd_function_result_begin(char **words, size_t num_words, PARSER 
         );
     }
 
-    int code = (status && *status) ? str2i(status) : 0;
-    if (code <= 0)
-        code = HTTP_RESP_BACKEND_RESPONSE_INVALID;
+    int code = pluginsd_function_result_status(status);
 
     time_t expiration = (expires && *expires) ? str2l(expires) : 0;
 
@@ -709,7 +737,7 @@ PARSER_RC pluginsd_function_result_begin(char **words, size_t num_words, PARSER 
     struct pluginsd_call *pf = item ? dictionary_acquired_item_value(item) : NULL;
     if(pf) {
         if(format && *format)
-            pf->result_body_wb->content_type = content_type_string2id(format);
+            pf->result_body_wb->content_type = pluginsd_function_result_content_type(format);
 
         pf->code = code;
 
