@@ -13,8 +13,8 @@ import (
 
 func TestCollectKeepsJitteredExportsTogether(t *testing.T) {
 	s := admittedStore()
-	req := readFixture(t, "2.34.0")
-	_, err := s.Ingest(req, observed)
+	req := readFixture(t)
+	_, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	require.Len(t, s.Collect(observed, maxAge), 1)
 
@@ -27,12 +27,12 @@ func TestCollectKeepsJitteredExportsTogether(t *testing.T) {
 	waiting.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: 6}
 	now := observed.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	now = now.Add(900 * time.Millisecond)
 	at(req, now)
 	waiting.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: 0}
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 
 	busy := s.Collect(now, maxAge)
@@ -64,15 +64,15 @@ func TestCollectDeferredInterval(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			req := readFixture(t, "2.34.0")
+			req := readFixture(t)
 			baseline := req
 			if tc.restore {
 				s = New()
-				s.Restore("fixture-instance", "fixture-service")
+				s.Restore(fixtureInstance, fixtureApplication)
 				baseline = httpOnly(t)
 			}
 			// A slow first delivery puts two exports before the first tick.
-			_, err := s.Ingest(baseline, observed.Add(250*time.Millisecond))
+			_, err := s.Ingest(fixtureInstance, baseline, observed.Add(250*time.Millisecond))
 			require.NoError(t, err)
 			p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
 			p.Count++
@@ -84,7 +84,7 @@ func TestCollectDeferredInterval(t *testing.T) {
 				t.Helper()
 				when := observed.Add(time.Duration(n) * time.Second)
 				at(req, when)
-				_, err := s.Ingest(req, when.Add(10*time.Millisecond))
+				_, err := s.Ingest(fixtureInstance, req, when.Add(10*time.Millisecond))
 				require.NoError(t, err)
 			}
 			send(1)
@@ -126,20 +126,20 @@ func TestCollectDeferredInterval(t *testing.T) {
 func TestCollectDoesNotJoinPartialExports(t *testing.T) {
 	s := admittedStore()
 	req := httpOnly(t)
-	_, err := s.Ingest(req, observed)
+	_, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	now := observed.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
-	pools := readFixture(t, "2.34.0")
+	pools := readFixture(t)
 	r := pools.ResourceMetrics[0]
 	r.ScopeMetrics = r.ScopeMetrics[1:]
 	// Equal timestamps alone do not identify a shared export.
 	at(pools, now)
-	_, err = s.Ingest(pools, now)
+	_, err = s.Ingest(fixtureInstance, pools, now)
 	require.NoError(t, err)
-	_, err = s.Ingest(pools, now)
+	_, err = s.Ingest(fixtureInstance, pools, now)
 	require.Error(t, err)
 	first := s.Collect(now, maxAge)
 	require.Len(t, first, 1)
@@ -154,23 +154,23 @@ func TestCollectDoesNotJoinPartialExports(t *testing.T) {
 
 func TestNewBaselineRetainsCompletedInterval(t *testing.T) {
 	s := admittedStore()
-	_, err := s.Ingest(httpOnly(t), observed)
+	_, err := s.Ingest(fixtureInstance, httpOnly(t), observed)
 	require.NoError(t, err)
-	req := readFixture(t, "2.34.0")
+	req := readFixture(t)
 	now := observed.Add(time.Second)
 	at(req, now)
 	first := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
 	first.Count++
 	first.BucketCounts[0]++
 	*first.Sum += .001
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	now = now.Add(time.Second)
 	reset := httpOnly(t)
 	at(reset, now)
 	p := reset.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
 	p.StartTimeUnixNano = uint64(now.Add(-time.Millisecond).UnixNano())
-	_, err = s.Ingest(reset, now)
+	_, err = s.Ingest(fixtureInstance, reset, now)
 	require.NoError(t, err)
 	rows := s.Collect(now, maxAge)
 	require.Len(t, rows, 1)
@@ -182,18 +182,18 @@ func TestNewBaselineRetainsCompletedInterval(t *testing.T) {
 
 func TestRestoredProducerFirstErrorSurvivesBoundary(t *testing.T) {
 	s := New()
-	s.Restore("fixture-instance", "fixture-service")
+	s.Restore(fixtureInstance, fixtureApplication)
 	assert.Empty(t, s.Collect(observed, maxAge))
-	_, err := s.Ingest(httpOnly(t), observed)
+	_, err := s.Ingest(fixtureInstance, httpOnly(t), observed)
 	require.NoError(t, err)
-	req := readFixture(t, "2.34.0")
+	req := readFixture(t)
 	now := observed.Add(time.Second)
 	at(req, now)
 	p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
 	p.Count++
 	p.BucketCounts[0]++
 	*p.Sum += .001
-	_, err = s.Ingest(req, now)
+	_, err = s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	rows := s.Collect(now, maxAge)
 	require.Len(t, rows, 1)
@@ -201,7 +201,7 @@ func TestRestoredProducerFirstErrorSurvivesBoundary(t *testing.T) {
 	assert.True(t, rows[0].PoolBoundary)
 	assert.Nil(t, rows[0].Interval)
 	// Another scan must not reset the recovered series.
-	s.Restore("fixture-instance", "fixture-service")
+	s.Restore(fixtureInstance, fixtureApplication)
 	rows = s.Collect(now.Add(time.Second), maxAge)
 	require.Len(t, rows, 1)
 	assert.False(t, rows[0].HTTPBoundary)
@@ -214,7 +214,7 @@ func TestRestoredProducerFirstErrorSurvivesBoundary(t *testing.T) {
 
 func TestRestoreDefersBothPendingIntervals(t *testing.T) {
 	s := New()
-	s.Restore("fixture-instance", "fixture-service")
+	s.Restore(fixtureInstance, fixtureApplication)
 	req := httpOnly(t)
 	for i := range 3 {
 		when := observed.Add(time.Duration(i) * time.Second)
@@ -223,7 +223,7 @@ func TestRestoreDefersBothPendingIntervals(t *testing.T) {
 		p.Count += uint64(i)
 		p.BucketCounts[0] += uint64(i)
 		*p.Sum += float64(i) * .001
-		_, err := s.Ingest(req, when)
+		_, err := s.Ingest(fixtureInstance, req, when)
 		require.NoError(t, err)
 	}
 	rows := s.Collect(observed.Add(2200*time.Millisecond), maxAge)
@@ -251,15 +251,15 @@ func TestFrameSignalExpiry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			_, err := s.Ingest(httpOnly(t), observed)
+			_, err := s.Ingest(fixtureInstance, httpOnly(t), observed)
 			require.NoError(t, err)
-			req := readFixture(t, "2.34.0")
+			req := readFixture(t)
 			now := observed.Add(2 * time.Second)
 			at(req, now.Add(-tc.poolAge))
 			for _, p := range req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints {
 				p.TimeUnixNano = uint64(now.Add(-tc.httpAge).UnixNano())
 			}
-			_, err = s.Ingest(req, now.Add(-time.Second))
+			_, err = s.Ingest(fixtureInstance, req, now.Add(-time.Second))
 			require.NoError(t, err)
 			rows := s.Collect(now, maxAge)
 			if tc.wantHTTP || tc.wantPool {
@@ -281,14 +281,14 @@ func TestFrameBacklog(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
-			req := readFixture(t, "2.34.0")
+			req := readFixture(t)
 			now := observed
 			for i := range 3 {
 				now = observed.Add(time.Duration(i) * cadence)
 				at(req, now)
 				p := req.ResourceMetrics[0].ScopeMetrics[1].Metrics[1].GetGauge().DataPoints[0]
 				p.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: int64(i)}
-				_, err := s.Ingest(req, now)
+				_, err := s.Ingest(fixtureInstance, req, now)
 				require.NoError(t, err)
 			}
 			if cadence == time.Second {

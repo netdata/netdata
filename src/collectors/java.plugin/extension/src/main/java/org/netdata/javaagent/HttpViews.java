@@ -2,15 +2,11 @@
 
 package org.netdata.javaagent;
 
-import io.opentelemetry.api.common.AttributeKey;
-import io.opentelemetry.api.common.Attributes;
-import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.sdk.autoconfigure.spi.AutoConfigurationCustomizer;
 import io.opentelemetry.sdk.autoconfigure.spi.AutoConfigurationCustomizerProvider;
 import io.opentelemetry.sdk.metrics.Aggregation;
 import io.opentelemetry.sdk.metrics.InstrumentSelector;
 import io.opentelemetry.sdk.metrics.View;
-import io.opentelemetry.sdk.resources.Resource;
 import java.util.List;
 import java.util.Set;
 
@@ -18,18 +14,6 @@ import java.util.Set;
 public final class HttpViews implements AutoConfigurationCustomizerProvider {
     @Override
     public void customize(AutoConfigurationCustomizer customizer) {
-        // Do not export the default process, host or command-line metadata.
-        customizer.addResourceCustomizer((resource, config) -> {
-            AttributesBuilder identity = Attributes.builder();
-            for (String name : List.of("service.name", "service.instance.id")) {
-                AttributeKey<String> key = AttributeKey.stringKey(name);
-                String value = resource.getAttribute(key);
-                if (value != null) {
-                    identity.put(key, value);
-                }
-            }
-            return Resource.create(identity.build());
-        });
         customizer.addMeterProviderCustomizer((builder, config) -> {
             InstrumentSelector requests = InstrumentSelector.builder()
                     .setName("http.server.request.duration")

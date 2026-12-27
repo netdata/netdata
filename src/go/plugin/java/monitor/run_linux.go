@@ -13,12 +13,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"golang.org/x/sys/unix"
 )
 
 const (
-	discoverOperation = "discover"
-	attachOperation   = "attach"
+	attachOperation = "attach"
 	// The helper starts itself with this operation after dropping root.
 	workerOperation = "worker"
 )
@@ -28,10 +27,10 @@ const (
 	requestDeadline = 5 * time.Second
 )
 
-// Run exposes only fixed operations. The worker entry has no elevated privileges.
+// Run exposes only the attach operation. The worker entry has no elevated privileges.
 func Run(args []string, input io.Reader, output io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("expected discover or attach")
+		return errors.New("expected attach")
 	}
 	if args[0] == workerOperation {
 		return runWorker(input)
@@ -39,32 +38,15 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errors.New("nd-java-monitor requires ndsudo root execution")
 	}
-	switch args[0] {
-	case discoverOperation:
-		return runDiscover(input, output)
-	case attachOperation:
-		return runAttach(input, output)
-	default:
+	if args[0] != attachOperation {
 		return errors.New("unsupported operation")
 	}
-}
-
-func runDiscover(input io.Reader, output io.Writer) error {
-	// Without the directory, nothing has been loaded since boot.
-	if _, err := os.Lstat(markersDir); !os.IsNotExist(err) && checkTrusted(markersDir) != nil {
-		return errors.New("cannot verify Java load history")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), helperDeadline)
-	defer cancel()
-	go cancelOnWithdrawal(bufio.NewReader(input), cancel)
-	found, err := discover(ctx, procfs.Root, markersDir)
-	if err != nil {
-		return errors.New("cannot discover Java processes")
-	}
-	return json.NewEncoder(output).Encode(found)
+	return runAttach(input, output)
 }
 
 func runAttach(input io.Reader, output io.Writer) error {
+	// The caller's umask must not hide the marker directory from java.plugin.
+	unix.Umask(0022)
 	reader := bufio.NewReaderSize(input, maxRequest)
 	req, err := readRequestWithin(reader, requestDeadline)
 	if err != nil {

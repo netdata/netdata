@@ -5,86 +5,46 @@
 package protocol
 
 import (
-	"encoding/hex"
-	"fmt"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-const (
-	// Version covers attach requests, saved attempts and the installed bundle.
-	Version = 1
-	// DiscoveryVersion covers scans only. They must report prior loads even when
-	// the journal is lost, so older scans are rejected without invalidating the
-	// credentials of running producers.
-	DiscoveryVersion = 2
+// Version covers attach requests and the installed bundle.
+const Version = 2
 
-	// MaxProcesses bounds one scan so that it fits MaxResponseSize.
-	MaxProcesses    = 2048
-	MaxResponseSize = 1 << 20
-)
+// AttachCommand is what ndsudo maps to the helper.
+const AttachCommand = "java-attach-v2"
 
-// Commands that ndsudo maps to the helper.
-const (
-	DiscoverCommand = "java-discover-v1"
-	AttachCommand   = "java-attach-v1"
-)
-
-// Instrumented JVMs keep exporting to this receiver across plugin restarts.
+// Instrumented JVMs keep exporting to this receiver across plugin restarts. The
+// agent settings, src/collectors/java.plugin/opentelemetry-javaagent.properties.in,
+// contain the same address.
+//
+// Only a privileged process can open a port below 1024, so no ordinary account
+// can receive the exports while java.plugin is not running. glibc's bindresvport
+// takes any free port from 512 to 1023. This one is not assigned by IANA.
 const (
 	ReceiverHost = "127.0.0.1"
-	ReceiverPort = 19997
+	ReceiverPort = 338
 	MetricsPath  = "/v1/metrics"
-	TokenHeader  = "x-netdata-java-token"
-	// TokenSize is the number of random bytes in a token, sent as hexadecimal.
-	TokenSize = 32
 )
 
-// UnnamedApplication labels a JVM whose application JAR is not known.
-const UnnamedApplication = "java"
-
-func ValidToken(token string) bool {
-	data, err := hex.DecodeString(token)
-	return err == nil && len(data) == TokenSize
-}
-
-type Process struct {
-	PID         int    `json:"pid"`
-	StartTime   uint64 `json:"start_time"`
-	BootID      string `json:"boot_id"`
-	UID         uint32 `json:"uid"`
-	GID         uint32 `json:"gid"`
-	Application string `json:"application"`
-	Location    string `json:"location"`
-	Eligible    bool   `json:"eligible"`
-	Reason      string `json:"reason,omitempty"`
-	// PriorLoad with no application means only the boot-local marker was visible.
-	PriorLoad bool `json:"prior_load,omitempty"`
-}
-
-// Instance identifies one JVM process. A PID alone can be reused.
-func (p Process) Instance() string {
-	return fmt.Sprintf("%s-%d:%d", p.BootID, p.PID, p.StartTime)
-}
-
-type Discovery struct {
-	Version   int       `json:"version"`
-	Processes []Process `json:"processes"`
-}
+// ProcessHeader carries the exporting process as a procfs.ID. The Netdata
+// extension, ProcessIdentity.java, sets it.
+const ProcessHeader = "x-netdata-java-process"
 
 type AttachRequest struct {
 	Version     int    `json:"version"`
 	PID         int    `json:"pid"`
 	StartTime   uint64 `json:"start_time"`
-	BootID      string `json:"boot_id"`
 	UID         uint32 `json:"uid"`
 	GID         uint32 `json:"gid"`
 	Application string `json:"application"`
-	Token       string `json:"token"`
-	Port        uint16 `json:"port"`
-	Certificate string `json:"certificate"`
 }
 
-func (r AttachRequest) Instance() string {
-	return Process{BootID: r.BootID, PID: r.PID, StartTime: r.StartTime}.Instance()
+func (r AttachRequest) ID() procfs.ID {
+	return procfs.ID{
+		PID:       r.PID,
+		StartTime: r.StartTime,
+	}
 }
 
 type AttachResult struct {

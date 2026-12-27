@@ -16,8 +16,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 //go:embed "config_schema.json"
@@ -26,13 +29,13 @@ var configSchema string
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-// Creator registers the collector. Its plugin supplies the runtime paths.
-func Creator(runtime RuntimeConfig) collectorapi.Creator {
+// Creator registers the collector.
+func Creator() collectorapi.Creator {
 	return collectorapi.Creator{
 		InstancePolicy:  collectorapi.InstancePolicySingle,
 		StoreFirst:      true,
 		UseTickTime:     true,
-		CreateV2:        func() collectorapi.CollectorV2 { return New(runtime) },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return defaultConfig() },
 		JobConfigSchema: configSchema,
 		InputValidator:  configInput{},
@@ -41,26 +44,24 @@ func Creator(runtime RuntimeConfig) collectorapi.Creator {
 	}
 }
 
-func New(runtime RuntimeConfig) *Collector {
-	if runtime.ProcDir == "" {
-		runtime.ProcDir = procfs.Root
-	}
+func New() *Collector {
 	store := metrix.NewCollectorStore()
 
 	c := &Collector{
-		Config:       *defaultConfig(),
-		runtime:      runtime,
-		included:     matcher.TRUE(),
-		store:        store,
-		now:          time.Now,
-		helper:       nativeHelper{},
-		listen:       net.Listen,
-		isTerminal:   terminal.IsTerminal,
-		scanInterval: time.Minute,
-		metrics:      newCollectorMetrics(store),
-		ingress:      ingest.New(),
-		credentials:  make(map[tokenHash]admission),
-		targets:      make(map[string]targetState),
+		Config:        *defaultConfig(),
+		included:      matcher.TRUE(),
+		store:         store,
+		now:           time.Now,
+		attach:        attachWithHelper,
+		newPeerLookup: peercred.New,
+		listen:        listenReserved,
+		isTerminal:    terminal.IsTerminal,
+		procDir:       procfs.Root,
+		markerDir:     marker.Dir,
+		listInterval:  time.Minute,
+		metrics:       newCollectorMetrics(store),
+		ingress:       ingest.New(),
+		targets:       make(map[procfs.ID]targetState),
 	}
 	c.funcRouter = javafunc.NewRouter(functionDeps{
 		collector: c,
@@ -72,30 +73,33 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	runtime    RuntimeConfig
 	included   matcher.Matcher
 	store      metrix.CollectorStore
 	funcRouter funcapi.MethodHandler
 
-	now          func() time.Time
-	helper       helper
-	listen       func(network, address string) (net.Listener, error)
-	isTerminal   func() bool
-	scanInterval time.Duration
+	now           func() time.Time
+	attach        func(context.Context, protocol.AttachRequest) protocol.AttachResult
+	newPeerLookup func() (peercred.Lookup, error)
+	listen        func(network, address string) (net.Listener, error)
+	isTerminal    func() bool
+	procDir       string
+	markerDir     string
+	listInterval  time.Duration
 
 	// Admission, removal, new observations and the displayed state share one
 	// commit boundary. mu guards everything below.
-	mu          sync.Mutex
-	metrics     *collectorMetrics
-	ingress     *ingest.Store
-	credentials map[tokenHash]admission
-	targets     map[string]targetState
+	mu      sync.Mutex
+	metrics *collectorMetrics
+	ingress *ingest.Store
+	targets map[procfs.ID]targetState
+	// listErr is the reason why targets are not up to date.
+	listErr error
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	included, err := c.validate()
+	included, err := parseInclude(c.Include)
 	if err != nil {
 		return err
 	}
@@ -104,7 +108,7 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(context.Context) error {
-	_, err := c.validate()
+	_, err := parseInclude(c.Include)
 	return err
 }
 

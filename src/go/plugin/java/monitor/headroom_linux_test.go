@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 )
 
 func TestHasHeadroom(t *testing.T) {
@@ -71,15 +73,15 @@ func TestHasHeadroom(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			p, cgroups := fakeProcfs{t: t, root: t.TempDir()}, t.TempDir()
-			p.write("meminfo", test.meminfo)
-			p.write("42/cgroup", test.cgroup)
+			r, cgroups := fakeproc.New(t), t.TempDir()
+			r.Write("meminfo", test.meminfo)
+			r.WriteOf(fakeproc.PID, "cgroup", test.cgroup)
 			for path, value := range test.limits {
 				path = filepath.Join(cgroups, path)
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 				require.NoError(t, os.WriteFile(path, []byte(value), 0600))
 			}
-			require.Equal(t, test.want, hasHeadroom(p.root, cgroups, 42))
+			require.Equal(t, test.want, hasHeadroom(r.Dir, cgroups, fakeproc.PID))
 		})
 	}
 }

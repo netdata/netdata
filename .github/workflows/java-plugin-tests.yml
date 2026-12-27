@@ -79,7 +79,7 @@ jobs:
           test ! -e "$prefix/etc/netdata/java/java.conf"
           cmp src/go/plugin/java/config/java.conf "$stock/java.conf"
           grep -Fx '    live_instrumentation: false' "$stock/java/java.conf"
-      - name: Test the Attach client and HikariCP observer
+      - name: Test the Attach client and the agent extension
         run: |
           bundle="$PWD/build/java-bundle"
           jdk=("$bundle"/tools/jdk-*)
@@ -89,4 +89,5 @@ jobs:
           "${jdk[0]}/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
             -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
+          "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest

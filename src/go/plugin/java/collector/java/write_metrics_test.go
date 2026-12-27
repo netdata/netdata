@@ -15,12 +15,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
 func TestIntervalCharts(t *testing.T) {
-	c := New(RuntimeConfig{})
-	c.ingress.Admit(fixtureInstance, fixtureApplication)
-	export := readExport(t, fixtureInstance, fixtureApplication)
+	c := New()
+	id, ok := procfs.ParseID(testInstance)
+	require.True(t, ok)
+	c.ingress.Admit(testInstance, testApplication)
+	export := readExport(t)
 	now := time.Unix(1791540100, 0)
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
@@ -44,7 +47,7 @@ func TestIntervalCharts(t *testing.T) {
 		for _, action := range plan.Plan().Actions {
 			switch a := action.(type) {
 			case chartengine.CreateChartAction:
-				expected := map[string]string{"instance": fixtureInstance, "application": fixtureApplication}
+				expected := map[string]string{"instance": testInstance, "application": testApplication}
 				if strings.HasPrefix(a.Meta.Context, "java.pool_") {
 					expected["pool_id"] = poolID
 				}
@@ -81,7 +84,7 @@ func TestIntervalCharts(t *testing.T) {
 	send := func() {
 		t.Helper()
 		stampExport(export, now)
-		_, err := c.ingress.Ingest(export, now)
+		_, err := c.ingress.Ingest(testInstance, export, now)
 		require.NoError(t, err)
 	}
 
@@ -162,7 +165,7 @@ func TestIntervalCharts(t *testing.T) {
 		assert.Empty(t, tick())
 		assert.Len(t, gaps, 7, "interpolation is possible even after a long outage")
 	}
-	c.revoke(fixtureInstance)
+	c.revoke(id)
 	for range 12 {
 		now = now.Add(time.Second)
 		assert.Empty(t, tick())
@@ -173,7 +176,7 @@ func TestIntervalCharts(t *testing.T) {
 	assert.Zero(t, count, "retired series leave the store")
 
 	// On reconnection there is an observed pool snapshot but no HTTP rate.
-	c.ingress.Admit(fixtureInstance, fixtureApplication)
+	c.ingress.Admit(testInstance, testApplication)
 	send()
 	assert.Len(t, tick(), 3)
 	// With valid HTTP-only exports the last closed pool must retire, even
@@ -205,9 +208,9 @@ func TestIntervalCharts(t *testing.T) {
 	now = now.Add(time.Second)
 	send()
 	assert.Equal(t, expected["java.pool_connections"], tick()["java.pool_connections"])
-	c.revoke(fixtureInstance)
+	c.revoke(id)
 	// Simulate re-admission to the same charts after a policy exclusion.
-	c.ingress.Restore(fixtureInstance, fixtureApplication)
+	c.ingress.Restore(testInstance, testApplication)
 	now = now.Add(8 * time.Second)
 	send()
 	assert.Empty(t, tick())
@@ -221,16 +224,13 @@ func TestIntervalCharts(t *testing.T) {
 }
 
 func TestIndependentProducerCharts(t *testing.T) {
-	c := New(RuntimeConfig{})
-	export := readExport(t, fixtureInstance, fixtureApplication)
+	c := New()
+	export := readExport(t)
 	now := time.Unix(1791540100, 0)
 	for _, instance := range []string{"broken", "healthy", "replacement"} {
-		c.ingress.Admit(instance, fixtureApplication)
+		c.ingress.Admit(instance, testApplication)
 		payload := proto.CloneOf(export)
 		resource := payload.ResourceMetrics[0]
-		resource.Resource.Attributes[0].Value.Value = &commonv1.AnyValue_StringValue{
-			StringValue: instance,
-		}
 		resource.ScopeMetrics = resource.ScopeMetrics[:1]
 		h := resource.ScopeMetrics[0].Metrics[0].GetHistogram()
 		if instance == "broken" {
@@ -242,7 +242,7 @@ func TestIndependentProducerCharts(t *testing.T) {
 			}
 			at := now.Add(time.Duration(i) * time.Second)
 			stampExport(payload, at)
-			_, err := c.ingress.Ingest(payload, at)
+			_, err := c.ingress.Ingest(instance, payload, at)
 			if instance == "broken" {
 				require.Error(t, err)
 			} else {
@@ -263,7 +263,7 @@ func TestIndependentProducerCharts(t *testing.T) {
 		Value("http_requests", metrix.Labels{
 			"measure_field": "requests",
 			"instance":      "healthy",
-			"application":   fixtureApplication,
+			"application":   testApplication,
 		})
 	assert.True(t, ok)
 }

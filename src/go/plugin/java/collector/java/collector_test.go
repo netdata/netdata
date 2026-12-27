@@ -4,7 +4,6 @@ package java
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,32 +13,22 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 func TestExportThroughReceiverAndCharts(t *testing.T) {
-	c := New(RuntimeConfig{})
-	c.LiveInstrumentation = true
-	c.ingress.Admit(fixtureInstance, fixtureApplication)
-	c.targets[fixtureInstance] = targetState{
-		Process: protocol.Process{
-			Application: fixtureApplication,
-			PID:         12,
-			UID:         1001,
-		},
-		Status: protocol.Attached,
-	}
-	token := strings.Repeat("a", 64)
-	c.credentials[hashToken(token)] = admission{
-		instance:    fixtureInstance,
-		application: fixtureApplication,
-	}
-	export := readExport(t, fixtureInstance, fixtureApplication)
+	h := newHost(t)
+	h.load(h.jvm.ID)
+	c := h.collector()
+	require.Empty(t, c.refresh(t.Context(), make(attempts)))
+	// Count from the load, as for an application loaded by this job.
+	c.ingress.Remove(testInstance)
+	c.ingress.Admit(testInstance, testApplication)
+	export := readExport(t)
 	now := time.Unix(1791540100, 0)
 	c.now = func() time.Time { return now }
 	send := func() {
 		t.Helper()
-		w := sendExport(t, c, token, encodeExport(t, export))
+		w := sendExport(t, c, testAccount, testInstance, encodeExport(t, export))
 		require.Equal(t, http.StatusOK, w.Code)
 		var response collectorv1.ExportMetricsServiceResponse
 		require.NoError(t, proto.Unmarshal(w.Body.Bytes(), &response))
@@ -61,14 +50,15 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		created := make(map[string]bool)
 		for _, a := range plan.Plan().Actions {
 			if action, ok := a.(chartengine.CreateChartAction); ok {
-				require.Equal(t, fixtureInstance, action.Labels["instance"])
+				require.Equal(t, testInstance, action.Labels["instance"])
+				require.Equal(t, testApplication, action.Labels["application"])
 				created[action.Meta.Context] = true
 			}
 		}
 		return created
 	}
 	send()
-	require.Equal(t, "Collecting", applications(c)[0].Status)
+	require.Equal(t, "Collecting", applications(t, c)[0].Status)
 	require.Len(t, collect(), 3, "pool gauges available before first HTTP interval")
 	now = now.Add(time.Second)
 	stampExport(export, now)
@@ -84,5 +74,5 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	send()
 	require.Len(t, collect(), 4)
 	now = now.Add(6 * time.Second)
-	require.Equal(t, "No fresh data", applications(c)[0].Status)
+	require.Equal(t, "No fresh data", applications(t, c)[0].Status)
 }

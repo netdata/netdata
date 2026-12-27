@@ -1016,6 +1016,11 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ "${ENABLE_JAVA}" -eq 1 ]; then
     # The helper re-executes itself after dropping to the application UID.
     run chmod 0755 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-java-monitor" || exit 1
+    # The receiver uses a port that ordinary accounts cannot open. The plugin raises
+    # the capability itself, so it also starts where the capability is not allowed.
+    if ! run setcap cap_net_bind_service=p "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/java.plugin"; then
+      warning "Could not grant java.plugin permission to bind its reserved port, so it cannot monitor Java applications."
+    fi
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" ]; then

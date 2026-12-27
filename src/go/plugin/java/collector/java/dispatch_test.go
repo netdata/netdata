@@ -5,57 +5,74 @@ package java
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-func TestExcludedJobSkipsPendingCandidate(t *testing.T) {
-	runtime, h := runtimeFixture(t)
-	p := h.processes[0]
-	c := fixtureCollector(runtime, h)
-	c.Include = "!" + p.Application + " *"
-	require.NoError(t, c.Init(t.Context()))
-	j := openTestJournal(t, runtime)
-	req, err := c.dispatch(t.Context(), j, []protocol.Process{p})
-	require.NoError(t, err)
+func TestProducerLimitCountsLivingMarkers(t *testing.T) {
+	h := newHost(t)
+	c := h.collector()
+	for i := range maxProducers {
+		p := fakeproc.JVM(fakeproc.PID+1+i, testAccount, testApplication)
+		h.mark(p.ID)
+		h.proc.Add(p)
+	}
+	tried := make(attempts)
+	req, _ := c.dispatch(tried, c.refresh(t.Context(), tried))
 	require.Nil(t, req)
-	require.Empty(t, j.state.Attempts)
+	rows := applications(t, c)
+	require.Len(t, rows, maxProducers+1)
+	assert.Equal(t, statusDeferred, rows[0].Status)
+	assert.False(t, rows[0].Restart)
+	assert.Empty(t, tried)
+
+	// An exit releases one place, although its marker remains until the next load.
+	h.proc.Remove(fakeproc.PID + 1)
+	req, _ = c.dispatch(tried, c.refresh(t.Context(), tried))
+	require.NotNil(t, req)
+	assert.Equal(t, h.jvm.ID, req.ID())
 }
 
-func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
-	for name, detail := range map[string]string{
-		"stack":   "Unsupported Spring Boot, Tomcat or HikariCP application",
-		"runtime": "Unsupported JVM version or vendor",
-	} {
-		t.Run(name, func(t *testing.T) {
-			runtime, h := runtimeFixture(t)
-			c := fixtureCollector(runtime, h)
-			p := h.processes[0]
-			j := openTestJournal(t, runtime)
-			outcome := protocol.AttachResult{
-				Status: protocol.Blocked,
-				Detail: detail,
-			}
-			req := completeAttempt(t, c, j, h.processes, outcome)
-			require.Equal(t, p.Instance(), req.Instance())
+func TestRefusedLoadIsNotRepeated(t *testing.T) {
+	h := newHost(t)
+	c := h.collector()
+	tried := make(attempts)
+	pending := c.refresh(t.Context(), tried)
+	req, rest := c.dispatch(tried, pending)
+	require.NotNil(t, req)
+	require.Empty(t, rest)
+	require.True(t, c.ingress.Admitted(testInstance), "the agent exports before the helper answers")
+	c.settle(tried, req.ID(), protocol.AttachResult{
+		Status: protocol.Blocked,
+		Detail: "refused",
+	})
+	require.False(t, c.ingress.Admitted(testInstance))
+	require.Empty(t, c.refresh(t.Context(), tried))
+	row := applications(t, c)[0]
+	assert.Equal(t, protocol.Blocked, row.Status)
+	assert.Equal(t, "refused", row.Detail)
+	assert.False(t, row.Restart)
 
-			pending, err := c.reconcile(j, h.processes, "")
-			require.NoError(t, err)
-			require.Empty(t, pending)
-			// A stale queue must not turn a refusal into a second attempt.
-			repeat, err := c.dispatch(t.Context(), j, h.processes)
-			require.NoError(t, err)
-			require.Nil(t, repeat)
-			require.Empty(t, c.credentials)
-			state, err := readJournal(runtime.StateDir, testBootID)
-			require.NoError(t, err)
-			require.Equal(t, attempt{
-				Process: p,
-				Token:   req.Token,
-				Status:  outcome.Status,
-				Detail:  detail,
-			}, state.Attempts[p.Instance()])
-		})
-	}
+	// The record ends with the process, so a new one can use the same PID.
+	h.proc.Remove(h.jvm.PID)
+	h.jvm.StartTime--
+	h.proc.Add(h.jvm)
+	require.Len(t, c.refresh(t.Context(), tried), 1)
+	require.Empty(t, tried)
+}
+
+func TestUnreadableMarkersStopQueuedLoads(t *testing.T) {
+	h := newHost(t)
+	c := h.collector()
+	tried := make(attempts)
+	pending := c.refresh(t.Context(), tried)
+	require.Len(t, pending, 1)
+	c.markerDir = h.proc.Dir + "/uptime"
+	req, rest := c.dispatch(tried, pending)
+	require.Nil(t, req)
+	require.Empty(t, rest)
+	require.Empty(t, tried)
 }

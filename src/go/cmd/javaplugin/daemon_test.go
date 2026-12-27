@@ -46,7 +46,6 @@ type testDaemon struct {
 	in     io.WriteCloser
 	out    capture
 	stderr capture
-	state  string
 }
 
 // Exercise the same pluginconfig, discovery, restore and Function paths as
@@ -77,7 +76,7 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env .
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	d := &testDaemon{in: in, state: filepath.Join(lib, "java")}
+	d := &testDaemon{in: in}
 	cmd.Stdout = &d.out
 	cmd.Stderr = &d.stderr
 	require.NoError(t, cmd.Start())
@@ -91,7 +90,9 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env .
 			t.Logf("plugin output: %.4096s\nstderr: %.2048s", d.out.String(), d.stderr.String())
 		}
 		require.NoError(t, err)
-		require.NoFileExists(t, filepath.Join(d.state, "state.json"))
+		saved, err := os.ReadDir(lib)
+		require.NoError(t, err)
+		require.Empty(t, saved, "the plugin keeps no state of its own")
 	})
 	return d
 }
@@ -177,7 +178,6 @@ func TestDaemonSavedOffSupersedesLiveFile(t *testing.T) {
 	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
 	job := "config " + jobID + " "
 	d.request(t, "pending", job+"enable restore-v1 "+gen+" 1", 503)
-	require.NoFileExists(t, filepath.Join(d.state, "state.json"))
 	const off = `{"live_instrumentation":false,"include":"orders*.jar"}`
 	d.request(t, "restore", job+"restore "+gen+" 2 enabled saved", 202, off)
 	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
@@ -219,7 +219,7 @@ func TestDaemonPreviewRoundTripsInclude(t *testing.T) {
 	payload, err := json.Marshal(want)
 	require.NoError(t, err)
 	preview := d.request(t, "include", job+"userconfig java", 200, string(payload))
-	creator := java.Creator(java.RuntimeConfig{})
+	creator := java.Creator()
 	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
 	var file struct {
 		Jobs []java.Config `yaml:"jobs"`

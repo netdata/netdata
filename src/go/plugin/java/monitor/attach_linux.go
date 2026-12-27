@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
@@ -25,7 +26,10 @@ func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResu
 	if err := checkBundle(); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
-	if err := checkUnmarked(req); err != nil {
+	if err := prepareHistory(procfs.Root, marker.Dir); err != nil {
+		return result(protocol.Unknown, err.Error())
+	}
+	if err := checkUnloaded(procfs.Root, marker.Dir, req.ID()); err != nil {
 		return result(protocol.Unknown, err.Error())
 	}
 	return attachWithWorker(ctx, req)
@@ -84,7 +88,7 @@ func restrictThread() error {
 	return nil
 }
 
-// grantStage creates the marker last, right before the load. Discovery can read
+// grantStage creates the marker last, right before the load. java.plugin can read
 // it at any time, so it must never exist for a JVM that is then refused. An
 // interruption after that point can only prevent a load, never repeat one.
 func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) error {
@@ -94,14 +98,17 @@ func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) e
 	if err := checkAdmission(ctx, req); err != nil || stage != loadStage {
 		return err
 	}
-	if err := checkUnmarked(req); err != nil {
+	if err := checkUnloaded(procfs.Root, marker.Dir, req.ID()); err != nil {
 		return err
 	}
-	return createMarker(markersDir, req.PID, req.StartTime)
+	if marker.Create(marker.Dir, req.ID()) != nil {
+		return errors.New("Unable to reserve this JVM for loading")
+	}
+	return nil
 }
 
 func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {
-	if err := checkTarget(req); err != nil {
+	if err := checkTarget(procfs.Root, req); err != nil {
 		return err
 	}
 	if !hasHeadroom(procfs.Root, cgroupfsRoot, req.PID) {
@@ -109,19 +116,6 @@ func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {
 	}
 	if withdrawn(ctx) {
 		return errors.New("Activation cancelled")
-	}
-	return nil
-}
-
-func checkTarget(req protocol.AttachRequest) error {
-	boot, err := procfs.BootID(procfs.Root)
-	if err != nil || boot != req.BootID {
-		return errors.New("Host boot identity changed")
-	}
-	p, err := inspect(procfs.Root, req.PID, boot)
-	if err != nil || p == nil || !p.Eligible || p.StartTime != req.StartTime ||
-		p.UID != req.UID || p.GID != req.GID || p.Application != req.Application {
-		return errors.New("Process identity or eligibility changed")
 	}
 	return nil
 }

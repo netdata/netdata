@@ -4,19 +4,14 @@ package java
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 
-	"golang.org/x/net/netutil"
-
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
-
-const maxReceiverConns = 16
 
 func (c *Collector) run(ctx context.Context, ready func()) error {
 	if c.isTerminal() {
@@ -30,57 +25,23 @@ func (c *Collector) run(ctx context.Context, ready func()) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	bootID, err := procfs.BootID(c.runtime.ProcDir)
+	lookup, err := c.newPeerLookup()
 	if err != nil {
 		return err
 	}
-	j, err := openJournal(c.runtime.StateDir, bootID)
+	listener, err := c.listen("tcp4", net.JoinHostPort(protocol.ReceiverHost, strconv.Itoa(protocol.ReceiverPort)))
 	if err != nil {
-		return err
+		return fmt.Errorf("open the Java receiver: %w", err)
 	}
-	defer j.close()
-	listener, err := c.listenReceiver(j.state)
-	if err != nil {
-		return err
-	}
+	// Agents are loaded only while this job holds the port, so two plugins never
+	// load at the same time.
 	defer listener.Close()
-	// An existing producer can reconnect immediately. Restore ownership
-	// before serving even if the first privileged scan fails or stalls.
-	if err := c.restoreAdmissions(j); err != nil {
-		return err
-	}
-	return c.serve(ctx, j, listener, ready)
-}
-
-// listenReceiver binds the address and certificate that running producers already use.
-func (c *Collector) listenReceiver(s persistentState) (net.Listener, error) {
-	pair, err := s.Receiver.keyPair()
-	if err != nil {
-		return nil, err
-	}
-	listener, err := c.listen("tcp4", fmt.Sprintf("%s:%d", protocol.ReceiverHost, s.Port))
-	if err != nil {
-		return nil, fmt.Errorf("bind persisted Java receiver: %w", err)
-	}
-	return tls.NewListener(netutil.LimitListener(listener, maxReceiverConns), &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{pair},
-	}), nil
-}
-
-func (c *Collector) restoreAdmissions(j *journal) error {
-	if _, err := c.reconcile(j, nil, ""); err != nil {
-		return err
-	}
-	for _, a := range j.state.Attempts {
-		c.restore(a)
-	}
-	return nil
+	return c.serve(ctx, newAccountListener(listener, lookup), ready)
 }
 
 // serve receives exports while the control loop runs. Admissions end only
 // after the receiver has stopped.
-func (c *Collector) serve(ctx context.Context, j *journal, listener net.Listener, ready func()) error {
+func (c *Collector) serve(ctx context.Context, listener net.Listener, ready func()) error {
 	server := c.newReceiverServer()
 	serveErr := make(chan error, 1)
 	var serving sync.WaitGroup
@@ -91,5 +52,5 @@ func (c *Collector) serve(ctx context.Context, j *journal, listener net.Listener
 		c.release()
 	}()
 	ready()
-	return c.control(ctx, j, serveErr)
+	return c.control(ctx, serveErr)
 }

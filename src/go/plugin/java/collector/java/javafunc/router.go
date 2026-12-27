@@ -20,8 +20,9 @@ const (
 )
 
 type Deps interface {
-	// Applications returns the known JVMs ordered by PID.
-	Applications() []Application
+	// Applications returns the known JVMs ordered by PID, or the reason why this
+	// host cannot be monitored.
+	Applications() ([]Application, error)
 }
 
 type router struct {
@@ -73,7 +74,11 @@ func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *f
 	if len(req.Args) != 0 {
 		return funcapi.RawResponse(applicationsInfo())
 	}
-	return funcapi.RawResponse(applicationsTable(r.deps.Applications()))
+	apps, err := r.deps.Applications()
+	if err != nil {
+		return funcapi.UnavailableResponse(err.Error())
+	}
+	return funcapi.RawResponse(applicationsTable(apps))
 }
 
 // validArgs accepts a data request without arguments and a metadata probe.

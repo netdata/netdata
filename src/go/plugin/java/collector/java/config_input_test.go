@@ -10,7 +10,7 @@ import (
 )
 
 func TestJavaJobRejectsAmbiguousInput(t *testing.T) {
-	validator := Creator(RuntimeConfig{}).InputValidator
+	validator := Creator().InputValidator
 	for name, input := range map[string]string{
 		"duplicate opt-in":    "live_instrumentation: false\nlive_instrumentation: true",
 		"duplicate include":   "include: '*'\ninclude: orders.jar",

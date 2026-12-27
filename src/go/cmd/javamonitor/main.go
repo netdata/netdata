@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// nd-java-monitor discovers JVMs and supervises agent attachment for java.plugin.
+// nd-java-monitor supervises agent attachment for java.plugin.
 package main
 
 import (

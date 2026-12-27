@@ -1,11 +1,6 @@
 {
   "resourceMetrics": [{
-    "resource": {
-      "attributes": [
-        {"key": "service.instance.id", "value": {"stringValue": "fixture-instance"}},
-        {"key": "service.name", "value": {"stringValue": "fixture-service"}}
-      ]
-    },
+    "resource": {},
     "scopeMetrics": [
       {
         "scope": {"name": "io.opentelemetry.tomcat-10.0", "version": "2.34.0-alpha"},
@@ -82,6 +77,13 @@
             }]}
           }
         ]
+      },
+      {
+        "scope": {"name": "org.netdata.agent"},
+        "metrics": [{
+          "name": "netdata.agent.loaded",
+          "gauge": {"dataPoints": [{"timeUnixNano": "1791540100000000000", "asInt": "1"}]}
+        }]
       }
     ]
   }]

@@ -5,14 +5,12 @@ package java
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,30 +21,58 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 const (
-	testBootID         = "11111111-1111-1111-1111-111111111111"
-	fixtureInstance    = "fixture-instance"
-	fixtureApplication = "fixture-service"
+	testAccount     = 1001
+	testApplication = "checkout.jar"
+	testInstance    = "8388608:12345"
 )
 
-type fixtureHelper struct {
-	address   string
-	mu        sync.Mutex
-	processes []protocol.Process
-	requests  []protocol.AttachRequest
-	outcome   string
+// host stands in for a host with one eligible JVM and for the helper.
+type host struct {
+	t       *testing.T
+	proc    fakeproc.Root
+	markers string
+	jvm     jvm.Process
+	// account owns all connections to the receiver.
+	account uint32
+	outcome string
+
+	mu       sync.Mutex
+	address  string
+	requests []protocol.AttachRequest
 }
 
-// Keep the journal and helper protocol on the real port. Map it to a private
-// loopback socket for this test and reuse the same address across restarts.
-func (h *fixtureHelper) listen(network, address string) (net.Listener, error) {
-	if network != "tcp4" || address != fmt.Sprintf("127.0.0.1:%d", protocol.ReceiverPort) {
+func newHost(t *testing.T) *host {
+	t.Helper()
+	h := &host{
+		t:       t,
+		proc:    fakeproc.New(t),
+		markers: filepath.Join(t.TempDir(), "markers"),
+		jvm:     fakeproc.JVM(fakeproc.PID, testAccount, testApplication),
+		account: testAccount,
+		outcome: protocol.Attached,
+	}
+	require.NoError(t, os.Mkdir(h.markers, 0o755))
+	h.proc.Add(h.jvm)
+	return h
+}
+
+// listen maps the receiver's port to one private port for this test.
+func (h *host) listen(network, address string) (net.Listener, error) {
+	if network != "tcp4" || address != "127.0.0.1:338" {
 		return nil, fmt.Errorf("unexpected receiver address %s %s", network, address)
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.address == "" {
 		h.address = "127.0.0.1:0"
 	}
@@ -57,70 +83,67 @@ func (h *fixtureHelper) listen(network, address string) (net.Listener, error) {
 	return listener, err
 }
 
-func (h *fixtureHelper) discover(context.Context) ([]protocol.Process, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]protocol.Process(nil), h.processes...), nil
+func (h *host) lookup() (peercred.Lookup, error) {
+	return func(*net.TCPConn) (uint32, error) { return h.account, nil }, nil
 }
 
-func (h *fixtureHelper) attach(_ context.Context, req protocol.AttachRequest) protocol.AttachResult {
+func (h *host) attach(_ context.Context, req protocol.AttachRequest) protocol.AttachResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, req)
+	if h.outcome != protocol.Blocked {
+		h.load(req.ID())
+	}
 	return protocol.AttachResult{
 		Status: h.outcome,
-		Detail: "fixture outcome",
+		Detail: "detail of the helper",
 	}
 }
 
-func (h *fixtureHelper) count() int {
+// load leaves what the helper and the extension leave in the JVM.
+func (h *host) load(id procfs.ID) {
+	h.mark(id)
+	h.proc.StartAgent(id.PID)
+}
+
+func (h *host) mark(id procfs.ID) {
+	h.t.Helper()
+	require.NoError(h.t, marker.Create(h.markers, id))
+}
+
+// attached returns all requests to load the agent.
+func (h *host) attached() []protocol.AttachRequest {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.requests)
+	return append([]protocol.AttachRequest(nil), h.requests...)
 }
 
-func runtimeFixture(t *testing.T) (RuntimeConfig, *fixtureHelper) {
-	t.Helper()
-	root := t.TempDir()
-	proc := filepath.Join(root, "proc")
-	require.NoError(t, os.MkdirAll(filepath.Join(proc, "sys/kernel/random"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(proc, "sys/kernel/random/boot_id"), []byte(testBootID+"\n"), 0600))
-	runtime := RuntimeConfig{
-		StateDir: filepath.Join(root, "state"),
-		ProcDir:  proc,
-	}
-	helper := &fixtureHelper{
-		processes: []protocol.Process{{
-			PID:         42,
-			StartTime:   9876,
-			BootID:      testBootID,
-			UID:         10001,
-			GID:         10001,
-			Application: "checkout",
-			Location:    "Host",
-			Eligible:    true,
-		}},
-		outcome: protocol.Attached,
-	}
-	return runtime, helper
-}
-
-func fixtureCollector(runtime RuntimeConfig, helper *fixtureHelper) *Collector {
-	c := New(runtime)
-	c.helper = helper
-	c.listen = helper.listen
+func (h *host) collector() *Collector {
+	c := New()
 	c.LiveInstrumentation = true
+	c.attach = h.attach
+	c.listen = h.listen
+	c.newPeerLookup = h.lookup
 	c.isTerminal = func() bool { return false }
+	c.procDir = h.proc.Dir
+	c.markerDir = h.markers
 	return c
 }
 
-func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, include ...string) (*Collector, func()) {
-	t.Helper()
-	c := fixtureCollector(runtime, helper)
+func (h *host) start(include ...string) (*Collector, func()) {
+	h.t.Helper()
+	c := h.collector()
 	if len(include) > 0 {
 		c.Include = strings.Join(include, " ")
 	}
-	require.NoError(t, c.Init(context.Background()))
+	return c, h.run(c)
+}
+
+// run returns a function that stops the job.
+func (h *host) run(c *Collector) func() {
+	t := h.t
+	t.Helper()
+	require.NoError(t, c.Init(t.Context()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	ready := make(chan struct{})
@@ -128,96 +151,51 @@ func startFixture(t *testing.T, runtime RuntimeConfig, helper *fixtureHelper, in
 	select {
 	case <-ready:
 	case err := <-done:
+		cancel()
 		t.Fatalf("run failed: %v", err)
 	case <-time.After(5 * time.Second):
+		cancel()
 		t.Fatal("run not ready")
 	}
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			cancel()
-			select {
-			case err := <-done:
-				require.NoError(t, err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("run did not stop")
-			}
-		})
-	}
+	stop := sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("run did not stop")
+		}
+	})
 	t.Cleanup(stop)
-	return c, stop
+	return stop
 }
 
 // applications returns the rows that the Function shows.
-func applications(c *Collector) []javafunc.Application {
-	return functionDeps{
+func applications(t *testing.T, c *Collector) []javafunc.Application {
+	t.Helper()
+	rows, err := functionDeps{
 		collector: c,
 	}.Applications()
+	require.NoError(t, err)
+	return rows
 }
 
-// waitForRow waits until the Function shows one application that satisfies match.
-func waitForRow(t *testing.T, c *Collector, match func(javafunc.Application) bool) {
+// waitForStatus waits until the Function shows one application with this status.
+func waitForStatus(t *testing.T, c *Collector, status string) javafunc.Application {
 	t.Helper()
+	var rows []javafunc.Application
 	require.Eventually(t, func() bool {
-		rows := applications(c)
-		return len(rows) == 1 && match(rows[0])
+		rows = applications(t, c)
+		return len(rows) == 1 && rows[0].Status == status
 	}, 5*time.Second, 10*time.Millisecond)
+	return rows[0]
 }
 
-func waitForStatus(t *testing.T, c *Collector, status string) {
-	t.Helper()
-	waitForRow(t, c, func(row javafunc.Application) bool { return row.Status == status })
-}
-
-func openTestJournal(t *testing.T, runtime RuntimeConfig) *journal {
-	t.Helper()
-	j, err := openJournal(runtime.StateDir, testBootID)
-	require.NoError(t, err)
-	t.Cleanup(j.close)
-	return j
-}
-
-// completeAttempt dispatches the first pending application and acknowledges the result.
-func completeAttempt(
-	t *testing.T,
-	c *Collector,
-	j *journal,
-	pending []protocol.Process,
-	result protocol.AttachResult,
-) *protocol.AttachRequest {
-	t.Helper()
-	req, err := c.dispatch(t.Context(), j, pending)
-	require.NoError(t, err)
-	require.NotNil(t, req)
-	require.NoError(t, c.acknowledge(j, req.Instance(), result))
-	return req
-}
-
-func readState(t *testing.T, runtime RuntimeConfig) persistentState {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(runtime.StateDir, "state.json"))
-	require.NoError(t, err)
-	var s persistentState
-	require.NoError(t, json.Unmarshal(b, &s))
-	return s
-}
-
-func writeProcessStat(t *testing.T, runtime RuntimeConfig, p protocol.Process, state string) {
-	t.Helper()
-	pid := strconv.Itoa(p.PID)
-	dir := filepath.Join(runtime.ProcDir, pid)
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	stat := pid + " (java) " + state + " " + strings.Repeat("0 ", 18) + strconv.FormatUint(p.StartTime, 10)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0600))
-}
-
-// readExport returns the recorded agent export with the identity of the given application.
-func readExport(t *testing.T, instance, application string) *collectorv1.ExportMetricsServiceRequest {
+// readExport returns a recorded agent export.
+func readExport(t *testing.T) *collectorv1.ExportMetricsServiceRequest {
 	t.Helper()
 	data, err := os.ReadFile("internal/ingest/testdata/java-2.34.0.json")
 	require.NoError(t, err)
-	data = bytes.ReplaceAll(data, []byte(fixtureInstance), []byte(instance))
-	data = bytes.ReplaceAll(data, []byte(fixtureApplication), []byte(application))
 	export := new(collectorv1.ExportMetricsServiceRequest)
 	require.NoError(t, protojson.Unmarshal(data, export))
 	return export
@@ -244,20 +222,21 @@ func encodeExport(t *testing.T, export *collectorv1.ExportMetricsServiceRequest)
 	return body
 }
 
-// newExportRequest builds the request of an attached JVM.
-func newExportRequest(t *testing.T, token string, body []byte) *http.Request {
+// newExportRequest builds the request of an instrumented JVM.
+func newExportRequest(t *testing.T, address, process string, body []byte) *http.Request {
 	t.Helper()
-	url := "https://127.0.0.1:" + strconv.Itoa(int(protocol.ReceiverPort)) + "/v1/metrics"
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, "http://"+address+"/v1/metrics", bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("x-netdata-java-token", token)
+	req.Header.Set("x-netdata-java-process", process)
 	return req
 }
 
-func sendExport(t *testing.T, c *Collector, token string, body []byte) *httptest.ResponseRecorder {
+// sendExport delivers an export over a connection of the given account.
+func sendExport(t *testing.T, c *Collector, account uint32, process string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	req := newExportRequest(t, "127.0.0.1:338", process, body)
 	w := httptest.NewRecorder()
-	c.handleExport(w, newExportRequest(t, token, body))
+	c.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{account: account})))
 	return w
 }

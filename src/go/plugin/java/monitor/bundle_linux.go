@@ -10,12 +10,13 @@ import (
 	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // Installed files, relative to the bundle directory.
 const (
-	bundledJava       = "runtime/bin/java"
 	attachClientDir   = "attach"
 	attachClientClass = "NetdataAttach"
 	agentJar          = "opentelemetry-javaagent.jar"
@@ -27,7 +28,7 @@ const (
 // expectedVersions matches the file that packaging/java/build-bundle.cmake writes.
 var expectedVersions = fmt.Sprintf(`Temurin JDK 21.0.12.1+1
 OpenTelemetry Java agent 2.34.0
-Netdata Java agent extension 1.0
+Netdata Java agent extension 2.0
 Netdata Java protocol %d
 `, protocol.Version)
 
@@ -41,19 +42,19 @@ func checkBundle() error {
 	if !filepath.IsAbs(bundleDir()) {
 		return errors.New("Missing Java bundle path")
 	}
-	for _, name := range []string{
-		bundledJava,
-		filepath.Join(attachClientDir, attachClientClass+".class"),
-		versionsFile,
-		agentJar,
-		agentExtension,
-		agentProperties,
+	for _, path := range []string{
+		jvm.BundledJava(),
+		bundlePath(filepath.Join(attachClientDir, attachClientClass+".class")),
+		bundlePath(versionsFile),
+		bundlePath(agentJar),
+		bundlePath(agentExtension),
+		bundlePath(agentProperties),
 	} {
-		if err := checkTrusted(bundlePath(name)); err != nil {
+		if err := checkTrusted(path); err != nil {
 			return err
 		}
 	}
-	versions, err := readBounded(bundlePath(versionsFile), maxVersionsSize)
+	versions, err := procfs.ReadBounded(bundlePath(versionsFile), maxVersionsSize)
 	if err != nil || string(versions) != expectedVersions {
 		return errors.New("Incompatible Java monitoring bundle")
 	}

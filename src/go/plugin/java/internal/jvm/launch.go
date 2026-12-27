@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package monitor
+package jvm
 
 import (
 	"path/filepath"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 const unsupportedLaunch = "Requires a direct java -jar launch"
@@ -18,7 +16,7 @@ const maxDisplayName = 128
 // belong to the application, including anything resembling a launcher option.
 func parseLaunch(cmdline []byte) (application, refusal string) {
 	if len(cmdline) == 0 || cmdline[len(cmdline)-1] != 0 {
-		return protocol.UnnamedApplication, "Cannot verify complete Java launch"
+		return UnnamedApplication, "Cannot verify complete Java launch"
 	}
 	_, rest, _ := strings.Cut(string(cmdline), "\x00")
 	for rest != "" {
@@ -29,16 +27,16 @@ func parseLaunch(cmdline []byte) (application, refusal string) {
 			return parseJar(jar)
 		}
 		if refusal := launcherOptionRefusal(arg); refusal != "" {
-			return protocol.UnnamedApplication, refusal
+			return UnnamedApplication, refusal
 		}
 	}
-	return protocol.UnnamedApplication, unsupportedLaunch
+	return UnnamedApplication, unsupportedLaunch
 }
 
 func parseJar(path string) (application, refusal string) {
 	name := filepath.Base(path)
 	if !strings.HasSuffix(name, ".jar") || strings.HasPrefix(path, "@") {
-		return protocol.UnnamedApplication, unsupportedLaunch
+		return UnnamedApplication, unsupportedLaunch
 	}
 	return displayName(name), ""
 }
@@ -61,7 +59,12 @@ func launcherOptionRefusal(option string) string {
 	}
 }
 
-// displayName restricts names to a short, unambiguous subset of the properties file grammar.
+// ValidName accepts only what Process.Application can contain.
+func ValidName(application string) bool {
+	return application != "" && application == displayName(application)
+}
+
+// displayName restricts names to a short ASCII identifier.
 func displayName(s string) string {
 	var b strings.Builder
 	for _, c := range s {

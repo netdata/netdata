@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The helper appends per-incarnation identity and private transport settings.
+# One root-owned file serves every JVM. ProcessIdentity.java adds the process. The receiver's address
+# must match src/go/plugin/java/internal/protocol/protocol.go.
+otel.javaagent.extensions=@STOCK_DATA_DIR@/java/netdata-javaagent-extension.jar
+# The agent must never write to the application's output.
+otel.javaagent.logging=none
 otel.metrics.exporter=otlp
 otel.traces.exporter=none
 otel.logs.exporter=none
 otel.propagators=none
+otel.exporter.otlp.metrics.endpoint=http://127.0.0.1:338/v1/metrics
 otel.exporter.otlp.metrics.protocol=http/protobuf
 otel.exporter.otlp.metrics.temporality.preference=cumulative
 otel.exporter.otlp.metrics.default.histogram.aggregation=explicit_bucket_histogram
