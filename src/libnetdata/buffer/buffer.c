@@ -54,6 +54,8 @@ ALWAYS_INLINE void buffer_print_sn_flags(BUFFER *wb, SN_FLAGS flags, bool send_a
 
 void buffer_strcat_htmlescape(BUFFER *wb, const char *txt)
 {
+    if(unlikely(!txt || !*txt)) return;
+
     while(*txt) {
         switch(*txt) {
             case '&': buffer_strcat(wb, "&amp;"); break;
