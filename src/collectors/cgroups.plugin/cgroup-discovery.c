@@ -600,6 +600,13 @@ static inline void discovery_update_filenames_cgroup_v1(struct cgroup *cg) {
             }
         }
 
+        if (unlikely(!cg->memory.staterr_swap && !cg->memory.filename_msw_usage_in_bytes)) {
+            snprintfz(filename, FILENAME_MAX, "%s%s/memory.memsw.usage_in_bytes", cgroup_memory_base, cg->id);
+            if (!(cg->memory.staterr_swap = stat(filename, &buf) != 0)) {
+                cg->memory.filename_msw_usage_in_bytes = strdupz(filename);
+            }
+        }
+
         if (unlikely(!cg->memory.staterr_mem_stat && !cg->memory.filename_detailed)) {
             snprintfz(filename, FILENAME_MAX, "%s%s/memory.stat", cgroup_memory_base, cg->id);
             if (!(cg->memory.staterr_mem_stat = stat(filename, &buf) != 0)) {
@@ -736,14 +743,14 @@ static inline void discovery_update_filenames_cgroup_v2(struct cgroup *cg) {
 
             snprintfz(filename, FILENAME_MAX, "%s%s/memory.max", cgroup_unified_base, cg->id);
             cg->filename_memory_limit = strdupz(filename);
+        }
+    }
 
-            // Service charts use updated_msw_usage_in_bytes as their creation gate.
-            if (!is_cgroup_systemd_service(cg)) {
-                // Unlike v1 memsw, this optional counter contains swap only.
-                snprintfz(filename, FILENAME_MAX, "%s%s/memory.swap.current", cgroup_unified_base, cg->id);
-                if (stat(filename, &buf) == 0)
-                    cg->memory.filename_msw_usage_in_bytes = strdupz(filename);
-            }
+    if (unlikely(!cg->memory.staterr_swap && !cg->memory.filename_msw_usage_in_bytes)) {
+        // Unlike v1 memsw, this optional counter contains swap only.
+        snprintfz(filename, FILENAME_MAX, "%s%s/memory.swap.current", cgroup_unified_base, cg->id);
+        if (!(cg->memory.staterr_swap = stat(filename, &buf) != 0)) {
+            cg->memory.filename_msw_usage_in_bytes = strdupz(filename);
         }
     }
 
