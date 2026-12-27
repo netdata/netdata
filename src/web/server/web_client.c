@@ -958,6 +958,14 @@ static inline ssize_t web_client_send_data(struct web_client *w,const void *buf,
     return bytes;
 }
 
+// for API responses whose body comes from a plugin or a child: they are data,
+// a browser that navigates to them must not treat them as a document of the dashboard
+void web_client_add_data_response_headers(struct web_client *w) {
+    buffer_strcat(w->response.header,
+                  "X-Content-Type-Options: nosniff\r\n"
+                  "Content-Security-Policy: sandbox\r\n");
+}
+
 void web_client_build_http_header(struct web_client *w) {
     if(unlikely(w->response.code != HTTP_RESP_OK))
         buffer_no_cacheable(w->response.data);

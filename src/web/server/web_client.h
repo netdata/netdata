@@ -279,6 +279,7 @@ ssize_t web_client_receive(struct web_client *w);
 void web_client_process_request_from_web_server(struct web_client *w);
 void web_client_request_done(struct web_client *w);
 
+void web_client_add_data_response_headers(struct web_client *w);
 void web_client_build_http_header(struct web_client *w);
 
 void web_client_reuse_from_cache(struct web_client *w);
