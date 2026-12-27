@@ -283,11 +283,12 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
                     }
 
                     // an inline Remove unregisters the job before it completes
-                    struct dyncfg_file_edit *file =
-                        dyncfg_inline_edit_running(id) ? NULL : dyncfg_file_prepare_delete(id);
+                    bool running = dyncfg_inline_edit_running(id);
+                    struct dyncfg_file_edit *file = running ? NULL : dyncfg_file_prepare_delete(id);
                     if(!file) {
                         dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                         code = dyncfg_default_response(req->result.wb, HTTP_RESP_SERVICE_UNAVAILABLE,
+                                                       running ? DYNCFG_EDIT_RUNNING_MSG :
                                                        "could not safely remove the saved configuration");
                         goto cleanup;
                     }

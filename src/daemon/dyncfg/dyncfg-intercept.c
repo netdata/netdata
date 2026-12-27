@@ -981,7 +981,7 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
             const char *reason = NULL;
             if(!dyncfg_inline_edit_begin(dc)) {
                 rc = HTTP_RESP_SERVICE_UNAVAILABLE;
-                reason = "another change to this configuration is running, retry the command";
+                reason = DYNCFG_EDIT_RUNNING_MSG;
             }
             else if(!dyncfg_prepare_inline_edit(df, dc)) {
                 rc = HTTP_RESP_INTERNAL_SERVER_ERROR;
