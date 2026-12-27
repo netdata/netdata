@@ -3,14 +3,9 @@
 package peercred
 
 import (
-	"bufio"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net/netip"
-	"os"
-	"strconv"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -39,8 +34,8 @@ const (
 	socketIDCookie     = 40
 )
 
-// findByNetlink asks the kernel for one socket. It needs no privileges.
-func findByNetlink(local, remote netip.AddrPort) (socket, error) {
+// find asks the kernel for the socket with these addresses. It needs no privileges.
+func find(local, remote netip.AddrPort) (socket, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
 	if err != nil {
 		return socket{}, err
@@ -103,52 +98,4 @@ func parseDiagReply(reply []byte, local, remote netip.AddrPort) (socket, error) 
 		inode: binary.NativeEndian.Uint32(body[messageInode:]),
 		state: body[messageState],
 	}, nil
-}
-
-// findInProcfs serves hosts where a security policy denies netlink.
-func findInProcfs(local, remote netip.AddrPort) (socket, error) {
-	// The first 96 bits of a mapped IPv6 address, in the byte order of procfs.
-	mapped := fmt.Sprintf("0000000000000000%08X", binary.NativeEndian.Uint32([]byte{0, 0, 0xff, 0xff}))
-	for path, prefix := range map[string]string{"/proc/net/tcp6": mapped, "/proc/net/tcp": ""} {
-		s, err := findInTable(path, prefix+procfsAddress(local), prefix+procfsAddress(remote))
-		if err == nil {
-			return s, nil
-		}
-	}
-	return socket{}, os.ErrNotExist
-}
-
-func procfsAddress(a netip.AddrPort) string {
-	return fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32(a.Addr().Unmap().AsSlice()), a.Port())
-}
-
-func findInTable(path, local, remote string) (socket, error) {
-	const (
-		localColumn  = 1
-		remoteColumn = 2
-		stateColumn  = 3
-		uidColumn    = 7
-		inodeColumn  = 9
-	)
-	file, err := os.Open(path)
-	if err != nil {
-		return socket{}, err
-	}
-	defer file.Close()
-	lines := bufio.NewScanner(file)
-	for lines.Scan() {
-		f := strings.Fields(lines.Text())
-		if len(f) <= inodeColumn || f[localColumn] != local || f[remoteColumn] != remote {
-			continue
-		}
-		state, stateErr := strconv.ParseUint(f[stateColumn], 16, 8)
-		uid, uidErr := strconv.ParseUint(f[uidColumn], 10, 32)
-		inode, inodeErr := strconv.ParseUint(f[inodeColumn], 10, 32)
-		return socket{
-			uid:   uint32(uid),
-			inode: uint32(inode),
-			state: uint8(state),
-		}, errors.Join(stateErr, uidErr, inodeErr)
-	}
-	return socket{}, errors.Join(os.ErrNotExist, lines.Err())
 }

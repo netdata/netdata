@@ -14,60 +14,51 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var finders = map[string]finder{
-	"netlink": findByNetlink,
-	"procfs":  findInProcfs,
-}
-
 func TestFind(t *testing.T) {
-	for method, find := range finders {
-		for client, dial := range map[string]func(*testing.T, *net.TCPListener, int) int{
-			"IPv4 socket": func(t *testing.T, l *net.TCPListener, port int) int {
-				return dialFrom(t, l, "127.0.0.1", port)
-			},
-			"mapped IPv6 socket": dialMapped,
-		} {
-			t.Run(method+"/"+client, func(t *testing.T) {
-				listener := listen(t)
-				// Two addresses can use the same port. Each connection must lead to its own socket.
-				otherFD := dialFrom(t, listener, "127.0.0.2", 0)
-				other := accept(t, listener)
-				fd := dial(t, listener, other.RemoteAddr().(*net.TCPAddr).Port)
-				conn := accept(t, listener)
-
-				for conn, fd := range map[*net.TCPConn]int{conn: fd, other: otherFD} {
-					got, err := find(addresses(conn))
-					require.NoError(t, err)
-					assert.Equal(t, socket{uid: uint32(os.Geteuid()), inode: inodeOf(t, fd), state: tcpEstablished}, got)
-				}
-			})
-		}
-		t.Run(method+"/no such connection", func(t *testing.T) {
+	for client, dial := range map[string]func(*testing.T, *net.TCPListener, int) int{
+		"IPv4 socket": func(t *testing.T, l *net.TCPListener, port int) int {
+			return dialFrom(t, l, "127.0.0.1", port)
+		},
+		// Java connects like this.
+		"mapped IPv6 socket": dialMapped,
+	} {
+		t.Run(client, func(t *testing.T) {
 			listener := listen(t)
-			server := listener.Addr().(*net.TCPAddr).AddrPort()
-			_, err := find(netip.AddrPortFrom(server.Addr(), 1), server)
-			require.Error(t, err)
+			// Two addresses can use the same port. Each connection must lead to its own socket.
+			otherFD := dialFrom(t, listener, "127.0.0.2", 0)
+			other := accept(t, listener)
+			fd := dial(t, listener, other.RemoteAddr().(*net.TCPAddr).Port)
+			conn := accept(t, listener)
+
+			for conn, fd := range map[*net.TCPConn]int{conn: fd, other: otherFD} {
+				got, err := find(conn.RemoteAddr().(*net.TCPAddr).AddrPort(), conn.LocalAddr().(*net.TCPAddr).AddrPort())
+				require.NoError(t, err)
+				assert.Equal(t, socket{uid: uint32(os.Geteuid()), inode: inodeOf(t, fd), state: tcpEstablished}, got)
+			}
 		})
 	}
+	t.Run("no such connection", func(t *testing.T) {
+		server := listen(t).Addr().(*net.TCPAddr).AddrPort()
+		_, err := find(netip.AddrPortFrom(server.Addr(), 1), server)
+		require.ErrorIs(t, err, unix.ENOENT)
+	})
 }
 
-func TestOwner(t *testing.T) {
-	account := uint32(1001)
-	// Tests can run as root, whose connections are refused.
-	as := func(find finder) finder {
-		return func(local, remote netip.AddrPort) (socket, error) {
-			s, err := find(local, remote)
-			if s.inode != 0 {
-				s.uid = account
-			}
-			return s, err
-		}
+func TestLookup(t *testing.T) {
+	lookup, err := New()
+	require.NoError(t, err)
+	if os.Geteuid() == 0 {
+		listener := listen(t)
+		dialFrom(t, listener, "127.0.0.1", 0)
+		_, err := lookup(accept(t, listener))
+		require.EqualError(t, err, "the client has no unprivileged owner")
+		return
 	}
 	reset := func(t *testing.T, fd int) {
 		require.NoError(t, unix.SetsockoptLinger(fd, unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1}))
 		require.NoError(t, unix.Close(fd))
 	}
-	tests := map[string]struct {
+	for name, test := range map[string]struct {
 		// change runs between the client's connection and the lookup.
 		change func(t *testing.T, l *net.TCPListener, fd, port int)
 		ok     bool
@@ -80,78 +71,55 @@ func TestOwner(t *testing.T) {
 			reset(t, fd)
 			dialFrom(t, l, "127.0.0.1", port)
 		}},
-	}
-	for method, find := range finders {
-		for name, test := range tests {
-			t.Run(method+"/"+name, func(t *testing.T) {
-				listener := listen(t)
-				fd := dialFrom(t, listener, "127.0.0.1", 0)
-				conn := accept(t, listener)
-				test.change(t, listener, fd, conn.RemoteAddr().(*net.TCPAddr).Port)
-
-				uid, err := owner(conn, as(find))
-				if !test.ok {
-					require.Error(t, err)
-					return
-				}
-				require.NoError(t, err)
-				assert.Equal(t, account, uid)
-			})
-		}
-	}
-}
-
-func TestOwnerRefusesSocket(t *testing.T) {
-	listener := listen(t)
-	dialFrom(t, listener, "127.0.0.1", 0)
-	conn := accept(t, listener)
-	for name, s := range map[string]socket{
-		"root":           {uid: 0, inode: 1, state: tcpEstablished},
-		"no process":     {uid: 1001, inode: 0, state: tcpEstablished},
-		"closing":        {uid: 1001, inode: 1, state: tcpEstablished + 1},
-		"no such socket": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := owner(conn, func(netip.AddrPort, netip.AddrPort) (socket, error) { return s, nil })
-			require.EqualError(t, err, "the client has no unprivileged owner")
+			listener := listen(t)
+			fd := dialFrom(t, listener, "127.0.0.1", 0)
+			conn := accept(t, listener)
+			test.change(t, listener, fd, conn.RemoteAddr().(*net.TCPAddr).Port)
+
+			uid, err := lookup(conn)
+			if !test.ok {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, uint32(os.Geteuid()), uid)
 		})
 	}
 }
 
-func TestNew(t *testing.T) {
-	lookup, err := New()
-	require.NoError(t, err)
-	listener := listen(t)
-	dialFrom(t, listener, "127.0.0.1", 0)
-	uid, err := lookup(accept(t, listener))
-	if os.Geteuid() == 0 {
-		require.Error(t, err)
-		return
-	}
-	require.NoError(t, err)
-	assert.Equal(t, uint32(os.Geteuid()), uid)
-}
-
-func TestWorks(t *testing.T) {
-	own := uint32(os.Geteuid())
+func TestHasUnprivilegedOwner(t *testing.T) {
 	for name, test := range map[string]struct {
-		found socket
-		err   error
-		want  bool
+		socket socket
+		want   bool
 	}{
-		"own socket":      {found: socket{uid: own, inode: 1, state: tcpEstablished}, want: true},
-		"denied":          {err: os.ErrPermission},
-		"wrong account":   {found: socket{uid: own + 1, inode: 1, state: tcpEstablished}},
-		"no inode":        {found: socket{uid: own, state: tcpEstablished}},
-		"not established": {found: socket{uid: own, inode: 1}},
+		"account":    {socket: socket{uid: 1001, inode: 1, state: tcpEstablished}, want: true},
+		"root":       {socket: socket{uid: 0, inode: 1, state: tcpEstablished}},
+		"no process": {socket: socket{uid: 1001, inode: 0, state: tcpEstablished}},
+		"closing":    {socket: socket{uid: 1001, inode: 1, state: tcpEstablished + 1}},
+	} {
+		t.Run(name, func(t *testing.T) { assert.Equal(t, test.want, test.socket.hasUnprivilegedOwner()) })
+	}
+}
+
+func TestExplain(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"no module":      {err: unix.ENOENT, want: "tcp_diag"},
+		"no diagnostics": {err: unix.EPROTONOSUPPORT, want: "tcp_diag"},
+		"denied":         {err: unix.EACCES, want: "security policy"},
+		"filtered":       {err: unix.EPERM, want: "security policy"},
+		"address family": {err: unix.EAFNOSUPPORT, want: "security policy"},
+		"other":          {err: unix.EMFILE, want: "too many open files"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := works(func(netip.AddrPort, netip.AddrPort) (socket, error) { return test.found, test.err })
-			assert.Equal(t, test.want, got)
+			got := explain(test.err)
+			require.ErrorIs(t, got, test.err)
+			assert.ErrorContains(t, got, test.want)
 		})
-	}
-	for method, find := range finders {
-		t.Run(method, func(t *testing.T) { assert.True(t, works(find)) })
 	}
 }
 
@@ -169,10 +137,6 @@ func accept(t *testing.T, l *net.TCPListener) *net.TCPConn {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
-}
-
-func addresses(accepted *net.TCPConn) (client, server netip.AddrPort) {
-	return accepted.RemoteAddr().(*net.TCPAddr).AddrPort(), accepted.LocalAddr().(*net.TCPAddr).AddrPort()
 }
 
 // dialFrom returns the descriptor of a client with this address. Port 0 selects any.

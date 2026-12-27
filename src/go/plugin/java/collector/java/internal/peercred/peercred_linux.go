@@ -4,8 +4,8 @@ package peercred
 
 import (
 	"errors"
+	"fmt"
 	"net"
-	"net/netip"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -21,29 +21,20 @@ type socket struct {
 	state uint8
 }
 
-// finder returns the socket with these local and remote addresses.
-type finder func(local, remote netip.AddrPort) (socket, error)
-
-// New selects a method that works on this host. The second one reads every TCP
-// socket. It must never serve as a fallback for a single failed lookup, because
-// any client could then slow down the receiver.
+// New fails with the cause when this host does not answer lookups.
 func New() (Lookup, error) {
-	for _, find := range []finder{findByNetlink, findInProcfs} {
-		if works(find) {
-			return func(conn *net.TCPConn) (uint32, error) { return owner(conn, find) }, nil
-		}
+	if err := probe(); err != nil {
+		return nil, fmt.Errorf("cannot determine which account owns a local connection: %w", explain(err))
 	}
-	return nil, errors.New("cannot determine which account owns a local connection")
+	return owner, nil
 }
 
-func owner(conn *net.TCPConn, find finder) (uint32, error) {
-	client, server := conn.RemoteAddr().(*net.TCPAddr).AddrPort(), conn.LocalAddr().(*net.TCPAddr).AddrPort()
-	s, err := find(client, server)
+func owner(conn *net.TCPConn) (uint32, error) {
+	s, err := find(conn.RemoteAddr().(*net.TCPAddr).AddrPort(), conn.LocalAddr().(*net.TCPAddr).AddrPort())
 	if err != nil {
 		return 0, err
 	}
-	// A socket without a process has no inode and, on most kernels, belongs to root.
-	if s.uid == 0 || s.inode == 0 || s.state != tcpEstablished {
+	if !s.hasUnprivilegedOwner() {
 		return 0, errors.New("the client has no unprivileged owner")
 	}
 	// Check last. The client's port is free for others once this end has seen the
@@ -52,6 +43,12 @@ func owner(conn *net.TCPConn, find finder) (uint32, error) {
 		return 0, errors.New("the client has closed the connection")
 	}
 	return s.uid, nil
+}
+
+// hasUnprivilegedOwner is false for a socket without a process, too. It has no
+// inode and, on most kernels, belongs to root.
+func (s socket) hasUnprivilegedOwner() bool {
+	return s.uid != 0 && s.inode != 0 && s.state == tcpEstablished
 }
 
 func isEstablished(conn *net.TCPConn) bool {
@@ -67,18 +64,36 @@ func isEstablished(conn *net.TCPConn) bool {
 	return err == nil && established
 }
 
-// works looks up a connection of this process.
-func works(find finder) bool {
+// probe looks up a connection of this process.
+func probe() error {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		return false
+		return err
 	}
 	defer listener.Close()
 	client, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
 	if err != nil {
-		return false
+		return err
 	}
 	defer client.Close()
 	s, err := find(client.LocalAddr().(*net.TCPAddr).AddrPort(), client.RemoteAddr().(*net.TCPAddr).AddrPort())
-	return err == nil && s.uid == uint32(os.Geteuid()) && s.inode != 0 && s.state == tcpEstablished
+	if err != nil {
+		return err
+	}
+	if s.uid != uint32(os.Geteuid()) || s.inode == 0 || s.state != tcpEstablished {
+		return errors.New("the kernel describes another socket")
+	}
+	return nil
+}
+
+// explain names the cause of a failed probe. Its socket exists, so the kernel
+// reports a missing entry only when nothing serves requests about TCP.
+func explain(err error) error {
+	switch {
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.EPROTONOSUPPORT):
+		return fmt.Errorf("the kernel module tcp_diag is not available: %w", err)
+	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.EAFNOSUPPORT):
+		return fmt.Errorf("a security policy denies netlink sockets: %w", err)
+	}
+	return err
 }
