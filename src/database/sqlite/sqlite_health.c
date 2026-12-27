@@ -6,9 +6,8 @@
 #include "sqlite_metadata.h"
 #include "health/health_internals.h"
 #include "health/health-alert-entry.h"
+#include "health/health_event_loop_uv.h"
 #include "database/contexts/api_v2_contexts_alerts.h"
-
-extern __thread bool is_health_thread;
 
 #define MAX_HEALTH_SQL_SIZE 2048
 #define SQLITE3_BIND_STRING_OR_NULL(res, param, key)                                                                   \
@@ -54,12 +53,11 @@ static inline struct health_ae_mutable_fields health_ae_mutable_fields_get(ALARM
     return f;
 }
 
-static void sql_health_alarm_log_update(RRDHOST *host, ALARM_ENTRY *ae)
+static void sql_health_alarm_log_update(RRDHOST *host, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_UPDATE_HEALTH_LOG, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_health_log_update, SQL_UPDATE_HEALTH_LOG, &res))
         return;
 
     int rc;
@@ -82,7 +80,7 @@ static void sql_health_alarm_log_update(RRDHOST *host, ALARM_ENTRY *ae)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
 /* Health related SQL queries
@@ -166,7 +164,7 @@ int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status)
 }
 
 // Queues the transition only while it is the alert's latest saved one (health_log.last_transition_id). An alert's
-// transitions can be saved out of order (the metadata thread saves link/unlink entries, the health thread its own),
+// transitions can be saved out of order (the health event loop saves link/unlink entries, the health workers their own),
 // so an older transition saved late must not replace a newer one here, nor be queued again after the newer one was
 // already drained.
 #define SQL_INSERT_ALERT_PENDING_QUEUE                                                                                 \
@@ -186,24 +184,23 @@ static void insert_alert_queue(
     nd_uuid_t *transition_id,
     RRDCALC_STATUS old_status,
     RRDCALC_STATUS new_status,
-    time_t trigger_time)
+    time_t trigger_time,
+    struct health_stmt_set *stmts)
 {
     // check before preparing: an early return after PREPARE_STATEMENT would leak the statement
     struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
     if (!aclk_host_config)
         return;
 
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_ALERT_PENDING_QUEUE, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_alert_queue_insert, SQL_INSERT_ALERT_PENDING_QUEUE, &res))
         return;
 
     int rc;
+    int param = 0;
 
     time_t submit_delay = nd_time_t_add_saturating(trigger_time, calculate_delay(old_status, new_status));
-
-    int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (sqlite3_int64)health_log_id));
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, unique_id));
@@ -223,7 +220,7 @@ static void insert_alert_queue(
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
 #define SQL_INSERT_HEALTH_LOG_DETAIL                                                                                         \
@@ -234,12 +231,11 @@ done:
     "@non_clear_duration,@flags,@exec_run_timestamp,@delay_up_to_timestamp, @info,@exec_code,@new_status,@old_status,"       \
     "@delay,@new_value,@old_value,@last_repeat,@transition_id,@global_id,@summary)"
 
-static bool sql_health_alarm_log_insert_detail(RRDHOST *host, uint64_t health_log_id, ALARM_ENTRY *ae)
+static bool sql_health_alarm_log_insert_detail(RRDHOST *host, uint64_t health_log_id, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_HEALTH_LOG_DETAIL, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_health_log_insert_detail, SQL_INSERT_HEALTH_LOG_DETAIL, &res))
         return false;
 
     int rc = SQLITE_ERROR;
@@ -280,7 +276,7 @@ static bool sql_health_alarm_log_insert_detail(RRDHOST *host, uint64_t health_lo
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 
     return rc == SQLITE_DONE;
 }
@@ -295,12 +291,11 @@ done:
     " AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld"                                                     \
     "   WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id"
 
-static void sql_health_alarm_log_set_latest(RRDHOST *host, uint64_t health_log_id, ALARM_ENTRY *ae)
+static void sql_health_alarm_log_set_latest(RRDHOST *host, uint64_t health_log_id, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SET_LATEST_TRANSITION, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_health_log_set_latest, SQL_SET_LATEST_TRANSITION, &res))
         return;
 
     int param = 0;
@@ -317,7 +312,7 @@ static void sql_health_alarm_log_set_latest(RRDHOST *host, uint64_t health_log_i
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
 // A new alert starts without a latest transition: sql_health_alarm_log_set_latest() names it once its detail is saved.
@@ -328,14 +323,13 @@ done:
     "@chart_name) ON CONFLICT (host_id, alarm_id) DO UPDATE "                                                          \
     "SET alarm_id = excluded.alarm_id RETURNING health_log_id"
 
-static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
+static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
     int rc;
     uint64_t health_log_id;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_HEALTH_LOG, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_health_log_insert, SQL_INSERT_HEALTH_LOG, &res))
         return;
 
     int param = 0;
@@ -354,8 +348,8 @@ static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
     rc = sqlite3_step_monitored(res);
     if (rc == SQLITE_ROW) {
         health_log_id = (size_t)sqlite3_column_int64(res, 0);
-        if (sql_health_alarm_log_insert_detail(host, health_log_id, ae)) {
-            sql_health_alarm_log_set_latest(host, health_log_id, ae);
+        if (sql_health_alarm_log_insert_detail(host, health_log_id, ae, stmts)) {
+            sql_health_alarm_log_set_latest(host, health_log_id, ae, stmts);
             insert_alert_queue(
                 host,
                 health_log_id,
@@ -364,18 +358,19 @@ static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
                 &ae->transition_id,
                 ae->old_status,
                 ae->new_status,
-                ae->when);
+                ae->when,
+                stmts);
         }
     } else
         error_report("HEALTH [%s]: Failed to execute SQL_INSERT_HEALTH_LOG, rc = %d", rrdhost_hostname(host), rc);
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
-// The same entry can be saved by two threads at once: the metadata worker saves queued transitions while the
-// health thread saves the entry it just notified. Both would see SAVED clear and insert the transition twice, so
+// The same entry can be saved by two threads at once: the health event loop saves queued transitions while
+// a health worker saves the entry it just notified. Both would see SAVED clear and insert the transition twice, so
 // the SAVED decision and the insert or update it picks run under one lock. db_meta is a single connection that runs
 // one statement at a time, so this costs no parallelism. Nothing under this lock takes a health-log, alert or chart
 // lock.
@@ -385,7 +380,7 @@ static void __attribute__((constructor)) health_log_save_mutex_init(void) {
     netdata_mutex_init(&health_log_save_mutex);
 }
 
-void sql_health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae)
+void sql_health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
     if (!REQUIRE_HEALTH_DB_OPEN())
         return;
@@ -393,9 +388,9 @@ void sql_health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae)
     netdata_mutex_lock(&health_log_save_mutex);
 
     if (atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_SAVED))
-        sql_health_alarm_log_update(host, ae);
+        sql_health_alarm_log_update(host, ae, stmts);
     else
-        sql_health_alarm_log_insert(host, ae);
+        sql_health_alarm_log_insert(host, ae, stmts);
 
     netdata_mutex_unlock(&health_log_save_mutex);
 }
@@ -554,7 +549,8 @@ static void sql_inject_removed_status(
             &transition_id,
             old_status,
             RRDCALC_STATUS_REMOVED,
-            now);
+            now,
+            NULL);
     }
 
 done:
@@ -654,7 +650,7 @@ void sql_check_removed_alerts_state(RRDHOST *host)
             uuid_copy(candidates[candidates_used].transition_id, transition_id);
             candidates_used++;
         }
-        if (!service_running(SERVICE_HEALTH))
+        if (health_should_stop())
             break;
     }
 done:
@@ -779,7 +775,7 @@ void sql_health_alarm_log_load(RRDHOST *host)
     param = 0;
     rw_spinlock_write_lock(&host->health_log.spinlock);
 
-    while (service_running(SERVICE_HEALTH) && sqlite3_step_monitored(res) == SQLITE_ROW) {
+    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
         ALARM_ENTRY *ae = NULL;
 
         // check that we have valid ids
@@ -821,6 +817,7 @@ void sql_health_alarm_log_load(RRDHOST *host)
         }
 
         ae = health_alarm_entry_create();
+        ae->host = host;
 
         ae->unique_id = unique_id;
         ae->alarm_id = alarm_id;
@@ -1068,16 +1065,15 @@ void sql_alert_store_config(RRD_ALERT_PROTOTYPE *ap)
     "WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags "  \
     "AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1"
 
-int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *last_executed_status)
+int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *last_executed_status, struct health_stmt_set *stmts)
 {
     if (!REQUIRE_HEALTH_DB_OPEN())
         return -1;
 
     int ret = -1;
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_health_get_last_executed_event, SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT, &res))
         return ret;
 
     int param = 0;
@@ -1095,7 +1091,7 @@ int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_S
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
     return ret;
 }
 

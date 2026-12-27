@@ -3,10 +3,9 @@
 #include "sqlite_functions.h"
 #include "sqlite_aclk_alert.h"
 #include "health/health-alert-entry.h"
+#include "health/health_event_loop_uv.h"
 
 #include "../../aclk/aclk_alarm_api.h"
-
-extern __thread bool is_health_thread;
 
 #define SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param)                                                                     \
     ({                                                                                                                 \
@@ -19,12 +18,11 @@ extern __thread bool is_health_thread;
     "WHERE hld.unique_id = @unique_id AND hl.config_hash_id = ah.hash_id AND hld.health_log_id = hl.health_log_id "    \
     "AND hl.host_id = @host_id AND ah.warn IS NULL AND ah.crit IS NULL"
 
-static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uuid_t *host_id)
+static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uuid_t *host_id, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_is_event_from_alert_variable_config, SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID, &res))
         return false;
 
     bool ret = false;
@@ -38,19 +36,18 @@ static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uui
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
     return ret;
 }
 
 #define SQL_UPDATE_ALERT_VERSION_TRANSITION                                                                            \
     "UPDATE alert_version SET unique_id = @unique_id WHERE health_log_id = @health_log_id"
 
-static void update_alert_version_transition(int64_t health_log_id, int64_t unique_id)
+static void update_alert_version_transition(int64_t health_log_id, int64_t unique_id, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_update_alert_version_transition, SQL_UPDATE_ALERT_VERSION_TRANSITION, &res))
         return;
 
     int param = 0;
@@ -64,19 +61,18 @@ static void update_alert_version_transition(int64_t health_log_id, int64_t uniqu
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
 //decide if some events should be sent or not
 
 #define SQL_SELECT_LAST_ALERT_STATUS "SELECT status FROM alert_version WHERE health_log_id = @health_log_id "
 
-static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
+static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_LAST_ALERT_STATUS, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_cloud_status_matches, SQL_SELECT_LAST_ALERT_STATUS, &res))
         return true;
 
     bool send = false;
@@ -93,7 +89,7 @@ static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
     return send;
 }
 
@@ -112,20 +108,19 @@ done:
 //
 // Returns 0 when queued, 1 or 2 when there is nothing to queue, -1 when the queue could not be written.
 //
-static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_id, uint32_t unique_id, RRDCALC_STATUS status)
+static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_id, uint32_t unique_id, RRDCALC_STATUS status, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (cloud_status_matches(health_log_id, status)) {
-        update_alert_version_transition(health_log_id, unique_id);
+    if (cloud_status_matches(health_log_id, status, stmts)) {
+        update_alert_version_transition(health_log_id, unique_id, stmts);
         return 1;
     }
 
-    if (is_event_from_alert_variable_config(unique_id, host_id))
+    if (is_event_from_alert_variable_config(unique_id, host_id, stmts))
         return 2;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_QUEUE_ALERT_TO_CLOUD, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_insert_alert_to_submit_queue, SQL_QUEUE_ALERT_TO_CLOUD, &res))
         return -1;
 
     int ret = -1;
@@ -143,7 +138,7 @@ static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_i
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
     return ret;
 }
 
@@ -506,7 +501,7 @@ void health_alarm_log_populate(
     " AND hl.host_id = @host_id AND aq.host_id = hl.host_id AND hl.health_log_id = hld.health_log_id"                  \
     " ORDER BY aq.sequence_id ASC LIMIT "ACLK_MAX_ALERT_UPDATES
 
-static void aclk_push_alert_event(RRDHOST *host, sqlite3_stmt **res, sqlite3_stmt **res_version, sqlite3_stmt **res_delete)
+static void aclk_push_alert_event(RRDHOST *host, sqlite3_stmt **res, sqlite3_stmt **res_version, sqlite3_stmt **res_delete, sqlite3_stmt **res_mark)
 {
     CLAIM_ID claim_id = claim_id_get();
 
@@ -562,7 +557,7 @@ static void aclk_push_alert_event(RRDHOST *host, sqlite3_stmt **res, sqlite3_stm
 
         nd_uuid_t hash_id;
         if (alarm_log.config_hash && !uuid_parse(alarm_log.config_hash, hash_id))
-            alert_hash_mark_sent(&hash_id);
+            alert_hash_mark_sent(&hash_id, res_mark);
 
         aclk_host_config->alert_count++;
 
@@ -618,12 +613,11 @@ done:
 #define SQL_DELETE_PROCESSED_ROWS                                                                                      \
     "DELETE FROM alert_queue WHERE host_id = @host_id AND rowid = @row AND unique_id = @unique_id"
 
-static void delete_alert_from_pending_queue(nd_uuid_t *host_id, int64_t row, int64_t unique_id)
+static void delete_alert_from_pending_queue(nd_uuid_t *host_id, int64_t row, int64_t unique_id, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_DELETE_PROCESSED_ROWS, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_delete_alert_from_pending_queue, SQL_DELETE_PROCESSED_ROWS, &res))
         return;
 
     int param = 0;
@@ -638,7 +632,7 @@ static void delete_alert_from_pending_queue(nd_uuid_t *host_id, int64_t row, int
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 }
 
 #define SQL_REBUILD_HOST_ALERT_VERSION_TABLE                                                                           \
@@ -732,12 +726,11 @@ void alert_queue_next_due_lower(RRDHOST *host, time_t when)
 }
 
 // the earliest date_scheduled queued for the host, nd_time_t_max() when nothing is
-static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due)
+static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due, struct health_stmt_set *stmts)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_ALERT_PENDING_QUEUE_NEXT_DUE, &compiled_res, &res))
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_alert_queue_next_due, SQL_ALERT_PENDING_QUEUE_NEXT_DUE, &res))
         return false;
 
     bool ok = false;
@@ -752,11 +745,11 @@ static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
     return ok;
 }
 
-bool process_alert_pending_queue(RRDHOST *host)
+bool process_alert_pending_queue(RRDHOST *host, struct health_stmt_set *stmts)
 {
     if (!REQUIRE_HEALTH_DB_OPEN())
         return false;
@@ -768,10 +761,9 @@ bool process_alert_pending_queue(RRDHOST *host)
     // Clear the gate before reading: a row inserted from here on lowers it again, so it cannot be missed.
     (void)__atomic_exchange_n(&host->health.alert_queue_next_due_s, nd_time_t_max(), __ATOMIC_ACQ_REL);
 
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_PROCESS_ALERT_PENDING_QUEUE, &compiled_res, &res)) {
+    if (!HEALTH_ACQUIRE_STATEMENT(stmts, stmt_process_alert_pending_queue, SQL_PROCESS_ALERT_PENDING_QUEUE, &res)) {
         alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
         return false;
     }
@@ -784,6 +776,9 @@ bool process_alert_pending_queue(RRDHOST *host)
     param = 0;
     int rc;
     while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
+        // Cloud submission can be skipped during shutdown - alerts are already saved in the database
+        if (unlikely(health_should_stop()))
+            break;
 
         int64_t health_log_id = sqlite3_column_int64(res, 0);
         uint32_t unique_id = sqlite3_column_int64(res, 1);
@@ -793,7 +788,7 @@ bool process_alert_pending_queue(RRDHOST *host)
 
         struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
         if (aclk_host_config) {
-            int ret = insert_alert_to_submit_queue(&host->host_id.uuid, health_log_id, unique_id, new_status);
+            int ret = insert_alert_to_submit_queue(&host->host_id.uuid, health_log_id, unique_id, new_status, stmts);
             if (ret == 0)
                 added++;
             else if (ret < 0) {
@@ -803,7 +798,7 @@ bool process_alert_pending_queue(RRDHOST *host)
             }
         }
 
-        delete_alert_from_pending_queue(&host->host_id.uuid, row, (int64_t)unique_id);
+        delete_alert_from_pending_queue(&host->host_id.uuid, row, (int64_t)unique_id, stmts);
     }
     drained = (rc == SQLITE_DONE && !kept);
 
@@ -811,12 +806,12 @@ bool process_alert_pending_queue(RRDHOST *host)
         nd_log(NDLS_ACCESS, NDLP_NOTICE, "ACLK STA [%s (N/A)]: Processed %d entries, queued %d, kept %d", rrdhost_hostname(host), count, added, kept);
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    HEALTH_RELEASE_STATEMENT(stmts, res);
 
     // A row left behind (re-pointed during the drain, or a failed delete) is already due, so it brings the gate
     // back to the past and the next call drains it.
     time_t next_due;
-    if (drained && alert_queue_get_next_due(host, &next_due))
+    if (drained && alert_queue_get_next_due(host, &next_due, stmts))
         alert_queue_next_due_lower(host, next_due);
     else
         alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
@@ -903,6 +898,7 @@ void aclk_push_alert_events_for_all_hosts(void)
     sqlite3_stmt *res = NULL;               // used to scan pending alerts to send
     sqlite3_stmt *res_version = NULL;       // used to update the alert version
     sqlite3_stmt *res_delete = NULL;        // used to consume each sent row
+    sqlite3_stmt *res_mark = NULL;          // used to mark transition sent (for an alert config)
 
     // one push runs at a time (aclk_sync_config.alert_push_running), but successive pushes are different
     // threadpool workers, so read and write this gate atomically rather than relying on that ordering
@@ -933,7 +929,7 @@ void aclk_push_alert_events_for_all_hosts(void)
 
         struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
         if (!aclk_host_config || !aclk_alert_streaming_enabled(aclk_host_config) || rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED)) {
-            (void)process_alert_pending_queue(host);
+            (void)process_alert_pending_queue(host, NULL);
             if (commit_alert_events(host))
                 rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
             continue;
@@ -944,7 +940,7 @@ void aclk_push_alert_events_for_all_hosts(void)
             rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
             if (snapshot_state == ACLK_ALERT_SNAPSHOT_PENDING)
                 continue;
-            (void)process_alert_pending_queue(host);
+            (void)process_alert_pending_queue(host, NULL);
             // the snapshot itself is rebuilt from the health log, not from what is still queued, so a capped
             // drain cannot make it stale; the flag is already set on this path for the remainder
             (void)commit_alert_events(host);
@@ -957,27 +953,35 @@ void aclk_push_alert_events_for_all_hosts(void)
             aclk_alert_snapshot_complete(aclk_host_config);
         }
         else
-            aclk_push_alert_event(host, &res, &res_version, &res_delete);
+            aclk_push_alert_event(host, &res, &res_version, &res_delete, &res_mark);
     }
     dfe_done(host);
     SQLITE_FINALIZE(res);
     SQLITE_FINALIZE(res_version);
     SQLITE_FINALIZE(res_delete);
+    SQLITE_FINALIZE(res_mark);
 }
 
 #define SQL_SELECT_ALERT_HASH_CLOUD "SELECT 1 FROM alert_hash_cloud WHERE hash_id = @hash_id"
 #define SQL_INSERT_ALERT_HASH_CLOUD "INSERT OR IGNORE INTO alert_hash_cloud (hash_id) VALUES (@hash_id)"
 
-void alert_hash_mark_sent(nd_uuid_t *hash_id)
+void alert_hash_mark_sent(nd_uuid_t *hash_id, sqlite3_stmt **res_mark)
 {
     if (!hash_id)
         return;
 
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_ALERT_HASH_CLOUD, &compiled_res, &res))
-        return;
+    if (res_mark) {
+        if (!*res_mark) {
+            if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_ALERT_HASH_CLOUD, res_mark))
+                return;
+        }
+        res = *res_mark;
+    } else {
+        if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_ALERT_HASH_CLOUD, &res))
+            return;
+    }
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, hash_id, sizeof(*hash_id), SQLITE_STATIC));
@@ -987,7 +991,10 @@ void alert_hash_mark_sent(nd_uuid_t *hash_id)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    if (res_mark)
+        SQLITE_RESET(res);
+    else
+        SQLITE_FINALIZE(res);
 }
 
 bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
@@ -995,13 +1002,16 @@ bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
     if (!hash_id)
         return false;
 
-    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &compiled_res, &res))
-        return false;
+    if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &res))
+        return true;
 
     int param = 0;
+
+    // Assume found -- in case of lookup failure we will assume a transition has been sent
+    // This is to avoid sending configs in case of database issues
+    // if the config does not exist in cloud, it will be requested anyway
     bool found = true;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, hash_id, sizeof(*hash_id), SQLITE_STATIC));
 
@@ -1010,7 +1020,7 @@ bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+    SQLITE_FINALIZE(res);
     return found;
 }
 
@@ -1144,7 +1154,7 @@ void aclk_push_alert_config_event(char *node_id __maybe_unused, char *config_has
             current_node_id,
             aclk_host_config->host ? rrdhost_hostname(aclk_host_config->host) : "N/A", config_hash);
         aclk_send_provide_alarm_cfg(&p_alarm_config);
-        alert_hash_mark_sent(&hash_uuid);
+        alert_hash_mark_sent(&hash_uuid, NULL);
         freez(p_alarm_config.cfg_hash);
         destroy_aclk_alarm_configuration(&alarm_config);
     }
@@ -1559,7 +1569,7 @@ static void aq_concurrent_saver(void *arg)
 {
     struct aq_concurrent_save *s = arg;
     aq_concurrent_wait_go(s);
-    sql_health_alarm_log_save(s->host, s->ae);
+    sql_health_alarm_log_save(s->host, s->ae, NULL);
 }
 
 static void aq_concurrent_notifier(void *arg)
@@ -1569,7 +1579,7 @@ static void aq_concurrent_notifier(void *arg)
     __atomic_store_n(&s->ae->exec_run_timestamp, s->ae->when + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&s->ae->exec_code, 3, __ATOMIC_RELAXED);
     atomic_flags_set(&s->ae->flags, HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN);
-    sql_health_alarm_log_save(s->host, s->ae);
+    sql_health_alarm_log_save(s->host, s->ae, NULL);
 }
 
 // rows of the transition, and the saved fields of the last one
@@ -1630,7 +1640,7 @@ int alert_queue_unittest(void)
     sqlite3_stmt *res_delete = NULL;
 
     // the health loop queues a transition
-    (void)insert_alert_to_submit_queue(&host_id, health_log_id, sent_unique_id, RRDCALC_STATUS_CLEAR);
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, sent_unique_id, RRDCALC_STATUS_CLEAR, NULL);
     AQ_CHECK(
         aq_test_queue(&host_id, &sequence_id, &unique_id) == 1 && unique_id == (int64_t)sent_unique_id,
         "one row is queued, holding the transition to send (unique_id=%" PRId64 ", expected %u)",
@@ -1638,7 +1648,7 @@ int alert_queue_unittest(void)
 
     // the push reads and sends it; while it is in flight the alert transitions
     // again, and the insert re-points the very same row
-    (void)insert_alert_to_submit_queue(&host_id, health_log_id, queued_during_send_unique_id, RRDCALC_STATUS_WARNING);
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, queued_during_send_unique_id, RRDCALC_STATUS_WARNING, NULL);
     int64_t re_pointed_sequence_id = 0;
     AQ_CHECK(
         aq_test_queue(&host_id, &re_pointed_sequence_id, &unique_id) == 1 &&
@@ -1665,7 +1675,7 @@ int alert_queue_unittest(void)
 
     // a row whose transition no longer exists can never be sent, so it must be reaped - but only once it is
     // old enough that we cannot be racing its insert
-    (void)insert_alert_to_submit_queue(&host_id, health_log_id, 2001, RRDCALC_STATUS_CLEAR);
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, 2001, RRDCALC_STATUS_CLEAR, NULL);
     AQ_CHECK(aq_test_queue(&host_id, NULL, NULL) == 1, "an unsendable row is queued");
     AQ_CHECK(
         aclk_queue_reap_unsendable(ACLK_QUEUE_REAP_AGE_S) == 0 && aq_test_queue(&host_id, NULL, NULL) == 1,
@@ -1715,7 +1725,7 @@ int alert_queue_unittest(void)
             pending_unique);
 
         // drain the row as process_alert_pending_queue() would, naming the transition it read (the older one)
-        delete_alert_from_pending_queue(&host_id, rowid, 3001);
+        delete_alert_from_pending_queue(&host_id, rowid, 3001, NULL);
 
         int64_t still = 0;
         if (PREPARE_STATEMENT(db_meta, "SELECT COUNT(*) FROM alert_queue WHERE host_id = @host_id", &sel)) {
@@ -1775,7 +1785,7 @@ int alert_queue_unittest(void)
                 SQLITE_FINALIZE(st);
                 st = NULL;
             }
-            if (!insert_alert_to_submit_queue(&host_id, i, (uint32_t)(5000 + i), RRDCALC_STATUS_WARNING))
+            if (!insert_alert_to_submit_queue(&host_id, i, (uint32_t)(5000 + i), RRDCALC_STATUS_WARNING, NULL))
                 queued_rows++;
         }
         AQ_CHECK(queued_rows == seed, "seeded %d queue rows (one batch is %d)", queued_rows, limit);
@@ -1809,7 +1819,7 @@ int alert_queue_unittest(void)
 
         // a row left by a previous run: a new host has never been checked, so the first call reads the queue
         AQ_SQL(aq_pending_seed(hid, 11, 4001, 0) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 11");
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(
             rows == 0 && *gate == nd_time_t_max(),
@@ -1817,7 +1827,7 @@ int alert_queue_unittest(void)
 
         // written behind the gate's back: an idle host does not read the queue
         AQ_SQL(aq_pending_seed(hid, 12, 4002, 0) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 12");
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(rows == 1, "gate: an idle host does not read the queue (rows=%d, expected 1)", rows);
 
@@ -1825,7 +1835,7 @@ int alert_queue_unittest(void)
         AQ_SQL(aq_pending_seed(hid, 13, 4003, 600) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 13");
         alert_queue_next_due_lower(h, now + 600);
         alert_queue_next_due_lower(h, now);
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(
             rows == 1 && *gate >= now + 600 && *gate != nd_time_t_max(),
@@ -1834,7 +1844,7 @@ int alert_queue_unittest(void)
 
         // ... and is not read again before then
         AQ_SQL(aq_pending_seed(hid, 14, 4004, 0) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 14");
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(rows == 2, "gate: the queue is not read before its next due time (rows=%d, expected 2)", rows);
 
@@ -1843,14 +1853,14 @@ int alert_queue_unittest(void)
         (void)db_execute(db_meta, "CREATE TRIGGER aq_keep BEFORE DELETE ON alert_queue BEGIN SELECT RAISE(IGNORE); END", NULL);
         AQ_SQL(aq_pending_seed(hid, 15, 4005, 0) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 15");
         alert_queue_next_due_lower(h, now);
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(
             rows == 1 && *gate <= now_realtime_sec(),
             "gate: a row left behind by the drain keeps the gate due (rows=%d, due in %lld s)",
             rows, (long long)(*gate - now_realtime_sec()));
         (void)db_execute(db_meta, "DROP TRIGGER aq_keep", NULL);
-        (void)process_alert_pending_queue(h);
+        (void)process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(
             rows == 0 && *gate == nd_time_t_max(),
@@ -1862,7 +1872,7 @@ int alert_queue_unittest(void)
         AQ_SQL(aq_pending_seed(hid, 16, 4006, 0) ? SQLITE_DONE : SQLITE_ERROR, "gate seed 16");
         now = now_realtime_sec();
         alert_queue_next_due_lower(h, now);
-        bool queued = process_alert_pending_queue(h);
+        bool queued = process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         AQ_CHECK(
             !queued && rows == 1 && *gate > now && *gate <= now + ALERT_QUEUE_RETRY_S + 1,
@@ -1870,7 +1880,7 @@ int alert_queue_unittest(void)
             rows, (long long)(*gate - now));
         (void)db_execute(db_meta, "DROP TRIGGER aq_fail", NULL);
         *gate = 0; // the retry time has come
-        queued = process_alert_pending_queue(h);
+        queued = process_alert_pending_queue(h, NULL);
         rows = aq_pending_rows(hid);
         int submitted = aq_test_queue(hid, NULL, NULL);
         AQ_CHECK(
@@ -1900,10 +1910,10 @@ int alert_queue_unittest(void)
         ALARM_ENTRY *removed = aq_test_ae(1, 101, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, "old");
         ALARM_ENTRY *attached = aq_test_ae(1, 102, RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_UNINITIALIZED, "new");
         ALARM_ENTRY *reraised = aq_test_ae(1, 103, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_WARNING, "new");
-        sql_health_alarm_log_save(h, raised);
-        sql_health_alarm_log_save(h, attached);
-        sql_health_alarm_log_save(h, reraised);
-        sql_health_alarm_log_save(h, removed);
+        sql_health_alarm_log_save(h, raised, NULL);
+        sql_health_alarm_log_save(h, attached, NULL);
+        sql_health_alarm_log_save(h, reraised, NULL);
+        sql_health_alarm_log_save(h, removed, NULL);
 
         char chart_name[16] = "";
         int64_t latest = aq_test_latest_transition(hid, 1, chart_name, sizeof(chart_name));
@@ -1924,9 +1934,9 @@ int alert_queue_unittest(void)
         // alarm 2: the newer transition was already drained when the older one is saved
         ALARM_ENTRY *older = aq_test_ae(2, 201, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_REMOVED, "c");
         ALARM_ENTRY *newer = aq_test_ae(2, 202, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "c");
-        sql_health_alarm_log_save(h, newer);
+        sql_health_alarm_log_save(h, newer, NULL);
         (void)db_execute(db_meta, "DELETE FROM alert_queue WHERE alarm_id = 2", NULL);
-        sql_health_alarm_log_save(h, older);
+        sql_health_alarm_log_save(h, older, NULL);
         rows = aq_test_pending_for_alarm(hid, 2, &pending_uid, &pending_status);
         latest = aq_test_latest_transition(hid, 2, NULL, 0);
         AQ_CHECK(
@@ -1937,13 +1947,13 @@ int alert_queue_unittest(void)
         // alarm 3: in-order saves are unchanged
         ALARM_ENTRY *first = aq_test_ae(3, 301, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "a");
         ALARM_ENTRY *second = aq_test_ae(3, 302, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_CRITICAL, "b");
-        sql_health_alarm_log_save(h, first);
+        sql_health_alarm_log_save(h, first, NULL);
         latest = aq_test_latest_transition(hid, 3, chart_name, sizeof(chart_name));
         AQ_CHECK(
             latest == 301 && !strcmp(chart_name, "a"),
             "save order: a new alert's first transition is its latest (latest=%" PRId64 " chart_name=%s)",
             latest, chart_name);
-        sql_health_alarm_log_save(h, second);
+        sql_health_alarm_log_save(h, second, NULL);
         latest = aq_test_latest_transition(hid, 3, chart_name, sizeof(chart_name));
         rows = aq_test_pending_for_alarm(hid, 3, &pending_uid, &pending_status);
         AQ_CHECK(
@@ -1956,7 +1966,7 @@ int alert_queue_unittest(void)
         // alarm 4: a transition whose detail row could not be saved is neither the latest nor queued
         ALARM_ENTRY *saved = aq_test_ae(4, 401, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "s");
         ALARM_ENTRY *lost = aq_test_ae(4, 402, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "l");
-        sql_health_alarm_log_save(h, saved);
+        sql_health_alarm_log_save(h, saved, NULL);
         AQ_SQL(
             db_execute(
                 db_meta,
@@ -1964,7 +1974,7 @@ int alert_queue_unittest(void)
                 " BEGIN SELECT RAISE(ABORT, 'alert queue test'); END",
                 NULL),
             "create detail failure trigger");
-        sql_health_alarm_log_save(h, lost);
+        sql_health_alarm_log_save(h, lost, NULL);
         (void)db_execute(db_meta, "DROP TRIGGER aq_detail_fail", NULL);
         latest = aq_test_latest_transition(hid, 4, chart_name, sizeof(chart_name));
         rows = aq_test_pending_for_alarm(hid, 4, &pending_uid, &pending_status);
@@ -1988,10 +1998,10 @@ int alert_queue_unittest(void)
                 " BEGIN SELECT RAISE(ABORT, 'alert queue test'); END",
                 NULL),
             "create detail failure trigger");
-        sql_health_alarm_log_save(h, unsaved);
+        sql_health_alarm_log_save(h, unsaved, NULL);
         (void)db_execute(db_meta, "DROP TRIGGER aq_detail_fail", NULL);
-        sql_health_alarm_log_save(h, expired);
-        sql_health_alarm_log_save(h, current);
+        sql_health_alarm_log_save(h, expired, NULL);
+        sql_health_alarm_log_save(h, current, NULL);
         h->health_log.health_log_retention_s = 3600;
         sql_health_alarm_log_cleanup(h);
         int remaining = 0;
@@ -2091,7 +2101,7 @@ int alert_queue_unittest(void)
         ae->name = string_strdupz("reload_alert");
         ae->chart = string_strdupz("reload.chart");
         ae->flags = HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS;
-        sql_health_alarm_log_save(h, ae);
+        sql_health_alarm_log_save(h, ae, NULL);
         AQ_SQL(
             db_execute(db_meta, "INSERT OR IGNORE INTO alert_hash (hash_id) VALUES (zeroblob(16))", NULL),
             "seed the alert config row the health log load joins");

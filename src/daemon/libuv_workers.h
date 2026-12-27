@@ -52,8 +52,7 @@ enum event_loop_job {
     UV_EVENT_STORE_HOST,
     UV_EVENT_STORE_CHART,
     UV_EVENT_STORE_DIMENSION,
-    UV_EVENT_STORE_ALERT_TRANSITIONS,
-    UV_EVENT_HEALTH_LOG_CLEANUP = 38,
+    UV_EVENT_HEALTH_CLEANUP = 38,
     UV_EVENT_CHART_LABEL_CLEANUP,
     UV_EVENT_UUID_DELETION,
     UV_EVENT_DIMENSION_CLEANUP,
@@ -94,6 +93,20 @@ enum event_loop_job {
 
     // netdatacli
     UV_EVENT_SCHEDULE_CMD,
+
+    // health (worker thread jobs for per-host alert processing)
+    UV_EVENT_HEALTH_HOST_LOCK,
+    UV_EVENT_HEALTH_DB_QUERY,
+    UV_EVENT_HEALTH_CALC_EVAL,
+    UV_EVENT_HEALTH_WARNING_EVAL,
+    UV_EVENT_HEALTH_CRITICAL_EVAL,
+    UV_EVENT_HEALTH_ALARM_LOG_ENTRY,
+    UV_EVENT_HEALTH_ALARM_LOG_PROCESS,
+    UV_EVENT_HEALTH_ALARM_LOG_QUEUE,
+    UV_EVENT_HEALTH_DELAYED_INIT_RRDSET,
+
+    // keep last
+    UV_EVENT_MAX,
 };
 
 #define MAX_ACTIVE_WORKERS (256)
@@ -101,7 +114,6 @@ enum event_loop_job {
 typedef struct worker_data {
     uv_work_t request;
     void *config;
-    void *pending_alert_list;
     void *pending_ctx_cleanup_list;
     void *pending_uuid_deletion;
     void *pending_sql_statement;

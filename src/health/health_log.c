@@ -3,6 +3,7 @@
 #include "health.h"
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health_event_loop_uv.h"
 
 // ----------------------------------------------------------------------------
 // ARAL memory management for ALARM_ENTRY structures
@@ -41,7 +42,6 @@ void health_alarm_entry_destroy(ALARM_ENTRY *ae) {
 }
 
 // ----------------------------------------------------------------------------
-extern __thread bool is_health_thread;
 
 static inline void health_alarm_entry_assign_unique_id_unsafe(RRDHOST *host, ALARM_ENTRY *ae) {
     if(unlikely(!ae->unique_id))
@@ -66,14 +66,16 @@ static inline void health_alarm_log_insert_entry_unsafe(RRDHOST *host, ALARM_ENT
     DOUBLE_LINKED_LIST_INSERT_ITEM_BEFORE_UNSAFE(host->health_log.alarms, t, ae, prev, next);
 }
 
-inline void health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, bool async)
+inline void health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, bool async, struct health_stmt_set *stmts)
 {
     if (async) {
-        bool queued = metadata_queue_ae_save(host, ae);
-        if (!queued && is_health_thread && service_running(SERVICE_HEALTH))
-            sql_health_alarm_log_save(host, ae);
+        bool queued = health_queue_alert_save(ae);
+        // Fallback to synchronous save if queue failed (full or shutting down).
+        // sql_health_alarm_log_save() handles stmts==NULL by preparing ad-hoc statements.
+        if (!queued && !health_should_stop())
+            sql_health_alarm_log_save(host, ae, stmts);
     } else
-        sql_health_alarm_log_save(host, ae);
+        sql_health_alarm_log_save(host, ae, stmts);
 }
 
 void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int line, const char *file, const char *function) {
@@ -216,6 +218,7 @@ inline ALARM_ENTRY* health_create_alarm_entry(
         duration = 0;
 
     ALARM_ENTRY *ae = health_alarm_entry_create();
+    ae->host = host;
     ae->name = string_dup(name);
     ae->chart = string_dup(chart);
     ae->chart_context = string_dup(chart_context);
@@ -313,27 +316,29 @@ static ALARM_ENTRY *health_alarm_log_link_entry(RRDHOST *host, ALARM_ENTRY *ae)
 }
 
 // Save a linked transition after the previous one it updated, and drop the pins health_alarm_log_link_entry() took.
-// async queues the saves to the metadata worker, which pins each entry again until it is saved.
-static void health_alarm_log_save_pinned(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae, bool async)
+// async queues the saves to the health event loop, which pins each entry again until it is saved.
+static void health_alarm_log_save_pinned(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae, bool async,
+                                         struct health_stmt_set *stmts)
 {
     if (update_ae) {
-        health_alarm_log_save(host, update_ae, async);
+        health_alarm_log_save(host, update_ae, async, stmts);
         // release: the save happens before whoever frees the entry sees the pin drop
         __atomic_sub_fetch(&update_ae->pending_save_count, 1, __ATOMIC_RELEASE);
     }
 
-    health_alarm_log_save(host, ae, async);
+    health_alarm_log_save(host, ae, async, stmts);
     __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELEASE);
 }
 
-// Add a transition, log it, and queue its save (and its predecessor's) to the metadata worker. For callers that hold
-// dictionary locks: nothing here waits for SQLite. The entry is logged here, while it is pinned: once the pin drops,
-// the metadata worker can save it and the notification pass can free it, so callers must not use ae afterwards.
+// Add a transition, log it, and queue its save (and its predecessor's) to the health event loop. For callers that hold
+// dictionary locks: this waits for SQLite only when the queue is full. The entry is logged here, while it is pinned:
+// once the pin drops, the event loop can save it and the notification pass can free it, so callers must not use ae
+// afterwards.
 inline void health_alarm_log_add_entry(RRDHOST *host, ALARM_ENTRY *ae)
 {
     ALARM_ENTRY *update_ae = health_alarm_log_link_entry(host, ae);
     health_log_alert(host, ae);
-    health_alarm_log_save_pinned(host, update_ae, ae, true);
+    health_alarm_log_save_pinned(host, update_ae, ae, true, NULL);
 }
 
 // Add a transition now and save it later, synchronously, with health_alarm_log_save_linked(): for the health loop,
@@ -345,44 +350,55 @@ ALARM_ENTRY *health_alarm_log_add_entry_linked(RRDHOST *host, ALARM_ENTRY *ae)
 }
 
 // Save a transition added with health_alarm_log_add_entry_linked(), after the previous one it updated, and unpin both.
-void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae)
+void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae, struct health_stmt_set *stmts)
 {
-    health_alarm_log_save_pinned(host, update_ae, ae, false);
+    health_alarm_log_save_pinned(host, update_ae, ae, false, stmts);
 }
 
+// Free an alarm entry unconditionally — no pending_save_count or linked-list checks.
+// Callers are responsible for ensuring the entry has been unlinked from the host's
+// alarm log and that no in-flight save still references it.
+void health_alarm_entry_free_direct(ALARM_ENTRY *ae) {
+    string_freez(ae->name);
+    string_freez(ae->chart);
+    string_freez(ae->chart_name);
+    string_freez(ae->chart_context);
+    string_freez(ae->classification);
+    string_freez(ae->component);
+    string_freez(ae->type);
+    string_freez(ae->exec);
+    string_freez(ae->recipient);
+    string_freez(ae->source);
+    string_freez(ae->units);
+    string_freez(ae->info);
+    string_freez(ae->old_value_string);
+    string_freez(ae->new_value_string);
+    string_freez(ae->summary);
+
+    // Take popen_instance the same way health_alarm_wait_for_execution() does, so a
+    // concurrent reaper and this free can never both kill the same child.
+    POPEN_INSTANCE *pi = __atomic_exchange_n(&ae->popen_instance, NULL, __ATOMIC_ACQ_REL);
+    if (pi)
+        spawn_popen_kill(pi, 0);
+
+    health_alarm_entry_destroy(ae);
+}
+
+// Callers MUST have unlinked ae from host->health_log.alarms first (or never linked it).
+// That is what makes the single pending_save_count check below race-free: saves are only
+// ever queued for entries reachable through that list, so once unlinked the count can
+// fall to zero but never rise again. See the longer note in
+// health_process_pending_deletions().
 inline void health_alarm_log_free_one_nochecks_nounlink(ALARM_ENTRY *ae) {
-    // acquire: pairs with the release that drops each pin, so the pin holder's last use happens before the free
-    if(__atomic_load_n(&ae->pending_save_count, __ATOMIC_ACQUIRE))
-        metadata_queue_ae_deletion(ae);
+    // Use ACQUIRE to synchronize with RELEASE in health_process_pending_alerts()
+    // This ensures all save operations are complete before we decide to free
+    if (__atomic_load_n(&ae->pending_save_count, __ATOMIC_ACQUIRE))
+        health_queue_alert_deletion(ae);
     else {
-        string_freez(ae->name);
-        string_freez(ae->chart);
-        string_freez(ae->chart_name);
-        string_freez(ae->chart_context);
-        string_freez(ae->classification);
-        string_freez(ae->component);
-        string_freez(ae->type);
-        string_freez(ae->exec);
-        string_freez(ae->recipient);
-        string_freez(ae->source);
-        string_freez(ae->units);
-        string_freez(ae->info);
-        string_freez(ae->old_value_string);
-        string_freez(ae->new_value_string);
-        string_freez(ae->summary);
-
-        if(ae->popen_instance) {
-            spawn_popen_kill(ae->popen_instance, 0);
-            ae->popen_instance = NULL;
-        }
-
-        if(ae->next || ae->prev)
+        if (ae->next || ae->prev)
             fatal("HEALTH: alarm entry to delete is still linked!");
 
-//        if(ae->prev_in_progress || ae->next_in_progress)
-//            fatal("HEALTH: alarm entry to be delete is linked in progress!");
-
-        health_alarm_entry_destroy(ae);
+        health_alarm_entry_free_direct(ae);
     }
 }
 
@@ -414,6 +430,7 @@ void health_alarm_log_cleanup(RRDHOST *host) {
     ALARM_ENTRY *ae = host->health_log.alarms;
     while(ae) {
         // Check if entry is old enough to be deleted
+        // Use ACQUIRE for pending_save_count to synchronize with RELEASE in health_process_pending_alerts()
         if(nd_time_t_add_compare(now, -(intmax_t)retention, ae->when) > 0 &&
            // Only remove entries that are not pinned (pending save or collected for notification). The pin count
            // is read first: a dispatcher sets EXEC_IN_PROGRESS before the release that drops its pin, so this

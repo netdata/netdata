@@ -44,12 +44,12 @@ static Pvoid_t JudyL_thread_stmt_pool = NULL;
 // running, teardown is suppressed entirely and nothing is finalized out from under it.
 //
 // THE OWNER SET IS AN ENUMERATED INVARIANT, NOT ONE THIS CODE ENFORCES. Today the only threads
-// that register here are HEALTH (the SQLITE_ACQUIRE_STATEMENT sites in sqlite_health.c and
-// sqlite_aclk_alert.c cache only when is_health_thread is set) and the ML threads - both the TRAIN[N]
-// workers and the detection thread reach the direct prepare_statement() sites in ml.cc, which
-// is why both call finalize_self_prepared_sql_statements() at the end of their loops. Every ML
-// thread is joined by ml_stop_threads() before teardown; health cleans up from a
-// CLEANUP_FUNCTION handler.
+// that register here are the ML threads - both the TRAIN[N] workers and the detection thread
+// reach the direct prepare_statement() sites in ml.cc, which is why both call
+// finalize_self_prepared_sql_statements() at the end of their loops. Every ML thread is joined
+// by ml_stop_threads() before teardown. Health does NOT register here: its statements belong to
+// per-worker sets that run on libuv pool threads, so they are prepared unregistered and the
+// health event loop finalizes them itself (health_event_loop_shutdown()).
 // So in a correct shutdown finalize_all_prepared_sql_statements() finds NOTHING and is a
 // pure diagnostic. IF YOU ADD A PREPARE_COMPILED_STATEMENT CALLER (DIRECTLY OR THROUGH
 // SQLITE_ACQUIRE_STATEMENT WITH cached=true) ON A THREAD THAT IS

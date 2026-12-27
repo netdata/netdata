@@ -144,6 +144,8 @@ struct health_plugin_globals {
         int32_t run_at_least_every_seconds;
         int32_t postpone_alarms_during_hibernation_for_seconds;
         int32_t notification_execution_timeout_seconds; // kill notification commands running longer than this (0 = wait forever)
+
+        size_t max_concurrent_workers;  // max parallel health processing workers (capped to CPU count)
     } config;
 
     struct {
@@ -163,6 +165,7 @@ int health_parse_delay(size_t line, const char *filename, char *string,
                        int *delay_max_duration, float *delay_multiplier);
 void unlink_alarm_notify_in_progress(ALARM_ENTRY *ae);
 void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up(void);
+void health_notifications_init(void);
 
 void health_alarm_wait_for_execution(ALARM_ENTRY *ae);
 
@@ -179,22 +182,23 @@ void health_prototype_to_json(BUFFER *wb, RRD_ALERT_PROTOTYPE *ap, bool for_hash
 bool alert_variable_lookup(STRING *variable, void *data, NETDATA_DOUBLE *result);
 
 struct health_raised_summary;
+struct health_stmt_set;
 struct health_raised_summary *alerts_raised_summary_create(RRDHOST *host);
 void alerts_raised_summary_populate(struct health_raised_summary *hrm);
 void alerts_raised_summary_free(struct health_raised_summary *hrm);
-void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm);
+void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm, struct health_stmt_set *stmts);
 // Collect pins the host's due entries into a per-thread buffer. On the same thread, each collect MUST be followed by
 // exactly one send (or discard) for the same host before the next collect: a second collect drops the buffer and leaks
 // its pins. Only builds with internal checks catch that.
 void health_alarm_log_collect_notifications(RRDHOST *host);
 bool health_alarm_log_notifications_collected(void);
-void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_summary *hrm);
+void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_summary *hrm, struct health_stmt_set *stmts);
 void health_alarm_log_discard_notifications(void);
 
 // Links a transition into the health log and pins it, and the earlier entry it marks UPDATED (returned, may be NULL).
 // The caller MUST pass both to health_alarm_log_save_linked(), which saves them and drops the pins.
 ALARM_ENTRY *health_alarm_log_add_entry_linked(RRDHOST *host, ALARM_ENTRY *ae);
-void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae);
+void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae, struct health_stmt_set *stmts);
 
 void health_apply_prototype_to_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap);
 void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap);
