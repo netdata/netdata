@@ -1096,13 +1096,13 @@ static void dyncfg_inline_save_unittest(void) {
     inline_test_call(&state, "config unittest:inline update", payload, DYNCFG_RESP_ACCEPTED, 1);
     inline_test_call(&state, "config unittest:inline disable", NULL, HTTP_RESP_OK, 1);
 
-    // The scan succeeded, but an I/O failure after dispatch must still reach a synchronous caller.
+    // The scan succeeded, but the storage fails now. The handler must not apply what cannot be saved.
     const char *dir = dyncfg_globals.dir;
     char path[PATH_MAX];
     snprintfz(path, sizeof(path), "%s/%s", dir, file);
     dyncfg_globals.dir = path;
-    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
-    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 0);
+    inline_test_call(&state, "config unittest:inline update", payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 0);
     // Once the scan itself fails, even a replacement cannot safely overwrite an unknown record.
     dyncfg_file_unittest_reload();
     inline_test_call(&state, "config unittest:inline enable", NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 0);
@@ -1175,14 +1175,14 @@ static void dyncfg_inline_remove_unittest(void) {
     snprintfz(missing, sizeof(missing), "%s/missing", dir);
     snprintfz(file, sizeof(file), "%s/%s", dir, name);
 
-    // The first save fails, so the job is listed without a saved record.
     dyncfg_globals.dir = missing;
-    inline_test_call(&t.state, add, payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&t.state, add, payload, HTTP_RESP_INTERNAL_SERVER_ERROR, 0);
     dyncfg_globals.dir = dir;
-    DYNCFG *df = dyncfg_lookup(job);
-    dyncfg_status_unittest_check(df && df->current.status == DYNCFG_STATUS_INCOMPLETE && !dyncfg_file_present(job),
-                                 job, "a failed first save leaves an incomplete job");
+    dyncfg_status_unittest_check(!dyncfg_lookup(job) && !dyncfg_file_present(job), job,
+                                 "a job that cannot be saved is not added");
 
+    // A job without a saved record.
+    inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
     t.keep_node = true;
     t.remove_code = HTTP_RESP_BAD_REQUEST;
     inline_test_call(&t.state, remove, NULL, HTTP_RESP_BAD_REQUEST, 1);
@@ -1198,25 +1198,23 @@ static void dyncfg_inline_remove_unittest(void) {
     t.remove_code = HTTP_RESP_INTERNAL_SERVER_ERROR;
     inline_test_call(&t.state, remove, NULL, HTTP_RESP_SERVICE_UNAVAILABLE, 1);
 
-    // A file that a failed save left behind is not ours to delete, and it can
-    // restore the job on restart.
+    // An untracked file is not ours to delete, and it can restore the job on restart.
     inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
     t.remove_code = HTTP_RESP_OK;
     dyncfg_file_unittest_check(dyncfg_file_unittest_write(name, "leftover", 8), "leftover fixture");
-    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 0);
     dyncfg_file_unittest_check(dyncfg_file_unittest_matches(name, "leftover"), "Remove keeps an untracked file");
     dyncfg_file_unittest_unlink(name);
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_OK, 1);
 
-    // A saved record that cannot be deleted still fails the Remove.
-    t.remove_code = HTTP_RESP_OK;
+    // A saved record that cannot be deleted fails the Remove, and the job stays.
     inline_test_call(&t.state, add, payload, DYNCFG_RESP_ACCEPTED, 1);
     dyncfg_globals.dir = file;
-    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 1);
+    inline_test_call(&t.state, remove, NULL, HTTP_RESP_INTERNAL_SERVER_ERROR, 0);
     dyncfg_globals.dir = dir;
     dyncfg_status_unittest_check(dyncfg_file_present(job), job, "a failed deletion keeps the saved record");
 
     // With the storage back, Remove deletes both the record and the job.
-    inline_remove_test_register(&t, job, DYNCFG_TYPE_JOB);
     inline_test_call(&t.state, remove, NULL, HTTP_RESP_OK, 1);
     dyncfg_status_unittest_check(!dyncfg_lookup(job) && !dyncfg_file_present(job), job, "Remove deletes a saved job");
 
@@ -2323,6 +2321,257 @@ static void dyncfg_save_unittest(void) {
     dyncfg_cleanup(&df);
 }
 
+// ----------------------------------------------------------------------------
+// what an inline handler runs with must be what is saved
+
+#define INLINE_LIVE_ID "unittest:inline_live"
+#define INLINE_LIVE_JOB INLINE_LIVE_ID ":job"
+#define INLINE_LIVE_FILE "unittest%3Ainline_live%3Ajob.dyncfg"
+
+struct inline_live_test {
+    struct inline_test_state state; // inline_test_call() resets it
+    int reject;                     // answer this without applying
+    void (*during)(struct inline_live_test *t); // runs once, after applying
+    int during_code[2];
+    bool cancelled;
+    bool exists;
+    bool disabled;
+    char payload[32];
+};
+
+static int inline_live_test_handler(const char *transaction __maybe_unused, const char *id, DYNCFG_CMDS cmd,
+                                    const char *name, BUFFER *payload, usec_t *stop __maybe_unused,
+                                    bool *cancelled __maybe_unused, BUFFER *wb, HTTP_ACCESS access __maybe_unused,
+                                    const char *source __maybe_unused, void *data);
+
+static void inline_live_test_register(struct inline_live_test *t, const char *id, DYNCFG_TYPE type) {
+    bool job = type == DYNCFG_TYPE_JOB;
+    dyncfg_add(&(struct dyncfg_add_inline_spec){
+        .host = localhost, .id = id, .path = "/unittests", .status = DYNCFG_STATUS_ACCEPTED, .type = type,
+        .source_type = job ? DYNCFG_SOURCE_TYPE_DYNCFG : DYNCFG_SOURCE_TYPE_INTERNAL, .source = "fixture",
+        .cmds = job ? DYNCFG_CMD_UPDATE | DYNCFG_CMD_REMOVE : DYNCFG_CMD_ADD,
+        .view_access = HTTP_ACCESS_NONE, .edit_access = HTTP_ACCESS_NONE,
+        .cb = inline_live_test_handler, .data = t,
+    });
+}
+
+static int inline_live_test_handler(const char *transaction __maybe_unused, const char *id, DYNCFG_CMDS cmd,
+                                    const char *name, BUFFER *payload, usec_t *stop __maybe_unused,
+                                    bool *cancelled __maybe_unused, BUFFER *wb, HTTP_ACCESS access __maybe_unused,
+                                    const char *source __maybe_unused, void *data) {
+    struct inline_live_test *t = data;
+    t->state.calls++;
+    if(t->reject)
+        return dyncfg_default_response(wb, t->reject, "");
+
+    if(cmd == DYNCFG_CMD_ADD) {
+        char job[256];
+        snprintfz(job, sizeof(job), "%s:%s", id, name);
+        inline_live_test_register(t, job, DYNCFG_TYPE_JOB);
+    }
+    // the other job has no live state
+    if(name ? !strcmp(name, "job") : !strcmp(id, INLINE_LIVE_JOB)) {
+        if(cmd == DYNCFG_CMD_ADD || cmd == DYNCFG_CMD_UPDATE) {
+            t->exists = true;
+            strncpyz(t->payload, buffer_tostring(payload), sizeof(t->payload) - 1);
+        }
+        else if(cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE)
+            t->disabled = cmd == DYNCFG_CMD_DISABLE;
+        else if(cmd == DYNCFG_CMD_REMOVE)
+            t->exists = false;
+    }
+    if(cmd == DYNCFG_CMD_REMOVE)
+        dyncfg_del(localhost, id);
+
+    void (*during)(struct inline_live_test *) = t->during;
+    t->during = NULL;
+    if(during)
+        during(t);
+    return dyncfg_default_response(wb, payload ? DYNCFG_RESP_ACCEPTED : HTTP_RESP_OK, "");
+}
+
+static bool inline_live_test_is_cancelled(void *data) {
+    struct inline_live_test *t = data;
+    return t->cancelled;
+}
+
+// t is NULL for a call that is not the one under test
+static int inline_live_test_request(struct inline_live_test *t, const char *cmd, const char *text) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = NULL;
+    if(text) {
+        payload = buffer_create(0, NULL);
+        buffer_strcat(payload, text);
+        payload->content_type = CT_APPLICATION_JSON;
+    }
+    if(t)
+        t->state.calls = 0;
+    return nrpc_call(&(struct nrpc_call_spec){
+        .owner = rrdhost_nrpc_owner(localhost), .cmd = cmd, .payload = payload,
+        .source = "fixture", .user_access = HTTP_ACCESS_ALL, .timeout_s = 10, .wait = true, .result_wb = wb,
+        .is_cancelled = { .cb = t ? inline_live_test_is_cancelled : NULL, .data = t },
+    });
+}
+
+static bool inline_live_test_matches_saved(const struct inline_live_test *t) {
+    CLEAN_CHAR_P *saved = dyncfg_save_unittest_read(INLINE_LIVE_FILE);
+    if(!saved || !t->exists)
+        return !saved && !t->exists;
+    const char *payload = strstr(saved, "---\n");
+    return payload && !strcmp(payload + 4, t->payload) &&
+           strstr(saved, t->disabled ? "\nuser_disabled=true\n" : "\nuser_disabled=false\n");
+}
+
+static void inline_live_test_expect(struct inline_live_test *t, const char *cmd, const char *text,
+                                    int expected, size_t calls, const char *test) {
+    int code = inline_live_test_request(t, cmd, text);
+    char msg[256];
+    snprintfz(msg, sizeof(msg), "%s (code %d, calls %zu)", test, code, t->state.calls);
+    dyncfg_status_unittest_check(code == expected && t->state.calls == calls, cmd, msg);
+    dyncfg_status_unittest_check(inline_live_test_matches_saved(t), cmd, test);
+    dyncfg_status_unittest_check(dyncfg_save_unittest_temporary_files() == 0, cmd, "no temporary files are left");
+}
+
+static void inline_live_test_during_cancel(struct inline_live_test *t) {
+    t->cancelled = true;
+}
+
+static void inline_live_test_during_edits(struct inline_live_test *t) {
+    t->during_code[0] = inline_live_test_request(NULL, "config " INLINE_LIVE_JOB " update", "{\"v\":100}");
+    t->during_code[1] = inline_live_test_request(NULL, "config " INLINE_LIVE_ID " add other", "{}");
+}
+
+static void inline_live_test_during_remove(struct inline_live_test *t) {
+    t->during_code[0] = inline_live_test_request(NULL, "config " INLINE_LIVE_JOB " remove", NULL);
+}
+
+// The final rename cannot replace a directory.
+static void inline_live_test_during_break(struct inline_live_test *t __maybe_unused) {
+    char path[PATH_MAX];
+    snprintfz(path, sizeof(path), "%s/%s", dyncfg_globals.dir, INLINE_LIVE_FILE);
+    unlink(path);
+    dyncfg_file_unittest_check(mkdir(path, 0700) == 0, "break the final rename");
+}
+
+static void dyncfg_inline_live_unittest(void) {
+    const char *add = "config " INLINE_LIVE_ID " add job";
+    const char *update = "config " INLINE_LIVE_JOB " update";
+    const char *enable = "config " INLINE_LIVE_JOB " enable";
+    const char *disable = "config " INLINE_LIVE_JOB " disable";
+    const char *remove = "config " INLINE_LIVE_JOB " remove";
+    const int failed = HTTP_RESP_INTERNAL_SERVER_ERROR;
+    struct inline_live_test t = {0};
+    inline_live_test_register(&t, INLINE_LIVE_ID, DYNCFG_TYPE_TEMPLATE);
+
+    const char *dir = dyncfg_globals.dir;
+    char missing[PATH_MAX], file[PATH_MAX];
+    snprintfz(missing, sizeof(missing), "%s/missing", dir);
+    snprintfz(file, sizeof(file), "%s/%s", dir, INLINE_LIVE_FILE);
+
+    // the first save
+    dyncfg_globals.dir = missing;
+    int code = inline_live_test_request(&t, add, "{\"v\":1}");
+    dyncfg_globals.dir = dir;
+    dyncfg_status_unittest_check(code == failed && !t.exists && !dyncfg_lookup(INLINE_LIVE_JOB), add,
+                                 "Add without storage does not create a live job");
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(INLINE_LIVE_FILE, "untracked", 9), "untracked fixture");
+    code = inline_live_test_request(&t, add, "{\"v\":1}");
+    dyncfg_status_unittest_check(code == failed && !t.exists &&
+                                 dyncfg_file_unittest_matches(INLINE_LIVE_FILE, "untracked"), add,
+                                 "Add over an untracked file does not create a live job");
+    dyncfg_file_unittest_unlink(INLINE_LIVE_FILE);
+    t.reject = HTTP_RESP_BAD_REQUEST;
+    inline_live_test_expect(&t, add, "{\"v\":1}", HTTP_RESP_BAD_REQUEST, 1, "a rejected Add saves nothing");
+    dyncfg_status_unittest_check(!dyncfg_file_present(INLINE_LIVE_JOB), add, "a rejected Add claims nothing");
+    t.reject = 0;
+    inline_live_test_expect(&t, add, "{\"v\":1}", DYNCFG_RESP_ACCEPTED, 1, "Add after the failures");
+#ifndef OS_WINDOWS
+    struct stat st;
+    mode_t mask = umask(0);
+    umask(mask);
+    dyncfg_file_unittest_check(stat(file, &st) == 0 && (st.st_mode & 0777) == (0666 & ~mask),
+                               "a new record gets the default permissions");
+#endif
+
+    // storage failures and retries; the handler starts enabled, then disabled
+    const struct { const char *cmd, *text; int code; } edits[] = {
+        { update,  "{\"v\":2}", DYNCFG_RESP_ACCEPTED },
+        { disable, NULL,        HTTP_RESP_OK },
+        { update,  "{\"v\":3}", DYNCFG_RESP_ACCEPTED },
+        { enable,  NULL,        HTTP_RESP_OK },
+        { remove,  NULL,        HTTP_RESP_OK },
+        { add,     "{\"v\":4}", DYNCFG_RESP_ACCEPTED },
+    };
+    for(size_t i = 0; i < _countof(edits); i++) {
+        struct inline_live_test before = t;
+        CLEAN_CHAR_P *saved = dyncfg_save_unittest_read(INLINE_LIVE_FILE);
+        dyncfg_globals.dir = saved ? file : missing;
+        code = inline_live_test_request(&t, edits[i].cmd, edits[i].text);
+        dyncfg_globals.dir = dir;
+        dyncfg_status_unittest_check(code == failed && t.exists == before.exists && t.disabled == before.disabled &&
+                                     !strcmp(t.payload, before.payload), edits[i].cmd,
+                                     "an edit that cannot be saved is not applied");
+        dyncfg_status_unittest_check(inline_live_test_matches_saved(&t), edits[i].cmd,
+                                     "an edit that cannot be saved keeps the record");
+        // a red run applied it already
+        t.exists = before.exists;
+        t.disabled = before.disabled;
+        strncpyz(t.payload, before.payload, sizeof(t.payload) - 1);
+
+        if(saved) {
+            t.reject = HTTP_RESP_BAD_REQUEST;
+            inline_live_test_expect(&t, edits[i].cmd, edits[i].text, t.reject, 1, "a rejected edit keeps the record");
+            t.reject = 0;
+        }
+        inline_live_test_expect(&t, edits[i].cmd, edits[i].text, edits[i].code, 1, "a retry is applied and saved");
+    }
+
+    // cancellation, before and after the handler applied the edit
+    t.cancelled = true;
+    inline_live_test_expect(&t, update, "{\"v\":5}", HTTP_RESP_CLIENT_CLOSED_REQUEST, 0, "a cancelled edit is not applied");
+    t.cancelled = false;
+    t.during = inline_live_test_during_cancel;
+    inline_live_test_expect(&t, update, "{\"v\":6}", DYNCFG_RESP_ACCEPTED, 1, "a late cancellation still saves");
+    t.cancelled = false;
+
+    // edits that arrive while the handler runs
+    t.during = inline_live_test_during_edits;
+    code = inline_live_test_request(&t, update, "{\"v\":7}");
+    dyncfg_status_unittest_check(code == DYNCFG_RESP_ACCEPTED && inline_live_test_matches_saved(&t) &&
+                                 !strcmp(t.payload, "{\"v\":7}"), update, "concurrent edits of one job are not mixed");
+    dyncfg_status_unittest_check(t.during_code[0] == HTTP_RESP_SERVICE_UNAVAILABLE, update,
+                                 "a second edit of the job is refused");
+    dyncfg_status_unittest_check(t.during_code[1] == DYNCFG_RESP_ACCEPTED, update, "an edit of another job is accepted");
+    inline_live_test_request(NULL, "config " INLINE_LIVE_ID ":other remove", NULL);
+
+    // the last rename fails, after the edit was applied
+    t.during = inline_live_test_during_break;
+    code = inline_live_test_request(&t, update, "{\"v\":8}");
+    DYNCFG *df = dyncfg_lookup(INLINE_LIVE_JOB);
+    dyncfg_status_unittest_check(code == failed && df && !strcmp(buffer_tostring(df->dyncfg.payload), "{\"v\":7}") &&
+                                 dyncfg_save_unittest_temporary_files() == 0, update, "a failed rename is reported");
+    dyncfg_file_unittest_check(rmdir(file) == 0, "repair the storage");
+    inline_live_test_expect(&t, update, "{\"v\":8}", DYNCFG_RESP_ACCEPTED, 1, "retry after a failed rename");
+
+    // the handler already unregistered the job, so a second Remove looks like that of an orphan
+    t.during = inline_live_test_during_remove;
+    inline_live_test_expect(&t, remove, NULL, HTTP_RESP_OK, 1, "Remove deletes the job and its record");
+    dyncfg_status_unittest_check(t.during_code[0] == HTTP_RESP_SERVICE_UNAVAILABLE, remove,
+                                 "a second Remove is refused while the first runs");
+    dyncfg_status_unittest_check(!dyncfg_lookup(INLINE_LIVE_JOB) && !dyncfg_file_present(INLINE_LIVE_JOB), remove,
+                                 "Remove leaves nothing");
+
+    t.during = inline_live_test_during_break;
+    code = inline_live_test_request(&t, add, "{\"v\":9}");
+    df = dyncfg_lookup(INLINE_LIVE_JOB);
+    dyncfg_status_unittest_check(code == failed && df && df->current.status == DYNCFG_STATUS_INCOMPLETE &&
+                                 !dyncfg_file_present(INLINE_LIVE_JOB), add, "a job whose last rename failed is incomplete");
+    dyncfg_file_unittest_check(rmdir(file) == 0, "repair the storage");
+    inline_live_test_expect(&t, remove, NULL, HTTP_RESP_OK, 1, "Remove deletes an incomplete job");
+
+    dyncfg_del(localhost, INLINE_LIVE_ID);
+}
+
 int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
@@ -2350,6 +2599,7 @@ int dyncfg_unittest(void) {
     dyncfg_status_unittest();
     dyncfg_inline_save_unittest();
     dyncfg_inline_remove_unittest();
+    dyncfg_inline_live_unittest();
     dyncfg_loaded_access_unittest();
     dyncfg_legacy_single_unittest();
     dyncfg_restore_scan_unittest();

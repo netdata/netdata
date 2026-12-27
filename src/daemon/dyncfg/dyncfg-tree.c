@@ -282,7 +282,8 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
                         goto cleanup;
                     }
 
-                    if(!dyncfg_file_delete(id)) {
+                    // an inline Remove unregisters the job before it completes
+                    if(dyncfg_inline_edit_running(id) || !dyncfg_file_delete(id)) {
                         dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                         code = dyncfg_default_response(req->result.wb, HTTP_RESP_SERVICE_UNAVAILABLE,
                                                        "could not safely remove the saved configuration");

@@ -35,13 +35,12 @@ The daemon inventories saved configurations before plugins register. The invento
 historical filenames and records ambiguous paths or incomplete data before legacy defaults apply.
 Each node keeps the saved state separate from its published source and current status.
 
-Saving over an existing record writes a temporary file next to it and renames it over the record.
+A save writes a temporary file next to the record and renames it into place.
 If the save fails, the previous record stays in place. The Agent refuses the save if it cannot write
 the record, create a file in the record's directory, or keep the record's owner, group and permission
 bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
-startup scan ignores. A first save writes the record directly and removes it if the write fails.
-A crash during a first save can leave an incomplete record, which can block changes to that ID after
-a restart until you repair or remove the file and restart the Agent.
+startup scan ignores. Removing a record first renames it to such a file, so a crash in the middle of
+a removal can leave the configuration removed.
 
 The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
 lets the Agent send settings and enabledness in one decision. The node owner serializes changes
@@ -157,9 +156,16 @@ For inline handlers such as health alerts, DynCfg checks for known storage probl
 dispatch. If a damaged payload prevents saving Enable or Disable, use Update to replace it
 when the API offers that option. Otherwise repair the saved file locally and restart the Agent.
 
-If a write fails after the handler has applied a change, the API returns HTTP 500. The change
-may still be active in memory. Repair storage and check the live configuration before retrying.
-If Add already created an alert, use Update on that alert instead of adding it again.
+DynCfg then writes the new record, or moves the old one aside for Remove, before it calls an inline
+handler. If that fails, the API returns HTTP 500 and nothing changes. When the handler accepts the
+change, DynCfg renames the new record into place. When it rejects the change, the previous record
+stays. While an inline handler applies a change, another change to the same ID returns HTTP 503.
+Retry it.
+
+A save can still fail after a change was applied: when that last rename fails, or for plugins, whose
+changes are saved after they reply. The API then returns HTTP 500 and the change stays active in
+memory. Repair storage and check the live configuration before retrying. If Add already created the
+job, use Update on it instead of adding it again.
 
 ### Source Types
 
