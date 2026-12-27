@@ -4,6 +4,8 @@
 This experimental plugin is available only in source builds.
 Review the [build instructions](../../../../packaging/java/README.md) and
 [supported applications and setup](collector/java/metadata.yaml) before enabling it.
+The integration page is not published while only source builds include the plugin. To publish it, add
+`src/go/plugin/java/collector` to `integrations/_common.py` and `integrations/gen_docs_integrations.py`.
 Passive JVM monitoring in `apps.plugin` runs independently.
 
 ## One job per host
