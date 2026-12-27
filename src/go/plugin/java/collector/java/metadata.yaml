@@ -112,7 +112,8 @@ modules:
 
               Netdata observes pools in the main Spring Boot application class loader. Pools in child
               class loaders are outside this scope.
-              Containers and applications in separate PID, user or network namespaces are outside this scope.
+              Containers and applications with their own root directory or PID, user or network namespace are
+              outside this scope. The Java applications table shows the reason.
           - title: Build Netdata from source with Java monitoring
             description: |
               Java application monitoring is experimental and available for development builds
@@ -261,6 +262,14 @@ modules:
               ```
 
               If the service has its own `CapabilityBoundingSet`, add `CAP_NET_BIND_SERVICE` to it.
+          - error: cannot determine which account owns a local connection
+            when: The job fails to start after you enable live instrumentation.
+            cause: |
+              Netdata asks the kernel which account sends the metrics. The message names what prevents it:
+              the kernel module `tcp_diag` is not available, or a security policy denies netlink sockets.
+            fix: |
+              Install or load the module with `sudo modprobe tcp_diag`, or allow the Netdata service to use
+              netlink sockets. Then restart Netdata.
           - error: the Netdata account cannot see other processes, /proc is mounted with hidepid
             when: The Java applications table shows this reason instead of rows.
             cause: The host hides the processes of other accounts, so Netdata cannot find JVMs.
@@ -281,12 +290,20 @@ modules:
             fix: |
               Check for fresh measurements before intervening. Netdata avoids a second load in the same
               JVM. If necessary, restart the application during a maintenance window.
+          - error: Waiting for data
+            cause: |
+              The Java agent is loaded, but Netdata has not received its metrics yet. This takes a few seconds
+              after a load. If the status stays, the application cannot connect to TCP port 338 on 127.0.0.1.
+            fix: |
+              Check the restrictions of the application's service and local firewall rules. For example, a systemd
+              service with `IPAddressDeny=any` also needs `IPAddressAllow=localhost`. After changing the
+              service, restart the application. Netdata loads the agent again.
           - error: No fresh data
             cause: The most recent valid observation is at least five seconds old.
             fix: |
               Check that the application still responds and that the host is not short of CPU time.
-              Netdata also stops accepting metrics when you remove the directory `/run/netdata-java`.
-              In that case, restart the application to monitor it again.
+              If the details mention a previous load, somebody removed `/run/netdata-java` or a file in it.
+              Netdata then refuses the metrics of the application. Restart it to monitor it again.
     metrics:
       folding:
         title: Metrics

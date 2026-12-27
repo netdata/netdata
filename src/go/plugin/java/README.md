@@ -53,8 +53,10 @@ All JVMs use the same [settings file](../../../collectors/java.plugin/openteleme
 secret exists. The receiver recognizes the sender in two steps.
 
 - For each new connection, the kernel [names the account](collector/java/internal/peercred/) that owns the other end.
-  The receiver closes connections of root and connections that the client has closed in the meantime. One account can
-  hold only half of the receiver's connections.
+  This needs the kernel module `tcp_diag` and netlink sockets. Without them, the job fails with the cause.
+  The receiver closes connections of root and connections that the client has closed in the meantime. It also closes
+  connections of accounts without a running JVM that has a load marker. One account can hold only half of the places,
+  so idle connections of one application don't lock out the others.
 - The extension adds the PID and the start time of its process to every export. Before it reads the body, the receiver
   checks in `/proc` that this process exists and belongs to the account. The process must have a load marker, and the
   job must select its application. The application name also comes from `/proc`.
@@ -65,6 +67,9 @@ The markers in `/run/netdata-java` are the only record of loads. The helper crea
 later load removes the markers of processes that have certainly exited. A marked JVM never gets a second load. After a
 restart of the plugin, marked JVMs continue to export and the plugin tries refused JVMs once more. The extension also
 starts an idle thread named `netdata-agent`, which shows the agent in a JVM whose marker is missing.
+
+The list shows JVMs in another PID namespace as unsupported. Only the helper can detect other isolation, such as a
+private network or root directory. It refuses the load, and the table shows its reason.
 
 The collector enforces the opt-in, the application selection and dispatch limits. Treat the Netdata service account and
 callers allowed to invoke this `ndsudo` operation as trusted. They can invoke the helper independently of the job. The
