@@ -2290,6 +2290,7 @@ static void dyncfg_save_unittest(void) {
 #endif
     dyncfg_file_delete(id);
 
+#if FILENAME_MAX > 512 // UCRT64 paths are limited to 260 characters, so this name does not fit
     // the escaped name takes all of NAME_MAX (255)
     char long_id[sizeof("unittest:") + 237];
     memset(long_id, 'x', sizeof(long_id));
@@ -2301,6 +2302,7 @@ static void dyncfg_save_unittest(void) {
                                dyncfg_save_unittest_payload(long_id, &df, "{\"v\":9}") &&
                                dyncfg_save_unittest_reloads(long_id, "{\"v\":9}"), "replace a record with the longest name");
     dyncfg_file_delete(long_id);
+#endif
 
     // two IDs that escape to one name: one creator wins, and its record is complete
     buffer_flush(df.dyncfg.payload);
