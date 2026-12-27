@@ -15,6 +15,9 @@ import (
 )
 
 func TestResidualPIDsWithoutState(t *testing.T) {
+	if _, err := procfs.BootID(procfs.Root); err != nil {
+		t.Skip("requires the procfs of this system")
+	}
 	dir := t.TempDir()
 	for name, stateDir := range map[string]string{
 		"no directory": filepath.Join(dir, "missing", "java"),
@@ -26,6 +29,18 @@ func TestResidualPIDsWithoutState(t *testing.T) {
 			assert.Empty(t, pids)
 		})
 	}
+}
+
+func TestResidualPIDsIgnoresStateOfAnEarlierBoot(t *testing.T) {
+	if _, err := procfs.BootID(procfs.Root); err != nil {
+		t.Skip("requires the procfs of this system")
+	}
+	dir := filepath.Join(t.TempDir(), "java")
+	saveEditedState(t, dir, func(state map[string]any) { state["version"] = protocol.Version + 1 })
+
+	pids, err := ResidualPIDs(dir)
+	require.NoError(t, err)
+	assert.Empty(t, pids)
 }
 
 func TestResidualPIDsListsLiveLoads(t *testing.T) {

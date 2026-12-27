@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
@@ -48,6 +49,9 @@ func TestStatusOutsideAgent(t *testing.T) {
 		os.Args = []string{"java.plugin", "--status"}
 		main()
 		return
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("requires procfs")
 	}
 	dir := t.TempDir()
 	state := filepath.Join(dir, "java")

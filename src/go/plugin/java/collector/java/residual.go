@@ -12,19 +12,13 @@ import (
 // available after withdrawal, without acquiring the job, binding the port,
 // running discovery, or opening an Attach connection.
 func ResidualPIDs(dir string) ([]int, error) {
-	s, err := readJournal(dir)
-	if err != nil {
-		return nil, err
-	}
-	if len(s.Attempts) == 0 {
-		return nil, nil
-	}
 	bootID, err := procfs.BootID(procfs.Root)
 	if err != nil {
 		return nil, err
 	}
-	if s.BootID != bootID {
-		return nil, nil
+	s, err := readJournal(dir, bootID)
+	if err != nil {
+		return nil, err
 	}
 	var pids []int
 	for _, a := range s.Attempts {

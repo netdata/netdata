@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -80,12 +79,12 @@ func openJournal(dir, bootID string) (*journal, error) {
 // load continues the state of this boot or starts a new one. No JVM outlives a
 // reboot, so earlier attempts and credentials are obsolete.
 func (j *journal) load(bootID string) error {
-	previous, err := readJournal(j.dir)
+	saved, err := readJournal(j.dir, bootID)
 	if err != nil {
 		return err
 	}
-	if previous.BootID == bootID {
-		j.state = previous
+	if saved.BootID == bootID {
+		j.state = saved
 		return nil
 	}
 	identity, err := newIdentity()
@@ -123,8 +122,10 @@ func ensureStateDir(dir string) error {
 
 func isPrivate(info os.FileInfo) bool { return info.Mode().Perm()&0077 == 0 }
 
-// readJournal returns an empty state when none was saved.
-func readJournal(dir string) (persistentState, error) {
+// readJournal returns the state saved in this boot, or an empty one. An earlier
+// boot's state is obsolete and another version of the plugin may have written it,
+// so it is never validated.
+func readJournal(dir, bootID string) (persistentState, error) {
 	var s persistentState
 	path := filepath.Join(dir, stateFileName)
 	info, err := os.Lstat(path)
@@ -141,10 +142,24 @@ func readJournal(dir string) (persistentState, error) {
 	if err != nil {
 		return s, fmt.Errorf("invalid Java attachment state file: %w", err)
 	}
+	// Every version of the plugin must keep these two fields.
+	var origin struct {
+		BootID  string `json:"boot_id"`
+		Version int    `json:"version"`
+	}
+	if json.Unmarshal(data, &origin) != nil || origin.BootID == "" {
+		return s, errors.New("cannot decode Java attachment state")
+	}
+	if origin.BootID != bootID {
+		return s, nil
+	}
+	if origin.Version != protocol.Version {
+		return s, errors.New("Java attachment state of this boot was saved by another version of the plugin")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&s) != nil || decoder.Decode(new(any)) != io.EOF {
-		return s, errors.New("cannot decode Java attachment state")
+	if decoder.Decode(&s) != nil {
+		return persistentState{}, errors.New("cannot decode Java attachment state")
 	}
 	return s, s.validate()
 }

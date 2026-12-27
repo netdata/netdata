@@ -48,7 +48,7 @@ func TestVersionRefusalSurvivesRediscovery(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, repeat)
 			require.Empty(t, c.credentials)
-			state, err := readJournal(runtime.StateDir)
+			state, err := readJournal(runtime.StateDir, testBootID)
 			require.NoError(t, err)
 			require.Equal(t, attempt{
 				Process: p,

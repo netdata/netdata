@@ -153,7 +153,7 @@ func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	for _, row := range rows[1:] {
 		assert.True(t, row.Restart)
 	}
-	s, err := readJournal(runtime.StateDir)
+	s, err := readJournal(runtime.StateDir, testBootID)
 	require.NoError(t, err)
 	require.Len(t, s.Attempts, maxProducers)
 	for _, a := range s.Attempts {
@@ -238,7 +238,7 @@ func TestPriorLoadOverridesEarlierRefusal(t *testing.T) {
 			pending, err := c.reconcile(j, []protocol.Process{p}, "")
 			require.NoError(t, err)
 			require.Empty(t, pending)
-			after, err := readJournal(runtime.StateDir)
+			after, err := readJournal(runtime.StateDir, testBootID)
 			require.NoError(t, err)
 			a := after.Attempts[p.Instance()]
 			assert.Empty(t, a.Token)
@@ -272,7 +272,7 @@ func TestMarkerRecoveryAtAttemptLimit(t *testing.T) {
 	extra.PriorLoad = true
 	_, err := c.reconcile(j, append(found, extra), "")
 	require.NoError(t, err)
-	after, err := readJournal(runtime.StateDir)
+	after, err := readJournal(runtime.StateDir, testBootID)
 	require.NoError(t, err)
 	assert.True(t, after.Attempts[extra.Instance()].Process.PriorLoad)
 	candidate := extra
