@@ -107,7 +107,10 @@ int mcp_http_handle_request(struct rrdhost *host __maybe_unused, struct web_clie
     if (!w)
         return HTTP_RESP_INTERNAL_SERVER_ERROR;
 
-    if (w->mode != HTTP_REQUEST_MODE_POST && w->mode != HTTP_REQUEST_MODE_GET) {
+    // We do not offer the optional SSE stream on GET. The MCP specification requires 405 to say so,
+    // and some clients stop working on any other error. Recognized WebSocket upgrades are handled earlier.
+    if (w->mode != HTTP_REQUEST_MODE_POST) {
+        buffer_strcat(w->response.header, "Allow: POST, OPTIONS\r\n");
         buffer_flush(w->response.data);
         buffer_strcat(w->response.data, "Unsupported HTTP method for /mcp\n");
         w->response.data->content_type = CT_TEXT_PLAIN;
