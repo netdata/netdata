@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"runtime/debug"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -29,6 +30,9 @@ func init() {
 }
 
 func main() {
+	// The file capability makes Go run in secure mode, where a panic prints no
+	// stack trace by default.
+	debug.SetTraceback("single")
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
 	switch parseCommand(os.Args) {
