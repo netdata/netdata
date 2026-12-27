@@ -608,48 +608,144 @@ int web_client_request_size_unittest(void)
     // A four-byte GET first receive used to trigger an early incomplete return
     // on the next receive. GET splits at 5 to 7 bytes and DELETE/STREAM splits
     // at 7 bytes instead made completeness searches start before the buffer.
-    // Every accepted method must survive a two-receive split at those sizes. The
-    // smallest first receive per method is its token length: shorter first receives
-    // are rejected as an unsupported method before the cursor is ever used.
+    // A first receive that ends inside the method name used to be rejected as an
+    // unsupported method. Every accepted method must survive a two-receive split
+    // at any byte, and byte by byte delivery.
     // SPLIT_CASE carries each request's length from sizeof at compile time, so the
     // loop never has to measure a string at runtime.
-#define SPLIT_CASE(request, smallest_first) {(request), sizeof(request) - 1, (smallest_first)}
+#define SPLIT_CASE(request, mode) {(request), sizeof(request) - 1, (mode)}
     static const struct {
         const char *request;
         size_t request_length;
-        size_t smallest_first;
+        HTTP_REQUEST_MODE mode;
     } split_methods[] = {
-        SPLIT_CASE("GET /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", 4),
-        SPLIT_CASE("PUT /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\n\r\ntest", 4),
-        SPLIT_CASE("POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\n\r\ntest", 5),
-        SPLIT_CASE("DELETE /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", 7),
-        SPLIT_CASE("STREAM key=abc HTTP/1.1\r\nHost: x\r\n\r\n", 7),
-        SPLIT_CASE("OPTIONS /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", 8),
+        SPLIT_CASE("GET /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", HTTP_REQUEST_MODE_GET),
+        SPLIT_CASE("PUT /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\n\r\ntest", HTTP_REQUEST_MODE_PUT),
+        SPLIT_CASE("POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\n\r\ntest", HTTP_REQUEST_MODE_POST),
+        SPLIT_CASE("DELETE /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", HTTP_REQUEST_MODE_DELETE),
+        SPLIT_CASE("STREAM key=abc HTTP/1.1\r\nHost: x\r\n\r\n", HTTP_REQUEST_MODE_STREAM),
+        SPLIT_CASE("OPTIONS /api/v1/info HTTP/1.1\r\nHost: x\r\n\r\n", HTTP_REQUEST_MODE_OPTIONS),
     };
 #undef SPLIT_CASE
     for (size_t m = 0; m < sizeof(split_methods) / sizeof(split_methods[0]); m++) {
         const char *split_request = split_methods[m].request;
         size_t split_request_length = split_methods[m].request_length;
 
-        for (size_t first = split_methods[m].smallest_first; first <= 8; first++) {
+        for (size_t first = 1; first < split_request_length; first++) {
             web_client_reuse_from_cache(w);
 
             buffer_memcat(w->response.data, split_request, first);
+            web_client_disable_wait_receive(w);
             WEB_CLIENT_TEST(
-                http_request_validate(w) == HTTP_VALIDATION_INCOMPLETE,
-                "'%.*s' alone was not incomplete",
+                http_request_validate(w) == HTTP_VALIDATION_INCOMPLETE && web_client_has_wait_receive(w),
+                "'%.*s' alone was not incomplete and waiting for data",
                 (int)first,
                 split_request);
 
             buffer_memcat(w->response.data, &split_request[first], split_request_length - first);
             WEB_CLIENT_TEST(
-                http_request_validate(w) == HTTP_VALIDATION_OK,
+                http_request_validate(w) == HTTP_VALIDATION_OK && w->mode == split_methods[m].mode,
                 "'%.*s' split after %zu byte(s) did not validate once complete",
                 (int)first,
                 split_request,
                 first);
         }
+
+        web_client_reuse_from_cache(w);
+        for (size_t received = 1; received <= split_request_length; received++) {
+            buffer_memcat(w->response.data, &split_request[received - 1], 1);
+            HTTP_VALIDATION expected =
+                received < split_request_length ? HTTP_VALIDATION_INCOMPLETE : HTTP_VALIDATION_OK;
+            HTTP_VALIDATION validation = http_request_validate(w);
+            WEB_CLIENT_TEST(
+                validation == expected,
+                "'%.*s' received byte by byte returned %d, expected %d",
+                (int)received,
+                split_request,
+                (int)validation,
+                (int)expected);
+            WEB_CLIENT_TEST(
+                w->header_parse_tries == (received < split_request_length ? received : 0) &&
+                    w->header_parse_last_size == (received < split_request_length ? received : 0),
+                "'%.*s' received byte by byte left tries %zu, last size %zu",
+                (int)received,
+                split_request,
+                w->header_parse_tries,
+                w->header_parse_last_size);
+        }
     }
+
+    // Input that cannot become a supported method is rejected as soon as that is
+    // known, on the first receive or after a receive that ended inside a method.
+    // The last byte of each case is the one that rules out every method.
+#define UNSUPPORTED_CASE(input) {(input), sizeof(input) - 1}
+    static const struct {
+        const char *input;
+        size_t length;
+    } unsupported_methods[] = {
+        UNSUPPORTED_CASE("X"),
+        UNSUPPORTED_CASE("g"),
+        UNSUPPORTED_CASE(" "),
+        UNSUPPORTED_CASE("H"),
+        UNSUPPORTED_CASE("GX"),
+        UNSUPPORTED_CASE("G\0"),
+        UNSUPPORTED_CASE("GETS"),
+        UNSUPPORTED_CASE("GET\t"),
+        UNSUPPORTED_CASE("PA"),
+        UNSUPPORTED_CASE("PUT/"),
+        UNSUPPORTED_CASE("POST\r"),
+        UNSUPPORTED_CASE("DELETED"),
+        UNSUPPORTED_CASE("STREAMS"),
+        UNSUPPORTED_CASE("OPTIONS/"),
+    };
+#undef UNSUPPORTED_CASE
+    for (size_t u = 0; u < sizeof(unsupported_methods) / sizeof(unsupported_methods[0]); u++) {
+        const char *input = unsupported_methods[u].input;
+        size_t length = unsupported_methods[u].length;
+
+        // first == 0 delivers everything in one receive
+        for (size_t first = 0; first < length; first++) {
+            web_client_reuse_from_cache(w);
+
+            if (first) {
+                buffer_memcat(w->response.data, input, first);
+                WEB_CLIENT_TEST(
+                    http_request_validate(w) == HTTP_VALIDATION_INCOMPLETE,
+                    "unsupported method case %zu: first %zu byte(s) were not incomplete",
+                    u,
+                    first);
+            }
+
+            buffer_memcat(w->response.data, &input[first], length - first);
+            HTTP_VALIDATION validation = http_request_validate(w);
+            WEB_CLIENT_TEST(
+                validation == HTTP_VALIDATION_NOT_SUPPORTED,
+                "unsupported method case %zu split after %zu byte(s) returned %d",
+                u,
+                first,
+                (int)validation);
+            WEB_CLIENT_TEST(
+                !web_client_has_wait_receive(w) && w->header_parse_tries == 0 && w->header_parse_last_size == 0,
+                "unsupported method case %zu split after %zu byte(s) kept waiting for data",
+                u,
+                first);
+        }
+    }
+
+    // an empty buffer is not a partial method
+    web_client_reuse_from_cache(w);
+    WEB_CLIENT_TEST(
+        http_request_validate(w) == HTTP_VALIDATION_NOT_SUPPORTED && !web_client_has_wait_receive(w),
+        "empty request was not rejected");
+
+    // waiting for the rest of the method consumes the same budget of read attempts
+    web_client_reuse_from_cache(w);
+    buffer_strcat(w->response.data, "OPTIO");
+    for (size_t attempt = 0; attempt < (size_t)HTTP_REQ_MAX_HEADER_FETCH_TRIES; attempt++)
+        WEB_CLIENT_TEST(http_request_validate(w) == HTTP_VALIDATION_INCOMPLETE, "partial method failed early");
+    WEB_CLIENT_TEST(
+        http_request_validate(w) == HTTP_VALIDATION_TOO_MANY_READ_RETRIES,
+        "partial method did not exhaust its retry budget");
     web_client_reuse_from_cache(w);
 
     static const char *payload_methods[] = {"POST", "PUT"};

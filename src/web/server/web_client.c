@@ -753,6 +753,21 @@ static inline char *web_client_valid_method(struct web_client *w, char *s) {
     return s;
 }
 
+// The request received so far ends inside the name of a supported method, so more bytes are needed to identify it.
+static bool web_client_method_is_partial(const char *request, size_t length) {
+    static const char *methods[] = { "GET ", "OPTIONS ", "POST ", "PUT ", "DELETE ", "STREAM " };
+
+    if(!length)
+        return false;
+
+    for(size_t i = 0; i < _countof(methods); i++) {
+        if(length < strlen(methods[i]) && !memcmp(request, methods[i], length))
+            return true;
+    }
+
+    return false;
+}
+
 // Header lines before the malformed one were already dispatched and may have enabled keep-alive; a client that sent
 // a malformed header section gets its 400 and the connection is closed.
 static HTTP_VALIDATION http_request_malformed_header(struct web_client *w) {
@@ -796,6 +811,9 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
 
     char *request_end = request + w->header_parse_last_size;
 
+    // the previous attempts did not receive enough to identify the method
+    bool method_was_partial = web_client_method_is_partial(request, last_pos);
+
     int is_it_valid;
     if(last_pos) {
         if(last_pos > 4) last_pos -= 4; // allow searching for \r\n\r\n
@@ -823,14 +841,18 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
                 return HTTP_VALIDATION_TOO_MANY_READ_RETRIES;
             }
 
-            return HTTP_VALIDATION_INCOMPLETE;
+            if(!method_was_partial)
+                return HTTP_VALIDATION_INCOMPLETE;
         }
-
-        is_it_valid = 1;
     } else {
         last_pos = w->header_parse_last_size;
         is_it_valid = url_is_request_complete_and_extract_payload(s, &s[last_pos], w->header_parse_last_size,
                                                                   &w->payload, &w->header_parse_expected_size);
+    }
+
+    if(web_client_method_is_partial(request, w->header_parse_last_size)) {
+        web_client_enable_wait_receive(w);
+        return HTTP_VALIDATION_INCOMPLETE;
     }
 
     s = web_client_valid_method(w, s);
