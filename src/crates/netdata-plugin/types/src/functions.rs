@@ -109,11 +109,12 @@ pub struct FunctionCall {
 pub struct FunctionResult {
     /// Call id echoed back from the FunctionCall being completed.
     pub transaction: String,
-    /// HTTP status code; the agent rewrites a non-positive one to its
-    /// backend-error code (591, HTTP_RESP_BACKEND_RESPONSE_INVALID).
+    /// HTTP status code; the agent accepts 200-299, 304 and 400-599, and
+    /// rewrites any other to its backend-error code (591,
+    /// HTTP_RESP_BACKEND_RESPONSE_INVALID).
     pub status: u32,
-    /// Content type of `payload`; the agent maps an unknown or empty word to
-    /// text/plain (content_type_string2id).
+    /// Content type of `payload`; the agent serves JSON, YAML and plain text
+    /// as they are, and anything else as text/plain.
     pub format: String,
     /// Unix epoch seconds. The agent serves the response cacheable only while
     /// this is in the future, so 0 (or a past value) means no-cache. In-tree

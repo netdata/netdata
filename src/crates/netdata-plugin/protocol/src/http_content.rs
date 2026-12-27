@@ -7,7 +7,9 @@
 //! from `pluginsd_function_result_begin` in
 //! `src/plugins.d/pluginsd_functions.c`). The parser stores the canonical
 //! name in `FunctionResult::format`, so aliases such as `json` and unknown
-//! words are normalized before any handler sees them.
+//! words are normalized before any handler sees them. The agent goes one
+//! step further: it serves everything except JSON, YAML and plain text as
+//! `text/plain`.
 //!
 //! The table ports the C `content_types[]` table of
 //! `src/libnetdata/http/content_type.c`. Two C entries have no Rust variant

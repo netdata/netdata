@@ -622,8 +622,10 @@ FUNCTION_RESULT_BEGIN transaction_id http_response_code content_type expiration
 Where:
 
   - `transaction_id` is the transaction id that Netdata sent for this function execution
-  - `http_response_code` is the http error code Netdata should respond with, 200 is the "ok" response
-  - `content_type` is the content type of the response
+  - `http_response_code` is the http error code Netdata should respond with, 200 is the "ok" response. Netdata accepts
+    200-299, 304 and 400-599. It replaces any other code with 591.
+  - `content_type` is the content type of the response: `application/json`, `application/yaml`, `text/yaml` or
+    `text/plain`. Netdata serves any other type as `text/plain`.
   - `expiration` is the absolute timestamp (number, unix epoch) this response expires
 
 Immediately after this, all text is assumed to be the response content.

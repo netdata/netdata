@@ -135,7 +135,9 @@ Where:
     - `400`: Bad request - Invalid configuration
     - `404`: Not found - Configuration not found
     - `500`: Internal server error
-- `content_type` is typically "application/json"
+    - Netdata accepts 200-299, 304 and 400-599, and replaces any other code with 591
+- `content_type` is typically "application/json". Netdata also accepts `application/yaml`, `text/yaml` and
+  `text/plain`, and serves any other type as `text/plain`
 - `expiration` is the absolute timestamp (unix epoch) for result expiration
 
 For `add`, `update`, `enable`, `disable` and `remove`, the response code is the plugin's adoption decision.
