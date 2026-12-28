@@ -48,9 +48,6 @@ typedef enum __attribute__((packed)) {
     WEB_CLIENT_FLAG_CONN_UNIX               = (1 << 12), // the client is using a UNIX socket
     WEB_CLIENT_FLAG_CONN_CLOUD              = (1 << 13), // the client is using Netdata Cloud
 
-    // host switching
-    WEB_CLIENT_FLAG_HOST_SELECTED           = (1 << 14), // the path has already selected a host with /host/ or /node/
-
     // streaming and websocket
     WEB_CLIENT_FLAG_DONT_CLOSE_SOCKET       = (1 << 15), // don't close the socket when cleaning up
 
@@ -81,7 +78,12 @@ typedef enum __attribute__((packed)) {
 // URL decoding, not during URL dispatch, so resetting it here (which runs
 // after decoding but before dispatch on POST/GET/etc.) would wipe it
 // before the response builder could read it.
-#define web_client_reset_path_flags(w) (w)->flags &= ~(WEB_CLIENT_FLAG_PATH_WITH_VERSION|WEB_CLIENT_FLAG_PATH_HAS_TRAILING_SLASH|WEB_CLIENT_FLAG_PATH_HAS_FILE_EXTENSION|WEB_CLIENT_FLAG_HOST_SELECTED)
+#define web_client_reset_path_flags(w) (w)->flags &= ~(WEB_CLIENT_FLAG_PATH_WITH_VERSION|WEB_CLIENT_FLAG_PATH_HAS_TRAILING_SLASH|WEB_CLIENT_FLAG_PATH_HAS_FILE_EXTENSION)
+
+// How many hosts a path may select with /host/ or /node/. Two, because the dashboard
+// adds /host/NODE to the address it was opened from, which may be /host/localhost/.
+// Each selection is one more level of recursion in the URL dispatcher.
+#define WEB_CLIENT_MAX_HOST_SELECTIONS 2
 
 #define web_client_flag_check(w, flag) ((w)->flags & (flag))
 #define web_client_flag_set(w, flag) (w)->flags |= (flag)
@@ -198,6 +200,7 @@ struct web_client {
     nd_uuid_t transaction;
 
     WEB_CLIENT_FLAGS flags;             // status flags for the client
+    uint8_t host_selections;            // how many hosts the path of this request has selected so far
     HTTP_REQUEST_MODE mode;             // the operational mode of the client
     HTTP_ACL acl;                       // the access list of the client
     HTTP_ACL port_acl;                  // the operations permitted on the port the client connected to
