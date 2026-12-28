@@ -2776,6 +2776,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_WAIT_CATEGORY`: group of the wait type, the same as in the wait charts."
+              - name: Worker Activity
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WORKER_ACTIVITY`: for a parallel query, what its workers do: the wait type, such as PAGEIOLATCH_SH while they read from disk, or `CPU`. When they do different things, the choice is the same as in the active sessions chart: one worker on a CPU counts first, and waits for other workers count last. Rows stored by earlier versions do not have it."
               - name: Wait Time (ms)
                 type: integer
                 unit: "milliseconds"

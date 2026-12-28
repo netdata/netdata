@@ -11,40 +11,21 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
 
-// The first matching activity wins across all requests and workers of a session.
-// Waiting for other workers comes last because it says nothing about what holds them up.
-var activities = [...]struct{ category, dimension string }{
-	{waitcategory.CPU, "cpu"},
-	{waitcategory.Lock, "lock"},
-	{waitcategory.BufferIO, "buffer_io"},
-	{waitcategory.TransactionLogIO, "tran_log_io"},
-	{waitcategory.OtherDiskIO, "other_disk_io"},
-	{waitcategory.NetworkIO, "network_io"},
-	{waitcategory.Latch, "latch"},
-	{waitcategory.BufferLatch, "buffer_latch"},
-	{waitcategory.Memory, "memory"},
-	{waitcategory.Preemptive, "preemptive"},
-	{waitcategory.Replication, "replication"},
-	{waitcategory.Other, "other"},
-	{waitcategory.Parallelism, "parallelism"},
-}
-
-const idleActivity = len(activities)
-
-var activityIndex = func() map[string]int {
-	index := map[string]int{waitcategory.Idle: idleActivity}
-	for i, a := range activities {
-		index[a.category] = i
-	}
-	return index
-}()
-
-func activityOf(waitType string) int {
-	if i, ok := activityIndex[waitcategory.ForActivity(waitType)]; ok {
-		return i
-	}
-	// The chart groups the less common wait categories together.
-	return activityIndex[waitcategory.Other]
+// activityDimensions has the dimensions of the active sessions chart. Idle sessions have none.
+var activityDimensions = [...]string{
+	waitcategory.ActivityCPU:              "cpu",
+	waitcategory.ActivityLock:             "lock",
+	waitcategory.ActivityBufferIO:         "buffer_io",
+	waitcategory.ActivityTransactionLogIO: "tran_log_io",
+	waitcategory.ActivityOtherDiskIO:      "other_disk_io",
+	waitcategory.ActivityNetworkIO:        "network_io",
+	waitcategory.ActivityLatch:            "latch",
+	waitcategory.ActivityBufferLatch:      "buffer_latch",
+	waitcategory.ActivityMemory:           "memory",
+	waitcategory.ActivityPreemptive:       "preemptive",
+	waitcategory.ActivityReplication:      "replication",
+	waitcategory.ActivityOther:            "other",
+	waitcategory.ActivityParallelism:      "parallelism",
 }
 
 // The two load queries can succeed independently.
@@ -60,7 +41,7 @@ func (c *Collector) collectLoad(ctx context.Context) {
 func (c *Collector) collectActiveSessions(ctx context.Context) error {
 	type session struct {
 		user     bool
-		activity int
+		activity waitcategory.Activity
 	}
 	sessions := make(map[int64]session)
 	err := c.queryRows(ctx, queryActiveSessions, "active sessions", func(rows *sql.Rows) error {
@@ -73,10 +54,10 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 
 		s, ok := sessions[id]
 		if !ok {
-			s.activity = idleActivity
+			s.activity = waitcategory.ActivityIdle
 		}
 		s.user = s.user || user
-		s.activity = min(s.activity, activityOf(waitType))
+		s.activity = min(s.activity, waitcategory.ActivityOf(waitType))
 		sessions[id] = s
 		return nil
 	})
@@ -85,13 +66,13 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 		return err
 	}
 
-	counts := make(map[string]float64, len(activities))
-	for _, a := range activities {
-		counts[a.dimension] = 0
+	counts := make(map[string]float64, len(activityDimensions))
+	for _, dimension := range activityDimensions {
+		counts[dimension] = 0
 	}
 	for _, s := range sessions {
-		if s.user && s.activity != idleActivity {
-			counts[activities[s.activity].dimension]++
+		if s.user && s.activity != waitcategory.ActivityIdle {
+			counts[activityDimensions[s.activity]]++
 		}
 	}
 	c.metrics.instance.activeSessions.ObserveOptional(counts)

@@ -1014,8 +1014,8 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 		now := time.Now()
 		db, mock := newMockDB(t)
 		start := now.Add(-time.Hour)
-		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
-			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0))
+		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 9)).
+			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0, 0))
 		mock.ExpectQuery("sys.server_event_sessions").WillReturnRows(sqlmock.NewRows(make([]string, 9)).
 			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel", "blocked"))
 		// The batch times out, then the oldest gap times out on its own.

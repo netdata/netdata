@@ -79,14 +79,15 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 	if err != nil {
 		return nil, fmt.Errorf("reading waiting tasks: %w", err)
 	}
-	return r.readSessionRows(ctx, waits, true)
+	return r.readSessionRows(ctx, waits, nil, true)
 }
 
-// readSessionRows returns the sessions of readSessions for the waits of tasks that were read before. Idle sessions that
-// only hold an open transaction are optional.
+// readSessionRows returns the sessions of readSessions for the waits of tasks and the activities of workers that were
+// read before. Idle sessions that only hold an open transaction are optional.
 func (r sessionReader) readSessionRows(
 	ctx context.Context,
 	waits map[requestKey][]observedBlocker,
+	workers map[requestKey]string,
 	idleTransactions bool,
 ) ([]*sessionRow, error) {
 	requests, err := r.readRequests(ctx)
@@ -135,6 +136,7 @@ func (r sessionReader) readSessionRows(
 		if len(row.blockers) > 0 {
 			row.wait = row.blockers[0].wait
 		}
+		row.workers = workers[req.key]
 		for _, b := range row.blockers {
 			if b.sessionID > 0 {
 				blocking[b.sessionID] = true

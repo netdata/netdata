@@ -72,6 +72,7 @@ func TestSessionHistory(t *testing.T) {
 		WaitTime:             time.Second,
 		WaitResource:         "KEY: 5:1",
 		BlockedBy:            "51",
+		WorkerActivity:       "PAGEIOLATCH_SH",
 		Root: &sessionhistory.Root{
 			Session:     51,
 			Application: "report",
@@ -259,6 +260,7 @@ func TestSessionHistory(t *testing.T) {
 			sessionhistory.FieldWaitCategory:         full.WaitCategory,
 			sessionhistory.FieldWaitResource:         full.WaitResource,
 			sessionhistory.FieldBlockedBy:            full.BlockedBy,
+			sessionhistory.FieldWorkerActivity:       full.WorkerActivity,
 			sessionhistory.FieldGroupBlockedSessions: "1",
 			sessionhistory.FieldRootSession:          "51",
 			sessionhistory.FieldRootApplication:      full.Root.Application,

@@ -178,9 +178,9 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 }
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
-	var activeSessions [len(activities)]metrix.MeasureFieldSpec
-	for i, a := range activities {
-		activeSessions[i].Name = a.dimension
+	var activeSessions [len(activityDimensions)]metrix.MeasureFieldSpec
+	for i, dimension := range activityDimensions {
+		activeSessions[i].Name = dimension
 	}
 	return instanceMetrics{
 		userConnections:      meter.Gauge("user_connections"),

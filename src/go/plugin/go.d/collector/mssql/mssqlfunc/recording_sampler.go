@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
@@ -38,7 +39,7 @@ func NewSessionSampler(db *sql.DB) *SessionSampler {
 	}
 }
 
-// Workers of a parallel query count here and not in the request, which names no blocker for them.
+// The request of a parallel query names neither the blockers of its workers nor their waits.
 const querySampledServer = `
 SELECT SYSUTCDATETIME(),
   CONVERT(nvarchar(128), COALESCE(SERVERPROPERTY('ServerName'), @@SERVERNAME)),
@@ -46,14 +47,18 @@ SELECT SYSUTCDATETIME(),
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')),
   CONVERT(int, SERVERPROPERTY('EngineEdition')),
   (SELECT CONVERT(int, c.value_in_use) FROM sys.configurations AS c WHERE c.name = N'blocked process threshold (s)'),
-  w.tasks, w.workers
+  t.lock_waits, t.parallel_lock_waits, t.workers
 FROM sys.dm_os_sys_info AS i
 CROSS JOIN (
-  SELECT COUNT(*) AS tasks, COUNT(CASE WHEN t.exec_context_id > 0 THEN 1 END) AS workers
+  SELECT COUNT(w.lock_wait) AS lock_waits,
+    COUNT(CASE WHEN t.exec_context_id > 0 THEN w.lock_wait END) AS parallel_lock_waits,
+    COUNT(CASE WHEN t.exec_context_id > 0 THEN 1 END) AS workers
   FROM sys.dm_os_tasks AS t
-  INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
-  WHERE w.state = N'SUSPENDED' AND w.last_wait_type LIKE N'LCK[_]%'
-) AS w;
+  INNER HASH JOIN (
+    SELECT worker_address, CASE WHEN state = N'SUSPENDED' AND last_wait_type LIKE N'LCK[_]%' THEN 1 END AS lock_wait
+    FROM sys.dm_os_workers
+  ) AS w ON w.worker_address = t.worker_address
+) AS t;
 `
 
 // serverStartLayout is a datetime of the server without a time zone.
@@ -61,11 +66,12 @@ const serverStartLayout = "2006-01-02T15:04:05.000"
 
 type sampledServer struct {
 	sessionhistory.Server
-	info            ServerInfo
-	now             time.Time
-	threshold       sessionhistory.Threshold
-	lockWaits       int // tasks that wait for a lock
-	parallelWorkers int // of these, the workers of parallel queries
+	info              ServerInfo
+	now               time.Time
+	threshold         sessionhistory.Threshold
+	lockWaits         int // tasks that wait for a lock
+	parallelLockWaits int // of these, the workers of parallel queries
+	workers           int // of parallel queries, whatever they do
 }
 
 func readSampledServer(ctx context.Context, db Queryer) (sampledServer, error) {
@@ -74,8 +80,10 @@ func readSampledServer(ctx context.Context, db Queryer) (sampledServer, error) {
 	var threshold sql.NullInt64
 	var edition int
 	var start time.Time
-	err := db.QueryRowContext(ctx, querySampledServer).
-		Scan(&server.now, &name, &start, &version, &edition, &threshold, &server.lockWaits, &server.parallelWorkers)
+	err := db.QueryRowContext(ctx, querySampledServer).Scan(
+		&server.now, &name, &start, &version, &edition, &threshold,
+		&server.lockWaits, &server.parallelLockWaits, &server.workers,
+	)
 	if err != nil {
 		return sampledServer{}, err
 	}
@@ -112,7 +120,7 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 
 	var waits map[requestKey][]observedBlocker
 	switch {
-	case server.parallelWorkers == 0:
+	case server.parallelLockWaits == 0:
 		// The requests name every blocker.
 	case server.lockWaits <= maxLockWaitsToName:
 		waits, err = reader.readBlockedTasks(ctx)
@@ -122,7 +130,14 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 	if err != nil {
 		return fail(fmt.Errorf("reading waiting tasks: %w", err))
 	}
-	rows, err := reader.readSessionRows(ctx, waits, false)
+	var workers map[requestKey]string
+	if server.workers > 0 {
+		workers, err = reader.readWorkerActivity(ctx)
+		if err != nil {
+			return fail(fmt.Errorf("reading the workers of parallel queries: %w", err))
+		}
+	}
+	rows, err := reader.readSessionRows(ctx, waits, workers, false)
 	if err != nil {
 		return fail(err)
 	}
@@ -202,6 +217,67 @@ FROM waits AS w
 INNER HASH JOIN sys.dm_exec_requests AS r ON r.session_id = w.session_id AND r.request_id = w.request_id
 CROSS JOIN sys.dm_os_sys_info AS i
 WHERE w.wait_rank = 1;
+`
+
+// workerWaits is how many workers of a request have a wait type, which is empty for those that do not wait.
+type workerWaits struct {
+	waitType string
+	workers  int
+}
+
+// compare puts first what says most about the request: the activity that counts in the active sessions chart and, of
+// its wait types, the one that most workers have.
+func (w workerWaits) compare(other workerWaits) int {
+	return cmp.Or(
+		cmp.Compare(waitcategory.ActivityOf(w.waitType), waitcategory.ActivityOf(other.waitType)),
+		cmp.Compare(other.workers, w.workers),
+		strings.Compare(w.waitType, other.waitType),
+	)
+}
+
+// readWorkerActivity returns what the workers of each parallel query do. The wait of its request is that of the main
+// thread, which waits for the workers while these read from disk or use the CPU.
+func (r sessionReader) readWorkerActivity(ctx context.Context) (map[requestKey]string, error) {
+	first := make(map[requestKey]workerWaits)
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
+		var key requestKey
+		var connection, task []byte
+		var waits workerWaits
+		if err := rows.Scan(
+			&key.sessionID, &key.requestID, &key.start, &connection, &task, &waits.waitType, &waits.workers,
+		); err != nil {
+			return err
+		}
+		key.connection, key.task = string(connection), string(task)
+		if known, ok := first[key]; !ok || waits.compare(known) < 0 {
+			first[key] = waits
+		}
+		return nil
+	}, queryWorkerActivity)
+	if err != nil {
+		return nil, err
+	}
+	activities := make(map[requestKey]string, len(first))
+	for key, waits := range first {
+		activities[key] = cmp.Or(waits.waitType, waitcategory.CPU)
+	}
+	return activities, nil
+}
+
+// The last wait type of a worker that is not suspended is one that has ended.
+const queryWorkerActivity = `
+SELECT w.session_id, w.request_id, r.start_time, r.connection_id, r.task_address, w.wait_type, w.workers
+FROM (
+  SELECT t.session_id, t.request_id, w.wait_type, COUNT(*) AS workers
+  FROM sys.dm_os_tasks AS t
+  INNER HASH JOIN (
+    SELECT worker_address, CASE WHEN state = N'SUSPENDED' THEN last_wait_type ELSE N'' END AS wait_type
+    FROM sys.dm_os_workers
+  ) AS w ON w.worker_address = t.worker_address
+  WHERE t.exec_context_id > 0
+  GROUP BY t.session_id, t.request_id, w.wait_type
+) AS w
+INNER HASH JOIN sys.dm_exec_requests AS r ON r.session_id = w.session_id AND r.request_id = w.request_id;
 `
 
 // sampledSession is a row with its place in the blocking tree.
@@ -361,6 +437,7 @@ func (s *sampledSession) session() sessionhistory.Session {
 		WaitTime:             row.wait.time,
 		WaitResource:         row.wait.resource,
 		BlockedBy:            row.blockedBy(),
+		WorkerActivity:       row.workers,
 		BlockedSessions:      row.blockedSessions,
 		GroupBlockedSessions: s.groupBlocked,
 		LongestWait:          s.longestWait,
