@@ -15,8 +15,6 @@ const (
 	minHole = 10 * time.Second
 	// The next sample can still be on its way.
 	minHoleAtEnd = 25 * time.Second
-	// Agent samples stand for less time than this: a longer time without samples is a gap.
-	maxInterval = 25 * time.Second
 )
 
 // Window is what the history of a job says about a time frame.
@@ -128,6 +126,9 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 func compareUnsampled(a, b Unsampled) int {
 	return cmp.Or(a.From.Compare(b.From), b.To.Compare(a.To), strings.Compare(a.Text, b.Text))
 }
+
+// Agent samples stand for less time than this: a longer time without samples is a gap.
+const maxInterval = 25 * time.Second
 
 // readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
 // delete report samples before the closing row, including samples outside the selected part of a gap.
