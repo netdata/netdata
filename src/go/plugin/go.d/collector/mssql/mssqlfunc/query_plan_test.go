@@ -498,6 +498,28 @@ func TestQueryPlan_Errors(t *testing.T) {
 	}
 }
 
+// The wide column would push the others out of sight for the many plans without a warning.
+func TestQueryPlanColumnSet_ShowsWarningsOfThePlan(t *testing.T) {
+	calm := showplan.Operator{Name: "Index Seek"}
+	warned := showplan.Operator{Name: "Index Scan", Warnings: []string{"Missing index"}}
+	tests := map[string]struct {
+		operators []showplan.Operator
+		limit     int
+		want      bool
+	}{
+		"no warnings":                      {operators: []showplan.Operator{calm, calm}, limit: 2, want: false},
+		"an operator has a warning":        {operators: []showplan.Operator{calm, warned}, limit: 2, want: true},
+		"operators are left out and noted": {operators: []showplan.Operator{calm, calm}, limit: 1, want: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			columns := queryPlanColumnSet(&showplan.Plan{Operators: tc.operators}, tc.limit).BuildColumns()
+
+			assert.Equal(t, tc.want, columns[queryPlanWarningsColumn].(map[string]any)["visible"])
+		})
+	}
+}
+
 func TestQueryPlanData_LargePlan(t *testing.T) {
 	plan, err := showplan.Parse(testPlanXML(t), showplan.Options{})
 	require.NoError(t, err)
