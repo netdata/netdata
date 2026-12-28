@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise source installation and build selection without downloading a JDK."""
 
+import os
 from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +19,12 @@ DATA = Path('usr/share/netdata/java')
 PLUGIN_CONFIG = Path('usr/lib/netdata/conf.d/java.conf')
 JOB_CONFIG = Path('usr/lib/netdata/conf.d/java/java.conf')
 RULE_CONFIG = Path('usr/lib/netdata/conf.d/java/sd/jvm.conf')
+LAUNCHER = 'netdata-java-start.jar'
+BUNDLE_FILES = ('runtime/bin/java', 'attach/NetdataAttach.class', 'attach/org/netdata/start/Eligibility.class',
+                'opentelemetry-javaagent.jar',
+                'opentelemetry-javaagent.LICENSE', 'opentelemetry-javaagent.properties',
+                'netdata-javaagent-extension.jar', LAUNCHER, 'VERSIONS', 'remove.sh', 'start.env')
+SUDO = [] if os.geteuid() == 0 else ['sudo', '-n']
 NATIVE = (platform.system() == 'Linux' and platform.machine() == 'x86_64'
           and platform.libc_ver()[0] == 'glibc')
 
@@ -61,6 +69,99 @@ printf '%s\n' "$NETDATA_CMAKE_OPTIONS"
                                         capture_output=True, text=True, env=environment)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
+
+
+@unittest.skipUnless(platform.system() == 'Linux' and subprocess.run([*SUDO, 'true'], capture_output=True).returncode == 0,
+                     'Requires root on Linux')
+class JavaRemovalTests(unittest.TestCase):
+    """Runs the installed script and its callers. Only root can see whether an application needs the launcher."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='netdata java removal ')
+        self.addCleanup(temporary.cleanup)
+        self.prefix = Path(temporary.name) / 'netdata'
+        self.data = self.prefix / DATA
+        for name in (LAUNCHER, 'start.env', 'VERSIONS', '.new/x', 'runtime/bin/java'):
+            (self.data / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.data / name).write_text('fixture')
+        shutil.copy(ROOT / 'packaging/java/remove-bundle.sh', self.data / 'remove.sh')
+
+    def files(self):
+        return sorted(str(path.relative_to(self.prefix)) for path in self.prefix.rglob('*') if not path.is_dir())
+
+    def start_application(self, *arguments, **environment):
+        process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *arguments],
+                                   env={**os.environ, **environment})
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+
+    def run_shell(self, script, **environment):
+        variables = [f'{name}={value}' for name, value in {'NETDATA_PREFIX': self.prefix, **environment}.items()]
+        result = subprocess.run([*SUDO, 'env', *variables, '/bin/sh', '-c', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_unused_bundle(self):
+        self.run_shell('"$NETDATA_PREFIX/usr/share/netdata/java/remove.sh"')
+        self.assertFalse(self.data.exists())
+        self.assertTrue(self.data.parent.exists())
+
+    def test_launcher_stays_for_applications_with_the_option(self):
+        option = f'-javaagent:{self.data / LAUNCHER}'
+        for arguments, environment in (((), {'JDK_JAVA_OPTIONS': option}), ((option,), {})):
+            with self.subTest(arguments=arguments):
+                self.start_application(*arguments, **environment)
+                result = self.run_shell('"$NETDATA_PREFIX/usr/share/netdata/java/remove.sh"')
+                self.assertEqual(self.files(), [str(DATA / LAUNCHER)])
+                self.assertIn('Kept', result.stderr)
+                self.doCleanups()
+                self.setUp()
+
+    def test_option_is_removed_first(self):
+        # Every command that removes something fails, as if the removal ended there.
+        tools = self.prefix.parent / 'tools'
+        tools.mkdir()
+        (tools / 'rm').write_text('#!/bin/sh\necho "$@" >> "$0.log"\n')
+        (tools / 'rm').chmod(0o755)
+        subprocess.run([*SUDO, 'env', f'PATH={tools}:{os.environ["PATH"]}', self.data / 'remove.sh'], capture_output=True)
+        removed = (tools / 'rm.log').read_text().splitlines()
+        self.assertEqual(removed[0], f'-f {self.data}/start.env')
+        self.assertEqual(removed[-1], f'-f {self.data}/{LAUNCHER}')
+
+    def uninstall(self):
+        source = (ROOT / 'packaging/installer/netdata-uninstaller.sh').read_text()
+        rm_dir = re.search(r'^rm_dir\(\) \{\n.*?^\}\n', source, re.M | re.S).group()
+        begin = source.index('java_bundle=')
+        end = source.index('#### STOP NETDATA', begin)
+        self.run_shell('KEEP_JAVA_LAUNCHER=0\nrun() { "$@"; }\nuser_input() { return 0; }\n'
+                       + rm_dir + source[begin:end] + 'rm_dir "$NETDATA_PREFIX/"\nexit 0')
+
+    def test_uninstaller(self):
+        self.uninstall()
+        self.assertFalse(self.prefix.exists())
+
+    def test_uninstaller_keeps_the_launcher(self):
+        self.start_application(JDK_JAVA_OPTIONS=f'-javaagent:{self.data / LAUNCHER}')
+        self.uninstall()
+        self.assertEqual(self.files(), [str(DATA / LAUNCHER)])
+
+    def test_installer_without_java_plugin(self):
+        other = [PLUGINS / 'go.d.plugin', Path('etc/netdata/java/java.conf')]
+        plugin = [PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', PLUGIN_CONFIG, JOB_CONFIG, RULE_CONFIG]
+        for path in (*other, *plugin):
+            (self.prefix / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.prefix / path).write_text('fixture')
+        installer = (ROOT / 'netdata-installer.sh').read_text()
+        begin = installer.index('java_bundle=')
+        end = installer.index('\nfi\n', begin) + len('\nfi\n')
+        block = 'run() { "$@"; }\nprogress() { :; }\nfatal() { exit 1; }\n' + installer[begin:end]
+        before = self.files()
+        self.run_shell(block, ENABLE_JAVA=1)
+        self.assertEqual(self.files(), before)
+        self.run_shell(block, ENABLE_JAVA=0)
+        self.assertEqual(self.files(), sorted(map(str, other)))
+        # Nothing is left to do for the next update.
+        self.run_shell(block, ENABLE_JAVA=0)
 
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
@@ -118,6 +219,40 @@ endif()
         if not NATIVE:
             self.configure('-DENABLE_PLUGIN_JAVA=ON', reject=True)
 
+    def install(self, build, stage, contents, check=True):
+        bundle = build / 'java-bundle/install'
+        for name in BUNDLE_FILES:
+            path = bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+            path.chmod(0o666)
+        return subprocess.run(['cmake', '--install', build, '--component', 'plugin-java', '--prefix', stage],
+                              check=check, capture_output=True, umask=0)
+
+    @unittest.skipUnless(NATIVE, 'Requires native Linux x86-64 glibc')
+    def test_update_replaces_files_in_use(self):
+        build = self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DDEFAULT_FEATURE_STATE=OFF', '-DENABLE_PLUGIN_SCRIPTS=OFF')
+        stage = build / 'stage'
+        self.install(build, stage, 'old')
+        # A JVM reads its JAR files for as long as it runs.
+        with open(stage / DATA / LAUNCHER) as launcher, open(stage / DATA / 'opentelemetry-javaagent.jar') as agent:
+            self.install(build, stage, 'new')
+            self.assertEqual([launcher.read(), agent.read()], ['old', 'old'])
+        for name in BUNDLE_FILES:
+            self.assertEqual((stage / DATA / name).read_text(), 'new', name)
+        self.assertFalse((stage / DATA / '.new').exists())
+
+    @unittest.skipUnless(NATIVE, 'Requires native Linux x86-64 glibc')
+    def test_interrupted_install_offers_no_option(self):
+        build = self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DDEFAULT_FEATURE_STATE=OFF', '-DENABLE_PLUGIN_SCRIPTS=OFF')
+        for name in ('opentelemetry-javaagent.jar', LAUNCHER):
+            with self.subTest(file=name):
+                stage = build / name
+                (stage / DATA / name / 'blocked').mkdir(parents=True)
+                self.assertNotEqual(self.install(build, stage, 'new', check=False).returncode, 0)
+                self.assertFalse((stage / DATA / 'start.env').exists())
+                self.assertEqual((stage / DATA / LAUNCHER).is_file(), False)
+
     @unittest.skipUnless(NATIVE, 'Requires native Linux x86-64 glibc')
     def test_source_install_and_fixed_commands(self):
         build = self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DDEFAULT_FEATURE_STATE=OFF',
@@ -131,17 +266,8 @@ endif()
             old = subprocess.run([build / 'ndsudo', '--test', name], capture_output=True)
             self.assertEqual(old.returncode, 3, name)
 
-        bundle = build / 'java-bundle/install'
-        bundle_files = ('runtime/bin/java', 'attach/NetdataAttach.class', 'opentelemetry-javaagent.jar',
-                        'opentelemetry-javaagent.LICENSE', 'netdata-javaagent-extension.jar', 'VERSIONS')
-        for name in bundle_files:
-            path = bundle / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b'fixture')
-            path.chmod(0o666)
         stage = build / 'stage'
-        subprocess.run(['cmake', '--install', build, '--component', 'plugin-java', '--prefix', stage],
-                       check=True, capture_output=True)
+        self.install(build, stage, 'fixture')
         # User configuration belongs to the operator; only stock files are delivered.
         self.assertFalse((stage / 'etc').exists())
         config = ROOT / 'src/go/plugin/java/config'
@@ -151,12 +277,15 @@ endif()
         # Nothing is loaded into an application by default.
         self.assertRegex((stage / JOB_CONFIG).read_text(), r'\A(#.*\n|\n)+\Z')
         self.assertEqual(re.findall(r'^[^#]*"load" (.+?) *}}$', (stage / RULE_CONFIG).read_text(), re.M), ['"never"'])
-        for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
+        for name in BUNDLE_FILES:
             self.assertTrue((stage / DATA / name).is_file(), name)
-        # Every JVM loads the extension from the path of the final installation.
-        settings = (stage / DATA / 'opentelemetry-javaagent.properties').read_text().splitlines()
+        # Every JVM loads the files from the path of the final installation.
+        option = [line for line in (build / 'start.env').read_text().splitlines() if not line.startswith('#')]
+        self.assertEqual(option, [f'JDK_JAVA_OPTIONS=-javaagent:/{DATA / LAUNCHER}'])
+        settings = (build / 'opentelemetry-javaagent.properties').read_text().splitlines()
         self.assertIn('otel.javaagent.extensions=/usr/share/netdata/java/netdata-javaagent-extension.jar', settings)
-        for path in (PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', DATA / 'runtime/bin/java'):
+        for path in (PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', DATA / 'runtime/bin/java',
+                     DATA / 'remove.sh'):
             self.assertEqual((stage / path).stat().st_mode & 0o7777, 0o755)
         for path in (stage / DATA).rglob('*'):
             self.assertEqual(path.stat().st_mode & 0o022, 0, path)

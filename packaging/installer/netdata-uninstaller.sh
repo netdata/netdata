@@ -19,6 +19,7 @@ where:
     --dem-deployments-stopped  explicitly declare all protected DEM preload deployments retired"
 
 FILE_REMOVAL_STATUS=0
+KEEP_JAVA_LAUNCHER=0
 ENVIRONMENT_FILE="/etc/netdata/.environment"
 # shellcheck disable=SC2034
 INTERACTIVITY="-i"
@@ -351,7 +352,12 @@ rm_dir() {
   DIR="$1"
   if [ -n "$DIR" ] && [ -d "$DIR" ]; then
     if user_input "Do you want to delete this directory '$DIR' ? "; then
-      run rm -v -f -R "${DIR}"
+      if [ "${KEEP_JAVA_LAUNCHER}" -eq 1 ]; then
+        run find "${DIR}" ! -type d ! -name netdata-java-start.jar -exec rm -v -f {} +
+        find "${DIR}" -depth -type d -exec rmdir {} + 2> /dev/null
+      else
+        run rm -v -f -R "${DIR}"
+      fi
     fi
   fi
 }
@@ -840,6 +846,16 @@ trap quit_msg EXIT
 # shellcheck source=/dev/null
 # shellcheck disable=SC1090
 . "${ENVIRONMENT_FILE}" || exit 1
+
+# Services of the user can load the files of java.plugin when they start. So its own script removes them, first and
+# without a question. It keeps the launcher while running applications need it.
+java_bundle="${NETDATA_PREFIX}/usr/share/netdata/java"
+if [ -x "${java_bundle}/remove.sh" ]; then
+  run "${java_bundle}/remove.sh" || exit 1
+fi
+if [ -f "${java_bundle}/netdata-java-start.jar" ]; then
+  KEEP_JAVA_LAUNCHER=1
+fi
 
 #### STOP NETDATA
 info "Stopping a possibly running netdata..."

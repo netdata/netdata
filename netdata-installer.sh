@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0020
+# Next unused error code: I0021
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -900,6 +900,17 @@ fi
 export NETDATA_INSTALLER_DASHBOARD_UPGRADE
 if ! cmake_install "${NETDATA_BUILD_DIR}"; then
   fatal "Failed to install Netdata." I000C
+fi
+
+# CMake leaves the files of an earlier build with java.plugin. The plugin cannot work with an Agent without it.
+java_bundle="${DESTDIR:-}${NETDATA_PREFIX}/usr/share/netdata/java"
+if [ "${ENABLE_JAVA}" -eq 0 ] && [ -x "${java_bundle}/remove.sh" ]; then
+  progress "Remove java.plugin"
+  run "${java_bundle}/remove.sh" || fatal "Failed to remove java.plugin." I0020
+  run rm -rf "${DESTDIR:-}${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/java.plugin" \
+    "${DESTDIR:-}${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-java-monitor" \
+    "${DESTDIR:-}${NETDATA_PREFIX}/usr/lib/netdata/conf.d/java.conf" \
+    "${DESTDIR:-}${NETDATA_PREFIX}/usr/lib/netdata/conf.d/java"
 fi
 
 # -----------------------------------------------------------------------------

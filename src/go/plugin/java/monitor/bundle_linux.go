@@ -19,10 +19,12 @@ import (
 const (
 	attachClientDir   = "attach"
 	attachClientClass = "NetdataAttach"
-	agentJar          = "opentelemetry-javaagent.jar"
-	agentExtension    = "netdata-javaagent-extension.jar"
-	agentProperties   = "opentelemetry-javaagent.properties"
-	versionsFile      = "VERSIONS"
+	// eligibilityClass has the checks that the Attach client shares with the launcher.
+	eligibilityClass = "org/netdata/start/Eligibility"
+	agentJar         = "opentelemetry-javaagent.jar"
+	agentExtension   = "netdata-javaagent-extension.jar"
+	agentProperties  = "opentelemetry-javaagent.properties"
+	versionsFile     = "VERSIONS"
 )
 
 // expectedVersions matches the file that packaging/java/build-bundle.cmake writes.
@@ -45,6 +47,7 @@ func checkBundle() error {
 	for _, path := range []string{
 		jvm.BundledJava(),
 		bundlePath(filepath.Join(attachClientDir, attachClientClass+".class")),
+		bundlePath(filepath.Join(attachClientDir, eligibilityClass+".class")),
 		bundlePath(versionsFile),
 		bundlePath(agentJar),
 		bundlePath(agentExtension),

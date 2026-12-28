@@ -10,11 +10,17 @@ charts. It lists Java processes without privileges when it starts and every minu
 
 The private bundle lives under `usr/share/netdata/java`.
 
-- `runtime/` and `attach/NetdataAttach.class` run the Attach client as the application user.
+- `runtime/` and `attach/` run the Attach client as the application user.
+- `netdata-java-start.jar` is the launcher for applications that load the agent when they start. It checks the
+  application and starts the agent only in supported ones. It contains the checksums of the agent, the extension and
+  the settings, and starts nothing when one of them differs. So install the files as the build creates them.
+- `start.env` contains the option that adds the launcher to a systemd service.
 - `opentelemetry-javaagent.jar` is the upstream agent. Its license and its settings use the same basename with the
   extensions `.LICENSE` and `.properties`. One settings file serves every JVM and contains no secrets.
 - `netdata-javaagent-extension.jar` names the exporting process, configures HTTP aggregation and observes HikariCP pools.
 - `VERSIONS` records the runtime, agent, extension and protocol versions checked before attachment.
+- `remove.sh` removes the bundle. The uninstaller runs it, and `netdata-installer.sh` when it installs a build without
+  the plugin over one with it.
 
 The source installer must run as root to set up privileges. It grants `java.plugin` the file capability
 `cap_net_bind_service=p`, which needs `setcap` from the `libcap` tools. The plugin receives the exports on the reserved
@@ -23,6 +29,12 @@ plugin starts and lists JVMs, but jobs with `load: runtime` fail.
 
 Use a root-owned installation prefix. The helper and every directory above it must be free of symlinks and group or other
 write access.
+
+Applications with the launch option need the launcher whenever a JVM starts, also during an update or a removal of
+Netdata. [The install script](install-bundle.cmake) replaces each file with a rename and `start.env` last.
+[The removal script](remove-bundle.sh) deletes `start.env` first. It keeps `netdata-java-start.jar` while a process
+still has the option, because the JVMs that this process starts would end without the file. Remove the option from the
+service, restart the application and delete the remaining file.
 
 Three stock configuration files install under `usr/lib/netdata/conf.d`.
 
@@ -64,17 +76,18 @@ following.
 ## Running the standalone Java tests
 
 After building `java-bundle`, run these checks from the source root in Bash. Set `bundle` to the absolute path of the
-target directory in your build tree. The tests use the downloaded JDK and compile dependencies. They do not attach to a
-running application or require root.
+target directory in your build tree. The tests use the downloaded JDK and compile dependencies. They start their own
+JVMs. They do not attach to a running application or require root.
 
 ```bash
 bundle="$PWD/build/java-bundle"
 jdk="$bundle/tools/jdk-21.0.12.1+1"
 deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
-classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
+classes="$bundle/launcher:$bundle/install/attach:$bundle/extension-build/classes:$deps"
 "$jdk/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
     -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
 "$jdk/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
+"$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest
 ```
