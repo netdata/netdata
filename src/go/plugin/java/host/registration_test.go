@@ -211,10 +211,13 @@ func TestRegistrationWithoutRunningService(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
 	h.sys.Now = func() time.Time { return time.Unix(1791540100, 0) }
+	// Both jobs get the same port here, so no connection may outlive its job.
 	client := http.Client{
 		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
 	}
-	defer client.CloseIdleConnections()
 	export := func() int {
 		t.Helper()
 		body := fakehost.EncodeExport(t, readExport(t))

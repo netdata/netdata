@@ -94,6 +94,18 @@ func TestListContinuesWithoutJob(t *testing.T) {
 		require.Len(t, applications(t, h), 2)
 		require.Empty(t, f.Attached())
 		require.Empty(t, opened)
+
+		// A withdrawal requests a list at once.
+		_, withdraw := register(t, h, nothing)
+		synctest.Wait()
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "billing.jar"))
+		withdraw()
+		synctest.Wait()
+		require.Equal(
+			t,
+			[]string{statusNotMonitored, statusNotMonitored, statusNotMonitored},
+			statuses(applications(t, h)),
+		)
 	})
 }
 
@@ -179,12 +191,17 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		opened := bubble(t, h)
 		attach := h.sys.Attach
 		var interrupted int
+		var meanwhile []string
 		h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
 			if req.Application != "slow.jar" || interrupted > 0 {
 				return attach(ctx, req)
 			}
 			<-ctx.Done()
 			interrupted++
+			// A list during the cancellation must not queue the JVM again.
+			h.refresh(context.Background())
+			rows, _ := h.Applications()
+			meanwhile = statuses(rows)
 			return protocol.AttachResult{
 				Status: protocol.Unknown,
 			}
@@ -204,6 +221,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		(<-opened).close()
 		synctest.Wait()
 		require.Equal(t, 1, interrupted, "a load ends with the port")
+		require.Equal(t, []string{statusWaitingForData, statusAttaching}, meanwhile)
 		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "late.jar"))
 		time.Sleep(59 * time.Second)
 		synctest.Wait()

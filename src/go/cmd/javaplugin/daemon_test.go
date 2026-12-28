@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -135,6 +134,13 @@ func (d *testDaemon) wait(t *testing.T, pattern string) []string {
 
 func (d *testDaemon) request(t *testing.T, id, command string, status int, payload ...string) string {
 	t.Helper()
+	code, body := d.call(t, id, command, payload...)
+	require.Equal(t, fmt.Sprint(status), code, body)
+	return body
+}
+
+func (d *testDaemon) call(t *testing.T, id, command string, payload ...string) (status, body string) {
+	t.Helper()
 	var err error
 	if len(payload) == 0 {
 		_, err = fmt.Fprintf(d.in, "FUNCTION %s 5 %q 0xFFFF \"user=test\"\n", id, command)
@@ -143,8 +149,7 @@ func (d *testDaemon) request(t *testing.T, id, command string, status int, paylo
 	}
 	require.NoError(t, err)
 	res := d.wait(t, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
-	require.Equal(t, fmt.Sprint(status), res[1], res[2])
-	return strings.TrimSpace(res[2])
+	return res[1], strings.TrimSpace(res[2])
 }
 
 func TestDaemonRequiresRestore(t *testing.T) {
@@ -189,11 +194,14 @@ func TestDaemonStockJob(t *testing.T) {
 	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
 	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
 	require.NotContains(t, info, `"data"`)
-	// The table lists the JVMs of this host, which needs procfs.
-	if runtime.GOOS == "linux" {
-		table := d.request(t, "data", "java:applications", 200)
-		require.Contains(t, table, `"columns"`)
-		require.Contains(t, table, `"data":[`)
+	// The answer depends on this host. It is a table of its JVMs or the reason why there is none.
+	status, answer := d.call(t, "data", "java:applications")
+	if status == "200" {
+		require.Contains(t, answer, `"columns"`)
+		require.Contains(t, answer, `"data":[`)
+	} else {
+		require.Equal(t, "503", status)
+		require.Contains(t, answer, `"errorMessage":"`)
 	}
 	d.request(t, "post", "java:applications", 400, "")
 }
