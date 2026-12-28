@@ -12,7 +12,7 @@ import (
 
 type Config struct {
 	LiveInstrumentation bool   `yaml:"live_instrumentation" json:"live_instrumentation"`
-	Include             string `yaml:"include"              json:"include"`
+	Include             string `yaml:"include" json:"include"`
 }
 
 func defaultConfig() *Config {

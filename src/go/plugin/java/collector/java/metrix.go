@@ -47,11 +47,8 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	}
 	ranges = append(ranges, "inf")
 	return &collectorMetrics{
-		meter: meter,
-		http: meter.MeasureSetGauge(
-			"http",
-			withFields("requests", "server_errors", "unclassified_responses"),
-		),
+		meter:          meter,
+		http:           meter.MeasureSetGauge("http", withFields("requests", "server_errors", "unclassified_responses")),
 		duration:       meter.MeasureSetGauge("duration", withFields(ranges...), metrix.WithUnit("requests/s")),
 		durationFields: len(ranges),
 		pool: meter.MeasureSetGauge("hikari",
@@ -63,9 +60,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 func withFields(names ...string) metrix.InstrumentOption {
 	fields := make([]metrix.MeasureFieldSpec, 0, len(names))
 	for _, name := range names {
-		fields = append(fields, metrix.MeasureFieldSpec{
-			Name: name,
-		})
+		fields = append(fields, metrix.MeasureFieldSpec{Name: name})
 	}
 	return metrix.WithMeasureSetFields(fields...)
 }

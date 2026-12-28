@@ -46,9 +46,7 @@ var errNoBindService = errors.New("java.plugin lacks the capability CAP_NET_BIND
 // raiseBindService affects only the calling thread. It returns errNoBindService
 // when the process may not use the capability.
 func raiseBindService() error {
-	header := unix.CapUserHeader{
-		Version: unix.LINUX_CAPABILITY_VERSION_3,
-	}
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var capabilities [2]unix.CapUserData
 	if err := unix.Capget(&header, &capabilities[0]); err != nil {
 		return err
