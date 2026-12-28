@@ -386,6 +386,99 @@
       },
       "additionalProperties": true
     },
+    "time_chart": {
+      "type": "object",
+      "description": "A chart over time that the producer computed: the events of a log, or the values of a table for each part of the timeframe.",
+      "required": ["id", "name", "chart"],
+      "properties": {
+        "id": { "type": "string", "description": "What the series are, such as a field ID. A log producer without a field sends an empty string." },
+        "name": { "type": "string" },
+        "chart": {
+          "type": "object",
+          "required": ["view", "result"],
+          "properties": {
+            "view": { "$ref": "#/definitions/time_chart_view" },
+            "result": { "$ref": "#/definitions/time_chart_result" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "time_chart_view": {
+      "type": "object",
+      "required": ["title", "after", "before", "update_every", "units", "chart_type", "dimensions"],
+      "properties": {
+        "title": { "type": "string" },
+        "after": { "type": "integer", "description": "Start of the first bar, in Unix seconds." },
+        "before": { "type": "integer", "description": "End of the last bar, in Unix seconds." },
+        "update_every": { "type": "integer", "minimum": 1, "description": "Width of a bar in seconds." },
+        "units": { "type": "string" },
+        "chart_type": { "type": "string" },
+        "dimensions": {
+          "type": "object",
+          "description": "The series, in the order of the values in each row of the result. Each array has one entry for each series, except grouped_by.",
+          "required": ["ids", "names", "units"],
+          "properties": {
+            "grouped_by": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "One entry, such as dimension, tells consumers that a comma in an ID does not separate parts of it."
+            },
+            "ids": { "type": "array", "items": { "type": "string" } },
+            "names": { "type": "array", "items": { "type": "string" } },
+            "units": { "type": "array", "items": { "type": "string" } },
+            "priorities": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description": "Stacking order: the lowest number comes first."
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "time_chart_result": {
+      "type": "object",
+      "required": ["labels", "point", "data"],
+      "properties": {
+        "labels": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "The word time, then the ID or the name of each series."
+        },
+        "point": {
+          "type": "object",
+          "description": "Positions of the value, the anomaly rate and the annotations in each value array.",
+          "required": ["value", "arp", "pa"],
+          "properties": {
+            "value": { "type": "integer" },
+            "arp": { "type": "integer" },
+            "pa": { "type": "integer" }
+          },
+          "additionalProperties": true
+        },
+        "data": {
+          "type": "array",
+          "description": "One row for each bar: its start in Unix milliseconds, then one value array for each series.",
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": [{ "type": "integer" }],
+            "additionalItems": {
+              "type": "array",
+              "description": "A null value is a bar without data, which is not the same as 0.",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": ["number", "null"] }
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
     "info_response": {
       "type": "object",
       "required": ["status", "type", "has_history", "accepted_params", "required_params", "v"],
@@ -446,7 +539,7 @@
           }
         },
         "facets": { "$ref": "#/definitions/facets" },
-        "histogram": { "type": "object" },
+        "histogram": { "$ref": "#/definitions/time_chart" },
         "items": { "type": "object" },
         "pagination": { "type": "object" },
         "row_charts": {

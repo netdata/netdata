@@ -88,7 +88,7 @@ plus per-collector wrappers.
 | `data` | array OR object | conditional | Family-specific result. **Absent on `info=true` calls and on errors.** Array for `logs` and `table` families; object (with `actors`/`links` or `flows`/`columns`/`stats`) for `topology` and `flows` |
 | `columns` | object | logs / table | Column-metadata, keyed by column name. Each entry has `index` (position inside each row of `data`), `name`, `type`, `visible`, `sort`, `summary`, `filter`, ... |
 | `facets` | array | logs / flows | Per-field value distribution and option counts |
-| `histogram` | object | logs (when requested) | Bucketed counts over time |
+| `histogram` | object | logs (when requested) / table (optional) | Chart over time: bucketed counts of logs, or values that explain the rows of a table. A `null` value means no data, not `0` |
 | `pagination` | object | logs | `anchor`, `direction`, `last`, etc. |
 | `presentation` | object | topology / flows | Visualization metadata for the Cloud UI |
 | `expires` / `last_modified` / `partial` / `message` | scalar | optional | Caching, freshness, partial-result diagnostics |
