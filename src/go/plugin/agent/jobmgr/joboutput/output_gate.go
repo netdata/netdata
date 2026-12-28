@@ -13,7 +13,7 @@ import (
 
 var (
 	errGenerationOutputInactive = errors.New("job output: generation output is inactive")
-	errGenerationOutputFenced   = errors.New("job output: generation output is fenced")
+	errGenerationOutputFenced   = jobruntime.ErrOutputFenced
 	errCleanupOutputFenced      = errors.New("job output: cleanup output is fenced")
 )
 

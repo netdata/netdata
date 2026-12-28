@@ -244,14 +244,14 @@ func (j *Job) autoDetection(ctx context.Context) (err error) {
 			j.disableAutoDetection()
 		}
 		err = sanitizeLifecycleError(j.lifecycleErrorSanitizer, rawErr)
-		j.Errorf("init failed: %v", err)
+		logDetectionFailure(ctx, j.Logger, "init", err)
 		j.Unmute()
 		return err
 	}
 
 	if rawErr := j.check(ctx); rawErr != nil {
 		err = sanitizeLifecycleError(j.lifecycleErrorSanitizer, rawErr)
-		j.Errorf("check failed: %v", err)
+		logDetectionFailure(ctx, j.Logger, "check", err)
 		j.Unmute()
 		return err
 	}
@@ -548,7 +548,11 @@ func (j *Job) runOnce() {
 		Payload:    j.buf.Bytes(),
 	}, tx); err != nil {
 		poisonJobOutput(j.out, err)
-		j.Errorf("collection output failed: %v", err)
+		if outputDropped(err) {
+			j.Debugf("collection output dropped: %v", err)
+		} else {
+			j.Errorf("collection output failed: %v", err)
+		}
 	}
 }
 

@@ -206,10 +206,10 @@ func (m *PipelineManager) advanceLocked(slot *pipelineSlot) {
 	}
 	p := slot.prepared
 	slot.prepared = nil
-	ownerCtx, cancel := context.WithCancel(m.ctx)
+	ownerCtx, cancel := context.WithCancelCause(m.ctx)
 	owner := &pipelineRuntime{
 		token:  slot.token,
-		cancel: cancel,
+		cancel: func() { cancel(nil) },
 		done:   make(chan struct{}),
 	}
 	owner.live = true
@@ -219,7 +219,7 @@ func (m *PipelineManager) advanceLocked(slot *pipelineSlot) {
 	// released. A blocked actor must never retain a partially acquired alias pair.
 	settlement := make(chan pipelineEvent, 1)
 	contain := func(cause error) {
-		cancel()
+		cancel(cause)
 		m.postAsync(m.ctx, pipelineEvent{
 			token: token,
 			kind:  pipelineContained,
@@ -234,7 +234,7 @@ func (m *PipelineManager) advanceLocked(slot *pipelineSlot) {
 		Work: func(ctx context.Context, admission jobmgr.ProcessAttemptAdmission) error {
 			physicalDone := make(chan struct{})
 			defer close(physicalDone)
-			stop := context.AfterFunc(ctx, cancel)
+			stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 			defer stop()
 			fail := func(err error, release <-chan struct{}) {
 				settlement <- pipelineEvent{
@@ -310,7 +310,7 @@ func (m *PipelineManager) advanceLocked(slot *pipelineSlot) {
 	})
 	if err != nil {
 		owner.live = false
-		cancel()
+		owner.cancel()
 		close(owner.done)
 		slot.prepared = p
 		if errors.Is(err, jobmgr.ErrProcessAttemptBusy) {
@@ -421,6 +421,13 @@ func (m *PipelineManager) handle(event pipelineEvent) (sdConfig, dyncfg.Status) 
 	if slot == nil {
 		return nil, ""
 	}
+	if generationEnded(event.err) {
+		// The pipeline did not fail, and its jobs end with the generation. Only drop its unsent output.
+		if event.owner != nil {
+			event.owner.live = false
+		}
+		return nil, ""
+	}
 	if event.kind == pipelineContained {
 		if slot.current != event.owner || !event.owner.live {
 			return nil, ""
@@ -501,6 +508,12 @@ func (m *PipelineManager) handle(event pipelineEvent) (sdConfig, dyncfg.Status) 
 	}
 	return nil, ""
 }
+
+// generationEnded reports whether work was cut or refused only because its run retires or the process stops.
+func generationEnded(err error) bool {
+	return jobmgr.ContainsOnlyErrorLeaves(err, jobmgr.ErrProcessAttemptRetired, jobmgr.ErrProcessAttemptStopped)
+}
+
 func (m *PipelineManager) retireLocked(slot *pipelineSlot, grace bool) {
 	if slot.current != nil {
 		if m.incumbents[slot.current.token.exposed] == slot {

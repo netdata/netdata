@@ -361,6 +361,12 @@ authority calls `OnStuck` once, under the same rules as a containment fence, and
 `OnStuck` reports that its owner is blocked already. The attempt stays `Contained`. With a stop grace, a cut by the
 caller's own cancellation or deadline is logged at info level only.
 
+The end of a run (`ErrProcessAttemptRetired`) and of the process (`ErrProcessAttemptStopped`) cut every attempt, so
+these cuts are logged at info level too. At the process stop all attempts share one grace, `ShutdownGrace`
+(**2 seconds**): what still runs after it, or when the shutdown budget ends earlier, is logged once at error level, with
+the number of attempts and the names of at most `MaximumDiagnosticIdentitySample` of them. The grace is shorter than the
+3 seconds that Netdata gives a plugin to exit, because a later report could be lost.
+
 Containment fences receive the raw cut cause and execute synchronously before settlement becomes visible. They stay under
 the authority lock to preserve that ordering, so they perform only bounded in-memory state changes: they never re-enter
 the authority or wait for a worker, I/O, or external cleanup. A panic is redacted as `ErrProcessAttemptFencePanic`, joined
@@ -415,7 +421,7 @@ Who admits, and who does not:
 
 There is intentionally no cap on concurrent attempts: one permanently stuck identity must not block an unrelated job.
 The trade-off is explicit — distinct permanently stuck identities can accumulate retained workers, and diagnostics
-report that state (including a bounded sample of retained identities at shutdown).
+report that state (including a bounded sample of the identities that do not stop at shutdown).
 
 ### Namespaces
 
@@ -955,7 +961,8 @@ and run epoch. Three fences enforce that:
 
 - **The process-owned attempt target** rejects late work from a retired run.
 - **The per-generation output gate** allows ordinary frames only after installation, and fences them at logical
-  retirement.
+  retirement. A collection that is still running then loses its output (`jobruntime.ErrOutputFenced`), and a detection
+  or collection whose context is canceled ends early. The job logs neither as a failure.
 - **The accepted-cleanup capability** is process-owned rather than run-owned, because physical cleanup may outlive a
   rotation. Process termination fences it terminally before finalizing the output service, suppressing cleanup that
   arrives after the bounded shutdown budget.
@@ -1622,6 +1629,8 @@ it does not establish runtime health. Rejected preflight preserves the exact inc
   downstream consumer cannot block command acceptance. Finite HTTP/SNMP completion retains its successful snapshot.
   Empty-source removals leave active membership immediately, while their queued removals survive retirement until sent.
   Routine retirement cancels the worker and joins it through process ownership without reporting a containment failure.
+  A pipeline cut only because its run retires or the process stops keeps its status, and its sources are not withdrawn:
+  they end with the run.
   Desired construction carries a normal retirement cause on replacement, disable and generation shutdown; cancellation
   cuts its exact preparation attempt promptly while retaining physical ownership until the constructor returns.
 - DynCfg `test` builds a complete temporary pipeline under a payload-specific test identity and never submits it to the
@@ -1842,13 +1851,14 @@ restart result. The Agent removes that marker when the only other error is the r
 exits with status 0 whichever result arrives first. A separate failure, such as a service finalizer error, still
 produces exit status 1.
 
-**Termination** (SIGINT/SIGTERM) follows the same retirement path with no successor, then begins process-authority
-shutdown:
+**Termination** (SIGINT/SIGTERM, `QUIT` or the end of stdin) has no successor. It begins the process-authority shutdown,
+which cuts every attempt, then retires the run as above and waits for the workers that still run:
 
 - **One budget, not two.** The host spends a single 10-second budget on both the `Terminate` acknowledgement and the
   wait for the run loop; it never starts a second 10-second wait.
-- **Report, don't block.** Retained physical work is reported once the budget expires rather than waited on forever.
-  Only actual process exit can reclaim a permanently blocked goroutine.
+- **Report, don't block.** A normal stop logs no errors. Physical work that does not stop is reported after
+  `ShutdownGrace`, see [the attempt state machine](#the-attempt-state-machine), and is waited for only until the budget
+  expires. Only actual process exit can reclaim a permanently blocked goroutine.
 - **Fence cleanup output last.** After the authority drains or the budget expires, the process terminally fences
   accepted-cleanup output before finalizing the output service. A contained collector that returns later still
   releases its resources, but cannot emit a late terminal frame.
