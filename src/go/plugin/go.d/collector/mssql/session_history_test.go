@@ -200,7 +200,13 @@ func TestSessionRecorder_SampleDistance(t *testing.T) {
 		}
 		assert.InDelta(t, last.Sub(start), recorded, float64(len(samples))*float64(time.Millisecond), "no time is lost")
 		// The limits are more than six standard deviations away, so chance does not fail the test.
-		assert.InDelta(t, sampleEvery, recorded/time.Duration(len(samples)), float64(300*time.Millisecond), "on average")
+		assert.InDelta(
+			t,
+			sampleEvery,
+			recorded/time.Duration(len(samples)),
+			float64(300*time.Millisecond),
+			"on average",
+		)
 		assert.InDelta(t, minutes*jobTakes, job, float64(400*time.Second), "total time of the job")
 	})
 }

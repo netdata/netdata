@@ -2426,7 +2426,7 @@ modules:
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
-            - Times are estimates. Netdata samples about every 10 seconds and can miss blocks that end between samples.
+            - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
               Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
@@ -2781,7 +2781,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_WORKER_ACTIVITY`: for a parallel query, what its workers do: the wait type, such as PAGEIOLATCH_SH while they read from disk, or `CPU`. When they do different things, the choice is the same as in the active sessions chart: one worker on a CPU counts first, and waits for other workers count last. Rows stored by earlier versions do not have it."
+                description: "Field `MSSQL_WORKER_ACTIVITY`: for a parallel query, what its workers do: the wait type, such as PAGEIOLATCH_SH while they read from disk, or `CPU` when they run or wait for a CPU. When they do different things, the choice is the same as in the active sessions chart: one worker on a CPU counts first, and waits for other workers count last. Empty when the sample found no workers, in rows made from SQL Server reports, and in rows stored by earlier versions."
               - name: Wait Time (ms)
                 type: integer
                 unit: "milliseconds"

@@ -175,8 +175,8 @@ type Session struct {
 	WaitResource string
 	BlockedBy    string
 	// WorkerActivity is what the workers of a parallel query do: a wait type, or waitcategory.CPU when they run or are
-	// ready to. The wait above is mostly that of the main thread, which waits for them. It is empty for a request
-	// without workers, in samples made from reports, and in rows that earlier versions stored.
+	// ready to. The wait above is mostly that of the main thread, which waits for them. It is empty when the sample
+	// found no workers, in samples made from reports, and in rows that earlier versions stored.
 	WorkerActivity string
 
 	// Root is the session at the top of the tree, for the rows below it.

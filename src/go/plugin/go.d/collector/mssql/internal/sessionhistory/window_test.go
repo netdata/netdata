@@ -384,3 +384,63 @@ func TestWindow_CheckHeads_RepeatedReport(t *testing.T) {
 	require.Len(t, w.Unsampled, 1)
 	assert.True(t, w.Unsampled[0].MissingHeads)
 }
+
+func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	at := func(seconds int) time.Time { return now.Add(time.Duration(seconds-100) * time.Second) }
+	type stored struct {
+		at, interval int
+		complete     bool
+	}
+	type part struct{ from, to int }
+	tests := map[string]struct {
+		samples []stored
+		want    []part
+	}{
+		"one after another": {
+			samples: []stored{{at: 10, interval: 10}, {at: 22, interval: 12}},
+			want:    []part{{0, 22}},
+		},
+		"earlier versions left 5 seconds after a failed sample": {
+			samples: []stored{{at: 10, interval: 10}, {at: 35, interval: 20}},
+			want:    []part{{0, 35}},
+		},
+		"a complete sample between them, at the shortest distance": {
+			samples: []stored{{at: 10, interval: 10}, {at: 18, interval: 8, complete: true}, {at: 28, interval: 10}},
+			want:    []part{{0, 10}, {18, 28}},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
+			for _, s := range test.samples {
+				sample := Sample{
+					ID:              fmt.Sprintf("s%d", s.at),
+					Source:          SourceAgent,
+					Time:            at(s.at),
+					ServerTime:      at(s.at),
+					Interval:        time.Duration(s.interval) * time.Second,
+					Sessions:        3,
+					BlockedSessions: 1,
+					Heads:           2,
+				}
+				if s.complete {
+					sample.Heads = 1
+				}
+				head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
+				require.NoError(t, recorder.AddSample(t.Context(), sample, head))
+			}
+			require.NoError(t, recorder.Flush(t.Context()))
+			last := test.samples[len(test.samples)-1].at
+			w, err := recorder.Window(t.Context(), at(0), at(last))
+			require.NoError(t, err)
+			require.NoError(t, w.CheckHeads(t.Context(), &recorder.Stream, at(0), nil))
+			var got []part
+			for _, u := range w.Unsampled {
+				assert.True(t, u.MissingHeads)
+				got = append(got, part{int(u.From.Sub(at(0)).Seconds()), int(u.To.Sub(at(0)).Seconds())})
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}

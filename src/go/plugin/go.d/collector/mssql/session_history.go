@@ -182,7 +182,7 @@ func (r *sessionRecorder) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-next.C:
-			// Before the sample, so that the time that it takes does not count twice.
+			// Before the sample, so that the time that it takes does not add to the distance.
 			next.Reset(r.distance())
 			r.protected(func() { r.record(ctx) })
 		case result := <-r.filling:

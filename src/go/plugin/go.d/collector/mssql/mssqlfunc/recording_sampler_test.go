@@ -152,7 +152,7 @@ func TestSessionSampler_Read(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, mock, connections := newCountedPool(t)
-			expectSampledServer(mock, test.lockWaits, test.parallelLockWaits, 0)
+			expectSampledServer(mock, test.lockWaits, test.parallelLockWaits)
 			if test.waits != nil {
 				mock.ExpectQuery("dm_os_").WillReturnRows(test.waits)
 			}
@@ -257,7 +257,7 @@ func TestSessionSampler_WorkerActivity(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, mock := newMockDB(t)
-			expectSampledServer(mock, 0, 0, len(test.workers))
+			expectSampledWorkers(mock, 0, 0, len(test.workers))
 			if test.workers != nil {
 				mock.ExpectQuery("AS workers").WillReturnRows(rowsOf(7, test.workers))
 			}
@@ -294,7 +294,7 @@ func TestSessionSampler_ReadLimit(t *testing.T) {
 		}.values())
 		sessions = append(sessions, fixtureSession(id+1, true, "waiter", 0))
 	}
-	expectSampledServer(mock, waiters, 0, 0)
+	expectSampledServer(mock, waiters, 0)
 	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, requests))
 	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, nil))
 	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, sessions))
@@ -347,7 +347,11 @@ func TestReadFailure(t *testing.T) {
 	}
 }
 
-func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, parallelLockWaits, workers int) {
+func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, parallelLockWaits int) {
+	expectSampledWorkers(mock, lockWaits, parallelLockWaits, 0)
+}
+
+func expectSampledWorkers(mock sqlmock.Sqlmock, lockWaits, parallelLockWaits, workers int) {
 	mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(9, [][]driver.Value{
 		{
 			serverNow.UTC(), `HOST\SQL`, localAgo(time.Hour), "16.0.1.1", 3, 20,
