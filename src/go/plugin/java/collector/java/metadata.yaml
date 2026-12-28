@@ -57,9 +57,9 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Monitoring is off by default. When enabled, Netdata scans for eligible JVMs at startup
-            and waits one minute between scans. It loads one agent at a time. Applications that
-            start and exit between scans can go undetected.
+            Monitoring is off by default. Netdata only scans for JVMs at startup and every minute, and shows
+            them in the **Java applications** table. After you enable monitoring, it also loads the agent into
+            eligible JVMs, one at a time. Applications that start and exit between scans can go undetected.
         limits:
           description: |
             One host can monitor up to six JVMs with up to 16 observed pools per JVM. Possible prior
@@ -240,7 +240,8 @@ modules:
             fix: |
               Verify that you built with `--enable-plugin-java`. Check that the job is enabled and
               `live_instrumentation` is true in Dynamic Configuration. Saved UI settings take precedence
-              over file edits. Check Java applications in Live.
+              over file edits. Check Java applications in Live. The status **Not monitored** means that
+              the job is off or not running.
               Allow time for the first requests and two consecutive exports.
           - error: java.plugin removed or replaced, stopping Java monitoring
             when: You removed or replaced the running plugin during a source installation.
@@ -274,7 +275,23 @@ modules:
             fix: |
               Install or load the module with `sudo modprobe tcp_diag`, allow the Netdata service to use
               netlink sockets, or allow connections to 127.0.0.1 in the firewall and the `IPAddressDeny`
-              settings of the service. Then restart Netdata.
+              settings of the service. Netdata tries again within a minute. Restart it only after a change of
+              its service settings.
+          - error: "open the Java receiver: listen tcp4 127.0.0.1:338: bind: address already in use"
+            when: The job fails to start after you enable live instrumentation.
+            cause: Another program on this host already uses TCP port 338.
+            fix: |
+              Find the program, then stop it or give it another port. Netdata tries again within a minute.
+
+              ```bash
+              sudo ss -ltnp 'sport = :338'
+              ```
+          - error: Java monitoring has stopped after an internal error, restart Netdata
+            when: The job fails, and the Java applications table shows this reason instead of rows.
+            cause: A defect in `java.plugin` ended the part that finds JVMs and loads agents.
+            fix: |
+              Restart Netdata. Monitored applications continue without a restart. Report the defect with the
+              `java.plugin` lines of the Netdata log.
           - error: the Netdata account cannot see other processes, /proc is mounted with hidepid
             when: The Java applications table shows this reason instead of rows.
             cause: The host hides the processes of other accounts, so Netdata cannot find JVMs.
@@ -451,5 +468,5 @@ modules:
                 description: Outcome of the last attempt or reason the application was skipped.
           performance: Reads a local snapshot without contacting applications.
           security: Requires signed-in access to the same Space and permission to view sensitive data.
-          availability: The table is empty while live instrumentation is off. Disabling the Java job removes the Function.
+          availability: Works with and without a running Java job. Without one, the table still shows every JVM and whether it needs a restart.
           require_cloud: true
