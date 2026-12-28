@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +169,61 @@ func TestSecondRegistrationIsRefused(t *testing.T) {
 	withdraw()
 	register(t, h, nothing)
 	waitForStatus(t, h, statusExcluded)
+}
+
+// On a host that drops local connections, the lookup takes seconds to fail.
+func TestSlowRegistrationDelaysNothingElse(t *testing.T) {
+	f, h := newHost(t)
+	var opened atomic.Int32
+	h.sys.Listen = func(network, address string) (net.Listener, error) {
+		opened.Add(1)
+		return f.Listen(network, address)
+	}
+	asked, answer := make(chan struct{}, 2), make(chan error)
+	t.Cleanup(func() { close(answer) })
+	h.sys.NewPeerLookup = func() (peercred.Lookup, error) {
+		asked <- struct{}{}
+		if err := <-answer; err != nil {
+			return nil, err
+		}
+		return f.NewPeerLookup()
+	}
+	for _, outcome := range []error{errors.New("no owners"), nil} {
+		var reg *Registration
+		registered := make(chan error, 1)
+		go func() {
+			var err error
+			reg, err = h.Register(everything)
+			registered <- err
+		}()
+		select {
+		case <-asked:
+		case err := <-registered:
+			require.Fail(t, "refused without a lookup", "%v", err)
+		}
+
+		meanwhile := make(chan struct{})
+		go func() {
+			defer close(meanwhile)
+			h.refresh(t.Context())
+			rows, err := h.Applications()
+			assert.NoError(t, err)
+			assert.Equal(t, []string{statusNotMonitored}, statuses(rows))
+			_, err = h.Register(everything)
+			assert.ErrorContains(t, err, "another job")
+		}()
+		select {
+		case <-meanwhile:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the registration blocks lists, the Function or another job")
+		}
+		answer <- outcome
+		require.ErrorIs(t, <-registered, outcome)
+		if reg != nil {
+			reg.Withdraw()
+		}
+	}
+	require.EqualValues(t, 1, opened.Load(), "a refused job never opens the port")
 }
 
 func TestUnreadableHostLoadsNothing(t *testing.T) {

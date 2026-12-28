@@ -60,19 +60,21 @@ func (h *Host) Register(selects func(application string) bool) (*Registration, e
 	if h.failed() {
 		return nil, ErrStopped
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.registration != nil {
+	if !h.taken.CompareAndSwap(false, true) {
 		return nil, errors.New("another job already monitors Java applications")
 	}
+	// mu stays free, because this takes seconds on a host that drops local connections.
 	listener, err := h.openReceiver()
 	if err != nil {
+		h.taken.Store(false)
 		return nil, err
 	}
 	reg := newRegistration(h, selects)
 	ctx, cancel := context.WithCancel(context.Background())
 	reg.cancel = cancel
+	h.mu.Lock()
 	h.registration = reg
+	h.mu.Unlock()
 	reg.work.Go(func() { reg.receive(ctx, listener) })
 	h.requestList()
 	return reg, nil
@@ -113,6 +115,7 @@ func (reg *Registration) Withdraw() {
 		h.targets[id] = unmonitored(t.Process, t.MayBeLoaded)
 	}
 	h.registration = nil
+	h.taken.Store(false)
 	h.requestList()
 }
 

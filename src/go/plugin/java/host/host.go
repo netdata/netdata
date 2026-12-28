@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -53,8 +54,9 @@ func LocalSystem() System {
 	}
 }
 
-// Host is a process service. It works before Run starts and after it has ended,
-// but then lists no JVMs.
+// Host is a process service. Jobs can register before Run starts and after its
+// requested end, but then no JVMs are listed. After any other end, Register and
+// Applications return ErrStopped.
 type Host struct {
 	log *logger.Logger
 	sys System
@@ -62,6 +64,9 @@ type Host struct {
 	listNow chan struct{}
 	// stopped is closed when Run ends without a request.
 	stopped chan struct{}
+	// taken is set while a job registers or is registered. Only its owner opens
+	// the receiver.
+	taken atomic.Bool
 
 	// loads keeps a list from missing a load that starts or ends meanwhile. It
 	// guards the attempts and the queue of the registration.
