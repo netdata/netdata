@@ -2481,7 +2481,7 @@ modules:
                   name: Login
                 - id: database
                   name: Database
-            - id: query
+            - id: statement
               name: Query
               type: select
               description: Show a single query. The dashboard lists the 50 queries with the most time in the timeframe.

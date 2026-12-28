@@ -38,8 +38,9 @@ const (
 	queryWaitsDefaultRange = time.Hour
 	queryWaitsTimeout      = 30 * time.Second
 
-	paramQueryWaitsView        = "view"
-	paramQueryWaitsQuery       = "query"
+	paramQueryWaitsView = "view"
+	// paramQueryWaitsQuery is not named "query": dashboards send the text of a search under that name.
+	paramQueryWaitsQuery       = paramStatement
 	paramQueryWaitsApplication = "application"
 
 	queryWaitsAll = "all" // the choice of a filter that selects everything
@@ -217,7 +218,7 @@ func parseQueryOptionID(optionID string) (sessionhistory.QueryID, error) {
 		err = json.Unmarshal(id, &parts)
 	}
 	if err != nil || len(parts) != 3 {
-		return sessionhistory.QueryID{}, errors.New("query must be all or the ID of a query from the list")
+		return sessionhistory.QueryID{}, errors.New("statement must be all or the ID of a query from the list")
 	}
 	return sessionhistory.QueryID{
 		Database: parts[0],

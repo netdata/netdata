@@ -332,7 +332,7 @@ and reason. A client timeout raises no SQL Server error.
 `mssql:query-waits` adds up which queries the sessions ran between `after`
 and `before` (default last hour) and what they waited for. `view` divides
 the time by `query`, `wait_category`, `wait_type`, `application`, `host`,
-`login` or `database`. Take IDs for `query` and `application` from the
+`login` or `database`. Take IDs for `statement` and `application` from the
 options in a data response; `info` has none. `histogram` has the average
 number of active sessions for each part of the timeframe, `null` without
 samples. Times are estimates from 10-second samples: `Seen In` tells how

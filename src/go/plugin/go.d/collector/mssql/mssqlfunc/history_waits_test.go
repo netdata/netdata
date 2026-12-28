@@ -603,6 +603,9 @@ func TestQueryWaits_Selectors(t *testing.T) {
 	})
 
 	all := h.call(0, 10, nil)
+	for _, param := range all.RequiredParams {
+		assert.NotEqual(t, funcapi.ParamQuery, param.ID, "dashboards send the text of a search under this name")
+	}
 	assert.Equal(
 		t,
 		[]string{"All queries", "SELECT 0x01 · Shop", "[not known]", "SELECT 0x02 · Shop"},
