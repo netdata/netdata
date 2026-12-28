@@ -46,7 +46,9 @@ type Unsampled struct {
 	From, To     time.Time
 	Text         string
 	MissingHeads bool
-	gapPrefix    string
+	// Reported is set by SampledTime when SQL Server reported lock waits for this time.
+	Reported  bool
+	gapPrefix string
 }
 
 type span struct{ from, to time.Time }
