@@ -313,7 +313,7 @@ func queryWaits(ctx context.Context, req historyRequest) *funcapi.FunctionRespon
 		result.rows,
 		func(row *waitRow) string { return row.severity },
 	)
-	response.RowLinks = addQueryWaitsLinks(response.Columns, response.Data.([][]any), request, result.rows)
+	response.RowLinks = addQueryWaitsLinks(response.Columns, response.Data.([][]any), request, result)
 	response.TimeChart = result.chart
 	response.RequiredParams = append(
 		[]funcapi.ParamConfig{req.selector},
@@ -323,6 +323,7 @@ func queryWaits(ctx context.Context, req historyRequest) *funcapi.FunctionRespon
 }
 
 type queryWaitsResult struct {
+	sampled               *sessionhistory.SampledTime
 	rows                  []*waitRow
 	chart                 *funcapi.TimeChart
 	queries, applications []funcapi.ParamOption
@@ -353,6 +354,7 @@ func readQueryWaits(
 		return nil, err
 	}
 	return &queryWaitsResult{
+		sampled:      sampled,
 		rows:         append(unsampledWaitRows(sampled.Unsampled), report.rows()...),
 		chart:        report.chart(),
 		queries:      report.queryOptions(),

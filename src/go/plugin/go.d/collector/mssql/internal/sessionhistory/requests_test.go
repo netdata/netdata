@@ -318,6 +318,11 @@ func TestSampledTime_ReadRequests(t *testing.T) {
 	assert.Equal(t, 8, sampled.Samples[0].Found, "also the rows that do not count as active")
 	assert.Equal(t, 9, sampled.Samples[0].Sessions)
 	assert.Equal(t, 1, sampled.Samples[1].Found)
+	assert.True(t, sampled.CommandHasHash(QueryID{
+		Database: "Shop",
+		Command:  "SELECT",
+	}))
+	assert.False(t, sampled.CommandHasHash(want[6].Query))
 }
 
 func TestSampledTime_QueryTexts(t *testing.T) {

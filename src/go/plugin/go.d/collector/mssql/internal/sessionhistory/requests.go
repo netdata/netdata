@@ -26,6 +26,7 @@ type SampledTime struct {
 	stream   *Stream
 	index    map[string]int // of Samples by ID
 	lastUsec uint64         // journal time of the last marker of Samples
+	hashed   map[QueryID]bool
 }
 
 // SampledPart is a sample and the part of the time frame that it stands for.
@@ -47,6 +48,7 @@ func (s *Stream) SampledTime(ctx context.Context, from, to time.Time) (*SampledT
 	t := &SampledTime{
 		stream: s,
 		index:  make(map[string]int),
+		hashed: make(map[QueryID]bool),
 	}
 	sampledAfter, err := t.readMarkers(ctx, from, to)
 	if err != nil {
@@ -161,7 +163,8 @@ func (s *Stream) agentMarkers(ctx context.Context, from time.Time) iter.Seq2[age
 		})
 }
 
-// QueryID identifies a query in the samples. Statements such as BACKUP DATABASE have no hash, only a command.
+// QueryID identifies a query in the samples. Statements such as BACKUP DATABASE have no hash, only a command. A query
+// that still waits to be compiled, for example for a schema lock, has no hash yet.
 type QueryID struct {
 	Database string
 	Hash     string
@@ -214,6 +217,12 @@ func (t *SampledTime) ReadRequests(ctx context.Context, visit func(*ActiveReques
 		if err := row.read(entry); err != nil {
 			return err
 		}
+		if row.query.Hash != "" && row.query.Command != "" {
+			t.hashed[QueryID{
+				Database: row.query.Database,
+				Command:  row.query.Command,
+			}] = true
+		}
 		sample, ok := t.index[row.sampleID]
 		if !ok {
 			continue // It has no marker, or stands for no part of the time frame.
@@ -226,6 +235,10 @@ func (t *SampledTime) ReadRequests(ctx context.Context, visit func(*ActiveReques
 	}
 	return nil
 }
+
+// CommandHasHash reports whether the command of a query without a hash also occurs with one in the same database. Then
+// the command and the database do not identify the query. It is known after ReadRequests.
+func (t *SampledTime) CommandHasHash(query QueryID) bool { return t.hashed[query] }
 
 // scanConfig selects the session rows of the samples. They were written before the marker of their sample, and not
 // before the time that they are about.

@@ -775,3 +775,152 @@ func rowLinkTarget(
 	}
 	return link.Function[len("mssql:"):], selected
 }
+
+// TestQueryWaits_SessionsOfRow checks for all views and filters that the link Sessions opens the sessions of the row
+// and no others. When it cannot, because a value is not known or Session History cannot select it, it opens none.
+func TestQueryWaits_SessionsOfRow(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 4))
+	pick := func(values ...string) string { return values[random.IntN(len(values))] }
+	h := newWaitsHistory(t)
+	stored := make(map[string]sessionhistory.Session)
+	for at := 10; at <= 60; at += 10 {
+		var sessions []sessionhistory.Session
+		for range 25 {
+			s := running(100+len(stored), pick("Shop", "Shop", "Shop", "Test", ""), pick("0x01", "0x01", "0x02", ""),
+				pick("", "LCK_M_S", "WRITELOG", "WAITFOR"), pick("Checkout", "Checkout", "Reports", "-", ""))
+			s.Command = pick("SELECT", "UPDATE", "")
+			if s.QueryHash == "" { // These never have one, but a SELECT can be without: it still waits to be compiled.
+				s.Command = pick("BACKUP DATABASE", "COMMIT TRANSACTION", "SELECT", "")
+			}
+			s.Host, s.Login = pick("web-1", "web-2", ""), pick("shop", "report", "")
+			stored[strconv.Itoa(s.ID)] = s
+			sessions = append(sessions, s)
+		}
+		h.sample(at-10, at, 0, sessions...)
+	}
+	queryOf := func(s sessionhistory.Session) sessionhistory.QueryID {
+		query := sessionhistory.QueryID{
+			Database: s.Database,
+			Hash:     s.QueryHash,
+		}
+		if query.Hash == "" {
+			query.Command = s.Command
+		}
+		return query
+	}
+	// known reports whether all values of a query are known, and no other query has them.
+	known := func(q sessionhistory.QueryID) bool {
+		if q.Hash != "" {
+			return q.Database != ""
+		}
+		for _, s := range stored {
+			if s.QueryHash != "" && s.Database == q.Database && s.Command == q.Command {
+				return false
+			}
+		}
+		return q.Database != "" && q.Command != ""
+	}
+	values := map[string]func(sessionhistory.Session) string{
+		"application": func(s sessionhistory.Session) string { return s.Application },
+		"host":        func(s sessionhistory.Session) string { return s.Host },
+		"login":       func(s sessionhistory.Session) string { return s.Login },
+		"database":    func(s sessionhistory.Session) string { return s.Database },
+	}
+
+	query := func(database, hash, command string) *sessionhistory.QueryID {
+		return &sessionhistory.QueryID{
+			Database: database,
+			Hash:     hash,
+			Command:  command,
+		}
+	}
+	application := func(name string) *string { return &name }
+	filters := map[string]queryWaitsFilter{
+		"none":                                  {},
+		"query":                                 {query: query("Shop", "0x01", "")},
+		"query without a database":              {query: query("", "0x01", "")},
+		"query without a hash":                  {query: query("Shop", "", "BACKUP DATABASE")},
+		"query without a hash and a database":   {query: query("", "", "BACKUP DATABASE")},
+		"query without a hash, others have one": {query: query("Shop", "", "SELECT")},
+		"query that is not known":               {query: query("Shop", "", "")},
+		"application":                           {application: application("Checkout")},
+		"application named like no value":       {application: application("-")},
+		"unnamed application":                   {application: application("")},
+		"query and application":                 {query: query("Shop", "0x01", ""), application: application("Checkout")},
+		"query and unnamed application":         {query: query("Shop", "0x01", ""), application: application("")},
+	}
+	opened := make(map[string][]string) // by selections, because many rows open the same
+	open := func(method string, selected map[string]string) []string {
+		require.Equal(t, sessionHistoryMethodID, method)
+		key := fmt.Sprint(selected)
+		if _, ok := opened[key]; !ok {
+			opened[key] = storedSessions(t, h.callMethod(method, 0, 60, selected))
+		}
+		return opened[key]
+	}
+
+	complete, unknown := 0, 0
+	for name, filter := range filters {
+		for _, view := range queryWaitsViews {
+			selections := map[string]string{paramServer: "prod", paramQueryWaitsView: view.id}
+			if filter.query != nil {
+				selections[paramQueryWaitsQuery] = queryOptionID(*filter.query)
+			}
+			if filter.application != nil {
+				selections[paramQueryWaitsApplication] = valueOptionID(*filter.application)
+			}
+			response := h.call(0, 60, selections)
+			rows := rowsByColumn(t, response)
+			require.NotEmpty(t, rows, "%s, %s", view.id, name)
+			value := values[view.id]
+			if value == nil && view.id != queryWaitsByQuery && filter.query == nil {
+				assert.NotContains(t, linkNames(response), "Sessions", "Session History cannot select what a request did")
+				continue
+			}
+			for _, row := range rows {
+				id := row["Row ID"].(string)
+				var want []string
+				selectable := true
+				for session, s := range stored {
+					switch {
+					case filter.query != nil && *filter.query != queryOf(s),
+						filter.application != nil && *filter.application != s.Application,
+						view.id == queryWaitsByQuery && queryOptionID(queryOf(s)) != id,
+						value != nil && valueOptionID(value(s)) != id:
+						continue
+					}
+					want = append(want, session)
+					if view.id == queryWaitsByQuery || filter.query != nil {
+						selectable = selectable && known(queryOf(s))
+					}
+					if value != nil {
+						selectable = selectable && value(s) != ""
+					}
+					if filter.application != nil {
+						selectable = selectable && s.Application != ""
+					}
+				}
+				if selectable {
+					complete++
+				} else {
+					unknown++
+					want = nil
+				}
+				slices.Sort(want)
+				method, selected := rowLinkTarget(response, "Sessions", row, selections)
+				assert.Equal(t, want, open(method, selected), "%s, %s: %v selects %v", view.id, name, row[view.name], selected)
+
+				if view.id == queryWaitsByQuery {
+					method, selected := rowLinkTarget(response, "Waits of This Query", row, selections)
+					var total int64
+					for _, wait := range rowsByColumn(t, h.callMethod(method, 0, 60, selected)) {
+						total += wait["Total Time"].(int64)
+					}
+					assert.Equal(t, row["Total Time"], total, "%s: %v selects %v", name, row[view.name], selected)
+				}
+			}
+		}
+	}
+	assert.Greater(t, complete, 50)
+	assert.Greater(t, unknown, 50)
+}

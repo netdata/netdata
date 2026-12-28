@@ -229,8 +229,9 @@ func addQueryWaitsLinks(
 	columns map[string]any,
 	data [][]any,
 	request queryWaitsRequest,
-	rows []*waitRow,
+	result *queryWaitsResult,
 ) []funcapi.RowLink {
+	rows := result.rows
 	if len(rows) == 0 {
 		return nil
 	}
@@ -272,7 +273,7 @@ func addQueryWaitsLinks(
 		}
 		selected := make([]map[string]string, len(rows))
 		for i, row := range rows {
-			selected[i] = request.sessionsOf(row)
+			selected[i] = request.sessionsOf(row, result.sampled)
 		}
 		for _, field := range waitSessionFields {
 			column := waitSessionColumn(field)
@@ -290,37 +291,41 @@ func addQueryWaitsLinks(
 	return append(links, allBlockersLink)
 }
 
-// sessionsOf returns the values of the fields that select the sessions of a row in Session History. A value that is not
-// known cannot be selected there. Without any value the link would open all sessions, so it selects none.
-func (r queryWaitsRequest) sessionsOf(row *waitRow) map[string]string {
-	fields := make(map[string]string)
-	addQuery := func(q sessionhistory.QueryID) {
-		fields[sessionhistory.FieldQueryHash] = q.Hash
-		fields[sessionhistory.FieldCommand] = q.Command
-		fields[sessionhistory.FieldDatabase] = q.Database
+// sessionsOf returns the values of the fields that select the sessions of a row in Session History. An empty value
+// cannot be selected there, and without it the link would open other sessions too. So the link selects none when any of
+// the values is empty, or when they do not identify the query.
+func (r queryWaitsRequest) sessionsOf(row *waitRow, sampled *sessionhistory.SampledTime) map[string]string {
+	none := map[string]string{
+		sessionhistory.FieldQueryHash: queryWaitsNoQuery,
 	}
-	if r.filter.query != nil {
-		addQuery(*r.filter.query)
+	if row.group == nil {
+		return none
+	}
+	fields := make(map[string]string)
+	query := r.filter.query
+	if r.view.id == queryWaitsByQuery {
+		query = &row.group.query
+	}
+	if query != nil {
+		fields[sessionhistory.FieldDatabase] = query.Database
+		if query.Hash != "" {
+			fields[sessionhistory.FieldQueryHash] = query.Hash
+		} else {
+			fields[sessionhistory.FieldCommand] = query.Command
+			if sampled.CommandHasHash(*query) {
+				return none
+			}
+		}
 	}
 	if r.filter.application != nil {
 		fields[sessionhistory.FieldApplication] = *r.filter.application
 	}
-	known := false
-	if row.group != nil {
-		switch {
-		case r.view.id == queryWaitsByQuery:
-			addQuery(row.group.query)
-			known = row.group.query.Hash != "" || row.group.query.Command != ""
-		case r.view.field != "":
-			fields[r.view.field] = row.group.value
-			known = row.group.value != ""
-		default:
-			known = true
-		}
+	if r.view.field != "" {
+		fields[r.view.field] = row.group.value
 	}
-	if !known {
-		return map[string]string{
-			sessionhistory.FieldQueryHash: queryWaitsNoQuery,
+	for _, value := range fields {
+		if value == "" {
+			return none
 		}
 	}
 	return fields
