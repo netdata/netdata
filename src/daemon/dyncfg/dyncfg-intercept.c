@@ -20,7 +20,66 @@ struct dyncfg_call {
     uint64_t revision;
     uint64_t health;
     bool restoring_disable;
+
+    // Edits of inline handlers: the change to the saved record, ready before
+    // the handler runs, and the link that keeps other edits of the ID out.
+    struct dyncfg_file_edit *file;
+    bool inline_edit;
+    struct dyncfg_call *prev, *next;
 };
+
+static struct {
+    SPINLOCK spinlock;
+    struct dyncfg_call *running;
+} inline_edits = { .spinlock = SPINLOCK_INITIALIZER };
+
+static const char *dyncfg_call_target(const struct dyncfg_call *dc) {
+    return dc->child ? dc->child : dc->id;
+}
+
+static bool dyncfg_inline_edit_running_unsafe(const char *id) {
+    for(struct dyncfg_call *dc = inline_edits.running; dc; dc = dc->next)
+        if(!strcmp(dyncfg_call_target(dc), id))
+            return true;
+    return false;
+}
+
+bool dyncfg_inline_edit_running(const char *id) {
+    spinlock_lock(&inline_edits.spinlock);
+    bool running = dyncfg_inline_edit_running_unsafe(id);
+    spinlock_unlock(&inline_edits.spinlock);
+    return running;
+}
+
+// The owner guard is released while the handler runs. A second edit of the
+// same ID could then be applied in one order and saved in the other.
+static bool dyncfg_inline_edit_begin(struct dyncfg_call *dc) {
+    spinlock_lock(&inline_edits.spinlock);
+    dc->inline_edit = !dyncfg_inline_edit_running_unsafe(dyncfg_call_target(dc));
+    if(dc->inline_edit)
+        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(inline_edits.running, dc, prev, next);
+    spinlock_unlock(&inline_edits.spinlock);
+    return dc->inline_edit;
+}
+
+static void dyncfg_inline_edit_end(struct dyncfg_call *dc) {
+    if(!dc->inline_edit)
+        return;
+    spinlock_lock(&inline_edits.spinlock);
+    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(inline_edits.running, dc, prev, next);
+    spinlock_unlock(&inline_edits.spinlock);
+    dc->inline_edit = false;
+}
+
+static void dyncfg_call_free(struct dyncfg_call *dc) {
+    buffer_free(dc->payload);
+    freez((void *)dc->function);
+    freez((void *)dc->id);
+    freez((void *)dc->source);
+    freez((void *)dc->add_name);
+    freez(dc->child);
+    freez(dc);
+}
 
 // ----------------------------------------------------------------------------
 
@@ -115,6 +174,11 @@ static void dyncfg_log_user_action(DYNCFG_TYPE config_type, struct dyncfg_call *
 // ----------------------------------------------------------------------------
 // we intercept the config function calls of the plugin
 
+static DYNCFG_CMDS dyncfg_child_cmds(const DYNCFG *df_template) {
+    return (df_template->cmds & ~DYNCFG_CMD_ADD) | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE | DYNCFG_CMD_TEST |
+           DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_REMOVE;
+}
+
 static const DICTIONARY_ITEM *dyncfg_create_child(DYNCFG *df_template, const char *id, const char *source) {
     RRDHOST *host = dyncfg_rrdhost(df_template);
     if(!host)
@@ -138,8 +202,7 @@ static const DICTIONARY_ITEM *dyncfg_create_child(DYNCFG *df_template, const cha
         .type = DYNCFG_TYPE_JOB,
         .source_type = DYNCFG_SOURCE_TYPE_DYNCFG,
         .source = source,
-        .cmds = (df_template->cmds & ~DYNCFG_CMD_ADD) | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE | DYNCFG_CMD_TEST |
-                DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_REMOVE,
+        .cmds = dyncfg_child_cmds(df_template),
         .sync = df_template->sync,
         .view_access = df_template->view_access,
         .edit_access = df_template->edit_access,
@@ -162,20 +225,87 @@ static const DICTIONARY_ITEM *dyncfg_create_child(DYNCFG *df_template, const cha
     return item;
 }
 
+// What an accepted Add or Update saves. The caller owns the previous source
+// and payload.
+static void dyncfg_set_saved_state(DYNCFG *df, const struct dyncfg_call *dc) {
+    df->cmds = dyncfg_sanitize_cmds(df->type, DYNCFG_SOURCE_TYPE_DYNCFG, df->cmds);
+    df->dyncfg.source = string_strdupz(dc->source);
+    df->dyncfg.payload = dc->payload;
+    df->dyncfg.invalid_payload = false;
+    df->dyncfg.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
+    if(dc->child)
+        df->dyncfg.user_disabled = false;
+}
+
+// An inline handler applies an edit at once, and the Agent cannot undo it. Do
+// what is likely to fail first: write the new record, or move the old one aside.
+static bool dyncfg_prepare_inline_edit(const DYNCFG *df, struct dyncfg_call *dc) {
+    DYNCFG next = *df;
+    switch(dc->cmd) {
+        case DYNCFG_CMD_ADD:
+            // the record of the job that dyncfg_create_child() will create
+            next = (DYNCFG){
+                .host_uuid = df->host_uuid,
+                .path = df->path,
+                .type = DYNCFG_TYPE_JOB,
+                .cmds = dyncfg_child_cmds(df),
+                .sync = df->sync,
+                .template = string_strdupz(dc->id),
+            };
+            // fall through
+        case DYNCFG_CMD_UPDATE:
+            dyncfg_set_saved_state(&next, dc);
+            dc->file = dyncfg_file_prepare_save(dyncfg_call_target(dc), &next);
+            string_freez(next.dyncfg.source);
+            if(dc->cmd == DYNCFG_CMD_ADD)
+                string_freez(next.template);
+            return dc->file != NULL;
+
+        case DYNCFG_CMD_ENABLE:
+        case DYNCFG_CMD_DISABLE:
+            next.dyncfg.user_disabled = dc->cmd == DYNCFG_CMD_DISABLE;
+            if(next.dyncfg.user_disabled == df->dyncfg.user_disabled)
+                return true;
+            dc->file = dyncfg_file_prepare_save(dc->id, &next);
+            return dc->file != NULL;
+
+        case DYNCFG_CMD_REMOVE:
+            dc->file = dyncfg_file_prepare_delete(dc->id);
+            return dc->file != NULL;
+
+        default:
+            return true;
+    }
+}
+
+static bool dyncfg_save_record(struct dyncfg_call *dc, DYNCFG *df) {
+    struct dyncfg_file_edit *file = dc->file;
+    dc->file = NULL;
+    return file ? dyncfg_file_commit(file, df) : dyncfg_file_save(dyncfg_call_target(dc), df);
+}
+
+// False when the saved record is still in place. A copy left behind changes
+// only the answer, since the configuration is gone.
+static bool dyncfg_delete_record(struct dyncfg_call *dc, BUFFER *wb, int *code) {
+    struct dyncfg_file_edit *file = dc->file ? dc->file : dyncfg_file_prepare_delete(dc->id);
+    dc->file = NULL;
+    if(!file) {
+        *code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
+        return false;
+    }
+    if(!dyncfg_file_commit(file, NULL))
+        *code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, DYNCFG_COPY_LEFT_MSG);
+    return true;
+}
+
 // A plugin-only restart reads the in-memory saved state. Do not retain the
 // proposed bytes there if the user was told the write failed.
 static bool dyncfg_save_change(DYNCFG *df, int code, struct dyncfg_call *dc) {
     struct dyncfg_saved_state previous = df->dyncfg;
     DYNCFG_CMDS previous_cmds = df->cmds;
-    df->cmds = dyncfg_sanitize_cmds(df->type, DYNCFG_SOURCE_TYPE_DYNCFG, df->cmds);
-    df->dyncfg.source = string_strdupz(dc->source);
-    df->dyncfg.payload = dc->payload;
-    df->dyncfg.invalid_payload = false;
+    dyncfg_set_saved_state(df, dc);
     df->dyncfg.status = dyncfg_status_from_successful_response(code);
-    df->dyncfg.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
-    if(dc->child)
-        df->dyncfg.user_disabled = false;
-    if(!dyncfg_file_save(dc->child ? dc->child : dc->id, df)) {
+    if(!dyncfg_save_record(dc, df)) {
         string_freez(df->dyncfg.source);
         df->dyncfg = previous;
         df->cmds = previous_cmds;
@@ -238,10 +368,8 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
     DYNCFG *df = dyncfg_lookup(dc->id);
     if(!df && dc->cmd == DYNCFG_CMD_REMOVE && dc->sync_result && !dc->binding && DYNCFG_RESP_SUCCESS(code)) {
         // An inline handler unregisters the job it removes. Without a saved
-        // record that already dropped the node. A failed first save can still
-        // leave a file behind, which would restore the job on restart.
-        if(!dyncfg_file_delete(dc->id))
-            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
+        // record that already dropped the node.
+        dyncfg_delete_record(dc, wb, &code);
         dyncfg_log_user_action(DYNCFG_TYPE_JOB, dc);
         return code;
     }
@@ -297,7 +425,7 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
             df->dyncfg.user_disabled = dc->cmd == DYNCFG_CMD_DISABLE;
         }
         else if(dc->cmd == DYNCFG_CMD_REMOVE) {
-            if(dyncfg_file_delete(dc->id)) {
+            if(dyncfg_delete_record(dc, wb, &code)) {
                 dyncfg_log_user_action(df->type, dc);
                 RRDHOST *host = dyncfg_rrdhost(df);
                 if(host && dc->binding)
@@ -305,10 +433,9 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
                 dictionary_del(dyncfg_globals.nodes, dc->id);
                 return code;
             }
-            code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not remove saved configuration");
         }
 
-        if(old_disabled != df->dyncfg.user_disabled && !dyncfg_file_save(dc->id, df)) {
+        if(old_disabled != df->dyncfg.user_disabled && !dyncfg_save_record(dc, df)) {
             df->dyncfg.user_disabled = old_disabled;
             code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not save configuration");
         }
@@ -337,6 +464,9 @@ void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_d
     struct dyncfg_delivery *delivery = NULL;
     if(!dc->from_dyncfg_echo && dyncfg_mutation(dc->cmd))
         code = dyncfg_complete_edit(dc, wb, code, &delivery);
+    if(dc->file && !dyncfg_file_abort(dc->file))
+        code = dyncfg_default_response(wb, HTTP_RESP_INTERNAL_SERVER_ERROR, "could not restore the saved configuration");
+    dyncfg_inline_edit_end(dc);
     if(dc->sync_result)
         *dc->sync_result = code;
     dyncfg_deliver(delivery);
@@ -344,13 +474,7 @@ void dyncfg_function_intercept_result_cb(BUFFER *wb, int code, void *result_cb_d
     if(dc->result_cb)
         dc->result_cb(wb, code, dc->result_cb_data);
 
-    buffer_free(dc->payload);
-    freez((void *)dc->function);
-    freez((void *)dc->id);
-    freez((void *)dc->source);
-    freez((void *)dc->add_name);
-    freez(dc->child);
-    freez(dc);
+    dyncfg_call_free(dc);
 }
 
 // ----------------------------------------------------------------------------
@@ -852,6 +976,26 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
         dc->result_cb_data = req->result.data;
         dc->payload = buffer_dup(req->payload);
         dc->from_dyncfg_echo = called_from_dyncfg_echo;
+
+        if(route->sync && !r->phase && !called_from_dyncfg_echo && dyncfg_mutation(cmd)) {
+            const char *reason = NULL;
+            if(!dyncfg_inline_edit_begin(dc)) {
+                rc = HTTP_RESP_SERVICE_UNAVAILABLE;
+                reason = DYNCFG_EDIT_RUNNING_MSG;
+            }
+            else if(!dyncfg_prepare_inline_edit(df, dc)) {
+                rc = HTTP_RESP_INTERNAL_SERVER_ERROR;
+                reason = "could not write to the configuration storage, nothing was changed";
+            }
+            if(reason) {
+                dyncfg_inline_edit_end(dc);
+                dyncfg_call_free(dc);
+                nrpc_transport_entry_release(transport_pin);
+                dyncfg_unlock(&guard);
+                dictionary_acquired_item_release(dyncfg_globals.nodes, item);
+                return dyncfg_intercept_early_error(req, rc, reason);
+            }
+        }
 
         req->result.cb = dyncfg_function_intercept_result_cb;
         req->result.data = dc;
