@@ -8,8 +8,8 @@ groups:
         context: application_jvms
         units: JVMs
         type: stacked
-        # Job names that differ only in the position of "@" share a chart type. The
-        # label keeps their chart IDs apart.
+        # The Agent replaces "@" in chart names. The label keeps the names apart for
+        # jobs that differ only in its position.
         instances:
           by_labels: [application]
         dimensions:

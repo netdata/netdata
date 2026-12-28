@@ -173,7 +173,11 @@ func TestSlowReceiverDelaysOnlyJobsThatNeedIt(t *testing.T) {
 			}()
 		}
 		join("first.jar")
-		<-asked
+		select {
+		case <-asked:
+		case <-results:
+			require.Fail(t, "a later job must try again")
+		}
 
 		meanwhile := make(chan struct{})
 		go func() {

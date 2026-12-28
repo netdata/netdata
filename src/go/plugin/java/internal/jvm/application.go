@@ -30,9 +30,9 @@ func (a Application) JobName() string {
 }
 
 // jobNamePart replaces what job names cannot contain, the separators of the
-// parts, and what the Agent replaces in chart IDs. Applications whose charts
-// would get the same IDs therefore share one job name, and only one of them can
-// have a job.
+// parts, and what the Agent replaces in the names and labels of charts.
+// Applications that differ only in these characters share one job name, so only
+// one of them can have a job.
 func jobNamePart(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
