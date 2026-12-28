@@ -7,12 +7,14 @@ package mssql
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +77,38 @@ ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, sessio
 	defer c.Cleanup(context.WithoutCancel(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
 
+	// A session with the application name of a job step makes the Functions and the session history look for the job.
+	job := "nd_job_" + id
+	var jobStep string
+	require.NoError(t, admin.QueryRowContext(t.Context(), `DECLARE @id uniqueidentifier;
+EXEC msdb.dbo.sp_add_job @job_name = @p1, @job_id = @id OUTPUT;
+SELECT 'SQLAgent - TSQL JobStep (Job ' + CONVERT(varchar(34), CONVERT(binary(16), @id), 1) + ' : Step 1)'`, job).Scan(&jobStep))
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(context.WithoutCancel(t.Context()), "EXEC msdb.dbo.sp_delete_job @job_name = @p1", job)
+		assert.NoError(t, err)
+	})
+	runJobStep(t, jobStep)
+	require.Eventually(t, func() bool {
+		var running int
+		require.NoError(t, admin.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id WHERE s.program_name = @p1`, jobStep).Scan(&running))
+		return running == 1
+	}, 10*time.Second, 50*time.Millisecond)
+	readApplications := func() string {
+		response := callFunction(t.Context(), c.funcRouter, "running-queries")
+		require.Equal(t, 200, response.Status, response.Message)
+		_, sessions, err := mssqlfunc.NewSessionSampler(c.db).Read(t.Context())
+		require.NoError(t, err)
+		applications := fmt.Sprintln(response.Data)
+		for _, s := range sessions {
+			applications += "sample: " + s.Application + "\n"
+		}
+		return applications
+	}
+	applications := readApplications()
+	assert.Contains(t, applications, "sample: "+jobStep)
+	assert.Equal(t, 2, strings.Count(applications, jobStep), applications)
+
 	// No grant, then a grant missing one required column. Neither should trigger a refused read.
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	mustExec(t, admin, fmt.Sprintf(`USE msdb;
@@ -104,6 +138,7 @@ USE master`, login))
 	}
 	mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON dbo.sysjobs TO [%s]; USE master", login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
+	assert.Equal(t, 2, strings.Count(readApplications(), `SQLAgent - Job "`+job+`", step 1`))
 
 	// Every login can read the backup history by default. An administrator can take away the right or close msdb.
 	for _, step := range []struct {
@@ -125,6 +160,7 @@ USE master`, login))
 			assert.Empty(t, ages, step.change)
 		}
 		require.NoError(t, collectCycle(t, c, t.Context()))
+		readApplications()
 	}
 
 	callFunctions := func(statuses ...int) {
@@ -182,4 +218,27 @@ WHERE s.name = @p1`, session).Scan(&events))
 		return strings.Contains(events, "last error of the test")
 	}, 10*time.Second, 100*time.Millisecond)
 	assert.Equal(t, 1, strings.Count(events, "<event name="), events)
+}
+
+// runJobStep keeps a request running under the application name of a job step until the test ends.
+func runJobStep(t *testing.T, application string) {
+	dsn, err := url.Parse(getDSN(t))
+	require.NoError(t, err)
+	query := dsn.Query()
+	query.Set("app name", application)
+	dsn.RawQuery = query.Encode()
+	db, err := sql.Open("sqlserver", dsn.String())
+	require.NoError(t, err)
+	require.NoError(t, db.PingContext(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = db.ExecContext(ctx, "WAITFOR DELAY '00:10:00'")
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = db.Close()
+	})
 }

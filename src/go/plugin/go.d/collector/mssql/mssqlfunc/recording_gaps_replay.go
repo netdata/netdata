@@ -125,6 +125,19 @@ type ReportSample struct {
 	Sessions []sessionhistory.Session
 }
 
+// applications yields the application names of all sessions and of the roots of their trees.
+func (f *GapFill) applications(yield func(*string) bool) bool {
+	for _, sample := range f.Samples {
+		for i := range sample.Sessions {
+			session := &sample.Sessions[i]
+			if !yield(&session.Application) || session.Root != nil && !yield(&session.Root.Application) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // threshold is the one that applied during the gap or, when that is not known, the one that applies now.
 func (s *reportSource) threshold(gap ReportGap) time.Duration {
 	if gap.Threshold.Known {

@@ -110,7 +110,6 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 	reader := sessionReader{
 		db:     conn,
 		server: server.info,
-		jobs:   s.jobs,
 	}
 
 	var waits map[requestKey][]observedBlocker
@@ -152,6 +151,8 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 	if err := reader.readDetails(ctx, stored); err != nil {
 		return fail(err)
 	}
+	// All rows: the root of a stored row can be one that is not stored.
+	reader.nameAgentJobs(ctx, s.jobs, rows)
 	sessions := make([]sessionhistory.Session, len(sampled))
 	for i := range sampled {
 		sessions[i] = sampled[i].session()
@@ -345,7 +346,7 @@ func (s *sampledSession) blockedFor() time.Duration {
 	return s.row.wait.time
 }
 
-// session returns the row to store. Call it after readDetails.
+// session returns the row to store. Call it after readDetails and nameAgentJobs.
 func (s *sampledSession) session() sessionhistory.Session {
 	row := s.row
 	session := sessionhistory.Session{

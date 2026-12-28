@@ -2426,7 +2426,8 @@ modules:
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
             - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
-              A sample counts at most the longest wait that it finds, so a short block does not count as 10 seconds.
+              A sample counts at most the longest wait that it or the sample before it found, so a short block does not count
+              as 10 seconds.
               Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
@@ -2437,7 +2438,9 @@ modules:
             and a threshold or filter change that was reversed during an outage can go undetected.
 
             To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
-            row. It opens [Session History](#session-history), which is also in the Logs tab.
+            row. It opens [Session History](#session-history), which is also in the Logs tab. The action filters by the session
+            number, application and host of the blocker, so it includes an earlier session that had the same three. For a blocker
+            without a session, it lists only the sessions directly behind it, not those that wait for them.
           parameters:
             - id: server
               name: Server
