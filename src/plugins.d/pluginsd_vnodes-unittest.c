@@ -490,12 +490,14 @@ static void vnode_test_parent_call(struct sender_state *s, const char *transacti
 }
 
 static bool vnode_test_queued_upstream(struct sender_state *s, const char *txt) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
     char *chunk = NULL;
     stream_sender_lock(s);
     size_t len = stream_circular_buffer_get_unsafe(s->scb, &chunk);
-    bool found = len && memmem(chunk, len, txt, strlen(txt)) != NULL;
+    if(len)
+        buffer_fast_strcat(wb, chunk, len); // the queued data are not NUL-terminated
     stream_sender_unlock(s);
-    return found;
+    return strstr(buffer_tostring(wb), txt) != NULL;
 }
 
 // The parser that owns the pending function calls of a vnode outlives the vnode: a call of the parent
