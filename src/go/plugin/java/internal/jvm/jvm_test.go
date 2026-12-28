@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,10 +30,15 @@ func TestInspect(t *testing.T) {
 		}
 		return &p
 	}
-	unnamed := func(p *jvm.Process) { p.JAR, p.Application.Name = "", "" }
-	credentials := func(uid, gid uint32) func(*jvm.Process) {
-		return func(p *jvm.Process) { p.UID, p.GID = uid, gid }
+	unnamed := func(p *jvm.Process) { p.JAR, p.Application.Name, p.Monitorable = "", "", false }
+	never := func(p *jvm.Process) { p.Monitorable = false }
+	aged := func(age time.Duration) func(*jvm.Process) {
+		return func(p *jvm.Process) { p.Age = age }
 	}
+	credentials := func(uid, gid uint32) func(*jvm.Process) {
+		return func(p *jvm.Process) { p.UID, p.GID, p.Monitorable = uid, gid, false }
+	}
+	const tick = 10 * time.Millisecond
 
 	tests := map[string]struct {
 		change  func(r fakeproc.Root)
@@ -64,8 +70,16 @@ func TestInspect(t *testing.T) {
 			wantErr: procfs.ErrExited,
 		},
 		"starting": {
-			change: func(r fakeproc.Root) { r.Write("uptime", "133.44 0.00\n") },
-			want:   refused("Waiting for JVM startup"),
+			change: func(r fakeproc.Root) { r.SetAge(fakeproc.JVMAge - tick) },
+			want:   refused("Waiting for JVM startup", aged(fakeproc.JVMAge-tick)),
+		},
+		"started after the uptime was read": {
+			change: func(r fakeproc.Root) { r.SetAge(-tick) },
+			want:   refused("Waiting for JVM startup", aged(0)),
+		},
+		"unknown uptime": {
+			change: func(r fakeproc.Root) { r.Write("uptime", "broken") },
+			want:   refused("Waiting for JVM startup", aged(0)),
 		},
 		"refused launch": {
 			change: func(r fakeproc.Root) {
@@ -87,13 +101,30 @@ func TestInspect(t *testing.T) {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", strings.Replace(fakeproc.Status(1001, 1002), "\t42\n", "\t42\t1\n", 1))
 			},
-			want: refused("Different pid namespace is unsupported"),
+			want: refused("Different pid namespace is unsupported", never),
+		},
+		"different user namespace": {
+			change: func(r fakeproc.Root) {
+				r.WriteOf(orders.PID, "uid_map", "         0     100000      65536\n")
+			},
+			want: refused("Different user namespace is unsupported", never),
+		},
+		"user namespace without IDs": {
+			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "uid_map", "") },
+			want:   refused("Different user namespace is unsupported", never),
+		},
+		"kernel without user namespaces": {
+			change: func(r fakeproc.Root) {
+				require.NoError(t, os.Remove(filepath.Join(r.Dir, "self/uid_map")))
+				require.NoError(t, os.Remove(procfs.Path(r.Dir, orders.PID, "uid_map")))
+			},
+			want: &orders,
 		},
 		"mixed credentials": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", "Uid: 0 1001 0 1001\nGid: 1002 1002 1002 1002\nNSpid: 42\n")
 			},
-			want: refused("Mixed process credentials are unsupported"),
+			want: refused("Mixed process credentials are unsupported", never),
 		},
 		"root user": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "status", fakeproc.Status(0, 0)) },
@@ -133,6 +164,9 @@ func TestApplication(t *testing.T) {
 		"no local name":      {jar: "orders.jar", cgroup: session, passwd: "root:x:0:0::/:/bin/sh\n", want: jvm.Application{Name: "orders", Account: "1001"}},
 		"JAR named java":     {jar: "java.jar", cgroup: service, want: jvm.Application{Name: "java", Service: "shop"}},
 		"JAR of only a name": {jar: "-1.4.jar", cgroup: service, want: jvm.Application{Name: "-1.4", Service: "shop"}},
+		"suffix twice":       {jar: "orders.jar.jar", cgroup: service, want: jvm.Application{Name: "orders", Service: "shop"}},
+		"suffix and version": {jar: "orders.jar-1.4.jar", cgroup: service, want: jvm.Application{Name: "orders", Service: "shop"}},
+		"number and version": {jar: "orders-1-2.0.jar", cgroup: service, want: jvm.Application{Name: "orders-1", Service: "shop"}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -222,6 +256,20 @@ func TestListHiddenProcesses(t *testing.T) {
 	r.Remove(1)
 	_, err := jvm.List(t.Context(), r.Dir)
 	require.ErrorIs(t, err, jvm.ErrHidden)
+}
+
+func TestListLimit(t *testing.T) {
+	r := fakeproc.New(t)
+	for i := range 2048 {
+		r.Add(fakeproc.JVM(fakeproc.PID+i, 1001, "orders.jar"))
+	}
+	got, err := jvm.List(t.Context(), r.Dir)
+	require.NoError(t, err)
+	require.Len(t, got, 2048)
+
+	r.Add(fakeproc.JVM(fakeproc.PID+2048, 1001, "orders.jar"))
+	_, err = jvm.List(t.Context(), r.Dir)
+	require.ErrorIs(t, err, jvm.ErrTooMany)
 }
 
 func TestHasAgentThread(t *testing.T) {

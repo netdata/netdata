@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -19,6 +20,12 @@ import (
 
 // PID exceeds the kernel's maximum, so no real process can have it.
 const PID = 1 << 23
+
+// startTime is when every fake JVM starts, in ticks of 10 ms.
+const startTime = 12345
+
+// JVMAge is the age of the fake JVMs. Younger ones are not eligible.
+const JVMAge = 10 * time.Second
 
 // Root is a procfs directory of a host without JVMs.
 type Root struct {
@@ -32,14 +39,17 @@ func New(t testing.TB) Root {
 		t:   t,
 		Dir: t.TempDir(),
 	}
-	// JVMs that started before tick 12346 are old enough to be eligible.
-	r.Write("uptime", "133.45 0.00\n")
+	r.SetAge(JVMAge)
 	r.Write("1/stat", Stat("systemd", "S", 1))
 	r.Write("1/comm", "systemd\n")
 	r.Write("self/status", Status(990, 990))
+	r.Write("self/uid_map", userIDs)
 	r.Write(accountFile, "root:x:0:0:root:/root:/bin/bash\n")
 	return r
 }
+
+// userIDs is the user namespace of a host.
+const userIDs = "         0          0 4294967295\n"
 
 // The local account file as the reading process sees it.
 const accountFile = "self/root/etc/passwd"
@@ -51,7 +61,7 @@ func JVM(pid int, uid uint32, jar string) jvm.Process {
 	return jvm.Process{
 		ID: procfs.ID{
 			PID:       pid,
-			StartTime: 12345,
+			StartTime: startTime,
 		},
 		UID: uid,
 		GID: uid + 1,
@@ -60,8 +70,17 @@ func JVM(pid int, uid uint32, jar string) jvm.Process {
 			Name:    name,
 			Service: name,
 		},
-		Eligible: true,
+		Age:         JVMAge,
+		Monitorable: true,
+		Eligible:    true,
 	}
+}
+
+// SetAge changes the age of all fake JVMs.
+func (r Root) SetAge(age time.Duration) {
+	r.t.Helper()
+	uptime := startTime*10*time.Millisecond + age
+	r.Write("uptime", fmt.Sprintf("%.2f 0.00\n", uptime.Seconds()))
 }
 
 // Add writes the entries of an eligible JVM.
@@ -71,6 +90,7 @@ func (r Root) Add(p jvm.Process) {
 	r.WriteOf(p.PID, "cmdline", "/usr/bin/java\x00-jar\x00/private/"+p.JAR+"\x00--password=not-returned\x00")
 	r.WriteOf(p.PID, "stat", Stat("java", "S", p.StartTime))
 	r.WriteOf(p.PID, "status", Status(p.UID, p.GID))
+	r.WriteOf(p.PID, "uid_map", userIDs)
 	r.WriteOf(p.PID, "task/1/comm", "java\n")
 	if p.Application.Service != "" {
 		r.WriteOf(p.PID, "cgroup", "0::/system.slice/"+p.Application.Service+".service\n")

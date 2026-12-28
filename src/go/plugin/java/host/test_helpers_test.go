@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -33,6 +34,15 @@ func applicationOf(jar string) jvm.Application {
 	return fakeproc.JVM(fakeproc.PID, fakehost.Account, jar).Application
 }
 
+// discoveryRecorder stands in for the discovery.
+type discoveryRecorder struct{ lists [][]jvm.Process }
+
+func (r *discoveryRecorder) Listed(processes []jvm.Process) { r.lists = append(r.lists, processes) }
+
+func (r *discoveryRecorder) WhyNoJob(app, holder jvm.Application) string {
+	return fmt.Sprintf("no job for %s, held by %q", app.JobName(), holder.Name)
+}
+
 func newHost(t *testing.T) (*fakehost.Host, *Host) {
 	t.Helper()
 	f := fakehost.New(t)
@@ -44,7 +54,7 @@ func newHost(t *testing.T) (*fakehost.Host, *Host) {
 		Listen:        f.Listen,
 		NewPeerLookup: f.NewPeerLookup,
 		Attach:        f.Attach,
-	})
+	}, new(discoveryRecorder))
 }
 
 // enroll registers a job without a receiver, so that a test takes every step.

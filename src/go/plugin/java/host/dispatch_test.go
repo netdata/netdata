@@ -85,7 +85,8 @@ func TestRefusedLoadIsNotRepeated(t *testing.T) {
 	f.JVM.StartTime--
 	f.Proc.Add(f.JVM)
 	h.refresh(t.Context())
-	require.Equal(t, []jvm.Process{f.JVM}, h.pending)
+	require.Len(t, h.pending, 1)
+	require.Equal(t, f.JVM.ID, h.pending[0].ID)
 	require.Empty(t, reg.tried)
 }
 

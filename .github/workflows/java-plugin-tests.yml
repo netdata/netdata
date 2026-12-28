@@ -19,6 +19,7 @@ on:
       - 'src/go/cmd/java*/**'
       - 'src/go/go.mod'
       - 'src/go/go.sum'
+      - 'src/go/plugin/agent/discovery/sd/**'
       - 'src/go/plugin/framework/jobruntime/**'
       - 'src/go/plugin/java/**'
 permissions:
@@ -59,7 +60,7 @@ jobs:
             -DENABLE_PLUGIN_SCRIPTS=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
             -DENABLE_DBENGINE=OFF -DENABLE_BUNDLED_SQLITE=ON -DUSE_LTO=OFF -DENABLE_LOG2JOURNAL=OFF
           cmake --build build --parallel 4 --target ndsudo java-plugin
-      - name: Verify the staged source install without a Java job
+      - name: Verify that the staged source install loads no agent
         run: |
           DESTDIR="$PWD/stage" cmake --install build --component plugin-java
           prefix="$PWD/stage/opt/netdata"
@@ -76,11 +77,14 @@ jobs:
           "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
           stock="$prefix/usr/lib/netdata/conf.d"
           test ! -e "$prefix/etc/netdata/java.conf"
-          test ! -e "$prefix/etc/netdata/java/java.conf"
+          test ! -e "$prefix/etc/netdata/java"
           cmp src/go/plugin/java/config/java.conf "$stock/java.conf"
           # The stock file has only commented examples.
           test -s "$stock/java/java.conf"
           if grep -vE '^(#|$)' "$stock/java/java.conf"; then exit 1; fi
+          cmp src/go/plugin/java/config/java/sd/jvm.conf "$stock/java/sd/jvm.conf"
+          test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load" "never" }}$')" -eq 1
+          test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load"')" -eq 1
       - name: Test the Attach client and the agent extension
         run: |
           bundle="$PWD/build/java-bundle"

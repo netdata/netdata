@@ -56,6 +56,16 @@ func LocalSystem() System {
 	}
 }
 
+// Discovery offers one job for each application. The host part calls it, never the
+// other way round.
+type Discovery interface {
+	// Listed takes every complete list. No JVM is loaded before it returns.
+	Listed([]jvm.Process)
+	// WhyNoJob tells why an application has no running job, and what to do about it.
+	// The holder is another application whose running job has the same name, if any.
+	WhyNoJob(app, holder jvm.Application) string
+}
+
 // errNotListed is the state before the first list.
 var errNotListed = errors.New("Java applications are not listed yet, try again in a moment")
 
@@ -65,8 +75,9 @@ var errNotListed = errors.New("Java applications are not listed yet, try again i
 //
 // Take the locks in the order of their fields.
 type Host struct {
-	log *logger.Logger
-	sys System
+	log       *logger.Logger
+	sys       System
+	discovery Discovery
 	// listNow requests a list before the next one is due.
 	listNow chan struct{}
 	// stopped is closed when Run ends without a request.
@@ -103,13 +114,14 @@ type Host struct {
 	receiverErr error
 }
 
-func New(sys System) *Host {
+func New(sys System, discovery Discovery) *Host {
 	return &Host{
-		log:     logger.New().With("component", "java host"),
-		sys:     sys,
-		listNow: make(chan struct{}, 1),
-		stopped: make(chan struct{}),
-		queued:  make(chan struct{}, 1),
+		log:       logger.New().With("component", "java host"),
+		sys:       sys,
+		discovery: discovery,
+		listNow:   make(chan struct{}, 1),
+		stopped:   make(chan struct{}),
+		queued:    make(chan struct{}, 1),
 
 		registrations: make(map[jvm.Application]*Registration),
 		listErr:       errNotListed,
