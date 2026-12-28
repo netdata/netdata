@@ -2529,22 +2529,26 @@ modules:
                 type: string
                 unit: ""
                 description: "Query text."
-              - name: Database
-                type: string
-                unit: ""
-                description: "Database that the sessions used when they ran the query."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
                 description: "Time that sessions ran or waited, added up: 5 sessions for 1 minute are 5 minutes. An estimate from 10-second samples."
-              - name: Share
-                type: float
-                unit: "%"
-                description: "Part of the total time of all rows."
               - name: Main Wait
                 type: string
                 unit: ""
                 description: "Wait type with the most time, or CPU."
+              - name: Main Blocker
+                type: string
+                unit: ""
+                description: "The root blocker that the sessions waited for the longest. Session numbers are reused."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database that the sessions used when they ran the query."
+              - name: Share
+                type: float
+                unit: "%"
+                description: "Part of the total time of all rows."
               - name: Lock
                 type: duration
                 unit: "milliseconds"
@@ -2565,10 +2569,6 @@ modules:
                 type: string
                 unit: ""
                 description: "Application with the most time in this query."
-              - name: Main Blocker
-                type: string
-                unit: ""
-                description: "The root blocker that the sessions waited for the longest. Session numbers are reused."
               - name: Seen In
                 type: string
                 unit: ""

@@ -326,7 +326,8 @@ func (r queryWaitsRequest) sessionsOf(row *waitRow) map[string]string {
 	return fields
 }
 
-// queryWaitsColumns are in display order: visible columns first.
+// queryWaitsColumns are in display order: visible columns first. A small screen has room for the first ones only, so
+// those tell what the sessions waited for, and who blocked them.
 func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 	column := func(meta funcapi.ColumnMeta, visible bool, value func(*waitRow) any) valueColumn[*waitRow] {
 		meta.Visible = visible
@@ -357,9 +358,36 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 		name = column(textColumnMeta(view.name, view.help), true, func(row *waitRow) any { return row.name })
 	}
 	name.Sticky = true
+
+	total := durationColumnMeta(
+		"Total Time",
+		"Time that sessions ran or waited, added up: 5 sessions for 1 minute are 5 minutes. An estimate from 10-second samples.",
+	)
+	total.Summary = funcapi.FieldSummarySum
 	columns := []valueColumn[*waitRow]{
 		name,
+		column(total, true, func(row *waitRow) any {
+			if row.line == nil {
+				return nil
+			}
+			return row.line.total.Milliseconds()
+		}),
 	}
+	if view.id != queryWaitsByWaitType {
+		columns = append(columns, column(
+			textColumnMeta("Main Wait", "Wait type with the most time, or CPU"),
+			true,
+			func(row *waitRow) any { return optional(row.mainWait) },
+		))
+	}
+	columns = append(columns, column(
+		textColumnMeta(
+			"Main Blocker",
+			"The root blocker that the sessions waited for the longest. Session numbers are reused.",
+		),
+		true,
+		func(row *waitRow) any { return optional(row.mainBlocker) },
+	))
 	if view.id == queryWaitsByQuery {
 		columns = append(columns, column(
 			textColumnMeta("Database", "Database that the sessions used when they ran the query"),
@@ -372,37 +400,16 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 			},
 		))
 	}
-
-	total := durationColumnMeta(
-		"Total Time",
-		"Time that sessions ran or waited, added up: 5 sessions for 1 minute are 5 minutes. An estimate from 10-second samples.",
-	)
-	total.Summary = funcapi.FieldSummarySum
 	share := countColumnMeta("Share", "Part of the total time of all rows")
 	share.Type, share.Units, share.DecimalPoints = funcapi.FieldTypeFloat, "%", 1
 	share.Summary = funcapi.FieldSummarySum
 	columns = append(columns,
-		column(total, true, func(row *waitRow) any {
-			if row.line == nil {
-				return nil
-			}
-			return row.line.total.Milliseconds()
-		}),
 		column(share, true, func(row *waitRow) any {
 			if row.line == nil {
 				return nil
 			}
 			return 100 * row.share
 		}),
-	)
-	if view.id != queryWaitsByWaitType {
-		columns = append(columns, column(
-			textColumnMeta("Main Wait", "Wait type with the most time, or CPU"),
-			true,
-			func(row *waitRow) any { return optional(row.mainWait) },
-		))
-	}
-	columns = append(columns,
 		spent("Lock", "Waited for a lock that another session holds", true, waitcategory.ActivityLock),
 		spent("CPU", "Ran, or waited for a CPU", true, waitcategory.ActivityCPU),
 		spent(
@@ -442,14 +449,6 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 	note.Wrap = true
 	columns = append(
 		columns,
-		column(
-			textColumnMeta(
-				"Main Blocker",
-				"The root blocker that the sessions waited for the longest. Session numbers are reused.",
-			),
-			true,
-			func(row *waitRow) any { return optional(row.mainBlocker) },
-		),
 		column(seenIn, true, func(row *waitRow) any { return optional(row.seenIn) }),
 		column(note, true, func(row *waitRow) any { return optional(row.note) }),
 

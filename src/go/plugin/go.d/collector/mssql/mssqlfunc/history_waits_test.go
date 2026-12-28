@@ -141,8 +141,8 @@ func TestQueryWaits(t *testing.T) {
 	h.sample(90, 120, 0)
 
 	columns := []string{
-		"Query", "Database", "Total Time", "Share", "Main Wait", "Lock", "CPU", "Disk", "Other", "Main Application",
-		"Main Blocker", "Seen In",
+		"Query", "Total Time", "Main Wait", "Main Blocker", "Database", "Share", "Lock", "CPU", "Disk", "Other",
+		"Main Application", "Seen In",
 	}
 	const seconds = 1000
 	response := h.call(0, 120, nil)
@@ -152,22 +152,22 @@ func TestQueryWaits(t *testing.T) {
 	assert.Equal(t, [][]any{
 		{"Not recorded", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
 		{
-			"SELECT 0x01", "Shop", int64(40 * seconds), 40.0, "LCK_M_S", int64(30 * seconds), int64(10 * seconds), int64(0),
-			int64(0), "Checkout", "Session 63 (Management Studio)", "2 of 7 samples",
+			"SELECT 0x01", int64(40 * seconds), "LCK_M_S", "Session 63 (Management Studio)", "Shop", 40.0,
+			int64(30 * seconds), int64(10 * seconds), int64(0), int64(0), "Checkout", "2 of 7 samples",
 		},
 		{
-			"SELECT 0x03", "Shop", int64(10 * seconds), 10.0, "PAGEIOLATCH_SH", int64(0), int64(0), int64(10 * seconds),
-			int64(0), "Reports", nil, "1 of 7 samples",
+			"SELECT 0x03", int64(10 * seconds), "PAGEIOLATCH_SH", nil, "Shop", 10.0,
+			int64(0), int64(0), int64(10 * seconds), int64(0), "Reports", "1 of 7 samples",
 		},
 		{
-			"SELECT 0x01", "Test", int64(10 * seconds), 10.0, "ASYNC_NETWORK_IO", int64(0), int64(0), int64(0),
-			int64(10 * seconds), "Checkout", nil, "1 of 7 samples",
+			"SELECT 0x01", int64(10 * seconds), "ASYNC_NETWORK_IO", nil, "Test", 10.0,
+			int64(0), int64(0), int64(0), int64(10 * seconds), "Checkout", "1 of 7 samples",
 		},
 		{
-			"BACKUP DATABASE", "master", int64(10 * seconds), 10.0, "BACKUPIO", int64(0), int64(0), int64(10 * seconds),
-			int64(0), "Agent job", nil, "1 of 7 samples",
+			"BACKUP DATABASE", int64(10 * seconds), "BACKUPIO", nil, "master", 10.0,
+			int64(0), int64(0), int64(10 * seconds), int64(0), "Agent job", "1 of 7 samples",
 		},
-		{"[not stored]", nil, int64(30 * seconds), 30.0, nil, nil, nil, nil, nil, nil, nil, "1 of 7 samples"},
+		{"[not stored]", int64(30 * seconds), nil, nil, nil, 30.0, nil, nil, nil, nil, nil, "1 of 7 samples"},
 	}, tableRows(t, response, columns...))
 	notes := tableRows(t, response, "Note")
 	assert.Contains(t, notes[0][0], "Nothing is stored for this time")
