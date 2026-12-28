@@ -144,8 +144,8 @@ modules:
               Open **Java applications** in Live and show the **Details** column. For an application without a
               job, it contains the job name and the values of all options. Copy them exactly.
 
-              Netdata knows the name of applications that run as `java -jar <file>`. If the table shows the
-              application as `java`, the JAR file is not known and no job can monitor it.
+              Netdata knows the name of applications that run as `java -jar <file>`. If the **JAR file** column is
+              empty, the file is not known and no job can monitor the application.
       configuration:
         file:
           name: java/java.conf

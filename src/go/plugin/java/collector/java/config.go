@@ -51,8 +51,9 @@ func (c Config) validate() error {
 		return errors.New("service is required, or account for an application outside a systemd service")
 	case c.Service != "" && c.Account != "":
 		return errors.New("set either service or account, not both")
-	// A job with these values would run without ever finding a JVM. A version is no
-	// reason to refuse, because the name of orders-1-2.0.jar is orders-1.
+	// A job with the name of a file or unit would run without finding a JVM. The hint
+	// matters more than files such as orders.jar.jar, whose name does end in ".jar".
+	// A version is no reason to refuse, because the name of orders-1-2.0.jar is orders-1.
 	case strings.HasSuffix(c.Application, ".jar"):
 		return errors.New(`application must be the JAR file name without ".jar" and version, ` +
 			`such as "orders" for "orders-1.4.jar"`)
