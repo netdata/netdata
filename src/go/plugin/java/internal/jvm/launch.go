@@ -54,7 +54,7 @@ func parseLaunch(cmdline []byte) (jar, refusal string) {
 // jarName returns an empty string for a path that is not a usable JAR.
 func jarName(path string) string {
 	name := filepath.Base(path)
-	if strings.HasPrefix(path, "@") || !ValidJAR(name) {
+	if strings.HasPrefix(path, "@") || !ValidJAR(name) || applicationName(name) == "" {
 		return ""
 	}
 	return name

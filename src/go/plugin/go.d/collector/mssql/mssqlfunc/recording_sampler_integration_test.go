@@ -76,6 +76,7 @@ WHERE session_id = @id AND blocking_session_id <> session_id AND wait_type LIKE 
 			assert.Equal(t, want.role, s.Role, app)
 			assert.Equal(t, want.blockedBy, s.BlockedBy, app)
 			assert.Equal(t, "Lock", s.WaitCategory, app)
+			assert.Equal(t, sessions[0].BlockerID(), s.RootBlocker, app)
 			require.NotNil(t, s.Root, app)
 			assert.Equal(t, root.id, s.Root.Session, app)
 			assert.Equal(t, "root", s.Root.Application, app)

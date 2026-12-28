@@ -60,7 +60,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			}
 			assert.Equal(t, want, row)
 			withdraw()
-			want.Status, want.Detail, want.Job = statusNotMonitored, detailNoJob(checkout), ""
+			want.Status, want.Detail, want.Job = statusNotMonitored, `no job for checkout@checkout, held by ""`, ""
 			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
 
 			register(t, h, checkout, LoadRuntime)

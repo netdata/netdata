@@ -770,7 +770,7 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 		t.Helper()
 		got := make(map[string][]string)
 		for label, response := range follow("Sessions", selections) {
-			got[label] = storedSessions(t, response)
+			got[label], _ = storedSessions(t, response)
 		}
 		return got
 	}
@@ -936,7 +936,7 @@ func TestQueryWaits_SessionsOfRow(t *testing.T) {
 		require.Equal(t, sessionHistoryMethodID, method)
 		key := fmt.Sprint(selected)
 		if _, ok := opened[key]; !ok {
-			opened[key] = storedSessions(t, h.callMethod(method, 0, 60, selected))
+			opened[key], _ = storedSessions(t, h.callMethod(method, 0, 60, selected))
 		}
 		return opened[key]
 	}

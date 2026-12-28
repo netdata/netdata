@@ -69,7 +69,7 @@ func (h *historyLab) blockers(t *testing.T, from time.Time) []*blockerLine {
 	require.NoError(t, err)
 	var blockers []*blockerLine
 	for _, line := range lines {
-		if line.note == "" {
+		if line.head != "" {
 			blockers = append(blockers, line)
 		}
 	}
@@ -289,6 +289,13 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.blocked_process_report
 		assert.Equal(t, sessionhistory.GapIncomplete, filtered[0].Result)
 		assert.Equal(t, "the event session has a filter for the reports", filtered[0].Reason)
 
+		require.NoError(t, h.stream.Flush(t.Context()))
+		require.NoError(t, IdentifyBlockers([]GapFill{fill}, h.stream.Heads(t.Context(), gap.From)))
+		top = fill.Samples[len(fill.Samples)-1].Sessions[0]
+		assert.False(t, top.LoginTime.IsZero(), "from the samples around the gap")
+		assert.Equal(t, []string{sessionhistory.RootBlockerSelf, top.BlockerID(), top.BlockerID()}, []string{
+			last.Sessions[0].RootBlocker, last.Sessions[1].RootBlocker, last.Sessions[2].RootBlocker,
+		})
 		for _, sample := range fill.Samples {
 			require.NoError(t, h.stream.AddSample(t.Context(), sample.Sample, sample.Sessions))
 		}

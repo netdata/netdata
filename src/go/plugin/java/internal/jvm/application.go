@@ -3,17 +3,20 @@
 package jvm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Application identifies one Java application of this host with all its replicas
 // and versions. One job monitors one application. JVMs belong to the same
 // application only when all fields are equal.
 type Application struct {
-	// Name is the JAR file name without ".jar" and version. It is empty when the
-	// JAR is not known.
+	// Name is the JAR file name without ".jar" and version, and never ends in ".jar".
+	// It is empty when the JAR is not known.
 	Name string
 	// Service is the systemd service without ".service" and instance. Outside a
 	// service it is empty, and Account names the owner of the process instead.
@@ -24,9 +27,41 @@ type Application struct {
 // JobName returns the only name that the job of this application can have.
 func (a Application) JobName() string {
 	if a.Service != "" {
-		return jobNamePart(a.Name) + "@" + jobNamePart(a.Service)
+		return boundJobName(jobNamePart(a.Name) + "@" + jobNamePart(a.Service))
 	}
-	return jobNamePart(a.Name) + "@~" + jobNamePart(a.Account)
+	return boundJobName(jobNamePart(a.Name) + "@~" + jobNamePart(a.Account))
+}
+
+// maxJobName bounds a job name as the Agent encodes it. The Agent saves a job in a
+// file with this name, "java:collector:java:" in front and ".dyncfg" at the end.
+// A file name has up to 255 bytes, and the encoding makes 33 of these two.
+const maxJobName = 200
+
+// boundJobName replaces the end of a longer name with a hash of the whole name.
+func boundJobName(name string) string {
+	const hashSize = 8
+	end := maxJobName - len("_") - 2*hashSize
+	size, cut := 0, 0
+	for i, r := range name {
+		if size <= end {
+			cut = i
+		}
+		size += encodedSize(r)
+	}
+	if size <= maxJobName {
+		return name
+	}
+	hash := sha256.Sum256([]byte(name))
+	return name[:cut] + "_" + hex.EncodeToString(hash[:hashSize])
+}
+
+// encodedSize is what one character takes in the file name. The Agent encodes each
+// byte outside ASCII with three characters, and nothing else that a job name has.
+func encodedSize(r rune) int {
+	if r < utf8.RuneSelf {
+		return 1
+	}
+	return 3 * utf8.RuneLen(r)
 }
 
 // jobNamePart replaces what job names cannot contain, the separators of the
@@ -55,6 +90,15 @@ var (
 
 // The last three name archives that contain an application with its libraries.
 const qualifierWords = `(alpha|beta|build|cr|m|rc|sr)\.?\d+|alpha|beta|build|final|ga|rc|release|snapshot|all|boot|exec`
+
+// applicationName returns the name of the application in a JAR.
+func applicationName(jar string) string {
+	name := jar
+	for strings.HasSuffix(name, jarSuffix) {
+		name = withoutVersion(strings.TrimSuffix(name, jarSuffix))
+	}
+	return name
+}
 
 // withoutVersion removes the version from the end of a JAR name. In doubt the name
 // stays as it is. A remaining version costs a new job per release, but a part

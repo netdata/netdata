@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -30,6 +31,10 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 	for _, reg := range h.registrations {
 		maps.Copy(exports, reg.exports(now))
 	}
+	holders := make(map[string]jvm.Application, len(h.registrations))
+	for app := range h.registrations {
+		holders[app.JobName()] = app
+	}
 	rows := make([]javafunc.Application, 0, len(h.targets))
 	for id, t := range h.targets {
 		instance := id.String()
@@ -49,8 +54,10 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 			Restart:    a.mayBeLoaded,
 			Detail:     a.detail,
 		}
-		if h.registrations[t.Application] != nil {
-			row.Job = t.Application.JobName()
+		if job := t.Application.JobName(); h.registrations[t.Application] != nil {
+			row.Job = job
+		} else if a.status == statusNotMonitored {
+			row.Detail = h.discovery.WhyNoJob(t.Application, holders[job])
 		}
 		if !app.LastSeen.IsZero() {
 			row.LastSample = app.LastSeen.UTC().Format(time.RFC3339)

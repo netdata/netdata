@@ -8,11 +8,14 @@ package jvm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
@@ -34,16 +37,18 @@ const (
 	maxCmdline = 64 << 10
 )
 
-const (
-	// The launcher needs time to open the application JAR before the only load attempt.
-	// Age does not imply that the application is idle.
-	startupSeconds = 10
-	// Linux x86-64 reports start times in USER_HZ.
-	ticksPerSecond = 100
-)
+// The launcher needs time to open the application JAR before the only load attempt.
+// Age does not imply that the application is idle.
+const startupAge = 10 * time.Second
+
+// tick is the unit of start times. Linux x86-64 reports them in USER_HZ.
+const tick = time.Second / 100
 
 // ErrHidden reports a procfs that hides the processes of other accounts.
 var ErrHidden = errors.New("the Netdata account cannot see other processes, /proc is mounted with hidepid")
+
+// ErrTooMany reports a host with more JVMs than one list can have.
+var ErrTooMany = fmt.Errorf("more than %d Java processes", maxProcesses)
 
 // Process is one JVM.
 type Process struct {
@@ -53,6 +58,11 @@ type Process struct {
 	// JAR is the file name of the application, or empty when it is not known.
 	JAR         string
 	Application Application
+	// Age is how long the process has been running. It is 0 when that is not known.
+	Age time.Duration
+	// Monitorable is set when Netdata could monitor the application, now or after a
+	// restart with another launch.
+	Monitorable bool
 	// Eligible is unset with a Reason when the agent must not be loaded.
 	Eligible bool
 	Reason   string
@@ -67,7 +77,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 	if _, err := os.ReadFile(procfs.Path(procRoot, 1, "stat")); err != nil {
 		return nil, ErrHidden
 	}
-	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
+	own, err := ownNamespaces(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -94,12 +104,12 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 			if err != nil || pid <= 0 {
 				continue
 			}
-			p, err := inspect(procRoot, pid, own.PIDNamespaces, &accounts)
+			p, err := inspect(procRoot, pid, own, &accounts)
 			if err != nil || p == nil {
 				continue
 			}
 			if len(processes) == maxProcesses {
-				return nil, errors.New("more than 2048 Java processes")
+				return nil, ErrTooMany
 			}
 			processes = append(processes, *p)
 		}
@@ -108,14 +118,14 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 
 // Inspect returns nil for processes other than application JVMs.
 func Inspect(procRoot string, pid int) (*Process, error) {
-	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
+	own, err := ownNamespaces(procRoot)
 	if err != nil {
 		return nil, err
 	}
-	return inspect(procRoot, pid, own.PIDNamespaces, &accountNames{procRoot: procRoot})
+	return inspect(procRoot, pid, own, &accountNames{procRoot: procRoot})
 }
 
-func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames) (*Process, error) {
+func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (*Process, error) {
 	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
 	if err != nil {
 		return nil, err
@@ -138,6 +148,10 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 	if err != nil {
 		return nil, err
 	}
+	process := namespaces{
+		pid:  status.PIDNamespaces,
+		user: userNamespace(procfs.Path(procRoot, pid, "")),
+	}
 	jar, launchRefusal := parseLaunch(cmdline)
 	application, err := identify(procRoot, pid, status.UID, jar, accounts)
 	if err != nil {
@@ -150,6 +164,7 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 		return nil, err
 	}
 
+	ownerRefusal := refuseOwner(status, process, own)
 	p := &Process{
 		ID: procfs.ID{
 			PID:       pid,
@@ -159,21 +174,15 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 		GID:         status.GID,
 		JAR:         jar,
 		Application: application,
+		Age:         age(procRoot, start),
+		Monitorable: ownerRefusal == "" && application.Name != "",
 	}
 	switch {
-	// The helper finds other kinds of isolation before a load. Here, that would
-	// need privileges or files that the process can fill, such as mountinfo.
-	case status.PIDNamespaces != ownPIDNamespaces:
-		p.Reason = "Different pid namespace is unsupported"
-	case status.Mixed:
-		p.Reason = "Mixed process credentials are unsupported"
-	case p.UID == 0:
-		p.Reason = "Root-owned JVMs are unsupported"
-	case p.GID == 0:
-		p.Reason = "Root group JVMs are unsupported"
+	case ownerRefusal != "":
+		p.Reason = ownerRefusal
 	case launchRefusal != "":
 		p.Reason = launchRefusal
-	case !startupComplete(procRoot, start):
+	case p.Age < startupAge:
 		p.Reason = ReasonStarting
 	default:
 		p.Eligible = true
@@ -181,9 +190,56 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 	return p, nil
 }
 
+// namespaces tells namespaces apart without privileges.
+type namespaces struct {
+	pid  int
+	user string
+}
+
+func ownNamespaces(procRoot string) (namespaces, error) {
+	self := filepath.Join(procRoot, "self")
+	status, err := procfs.ReadStatus(self)
+	return namespaces{
+		pid:  status.PIDNamespaces,
+		user: userNamespace(self),
+	}, err
+}
+
+// userNamespace returns the user IDs of the namespace. Only root can give another
+// namespace all IDs of the host. The file is missing when the kernel has no user
+// namespaces, and it has at most 340 lines.
+func userNamespace(process string) string {
+	const maxSize = 340 * len("4294967295 4294967295 4294967295\n")
+	ids, _ := procfs.ReadBounded(filepath.Join(process, "uid_map"), int64(maxSize))
+	return string(ids)
+}
+
+// refuseOwner explains why the owner of the process rules out a load. The helper
+// finds other kinds of isolation before a load. Here, that would need privileges or
+// files that the process can fill, such as mountinfo.
+//
+// In a user namespace, one account can own processes with the IDs of many. Without
+// this check, such an account would get past every limit per account.
+func refuseOwner(status procfs.Status, process, own namespaces) string {
+	switch {
+	case process.pid != own.pid:
+		return "Different pid namespace is unsupported"
+	case process.user != own.user:
+		return "Different user namespace is unsupported"
+	case status.Mixed:
+		return "Mixed process credentials are unsupported"
+	case status.UID == 0:
+		return "Root-owned JVMs are unsupported"
+	case status.GID == 0:
+		return "Root group JVMs are unsupported"
+	default:
+		return ""
+	}
+}
+
 func identify(procRoot string, pid int, uid uint32, jar string, accounts *accountNames) (Application, error) {
 	app := Application{
-		Name: withoutVersion(strings.TrimSuffix(jar, jarSuffix)),
+		Name: applicationName(jar),
 	}
 	var err error
 	if app.Service, err = readService(procRoot, pid); err != nil {
@@ -195,14 +251,19 @@ func identify(procRoot string, pid int, uid uint32, jar string, accounts *accoun
 	return app, err
 }
 
-func startupComplete(procRoot string, start uint64) bool {
+// age returns how long a process has been running.
+func age(procRoot string, start uint64) time.Duration {
 	data, err := os.ReadFile(filepath.Join(procRoot, "uptime"))
 	if err != nil {
-		return false
+		return 0
 	}
 	uptime, _, _ := strings.Cut(string(data), " ")
 	seconds, err := strconv.ParseFloat(uptime, 64)
-	return err == nil && seconds >= float64(start)/ticksPerSecond+startupSeconds
+	if err != nil {
+		return 0
+	}
+	// Both have two decimals, which a float holds only roughly.
+	return max(0, time.Duration(math.Round(seconds*100))-time.Duration(start)) * tick
 }
 
 // HasAgentThread reports whether the JVM runs the Netdata extension. An

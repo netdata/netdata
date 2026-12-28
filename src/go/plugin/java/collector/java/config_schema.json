@@ -57,7 +57,7 @@
   "uiSchema": {
     "application": {
       "ui:placeholder": "orders",
-      "ui:help": "The **Java applications** table lists the JVMs of this host. Enable its **Details** column to see the job name and the exact values for an application without a job.\n\nThe name of the job follows from the fields: `<application>@<service>`, or `<application>@~<account>` without a service. In the job name, every character other than letters, digits and hyphens becomes `_`."
+      "ui:help": "Netdata creates the job of an application itself. If one is missing, the **Details** column of the **Java applications** table tells why.\n\nThe name of the job follows from the fields: `<application>@<service>`, or `<application>@~<account>` without a service. In the job name, every character other than letters, digits and hyphens becomes `_`. Netdata shortens very long names."
     },
     "service": {
       "ui:placeholder": "shop"

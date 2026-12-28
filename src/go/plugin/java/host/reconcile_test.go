@@ -149,7 +149,8 @@ func TestReusedPIDStartsAnew(t *testing.T) {
 	next.StartTime--
 	f.Proc.Add(next)
 	h.refresh(t.Context())
-	require.Equal(t, []jvm.Process{next}, h.pending)
+	require.Len(t, h.pending, 1)
+	require.Equal(t, next.ID, h.pending[0].ID)
 	require.Len(t, h.targets, 1)
 	require.Empty(t, reg.ingress.Instances())
 }
@@ -208,4 +209,30 @@ func TestLoadedPIDs(t *testing.T) {
 	f.Proc.Remove(1)
 	_, err = loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)
 	require.ErrorIs(t, err, jvm.ErrHidden)
+}
+
+func TestOnlyCompleteListsAreOffered(t *testing.T) {
+	f, h := newHost(t)
+	offered := h.discovery.(*discoveryRecorder)
+	require.NoError(t, h.Probe(t.Context()))
+	require.Empty(t, offered.lists, "a probe changes nothing")
+	require.ErrorIs(t, h.listErr, errNotListed)
+
+	h.refresh(t.Context())
+	require.Equal(t, [][]jvm.Process{{f.JVM}}, offered.lists)
+
+	h.refresh(canceled(t))
+	require.ErrorIs(t, h.Probe(canceled(t)), context.Canceled)
+	markers := h.sys.MarkerDir
+	h.sys.MarkerDir = f.Proc.Dir + "/uptime"
+	h.refresh(t.Context())
+	require.Error(t, h.Probe(t.Context()), "without the markers, the list of the host part fails, too")
+	h.sys.MarkerDir = markers
+	f.Proc.Remove(1)
+	h.refresh(t.Context())
+	require.ErrorIs(t, h.Probe(t.Context()), jvm.ErrHidden)
+	require.Len(t, offered.lists, 1)
+
+	close(h.stopped)
+	require.ErrorIs(t, h.Probe(t.Context()), ErrStopped)
 }

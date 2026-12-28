@@ -1,0 +1,92 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Java application discovery",
+    "description": "Creates one monitoring job for each Java application of this host.",
+    "type": "object",
+    "properties": {
+      "discoverer": {
+        "title": "Discoverer",
+        "description": "Where the applications come from.",
+        "type": "object",
+        "properties": {
+          "jvm": {
+            "title": "Running JVMs",
+            "description": "Applications that run on this host as `java -jar <name>.jar`. There is nothing to set.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "jvm"
+        ]
+      },
+      "services": {
+        "title": "Rules",
+        "description": "Use one rule for all applications. If several rules match an application, Netdata uses any one of them.",
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 1,
+        "items": {
+          "title": "Rule",
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "Rule ID",
+              "description": "Unique name of the rule for the logs.",
+              "type": "string"
+            },
+            "match": {
+              "title": "Match expression",
+              "description": "Go template that returns `true` for the applications of this rule.",
+              "type": "string"
+            },
+            "config_template": {
+              "title": "Config template",
+              "description": "Go template that creates the job. Only the value of `load` is a choice, `never` or `runtime`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "match",
+            "config_template"
+          ]
+        }
+      }
+    },
+    "required": [
+      "discoverer",
+      "services"
+    ]
+  },
+  "uiSchema": {
+    "discoverer": {
+      "jvm": {
+        "ui:help": "- An application gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has ended.\n- Netdata creates jobs for at most 100 applications of one account.\n- JVMs of root, in containers and with other launch commands get no job. The **Java applications** table shows them with the reason in the **Details** column."
+      }
+    },
+    "services": {
+      "ui:descriptionPosition": "top",
+      "ui:listFlavour": "list",
+      "ui:help": "A changed rule changes all jobs that nobody has edited. An edited job keeps its settings.\n\nChange the rule of the service discovery `jvm` instead of adding a second discovery. With two, the jobs can stay on `never`.",
+      "items": {
+        "id": {
+          "ui:placeholder": "application"
+        },
+        "match": {
+          "ui:widget": "textarea",
+          "ui:placeholder": "{{ true }}",
+          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.Application` | JAR file name without version and `.jar` |\n| `.Service` | systemd service that runs the application, without `.service` and instance |\n| `.Account` | Account that runs the application outside a systemd service |\n| `.Name` | The only name that the job can have |\n\n**Functions:** eq, ne, glob, match, and, or, not. For a regular expression, use `match \"re\" .Application \"^a\"`.\n\nAn application that does not match has no job. To keep its job without loading the agent, write the exception into the value of `load`, as the help of the config template shows."
+        },
+        "config_template": {
+          "ui:widget": "textarea",
+          "ui:options": {
+            "rows": 4
+          },
+          "ui:placeholder": "{{ job \"module\" \"java\" \"name\" .Name \"application\" .Application \"service\" .Service\n       \"account\" .Account \"load\" \"never\" }}",
+          "ui:help": "With `\"load\" \"never\"`, Netdata loads nothing. You opt in by editing the job of an application.\n\nTo load the agent into all applications except some, replace the last value:\n\n```\n\"load\" (glob .Application \"billing*\" \"ledger\" | ternary \"never\" \"runtime\")\n```\n\n- This includes applications that start later and that nobody has seen yet. The exceptions also apply to new versions.\n- Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and Netdata reports no error.\n- Netdata loads the agent into at most six JVMs of a host, whatever the rule says.\n\nKeep the `job` function and the other fields as they are. Applications choose their names themselves, and `job` handles every character in them safely."
+        }
+      }
+    }
+  }
+}

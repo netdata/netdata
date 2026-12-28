@@ -48,6 +48,7 @@ func TestParseLaunch(t *testing.T) {
 		"argument file":         {cmdline: "java\x00@options\x00-jar\x00orders.jar\x00", refusal: unsupportedLaunch},
 		"JAR in argument file":  {cmdline: "java\x00-jar\x00@orders.jar\x00", refusal: unsupportedLaunch},
 		"missing JAR":           {cmdline: "java\x00-jar\x00", refusal: unsupportedLaunch},
+		"JAR without a name":    {cmdline: "java\x00-jar\x00.jar.jar\x00", refusal: unsupportedLaunch},
 		"option behind -jar":    {cmdline: "java\x00-jar\x00-Xmx1g\x00orders.jar\x00", refusal: unsupportedLaunch},
 		"no arguments":          {cmdline: "java\x00", refusal: unsupportedLaunch},
 		"truncated":             {cmdline: "java\x00-jar\x00app.jar", refusal: incomplete},

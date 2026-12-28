@@ -3,7 +3,10 @@
 package jvm
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,6 +106,66 @@ func TestJobName(t *testing.T) {
 			job := confgroup.Config{"name": got}
 			job.ApplyDefaults(confgroup.Default{})
 			require.Equal(t, got, job.Name(), "a job in a file keeps this name")
+		})
+	}
+}
+
+// The Agent keeps an edited job in a file, whose name contains the encoded name of
+// the job.
+func TestLongJobName(t *testing.T) {
+	// The Agent encodes each byte outside ASCII, and of the rest only the colons.
+	fileName := func(job string) string {
+		var b strings.Builder
+		for _, c := range []byte("java:collector:java:" + job) {
+			if c == ':' || c >= utf8.RuneSelf {
+				fmt.Fprintf(&b, "%%%02X", c)
+				continue
+			}
+			b.WriteByte(c)
+		}
+		return b.String() + ".dyncfg"
+	}
+	const hash = `_[0-9a-f]{16}$`
+	service := func(name string) Application {
+		return Application{
+			Name:    name,
+			Service: "shop",
+		}
+	}
+	tests := map[string]struct {
+		app   Application
+		whole bool
+	}{
+		"longest whole":     {app: service(strings.Repeat("a", maxJobName-5)), whole: true},
+		"one more":          {app: service(strings.Repeat("a", maxJobName-4))},
+		"longest file name": {app: service(strings.Repeat("a", maxJAR-len(jarSuffix)))},
+		"long service": {app: Application{
+			Name:    "orders",
+			Service: strings.Repeat("s", 247),
+		}},
+		"both long": {app: Application{
+			Name:    strings.Repeat("a", 251),
+			Service: strings.Repeat("s", 247),
+		}},
+		"two bytes per letter": {app: service(strings.Repeat("é", 125))},
+		"longest with letters": {app: service(strings.Repeat("é", (maxJobName-5)/6) + "aaa"), whole: true},
+		"three bytes":          {app: service("a" + strings.Repeat("日", 83))},
+		"four bytes":           {app: service("aa" + strings.Repeat("𠀀", 62))},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := test.app.JobName()
+			require.NoError(t, dyncfg.JobNameRuleStrict(got))
+			require.True(t, utf8.ValidString(got))
+			require.LessOrEqual(t, len(fileName(got)), 255)
+			if test.whole {
+				require.Equal(t, test.app.Name+"@shop", got)
+				return
+			}
+			require.Regexp(t, hash, got)
+			require.Greater(t, len(fileName(got)), 215, "no more is cut than necessary")
+			test.app.Service += "2"
+			require.NotEqual(t, got, test.app.JobName(), "the end of a long name counts, too")
 		})
 	}
 }
