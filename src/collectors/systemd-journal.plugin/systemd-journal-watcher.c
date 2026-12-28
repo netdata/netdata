@@ -213,7 +213,7 @@ static void watch_directory_and_subdirectories(Watcher *watcher, int inotifyFd, 
     char real_path[PATH_MAX];
     if (realpath(basePath, real_path) == NULL) {
         // If realpath fails, try using the original path
-        strncpyz(real_path, basePath, sizeof(real_path));
+        strncpyz(real_path, basePath, sizeof(real_path) - 1);
     }
 
     nd_journal_directory_scan_recursively(NULL, dirs, real_path, 0);
