@@ -216,14 +216,14 @@ func (p *plugin) stop() {
 	select {
 	case err := <-ended:
 		require.NoError(p.t, err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		p.t.Fatalf("the plugin did not stop:\n%s", p.out.from(0))
 	}
 	require.NotRegexp(p.t, "CONFIG "+testTemplateID+`:\S+ status failed`, p.out.from(offset), "a normal end is no failure")
 	if p.parallel {
 		return
 	}
-	require.Eventually(p.t, func() bool { return javaGoroutines() == "" }, 5*time.Second, 5*time.Millisecond,
+	require.Eventually(p.t, func() bool { return javaGoroutines() == "" }, waitLimit, 5*time.Millisecond,
 		"goroutines are left: %s", javaGoroutines())
 }
 
@@ -249,7 +249,7 @@ func (p *plugin) wait(offset int, pattern string) []string {
 	require.Eventually(p.t, func() bool {
 		match = re.FindStringSubmatch(p.out.from(offset))
 		return match != nil
-	}, 10*time.Second, 2*time.Millisecond, "waiting for %s", pattern)
+	}, waitLimit, 2*time.Millisecond, "waiting for %s", pattern)
 	return match
 }
 
@@ -259,6 +259,7 @@ func (p *plugin) call(command, payload string) (status, body string) {
 	id := fmt.Sprintf("call%d", n)
 	// The address of a user can change with every call, for example behind a proxy.
 	source := fmt.Sprintf("user=test,ip=192.0.2.%d", n%256)
+	offset := p.mark()
 	var err error
 	if payload == "" {
 		_, err = fmt.Fprintf(p.in, "FUNCTION %s 5 %q 0xFFFF %q\n", id, command, source)
@@ -267,7 +268,7 @@ func (p *plugin) call(command, payload string) (status, body string) {
 			id, command, source, payload)
 	}
 	require.NoError(p.t, err)
-	reply := p.wait(0, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
+	reply := p.wait(offset, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
 	return reply[1], strings.TrimSpace(reply[2])
 }
 
@@ -734,7 +735,7 @@ func TestReceiverFailureDoesNotEndTheJobs(t *testing.T) {
 				return false
 			}
 			return strings.Contains(p.out.from(offset), "CHART 'java_"+job.Name+".java_pool_connections_")
-		}, 10*time.Second, 200*time.Millisecond)
+		}, waitLimit, 200*time.Millisecond)
 		p.waitForStatus(job.Application, "Collecting")
 	}
 	require.NotContains(t, p.out.from(offset), "CONFIG "+testTemplateID, "the jobs keep their status")
@@ -763,9 +764,11 @@ func TestDeadHostPartFailsTheJobs(t *testing.T) {
 	require.Contains(t, reason, host.ErrStopped.Error())
 
 	for _, job := range jobs {
+		offset = p.mark()
 		code, reason = p.call("config "+jobID(job)+" restart", "")
 		require.Equal(t, "422", code)
 		require.Contains(t, reason, host.ErrStopped.Error())
+		p.waitForJob(offset, job, "failed")
 	}
 	offset = p.mark()
 	time.Sleep(1500 * time.Millisecond)

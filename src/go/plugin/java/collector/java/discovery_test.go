@@ -126,7 +126,7 @@ func (d *discoveringPlugin) remove(pid int) {
 			}
 		}
 		return true
-	}, 5*time.Second, time.Millisecond)
+	}, waitLimit, time.Millisecond)
 }
 
 func (d *discoveringPlugin) advance(by time.Duration) { d.skipped.Add(int64(by)) }
@@ -159,7 +159,7 @@ func (d *discoveringPlugin) jobs() map[string]string {
 
 func (d *discoveringPlugin) waitForJobs(want map[string]string) {
 	d.t.Helper()
-	require.Eventually(d.t, func() bool { return maps.Equal(d.jobs(), want) }, 15*time.Second, 5*time.Millisecond,
+	require.Eventually(d.t, func() bool { return maps.Equal(d.jobs(), want) }, waitLimit, 50*time.Millisecond,
 		"waiting for %v", want)
 }
 
@@ -269,7 +269,7 @@ func TestDiscoveredJobLivesWithItsApplication(t *testing.T) {
 	d.remove(f.JVM.PID)
 	d.remove(young.PID)
 	f.Proc.Remove(1)
-	require.Eventually(t, func() bool { _, err := d.host.Applications(); return err != nil }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { _, err := d.host.Applications(); return err != nil }, waitLimit, time.Millisecond)
 	d.advance(9 * time.Minute)
 	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	d.passes()
@@ -316,7 +316,7 @@ func TestOptIn(t *testing.T) {
 				got[name] = options["load"]
 			}
 			return maps.Equal(got, want)
-		}, 15*time.Second, 50*time.Millisecond, "waiting for %v, got %v", want, got)
+		}, waitLimit, 50*time.Millisecond, "waiting for %v, got %v", want, got)
 	}
 	loads(map[string]string{
 		"checkout@checkout": "never", "orders@orders": "never", "billing-api@billing-api": "never",

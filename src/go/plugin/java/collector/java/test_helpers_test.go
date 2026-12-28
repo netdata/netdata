@@ -24,6 +24,10 @@ import (
 const (
 	testApplication = fakehost.Application
 	testInstance    = fakehost.Instance
+
+	// waitLimit only ends a test that fails. A discovered job takes four seconds, and
+	// a busy runner needs several times that.
+	waitLimit = 30 * time.Second
 )
 
 // The variable belongs to the plugin, and tests that run at the same time cannot
@@ -98,5 +102,5 @@ func waitForStatus(t *testing.T, h *host.Host, application, status string) {
 		return err == nil && slices.ContainsFunc(rows, func(row javafunc.Application) bool {
 			return row.Name == application && row.Status == status
 		})
-	}, 5*time.Second, 5*time.Millisecond, "waiting for %s: %s", application, status)
+	}, waitLimit, 5*time.Millisecond, "waiting for %s: %s", application, status)
 }

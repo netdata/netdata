@@ -101,5 +101,5 @@ func TestChartsEndWithTheJVM(t *testing.T) {
 	require.True(t, charted(), "its new charts have a gap as well")
 
 	f.Proc.Remove(f.JVM.PID)
-	require.Eventually(t, func() bool { return !charted() }, 5*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return !charted() }, waitLimit, 5*time.Millisecond)
 }
