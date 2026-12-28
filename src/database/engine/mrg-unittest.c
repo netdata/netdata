@@ -1922,7 +1922,9 @@ static int mrg_jv2_real_writer_unittest(void) {
     int errors = 0;
 
     enum { TEST_FILENO = 11 };
-    enum { START_TIME = 100, END_SHORT = 200, END_LONG = 400 };
+    // a present-day epoch: its microseconds do not fit in a 32-bit time_t, so on such builds
+    // this also catches a writer that narrows them before converting to seconds
+    enum { START_TIME = 1700000000, END_SHORT = START_TIME + 100, END_LONG = START_TIME + 300 };
 
     struct jv2_journal_fixture fx;
     if(!jv2_journal_fixture_init(&fx, TEST_FILENO))
@@ -2022,6 +2024,14 @@ static int mrg_jv2_real_writer_unittest(void) {
                     fprintf(stderr, "ERROR: the serialized page ends at %ld (expected %d) - "
                                     "the writer kept the wrong duplicate\n",
                             (long)got_end_s, END_LONG);
+                    errors++;
+                }
+                // the reader selects pages by both deltas, so check them as they are on disk
+                uint32_t want_start_s = (uint32_t)(START_TIME - journal_start_s);
+                uint32_t want_end_s = (uint32_t)(END_LONG - journal_start_s);
+                if(page_list[0].delta_start_s != want_start_s || page_list[0].delta_end_s != want_end_s) {
+                    fprintf(stderr, "ERROR: the serialized page has deltas %u - %u (expected %u - %u)\n",
+                            page_list[0].delta_start_s, page_list[0].delta_end_s, want_start_s, want_end_s);
                     errors++;
                 }
                 if(page_list[0].extent_index >= j2->extent_count) {
