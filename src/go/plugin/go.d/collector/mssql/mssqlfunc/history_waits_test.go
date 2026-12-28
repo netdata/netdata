@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
+)
+
+// waitsHistory writes samples to the history of the job "prod" for the tests of Query Waits.
+type waitsHistory struct {
+	t        testing.TB
+	store    *sessionhistory.Store
+	recorder *sessionhistory.Recorder
+	// start is a full hour, so that bars of a minute and an hour start there.
+	start time.Time
+}
+
+func newWaitsHistory(t testing.TB) *waitsHistory {
+	t.Helper()
+	store := sessionhistorytest.Run(t)
+	recorder, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
+	require.NoError(t, err)
+	return &waitsHistory{
+		t:        t,
+		store:    store,
+		recorder: recorder,
+		start:    time.Now().Truncate(time.Hour).Add(-3 * time.Hour),
+	}
+}
+
+// sample adds a sample that stands for the given seconds after start. More sessions were active than it has rows when
+// unstored is not zero.
+func (h *waitsHistory) sample(from, to, unstored int, sessions ...sessionhistory.Session) {
+	h.t.Helper()
+	at := h.start.Add(time.Duration(to) * time.Second)
+	require.NoError(h.t, h.recorder.AddSample(h.t.Context(), sessionhistory.Sample{
+		ID:         fmt.Sprintf("s%d", to),
+		Source:     sessionhistory.SourceAgent,
+		Time:       at,
+		ServerTime: at,
+		Interval:   time.Duration(to-from) * time.Second,
+		Sessions:   len(sessions) + unstored,
+	}, sessions))
+}
+
+// call requests the timeframe between two seconds after start.
+func (h *waitsHistory) call(from, to int, selections map[string]string) *funcapi.FunctionResponse {
+	return h.callMethod(queryWaitsMethodID, from, to, selections)
+}
+
+func (h *waitsHistory) callMethod(method string, from, to int, selections map[string]string) *funcapi.FunctionResponse {
+	h.t.Helper()
+	selected := make(map[string][]string)
+	for param, value := range selections {
+		selected[param] = []string{value}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"after":      h.start.Unix() + int64(from),
+		"before":     h.start.Unix() + int64(to),
+		"selections": selected,
+	})
+	require.NoError(h.t, err)
+	return NewHistoryHandler(h.store).(funcapi.RawMethodHandler).HandleRaw(h.t.Context(), funcapi.RawMethodRequest{
+		Method:  method,
+		Payload: payload,
+	})
+}
+
+// running returns a request. The database "" and the hash "" are values that SQL Server did not give.
+func running(id int, database, hash, waitType, application string) sessionhistory.Session {
+	s := sessionhistory.Session{
+		ID:          id,
+		Role:        sessionhistory.RoleRunning,
+		Request:     &sessionhistory.Request{},
+		Database:    database,
+		QueryHash:   hash,
+		WaitType:    waitType,
+		Application: application,
+		Host:        "web-1",
+		Login:       "shop",
+	}
+	if hash != "" {
+		s.Query = "SELECT " + hash
+	}
+	return s
+}
+
+func TestQueryWaits(t *testing.T) {
+	h := newWaitsHistory(t)
+	blocked := func(id int, hash, waitType, application string) sessionhistory.Session {
+		s := running(id, "Shop", hash, waitType, application)
+		s.Role = sessionhistory.RoleBlocked
+		s.Root = &sessionhistory.Root{
+			Session:     63,
+			Application: "Management Studio",
+		}
+		return s
+	}
+	idleBlocker := sessionhistory.Session{
+		ID:              63,
+		Role:            sessionhistory.RoleRootBlocker,
+		Head:            sessionhistory.HeadSession,
+		BlockedSessions: 2,
+		Application:     "Management Studio",
+		QueryHash:       "0x99",
+	}
+	parallel := running(56, "Shop", "0x03", "CXPACKET", "Reports")
+	parallel.WorkerActivity = "PAGEIOLATCH_SH"
+	backup := running(57, "master", "", "BACKUPIO", "Agent job")
+	backup.Command = "BACKUP DATABASE"
+
+	h.sample(
+		0,
+		10,
+		0,
+		blocked(51, "0x01", "LCK_M_S", "Checkout"),
+		blocked(52, "0x01", "LCK_M_S", "Checkout"),
+		idleBlocker,
+	)
+	h.sample(10, 20, 0, blocked(51, "0x01", "LCK_M_S", "Checkout"), running(52, "Shop", "0x01", "", "Reports"))
+	h.sample(20, 30, 0, running(58, "Shop", "0x04", "WAITFOR", "Checkout"))
+	h.sample(30, 40, 0, parallel, backup)
+	h.sample(40, 50, 0)
+	h.sample(50, 60, 3, running(59, "Test", "0x01", "ASYNC_NETWORK_IO", "Checkout"))
+	// 60-90 has no samples.
+	h.sample(90, 120, 0)
+
+	columns := []string{
+		"Query", "Database", "Total Time", "Share", "Main Wait", "Lock", "CPU", "Disk", "Other", "Main Application",
+		"Main Blocker", "Seen In",
+	}
+	const seconds = 1000
+	response := h.call(0, 120, nil)
+	require.Equal(t, 200, response.Status, response.Message)
+	require.NoError(t, funcapi.ValidateTimeChart(response.TimeChart))
+	require.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
+	assert.Equal(t, [][]any{
+		{"Not recorded", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
+		{
+			"SELECT 0x01", "Shop", int64(40 * seconds), 40.0, "LCK_M_S", int64(30 * seconds), int64(10 * seconds), int64(0),
+			int64(0), "Checkout", "Session 63 (Management Studio)", "2 of 7 samples",
+		},
+		{
+			"SELECT 0x03", "Shop", int64(10 * seconds), 10.0, "PAGEIOLATCH_SH", int64(0), int64(0), int64(10 * seconds),
+			int64(0), "Reports", nil, "1 of 7 samples",
+		},
+		{
+			"SELECT 0x01", "Test", int64(10 * seconds), 10.0, "ASYNC_NETWORK_IO", int64(0), int64(0), int64(0),
+			int64(10 * seconds), "Checkout", nil, "1 of 7 samples",
+		},
+		{
+			"BACKUP DATABASE", "master", int64(10 * seconds), 10.0, "BACKUPIO", int64(0), int64(0), int64(10 * seconds),
+			int64(0), "Agent job", nil, "1 of 7 samples",
+		},
+		{"[not stored]", nil, int64(30 * seconds), 30.0, nil, nil, nil, nil, nil, nil, nil, "1 of 7 samples"},
+	}, tableRows(t, response, columns...))
+	notes := tableRows(t, response, "Note")
+	assert.Contains(t, notes[0][0], "Nothing is stored for this time")
+	assert.Contains(t, notes[5][0], "at most 200")
+
+	chart := response.TimeChart
+	assert.Equal(t, h.start, chart.Start.Local())
+	assert.Equal(t, time.Minute, chart.BarWidth)
+	assert.Equal(t, 2, chart.Bars)
+	assert.Equal(t, []funcapi.TimeChartSeries{
+		{
+			ID: queryOptionID(sessionhistory.QueryID{
+				Database: "Shop",
+				Hash:     "0x01",
+			}),
+			Name:   "SELECT 0x01 · Shop",
+			Values: []float64{40.0 / 60, 0}, // the second minute has samples for 30 seconds, without any session
+		},
+		{
+			ID: queryOptionID(sessionhistory.QueryID{
+				Database: "Shop",
+				Hash:     "0x03",
+			}),
+			Name:   "SELECT 0x03 · Shop",
+			Values: []float64{10.0 / 60, 0},
+		},
+		{
+			ID: queryOptionID(sessionhistory.QueryID{
+				Database: "Test",
+				Hash:     "0x01",
+			}),
+			Name:   "SELECT 0x01 · Test",
+			Values: []float64{10.0 / 60, 0},
+		},
+		{
+			ID: queryOptionID(sessionhistory.QueryID{
+				Database: "master",
+				Command:  "BACKUP DATABASE",
+			}),
+			Name:   "BACKUP DATABASE · master",
+			Values: []float64{10.0 / 60, 0},
+		},
+		{
+			ID:     "not_stored",
+			Name:   "[not stored]",
+			Values: []float64{30.0 / 60, 0},
+		},
+	}, chart.Series)
+
+	byApplication := h.call(0, 60, map[string]string{paramQueryWaitsView: "application"})
+	assert.Equal(t, [][]any{
+		{"Checkout", int64(40 * seconds), "LCK_M_S", "SELECT 0x01", "Session 63 (Management Studio)", "3 of 6 samples"},
+		{"Reports", int64(20 * seconds), "CPU", "SELECT 0x01", nil, "2 of 6 samples"},
+		{"Agent job", int64(10 * seconds), "BACKUPIO", "BACKUP DATABASE", nil, "1 of 6 samples"},
+		{"[not stored]", int64(30 * seconds), nil, nil, nil, "1 of 6 samples"},
+	}, tableRows(t, byApplication, "Application", "Total Time", "Main Wait", "Main Query", "Main Blocker", "Seen In"))
+}
+
+// TestQueryWaits_ChartAndTableAgree compares the answers with a count of each single second.
+func TestQueryWaits_ChartAndTableAgree(t *testing.T) {
+	type active struct {
+		query                             sessionhistory.QueryID
+		waitType, category                string // empty for a session that does not count
+		application, host, login, dbValue string
+	}
+	type sample struct {
+		from, to, unstored int
+		active             []active
+	}
+	waits := []struct{ stored, worker, waitType, category string }{
+		{"", "", "CPU", "CPU"},
+		{"SOS_SCHEDULER_YIELD", "", "SOS_SCHEDULER_YIELD", "CPU"},
+		{"LCK_M_S", "", "LCK_M_S", "Lock"},
+		{"PAGEIOLATCH_SH", "", "PAGEIOLATCH_SH", "Buffer IO"},
+		{"WRITELOG", "", "WRITELOG", "Tran Log IO"},
+		{"THREADPOOL", "", "THREADPOOL", "Worker Thread"},
+		{"CXPACKET", "", "CXPACKET", "Parallelism"},
+		{"CXPACKET", "CPU", "CPU", "CPU"},
+		{"CXPACKET", "PAGEIOLATCH_SH", "PAGEIOLATCH_SH", "Buffer IO"},
+		{"WAITFOR", "", "", ""},
+	}
+	random := rand.New(rand.NewPCG(1, 2))
+	pick := func(values ...string) string { return values[random.IntN(len(values))] }
+
+	h := newWaitsHistory(t)
+	var samples []sample
+	for at := 0; at < 1200; {
+		if at > 0 && random.IntN(8) == 0 {
+			at += 15 + random.IntN(90) // no samples
+		}
+		s := sample{
+			from:     max(0, at-random.IntN(4)), // some overlap
+			to:       at + 8 + random.IntN(5),
+			unstored: max(0, random.IntN(5)-2),
+		}
+		at = s.to
+		var sessions []sessionhistory.Session
+		for id := range random.IntN(20) {
+			wait := waits[random.IntN(len(waits))]
+			stored := running(51+id, pick("Shop", "Shop", "Test", ""), "", wait.stored,
+				pick("Checkout", "Checkout", "Reports", "", "[other]", "all"))
+			stored.WorkerActivity = wait.worker
+			stored.Host, stored.Login = pick("web-1", "web-2", ""), pick("shop", "report")
+			stored.Command = pick("SELECT", "UPDATE")
+			if random.IntN(10) > 0 {
+				stored.QueryHash = fmt.Sprintf("0x%02d", random.IntN(12))
+			}
+			sessions = append(sessions, stored)
+			query := sessionhistory.QueryID{
+				Database: stored.Database,
+				Hash:     stored.QueryHash,
+			}
+			if query.Hash == "" {
+				query.Command = stored.Command
+			}
+			s.active = append(s.active, active{
+				query, wait.waitType, wait.category, stored.Application, stored.Host, stored.Login, stored.Database,
+			})
+		}
+		samples = append(samples, s)
+		h.sample(s.from, s.to, s.unstored, sessions...)
+	}
+
+	// Both ends are inside a sample.
+	from, to := samples[1].from+5, samples[len(samples)-2].to-3
+	const width = 60
+	bars := (to-1)/width - from/width + 1
+	require.Zero(t, from/width)
+	query := sessionhistory.QueryID{
+		Database: "Shop",
+		Hash:     "0x03",
+	}
+	filters := map[string]map[string]string{
+		"all":                {},
+		"one query":          {paramQueryWaitsQuery: queryOptionID(query)},
+		"one application":    {paramQueryWaitsApplication: "=Checkout"},
+		"application [all]":  {paramQueryWaitsApplication: "=all"},
+		"without a name":     {paramQueryWaitsApplication: "="},
+		"query, application": {paramQueryWaitsQuery: queryOptionID(query), paramQueryWaitsApplication: "=Checkout"},
+	}
+	groups := map[string]func(active) string{
+		"query":         func(a active) string { return queryOptionID(a.query) },
+		"wait_category": func(a active) string { return "=" + a.category },
+		"wait_type":     func(a active) string { return "=" + a.waitType },
+		"application":   func(a active) string { return "=" + a.application },
+		"host":          func(a active) string { return "=" + a.host },
+		"login":         func(a active) string { return "=" + a.login },
+		"database":      func(a active) string { return "=" + a.dbValue },
+	}
+	require.Len(t, groups, len(queryWaitsViews))
+	for filter, selections := range filters {
+		for view, group := range groups {
+			t.Run(view+", "+filter, func(t *testing.T) {
+				recorded := make([]int, bars)
+				want := make(map[string][]int) // seconds by group and bar
+				count := func(id string, bar, sessions int) {
+					if want[id] == nil {
+						want[id] = make([]int, bars)
+					}
+					want[id][bar] += sessions
+				}
+				for second := from; second < to; second++ {
+					i := slices.IndexFunc(samples, func(s sample) bool { return s.to > second })
+					if samples[i].from > second {
+						continue
+					}
+					bar := second / width
+					recorded[bar]++
+					if len(selections) == 0 && samples[i].unstored > 0 {
+						count(notStoredWaitsID, bar, samples[i].unstored)
+					}
+					for _, a := range samples[i].active {
+						selectedQuery, byQuery := selections[paramQueryWaitsQuery]
+						selectedApplication, byApplication := selections[paramQueryWaitsApplication]
+						if a.waitType == "" || byQuery && queryOptionID(a.query) != selectedQuery ||
+							byApplication && "="+a.application != selectedApplication {
+							continue
+						}
+						count(group(a), bar, 1)
+					}
+				}
+
+				request := maps.Clone(selections)
+				request[paramQueryWaitsView] = view
+				response := h.call(from, to, request)
+
+				got := make(map[string]int64)
+				share := 0.0
+				var ranked []string
+				for _, row := range rowsByColumn(t, response) {
+					id := row["Row ID"].(string)
+					total, ok := row["Total Time"].(int64)
+					if !ok {
+						assert.NotNil(t, row["Note"], "a row without time says why")
+						continue
+					}
+					got[id] = total
+					share += row["Share"].(float64)
+					if id == notStoredWaitsID {
+						continue
+					}
+					ranked = append(ranked, id)
+					assert.Equal(t, total,
+						row["Lock"].(int64)+row["CPU"].(int64)+row["Disk"].(int64)+row["Other"].(int64), id)
+				}
+				wantTotals := make(map[string]int64)
+				for id, seconds := range want {
+					for _, n := range seconds {
+						wantTotals[id] += int64(n) * 1000
+					}
+				}
+				assert.Equal(t, wantTotals, got)
+				assert.InDelta(t, 100, share, 0.001)
+
+				// The chart shows the first rows of the table, and the others together.
+				wantSeries := make(map[string][]int)
+				for i, id := range ranked {
+					if i >= queryWaitsSeries {
+						id = otherWaitsID
+					}
+					if wantSeries[id] == nil {
+						wantSeries[id] = make([]int, bars)
+					}
+					for bar, n := range want[ranked[i]] {
+						wantSeries[id][bar] += n
+					}
+				}
+				if seconds, ok := want[notStoredWaitsID]; ok {
+					wantSeries[notStoredWaitsID] = seconds
+				}
+				chart := response.TimeChart
+				require.NoError(t, funcapi.ValidateTimeChart(chart))
+				assert.Equal(t, bars, chart.Bars)
+				assert.Equal(t, h.start.Unix(), chart.Start.Unix())
+				require.Len(t, chart.Series, len(wantSeries))
+				for _, series := range chart.Series {
+					for bar, value := range series.Values {
+						if recorded[bar] == 0 {
+							assert.True(t, math.IsNaN(value), "%s, bar %d without samples", series.Name, bar)
+							continue
+						}
+						assert.InDelta(t, float64(wantSeries[series.ID][bar])/float64(recorded[bar]), value, 1e-9,
+							"%s, bar %d", series.Name, bar)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestQueryWaits_TimeWithoutSamples(t *testing.T) {
+	h := newWaitsHistory(t)
+	session := running(51, "Shop", "0x01", "", "Checkout")
+	for at := 10; at <= 60; at += 10 {
+		h.sample(at-10, at, 0, session)
+	}
+	for at := 190; at <= 300; at += 10 {
+		h.sample(at-10, at, 0)
+	}
+
+	response := h.call(0, 300, nil)
+	require.Len(t, response.TimeChart.Series, 1)
+	values := response.TimeChart.Series[0].Values
+	require.Len(t, values, 5)
+	assert.Equal(t, 1.0, values[0])
+	assert.True(t, math.IsNaN(values[1]) && math.IsNaN(values[2]), "nobody knows: %v", values)
+	assert.Equal(t, []float64{0, 0}, values[3:], "no session was active")
+
+	t.Run("a timeframe without active sessions", func(t *testing.T) {
+		response := h.call(180, 300, nil)
+		assert.Empty(t, rowsByColumn(t, response))
+		assert.Equal(t, 2, response.TimeChart.Bars)
+		assert.Empty(t, response.TimeChart.Series)
+		require.NoError(t, funcapi.ValidateTimeChart(response.TimeChart))
+	})
+	t.Run("a timeframe without samples", func(t *testing.T) {
+		response := h.call(70, 170, nil)
+		assert.Equal(t, [][]any{{"Not recorded", nil}}, tableRows(t, response, "Query", "Total Time"))
+		assert.Equal(t, 2, response.TimeChart.Bars)
+	})
+	t.Run("bars keep their time when the timeframe moves on", func(t *testing.T) {
+		a, b := h.call(20, 240, nil).TimeChart, h.call(35, 255, nil).TimeChart
+		assert.Equal(t, a.Start, b.Start)
+		assert.Equal(t, a.Series[0].ID, b.Series[0].ID)
+		assert.Equal(t, 1.0, a.Series[0].Values[0], "a bar that is partly outside still has the right height")
+		assert.Equal(t, 1.0, b.Series[0].Values[0])
+	})
+}
+
+func TestNewWaitBars(t *testing.T) {
+	day := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	tests := map[string]struct {
+		after, length time.Duration
+		start, width  time.Duration
+		count         int
+	}{
+		"no time":             {after: 30 * time.Second, width: time.Minute, count: 1},
+		"seconds":             {after: 30 * time.Second, length: 10 * time.Second, width: time.Minute, count: 1},
+		"an hour":             {length: time.Hour, width: time.Minute, count: 60},
+		"an hour, not at :00": {after: 30 * time.Second, length: time.Hour, width: time.Minute, count: 61},
+		"6 hours": {
+			after:  time.Hour + 7*time.Minute,
+			length: 6 * time.Hour,
+			start:  time.Hour + 6*time.Minute,
+			width:  6 * time.Minute,
+			count:  61,
+		},
+		"a day": {length: 24 * time.Hour, width: 24 * time.Minute, count: 60},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			bars := newWaitBars(day.Add(test.after), day.Add(test.after+test.length))
+			assert.Equal(t, test.width, bars.width)
+			assert.Equal(t, test.start, bars.start.Sub(day))
+			assert.Equal(t, test.count, bars.count)
+		})
+	}
+}
+
+func TestQueryWaits_RowLimit(t *testing.T) {
+	h := newWaitsHistory(t)
+	const queries = queryWaitsRows + 50
+	for at := 10; at <= 60; at += 10 {
+		var sessions []sessionhistory.Session
+		for i := range queries {
+			if i <= at { // the first ones are in more samples
+				sessions = append(sessions, running(i, "Shop", fmt.Sprintf("0x%04d", i), "", "Checkout"))
+			}
+		}
+		if at == 60 {
+			for i := 61; i < queries; i++ {
+				sessions = append(sessions, running(i, "Shop", fmt.Sprintf("0x%04d", i), "", "Checkout"))
+			}
+		}
+		h.sample(at-10, at, 0, sessions...)
+	}
+
+	rows := rowsByColumn(t, h.call(0, 60, nil))
+	require.Len(t, rows, queryWaitsRows+1)
+	assert.Equal(t, "SELECT 0x0000", rows[0]["Query"])
+	other := rows[queryWaitsRows]
+	assert.Equal(t, "[other]", other["Query"])
+	assert.Equal(t, int64(50*10*1000), other["Total Time"])
+	assert.Equal(t, int64(50*10*1000), other["CPU"])
+	assert.Equal(t, "All queries after the 200 with the most time.", other["Note"])
+}
+
+// A server can run any number of different queries in a timeframe.
+func TestWaitTimes_GroupLimit(t *testing.T) {
+	const (
+		interval  = 10 * time.Second
+		samples   = 1000
+		perSample = 50 // different queries, each of them seen once
+	)
+	start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	parts := make([]sessionhistory.SampledPart, samples)
+	for i := range parts {
+		parts[i].From = start.Add(time.Duration(i) * interval)
+		parts[i].To = parts[i].From.Add(interval)
+	}
+	bars := newWaitBars(start, parts[samples-1].To)
+	times := newWaitTimes(queryWaitsViews[0], queryWaitsFilter{}, bars, parts)
+	request := func(sample int, hash, application string) {
+		times.add(&sessionhistory.ActiveRequest{
+			Sample: sample,
+			Query: sessionhistory.QueryID{
+				Hash: hash,
+			},
+			WaitType:    "CPU",
+			Application: application,
+		})
+	}
+	most := 0
+	for i := range samples {
+		for n := range perSample {
+			id := strconv.Itoa(i*perSample + n)
+			request(i, id, "app-"+id)
+		}
+		request(i, "always", "steady")
+		if i >= samples-20 {
+			request(i, "late", "late")
+		}
+		most = max(most, len(times.lines), len(times.queries.times), len(times.applications.times))
+	}
+
+	assert.LessOrEqual(t, most, queryWaitsGroupLimit)
+	report := newQueryWaitsReport(times, queryWaitsRequest{
+		view: queryWaitsViews[0],
+	})
+	require.Len(t, report.listed, queryWaitsRows)
+	assert.Equal(t, "always", report.listed[0].group.query.Hash)
+	assert.Equal(t, samples*interval, report.listed[0].total)
+	assert.Equal(t, "late", report.listed[1].group.query.Hash, "a query that starts late still ranks")
+	assert.Equal(t, 20*interval, report.listed[1].total)
+	assert.Equal(t, []string{"steady", "late"}, report.applicationChoices[:2])
+
+	var total, inBars time.Duration
+	for _, line := range append(report.listed, report.other) {
+		total += line.total
+		for _, d := range line.byBar {
+			inBars += d
+		}
+	}
+	assert.Equal(t, (samples*(perSample+1)+20)*interval, total, "no time is lost")
+	assert.Equal(t, total, inBars)
+	rows := report.rows()
+	assert.Contains(t, rows[len(rows)-1].note, "more than 5000 different ones")
+}
+
+func TestQueryWaits_Selectors(t *testing.T) {
+	h := newWaitsHistory(t)
+	h.sample(0, 10, 0,
+		running(51, "Shop", "0x01", "", "Checkout"),
+		running(52, "Shop", "0x01", "", "Checkout"),
+		running(53, "Shop", "0x02", "", "Reports"),
+		running(54, "", "", "", ""),
+	)
+	names := func(response *funcapi.FunctionResponse, param string) []string {
+		t.Helper()
+		require.Equal(t, 200, response.Status, response.Message)
+		i := slices.IndexFunc(response.RequiredParams, func(p funcapi.ParamConfig) bool { return p.ID == param })
+		require.GreaterOrEqual(t, i, 0)
+		var names []string
+		for _, option := range response.RequiredParams[i].Options {
+			names = append(names, option.Name)
+		}
+		return names
+	}
+	checkout := map[string]string{paramQueryWaitsApplication: "=Checkout"}
+	gone := queryOptionID(sessionhistory.QueryID{
+		Database: "Shop",
+		Hash:     "0x09",
+	})
+
+	all := h.call(0, 10, nil)
+	assert.Equal(
+		t,
+		[]string{"All queries", "SELECT 0x01 · Shop", "[not known]", "SELECT 0x02 · Shop"},
+		names(all, paramQueryWaitsQuery),
+	)
+	assert.Equal(
+		t,
+		[]string{"All applications", "Checkout", "[not known]", "Reports"},
+		names(all, paramQueryWaitsApplication),
+	)
+	assert.Equal(t, []string{"All queries", "SELECT 0x01 · Shop"}, names(h.call(0, 10, checkout), paramQueryWaitsQuery))
+	assert.Equal(t, []string{"All applications", "Checkout", "[not known]", "Reports"},
+		names(h.call(0, 10, checkout), paramQueryWaitsApplication), "a filter still offers the other applications")
+	// A row link can open a query that is not in the timeframe.
+	unlisted := h.call(0, 10, map[string]string{paramQueryWaitsQuery: gone})
+	assert.Contains(t, names(unlisted, paramQueryWaitsQuery), "0x09 · Shop")
+	assert.Empty(t, unlisted.Data)
+
+	for name, selections := range map[string]map[string]string{
+		"an unknown view":                   {paramQueryWaitsView: "session"},
+		"a query that is not an ID":         {paramQueryWaitsQuery: "SELECT 1"},
+		"an ID of another selector":         {paramQueryWaitsQuery: statementID("Shop", 7)},
+		"an application without equal sign": {paramQueryWaitsApplication: "Checkout"},
+	} {
+		assert.Equal(t, 400, h.call(0, 10, selections).Status, name)
+	}
+
+	info := NewHistoryHandler(h.store).(funcapi.RawMethodHandler).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method: queryWaitsMethodID,
+		Info:   true,
+	})
+	assert.Equal(
+		t,
+		[]string{"All queries"},
+		names(info, paramQueryWaitsQuery),
+		"no query text before the first request",
+	)
+	assert.Equal(t, []string{"All applications"}, names(info, paramQueryWaitsApplication))
+	assert.Nil(t, info.TimeChart)
+}
+
+func TestQueryWaits_RowLinks(t *testing.T) {
+	h := newWaitsHistory(t)
+	command := running(55, "Shop", "", "", "Checkout")
+	command.Command = "COMMIT TRANSACTION"
+	other := running(56, "Shop", "", "", "Checkout")
+	other.Command = "BACKUP DATABASE"
+	h.sample(0, 10, 0,
+		running(51, "Shop", "0x01", "LCK_M_S", "Checkout"),
+		running(52, "Shop", "0x01", "", "Reports"),
+		running(53, "Test", "0x01", "", "Checkout"),
+		running(54, "Shop", "0x02", "", "Checkout"),
+		command, other,
+	)
+	h.sample(10, 20, 1)
+
+	// follow returns the answer of the Function that the link of each row opens, by the text of the first column.
+	follow := func(name string, selections map[string]string) map[string]*funcapi.FunctionResponse {
+		t.Helper()
+		selections[paramServer] = "prod"
+		response := h.call(0, 60, selections)
+		rows := rowsByColumn(t, response)
+		i := slices.IndexFunc(response.RowLinks, func(l funcapi.RowLink) bool { return l.Name == name })
+		if i < 0 {
+			return nil
+		}
+		link := response.RowLinks[i]
+		opened := make(map[string]*funcapi.FunctionResponse)
+		for _, row := range rows {
+			selected := make(map[string]string)
+			for _, s := range link.Selections {
+				if s.Selection != "" {
+					if value, ok := selections[s.Selection]; ok {
+						selected[s.Param] = value
+					}
+				} else if value := row[s.Column]; value != nil {
+					selected[s.Param] = value.(string)
+				}
+			}
+			var label string
+			for column, meta := range response.Columns {
+				if meta.(map[string]any)["index"] == 0 {
+					label = fmt.Sprint(row[column])
+				}
+			}
+			if database, ok := row["Database"].(string); ok && database != label {
+				label += ", " + database
+			}
+			opened[label] = h.callMethod(link.Function[len("mssql:"):], 0, 60, selected)
+		}
+		return opened
+	}
+	sessions := func(selections map[string]string) map[string][]string {
+		t.Helper()
+		got := make(map[string][]string)
+		for label, response := range follow("Sessions", selections) {
+			got[label] = storedSessions(t, response)
+		}
+		return got
+	}
+
+	assert.Equal(t, map[string][]string{
+		"SELECT 0x01, Shop":        {"51", "52"},
+		"SELECT 0x01, Test":        {"53"},
+		"SELECT 0x02, Shop":        {"54"},
+		"COMMIT TRANSACTION, Shop": {"55"},
+		"BACKUP DATABASE, Shop":    {"56"},
+		"[not stored]":             nil,
+		"Not recorded":             nil,
+	}, sessions(map[string]string{}))
+	assert.Equal(t, map[string][]string{
+		"SELECT 0x01, Shop": {"52"},
+		"[not stored]":      nil,
+		"Not recorded":      nil,
+	}, sessions(map[string]string{paramQueryWaitsApplication: "=Reports"}))
+	shop := queryOptionID(sessionhistory.QueryID{
+		Database: "Shop",
+		Hash:     "0x01",
+	})
+	assert.Equal(t, map[string][]string{
+		"Checkout":     {"51"},
+		"Reports":      {"52"},
+		"[not stored]": nil,
+		"Not recorded": nil,
+	}, sessions(map[string]string{paramQueryWaitsView: "application", paramQueryWaitsQuery: shop}))
+	assert.Equal(t, map[string][]string{
+		"Lock":         {"51", "52"},
+		"CPU":          {"51", "52"},
+		"[not stored]": nil,
+		"Not recorded": nil,
+	}, sessions(map[string]string{paramQueryWaitsView: "wait_category", paramQueryWaitsQuery: shop}))
+	assert.Empty(t, sessions(map[string]string{paramQueryWaitsView: "wait_category"}),
+		"Session History cannot select what a request did")
+
+	waits := make(map[string][][]any)
+	for label, response := range follow("Waits of This Query", map[string]string{paramQueryWaitsApplication: "=Checkout"}) {
+		waits[label] = tableRows(t, response, "Wait Category", "Total Time")
+	}
+	notRecorded, notStored := []any{"Not recorded", nil}, []any{"[not stored]", nil}
+	assert.Equal(t, map[string][][]any{
+		"SELECT 0x01, Shop":        {notRecorded, {"Lock", int64(10000)}, notStored},
+		"SELECT 0x01, Test":        {notRecorded, {"CPU", int64(10000)}, notStored},
+		"SELECT 0x02, Shop":        {notRecorded, {"CPU", int64(10000)}, notStored},
+		"COMMIT TRANSACTION, Shop": {notRecorded, {"CPU", int64(10000)}, notStored},
+		"BACKUP DATABASE, Shop":    {notRecorded, {"CPU", int64(10000)}, notStored},
+		"[not stored]":             {notRecorded},
+		"Not recorded":             {notRecorded},
+	}, waits)
+
+	for label, response := range follow("Blockers in This Timeframe", map[string]string{}) {
+		assert.Equal(t, 200, response.Status, label)
+	}
+}

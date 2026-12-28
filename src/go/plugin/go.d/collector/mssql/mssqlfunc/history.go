@@ -3,6 +3,7 @@
 package mssqlfunc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,10 +23,11 @@ func HistoryMethods(available func() bool) []funcapi.FunctionConfig {
 	methods := []funcapi.FunctionConfig{
 		blockingHistoryFunctionConfig(),
 		sessionHistoryFunctionConfig(),
+		queryWaitsFunctionConfig(),
 	}
 	for i := range methods {
 		methods[i].FunctionName = "mssql:" + methods[i].ID
-		methods[i].UpdateEvery = 10
+		methods[i].UpdateEvery = cmp.Or(methods[i].UpdateEvery, 10)
 		methods[i].RequireCloud = true
 		methods[i].RawRequest = true
 		methods[i].Available = available
@@ -66,6 +68,8 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		respond = blockingHistory
 	case sessionHistoryMethodID:
 		respond = sessionHistory
+	case queryWaitsMethodID:
+		respond = queryWaits
 	default:
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -111,9 +115,12 @@ func (h *historyHandler) selectStream(
 		return nil, selector, funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
 	}
 	if len(streams) == 0 {
-		return nil, selector, funcapi.UnavailableResponse(
-			"There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.",
-		)
+		message := "There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job."
+		if req.Method == queryWaitsMethodID {
+			message += " It starts when you turn it on. Until then, the chart \"Active sessions by what they do\" " +
+				"(mssql.active_sessions) shows what sessions wait for, but not in which queries."
+		}
+		return nil, selector, funcapi.UnavailableResponse(message)
 	}
 	for _, stream := range streams {
 		selector.Options = append(selector.Options, funcapi.ParamOption{

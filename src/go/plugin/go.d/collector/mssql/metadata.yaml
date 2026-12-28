@@ -65,6 +65,7 @@ modules:
           | How does SQL Server run a query, and which operators cost the most? | `query-plan`, from the plans in Query Store |
           | Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
           | What runs now, and which session blocks which? | `running-queries` |
+          | Which queries did the sessions run in a timeframe, what did they wait for, and when? | `query-waits`, when `functions.session_history.enabled` is on |
           | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
           | Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
@@ -213,7 +214,8 @@ modules:
               and 12 seconds, so that they do not stay in step with jobs that run regularly. A block that ends between
               two samples is not in it. A sample stores up to 200 rows, prioritizing the heads of blocking trees, other
               blockers, blocked requests and then running requests. Totals include rows beyond the limit.
-              `blocking-history` warns when some heads are missing and returns at most 500 blockers.
+              `blocking-history` warns when some heads are missing and returns at most 500 blockers. `query-waits` lists
+              the 200 queries with the most time and adds up the others in one row.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
@@ -238,8 +240,8 @@ modules:
             `functions.<name>.disabled: yes` for Functions you do not need.
 
             Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 25 ms with 200
-            sessions that wait for a lock, and 80 ms with 1000. The Functions `blocking-history` and `session-history` read
-            only the disk of the Agent. The disk space depends on how many sessions are active:
+            sessions that wait for a lock, and 80 ms with 1000. The Functions `query-waits`,
+            `blocking-history` and `session-history` read only the disk of the Agent. The disk space depends on how many sessions are active:
 
             | Active sessions, all day | Per day | 2 GB hold |
             |:-------------------------|:--------|:----------|
@@ -608,8 +610,8 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                Turns on [Blocking History](#blocking-history) and [Session History](#session-history). The history is stored
-                under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
+                Turns on [Query Waits](#query-waits), [Blocking History](#blocking-history) and
+                [Session History](#session-history). The history is stored under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
                 text, which can contain personal or business data, and the login and host name of each session.
 
                 On Windows, only `SYSTEM` and `Administrators` can read this directory. Netdata restricts it, because every
@@ -730,8 +732,8 @@ modules:
                         disabled: yes
             - name: Session history
               description: |
-                Records blocked and running sessions for `blocking-history` and `session-history`. The history of this job
-                can use up to 5 GB and is kept for 60 days at most.
+                Records blocked and running sessions for `query-waits`, `blocking-history` and `session-history`. The history
+                of this job can use up to 5 GB and is kept for 60 days at most.
               config: |
                 jobs:
                   - name: local
@@ -961,15 +963,17 @@ modules:
               ```
 
               Adjust them as described in [Record more detail](#record-more-detail).
-          - error: "Blocking History and Session History are not in the list of Functions, or return `There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.`"
+          - error: "Query Waits, Blocking History and Session History are not in the list of Functions, or return `There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.`"
             cause: |
-              No job of this Agent has recorded sessions. Session history is off by default.
+              No job of this Agent has recorded sessions. Session history is off by default, and it starts when you turn it
+              on.
             fix: |
               Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
               job has started.
-          - error: "Blocking History shows `Not recorded` rows"
+          - error: "Query Waits or Blocking History shows `Not recorded` rows"
             cause: |
-              The `Note` explains what is missing and which reports were available for the interval.
+              The `Note` explains what is missing and, in Blocking History, which reports were available for the interval.
+              The reports have only lock waits, so Query Waits never uses them.
 
               - The 200-row limit left out some blockers, or part of a sample is no longer stored.
               - The Agent or the job did not run, or the sample failed.
@@ -1036,7 +1040,8 @@ modules:
         [Deadlock Info](#deadlock-info) lists past deadlocks, and [Error Info](#error-info) lists the SQL
         errors of the selected timeframe.
 
-        Two more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
+        Three more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
+        [Query Waits](#query-waits) shows over time which queries ran and what they waited for,
         [Blocking History](#blocking-history) ranks the sessions that blocked others, and
         [Session History](#session-history) lists everything that was recorded.
       list:
@@ -2415,6 +2420,260 @@ modules:
           availability: |
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance, and no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the server does not answer within `functions.running_queries.timeout`, for example because blocked requests use all its worker threads.
           require_cloud: true
+        - id: query-waits
+          name: Query Waits
+          description: |
+            Shows which queries the sessions ran in the timeframe selected in the dashboard, what they waited for, and when.
+            Use it when SQL Server was slow and you do not know which query to look at. Turn it on with
+            `functions.session_history.enabled`.
+
+            Each bar is the average number of sessions that ran or waited at a time. Its colors are the queries, or what you
+            select in `View By`. The table has the same time in numbers. To see what a single query waited for, use the
+            Waits of This Query action of its row.
+
+            Times are estimates. Netdata samples every 10 seconds, and a request counts for the whole time between two
+            samples:
+
+            - Compare queries that `Seen In` shows in many samples. A query in a few of them can have had much more or
+              much less time, and short queries can be missing.
+            - A bar is empty when there are no samples for it, and 0 when no session was active.
+            - Idle sessions and `WAITFOR` do not count.
+
+            The times differ from those of the other Functions:
+
+            - [Blocking History](#blocking-history) counts a wait only for as long as SQL Server measured it, so its times can
+              be shorter.
+            - [Query History](#query-history) reads Query Store, which leaves out the time that a commit waits for the
+              transaction log, also at the end of a single `INSERT`, `UPDATE` or `DELETE`. It can also have a query under
+              another hash.
+            - A parallel query counts once, not once for each worker, with what its workers do. Rows stored by earlier versions
+              do not have this, so there parallel queries mostly wait for `Parallelism`.
+
+            Each step of a SQL Server Agent job can appear as two applications: one with the ID of the job, and one with its
+            name.
+          parameters:
+            - id: server
+              name: Server
+              type: select
+              description: Select the SQL Server collection job. A removed job stays in the list until its history expires.
+              required: false
+              default: First job with a history
+              options: []
+            - id: view
+              name: View By
+              type: select
+              description: What the bars and the rows stand for.
+              required: false
+              default: query
+              options:
+                - id: query
+                  name: Query
+                  default: true
+                - id: wait_category
+                  name: Wait Category
+                - id: wait_type
+                  name: Wait Type
+                - id: application
+                  name: Application
+                - id: host
+                  name: Host
+                - id: login
+                  name: Login
+                - id: database
+                  name: Database
+            - id: query
+              name: Query
+              type: select
+              description: Show a single query. The dashboard lists the 50 queries with the most time in the timeframe.
+              required: false
+              default: all
+              options:
+                - id: all
+                  name: All queries
+                  default: true
+            - id: application
+              name: Application
+              type: select
+              description: Show a single application. The dashboard lists the 50 applications with the most time in the timeframe. To call the Function yourself, put `=` before the name.
+              required: false
+              default: all
+              options:
+                - id: all
+                  name: All applications
+                  default: true
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: 1 hour before the end
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
+          returns:
+            description: |
+              One row per query, up to the 200 with the most time, then `[other]` with the time of the rest. With another
+              `View By`, one row per wait category, wait type, application, host, login or database, with its main query. The
+              columns that only these views have come last.
+
+              Rows named `Not recorded` come first and tell which times have no samples. `[not stored]` is the time of
+              sessions that SQL Server had, but that are not in the history: a sample keeps at most 200 of them.
+            columns:
+              - name: Query
+                type: string
+                unit: ""
+                description: "Query text."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database that the sessions used when they ran the query."
+              - name: Total Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time that sessions ran or waited, added up: 5 sessions for 1 minute are 5 minutes. An estimate from 10-second samples."
+              - name: Share
+                type: float
+                unit: "%"
+                description: "Part of the total time of all rows."
+              - name: Main Wait
+                type: string
+                unit: ""
+                description: "Wait type with the most time, or CPU."
+              - name: Lock
+                type: duration
+                unit: "milliseconds"
+                description: "Waited for a lock that another session holds."
+              - name: CPU
+                type: duration
+                unit: "milliseconds"
+                description: "Ran, or waited for a CPU."
+              - name: Disk
+                type: duration
+                unit: "milliseconds"
+                description: "Waited for a disk: to read data pages, to write the transaction log, or for other files."
+              - name: Other
+                type: duration
+                unit: "milliseconds"
+                description: "Waited for something else. The columns for each of these waits are hidden."
+              - name: Main Application
+                type: string
+                unit: ""
+                description: "Application with the most time in this query."
+              - name: Main Blocker
+                type: string
+                unit: ""
+                description: "The root blocker that the sessions waited for the longest. Session numbers are reused."
+              - name: Seen In
+                type: string
+                unit: ""
+                description: "Samples that have such a session. The fewer they are, the less exact is the time."
+              - name: Note
+                type: string
+                unit: ""
+                description: "Time without samples, and time that is not in a row of its own."
+              - name: Buffer IO
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited to read data pages from disk."
+              - name: Tran Log IO
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for the transaction log to be written."
+              - name: Other Disk IO
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for other files, such as backups."
+              - name: Network IO
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for the client to take the result, or for another server."
+              - name: Latch
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for an internal lock of SQL Server."
+              - name: Buffer Latch
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for a data page in memory that another session uses."
+              - name: Memory
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for memory."
+              - name: Preemptive
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for a call to the operating system."
+              - name: Replication
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Waited for replication or an availability group."
+              - name: Parallelism
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Workers of a parallel query waited for each other."
+              - name: Other Waits
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "All waits without a column."
+              - name: Query Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Query hash. Queries that differ only in values have the same one."
+              - name: Row ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "What the row is about, also the ID of its bars in the chart."
+              - name: Wait Category
+                type: string
+                unit: ""
+                description: "What the sessions waited for, as a group of wait types. CPU also has the sessions that ran."
+              - name: Main Query
+                type: string
+                unit: ""
+                description: "Query with the most time in this row."
+              - name: Wait Type
+                type: string
+                unit: ""
+                description: "Wait type of SQL Server, or CPU for sessions that ran or waited for a CPU."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Application name from the connection string."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Name of the client computer, as the client reports it."
+              - name: Login
+                type: string
+                unit: ""
+                description: "SQL Server login that the sessions run as."
+          performance: |
+            Reads only the history on the disk of the Agent. One hour takes about half a second. 24 hours take about 1 second with 12 active sessions and 6 seconds with 100, and longer when the files are not in memory. The recording itself is described under Performance Impact.
+          security: |
+            Query text can hold literal values, such as personal data in conditions or inserted values, and rows name logins, applications and clients. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
+          prerequisites:
+            list: []
+          availability: |
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds.
+          require_cloud: true
         - id: blocking-history
           name: Blocking History
           description: |
@@ -3236,7 +3495,8 @@ modules:
               `PRINT` texts are left out.
             - SQL Server also reports an error that the code of the application catches and handles.
             - When a client gives up at its own timeout, SQL Server raises no error, so the list does not have it. See
-              [Query History](#query-history) and [Blocking History](#blocking-history) for slow and blocked queries.
+              [Query History](#query-history), [Query Waits](#query-waits) and [Blocking History](#blocking-history) for
+              slow and blocked queries.
             - A failed login is one row. Its message names the login and the reason, and its Login cell is empty.
           parameters:
             - id: __job
