@@ -179,9 +179,6 @@ struct log_field (*nd_log_thread_fields(void))[_NDF_MAX] __attribute__((const));
 #define thread_log_fields (*nd_log_thread_fields())
 extern __thread size_t thread_log_stack_next;
 bool nd_log_stack_entry_is_valid(const struct log_stack_entry *entry);
-ND_LOG_SOURCES nd_log_resolve_source_from_stack(ND_LOG_SOURCES source);
-bool nd_log_source_has_flood_protection(ND_LOG_SOURCES source);
-ND_LOG_SOURCES nd_log_resolve_source_with_flood_protection(ND_LOG_SOURCES source, bool *limit);
 
 // --------------------------------------------------------------------------------------------------------------------
 

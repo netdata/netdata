@@ -142,19 +142,11 @@ bool status_file_io_load(const char *filename, bool (*cb)(const char *, void *),
     }
 
     // Load the newest file found
-    if(*newest) {
-        if(cb(newest, data))
-            return true;
+    if(*newest && cb(newest, data))
+        return true;
 
-        // File exists but couldn't be parsed — genuine error.
-        if(log)
-            nd_log(NDLS_DAEMON, NDLP_ERR, "Cannot parse the status file '%s'", newest);
-        return false;
-    }
-
-    // No file found in any location — expected on first run, debug-only.
     if(log)
-        nd_log(NDLS_DAEMON, NDLP_DEBUG, "Cannot find a status file in any location (expected on first run)");
+        nd_log(NDLS_DAEMON, NDLP_ERR, "Cannot find a status file in any location");
 
     return false;
 }
@@ -198,40 +190,37 @@ static bool status_file_io_save_this(const char *directory, const char *filename
     memcpy(&temp[pos], tid_str, tid_len); pos += tid_len;
     temp[pos] = '\0';
 
-    // Reuse a regular temporary file left by an interrupted save; create absent names
-    // exclusively. Open with O_CREAT|O_EXCL first so the create-or-exist decision is
-    // atomic; this avoids the lstat-before-open TOCTOU window (c:S5847). O_NOFOLLOW
-    // rejects symlinks at open time, so the post-open fstat cannot be tricked into
-    // accepting a non-regular file.
+    // Reuse a regular temporary file left by an interrupted save; create absent names exclusively.
+    struct stat before;
+    bool reuse = lstat(temp, &before) == 0;
+    if(reuse && !S_ISREG(before.st_mode))
+        return false;
+
+    if(!reuse && errno != ENOENT)
+        return false;
+
     int flags = O_WRONLY | O_NONBLOCK;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
+    if(!reuse)
+        flags |= O_CREAT | O_EXCL;
 
-    int fd;
 #if defined(OS_WINDOWS)
-    fd = nd_open_no_follow(temp, flags | O_CREAT | O_EXCL, 0660);
+    int fd = nd_open_no_follow(temp, flags, 0660);
 #else
-    fd = open(temp, flags | O_CREAT | O_EXCL,
-              0664);
+    int fd = open(temp, flags, 0664);
 #endif
-    bool reuse = false;
-    if (fd == -1) {
-        if (errno != EEXIST)
-            return false;
-        // File exists from a prior interrupted save; truncate it.
-#if defined(OS_WINDOWS)
-        fd = nd_open_no_follow(temp, flags, 0660);
-#else
-        fd = open(temp, flags, 0664);
-#endif
-        if (fd == -1)
-            return false;
-        reuse = true;
-    }
+    if (fd == -1)
+        return false;
 
     struct stat after;
-    if(fstat(fd, &after) != 0 || !S_ISREG(after.st_mode)) {
+    bool valid = fstat(fd, &after) == 0 && S_ISREG(after.st_mode);
+#if !defined(OS_WINDOWS)
+    // the UCRT has no inode numbers, and its fstat() does not report the device
+    valid = valid && (!reuse || (before.st_dev == after.st_dev && before.st_ino == after.st_ino));
+#endif
+    if(!valid) {
         close(fd);
         return false;
     }
