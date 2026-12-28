@@ -422,7 +422,7 @@
           },
           "session_history": {
             "title": "Session history",
-            "description": "Stores what the sessions of SQL Server do every 10 seconds, for `blocking-history` and `session-history`.",
+            "description": "Stores what the sessions of SQL Server do about every 10 seconds, for `blocking-history` and `session-history`.",
             "type": "object",
             "properties": {
               "enabled": {

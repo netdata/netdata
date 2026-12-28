@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"time"
@@ -17,16 +18,26 @@ import (
 )
 
 const (
-	sampleEvery   = 10 * time.Second
-	sampleTimeout = 5 * time.Second // for all reads of a sample
+	sampleEvery   = 10 * time.Second // on average, see sampleDistance
+	sampleTimeout = 5 * time.Second  // for all reads of a sample
+
+	// maxSampleShift is how much earlier or later than sampleEvery a sample can come after the previous one.
+	maxSampleShift = 2 * time.Second
 
 	// A sample stands for the time since the previous one. That bridges one missed sample.
-	maxSampleInterval = 2 * sampleEvery
-	// Samples further apart than this have a gap between them.
+	maxSampleInterval = 2 * (sampleEvery + maxSampleShift)
+	// Samples further apart than this have a gap between them. One missed sample makes none, two nearly always do.
 	maxSampleDistance = 25 * time.Second
 
 	sessionHistoryWarnEvery = time.Hour
 )
+
+// sampleDistance returns the time from one sample to the next. At exact distances, a short job that starts every minute
+// would meet a sample every time or never. The distances are independent of each other, so the moment within the minute
+// wanders, and the samples meet such a job as often as its share of the time.
+func sampleDistance() time.Duration {
+	return sampleEvery - maxSampleShift + rand.N(2*maxSampleShift+1)
+}
 
 // gapFillRetries are the times to wait after every failed fill. When reports cannot be read after the last one, the gap
 // stays unfilled. When the history cannot be written, the last one repeats.
@@ -63,10 +74,11 @@ func (c *Collector) recordSessions(ctx context.Context) {
 	defer stream.Release(ctx)
 
 	recorder := &sessionRecorder{
-		Logger:  c.Logger,
-		sampler: mssqlfunc.NewSessionSampler(db),
-		stream:  stream,
-		maxAge:  policy.MaxDuration,
+		Logger:   c.Logger,
+		sampler:  mssqlfunc.NewSessionSampler(db),
+		distance: sampleDistance,
+		stream:   stream,
+		maxAge:   policy.MaxDuration,
 		fill: func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 			// Its reads can take long, so they must not use the connection of the samples.
 			db, err := c.newConnectionPool()
@@ -121,9 +133,10 @@ type sessionStream interface {
 // sessionRecorder takes samples, notes the times without them and fills these with what SQL Server reported.
 type sessionRecorder struct {
 	*logger.Logger
-	sampler sessionSampler
-	stream  sessionStream
-	maxAge  time.Duration
+	sampler  sessionSampler
+	distance func() time.Duration // from one sample to the next
+	stream   sessionStream
+	maxAge   time.Duration
 	// fill reads the reports for gaps. It runs in its own goroutine, so that samples go on.
 	fill func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error)
 
@@ -158,8 +171,8 @@ type gapFillResult struct {
 }
 
 func (r *sessionRecorder) run(ctx context.Context) {
-	ticker := time.NewTicker(sampleEvery)
-	defer ticker.Stop()
+	next := time.NewTimer(r.distance())
+	defer next.Stop()
 	// The fill owns its connection and sends one buffered result. A blocked file read must not hold up job
 	// cancellation. Only this goroutine writes results to the stream.
 	r.protected(func() { r.record(ctx) })
@@ -168,7 +181,9 @@ func (r *sessionRecorder) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-next.C:
+			// Before the sample, so that the time that it takes does not count twice.
+			next.Reset(r.distance())
 			r.protected(func() { r.record(ctx) })
 		case result := <-r.filling:
 			r.filling = nil

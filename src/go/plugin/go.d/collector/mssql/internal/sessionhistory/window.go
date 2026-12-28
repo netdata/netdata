@@ -13,8 +13,9 @@ import (
 const (
 	// Rounding leaves tiny holes between samples, and one failed sample leaves a hole of some seconds.
 	minHole = 10 * time.Second
-	// The next sample can still be on its way.
-	minHoleAtEnd = 25 * time.Second
+	// One sample can have failed, up to 12 seconds after the last good one, and the next can still be on its way. It
+	// comes up to 12 seconds later and takes up to 5 seconds.
+	minHoleAtEnd = 29 * time.Second
 )
 
 // Window is what the history of a job says about a time frame.
