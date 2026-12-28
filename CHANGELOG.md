@@ -889,6 +889,15 @@
 - Regenerate integrations docs ([#25874](https://github.com/netdata/netdata/issues/25874))
 - Fix(go.d): exit with status 0 when a restart needs a fresh process ([#25866](https://github.com/netdata/netdata/issues/25866))
 - Dyncfg: preserve the saved configuration when a save fails ([#25877](https://github.com/netdata/netdata/issues/25877))
+- Fix(cgroups.plugin): validate what cgroup-network-helper reads ([#25884](https://github.com/netdata/netdata/issues/25884))
+- Packaging/windows: drop MINGW64 nsis from MSYS2 dependencies ([#25894](https://github.com/netdata/netdata/issues/25894))
+- Mcp: return 405 for GET /mcp ([#25895](https://github.com/netdata/netdata/issues/25895))
+- Fix(mcp): honour the advertised limit in list_alert_transitions ([#25888](https://github.com/netdata/netdata/issues/25888))
+- Libnetdata/buffer: stop buffer_json_finalize() at the initial depth ([#25897](https://github.com/netdata/netdata/issues/25897))
+- Dyncfg: report success when removing an alert that was never saved ([#25896](https://github.com/netdata/netdata/issues/25896))
+- Feat(java.plugin): add opt-in monitoring for running Java applications ([#25828](https://github.com/netdata/netdata/issues/25828))
+- Functions: restrict result content types and HTTP status codes ([#25898](https://github.com/netdata/netdata/issues/25898))
+- Feat(java.plugin): recognize Java applications without tokens or saved state ([#25900](https://github.com/netdata/netdata/issues/25900))
 
 ## [2.13.0] - 2026-11-19
 
