@@ -148,6 +148,9 @@ holds the requested configuration. A completed plugin rejection MUST preserve th
 intent. Report the health of an adopted configuration, such as a job that failed to start, through its status, not the
 response code.
 
+An `update` MUST NOT start a configuration that the user disabled, itself or through its template. Save the new
+configuration and keep it disabled. Health alerts then answer `298`.
+
 Timeouts, lost replies, crashes, and structural failures after a transition can leave the outcome indeterminate.
 An error on those paths does not prove rejection. The daemon persists the successful reply it observes; a plugin
 `get` result is not evidence of daemon persistence. See [the plugin protocol](../../plugins.d/DYNCFG.md#3-process-commands-and-respond)

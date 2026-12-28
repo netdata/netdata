@@ -799,7 +799,8 @@ static int dyncfg_health_prototype_template_action(BUFFER *result, DYNCFG_CMDS c
                 const char *msg = "";
 
                 nap->config.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
-                bool added = health_prototype_add(nap, &msg); // this swaps ap <-> nap
+                CLEAN_CHAR_P *id = health_dyncfg_alert_prototype_id_strdupz(add_name);
+                bool added = health_prototype_add(nap, dyncfg_job_is_user_disabled(id), &msg); // this swaps ap <-> nap
 
                 if(!added) {
                     health_prototype_free(nap);
@@ -924,7 +925,8 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
                 else {
                     const char *msg = "";
                     nap->config.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
-                    bool added = health_prototype_add(nap, &msg); // this swaps ap <-> nap
+                    bool keep_disabled = dyncfg_job_is_user_disabled(alert_name_dyncfg);
+                    bool added = health_prototype_add(nap, keep_disabled, &msg); // this swaps ap <-> nap
 
                     if(!added) {
                         health_prototype_free(nap);
