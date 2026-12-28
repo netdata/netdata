@@ -182,8 +182,9 @@ var queryPlanColumns = func() []queryPlanColumn {
 }()
 
 // queryPlanColumnSet returns the columns for a plan. Warnings have a wide column in front, which most plans do not need.
-func queryPlanColumnSet(plan *showplan.Plan, shown int) funcapi.ColumnSet[queryPlanColumn] {
-	warned := len(plan.Operators) > shown ||
+func queryPlanColumnSet(plan *showplan.Plan, limit int) funcapi.ColumnSet[queryPlanColumn] {
+	_, omitted := plan.MostExpensive(limit)
+	warned := omitted > 0 ||
 		slices.ContainsFunc(plan.Operators, func(o showplan.Operator) bool { return len(o.Warnings) > 0 })
 	return funcapi.Columns(queryPlanColumns, func(c queryPlanColumn) funcapi.ColumnMeta {
 		if c.Name == queryPlanWarningsColumn {

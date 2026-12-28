@@ -502,11 +502,18 @@ func TestQueryPlan_Errors(t *testing.T) {
 func TestQueryPlanColumnSet_ShowsWarningsOfThePlan(t *testing.T) {
 	calm := showplan.Operator{Name: "Index Seek"}
 	warned := showplan.Operator{Name: "Index Scan", Warnings: []string{"Missing index"}}
+	parent, child := calm, calm
+	child.Parent, child.SelfCost = 1, 1
 	tests := map[string]struct {
 		operators []showplan.Operator
 		limit     int
 		want      bool
 	}{
+		"only operators above the limit, all shown": {
+			operators: []showplan.Operator{parent, child},
+			limit:     1,
+			want:      false,
+		},
 		"no warnings":                      {operators: []showplan.Operator{calm, calm}, limit: 2, want: false},
 		"an operator has a warning":        {operators: []showplan.Operator{calm, warned}, limit: 2, want: true},
 		"operators are left out and noted": {operators: []showplan.Operator{calm, calm}, limit: 1, want: true},
