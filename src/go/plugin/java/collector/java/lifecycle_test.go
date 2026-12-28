@@ -467,7 +467,7 @@ func TestWrongJobIsRefused(t *testing.T) {
 		"no application": {job: wrong(func(c *Config) { c.Application = "" }), wantErr: "application is required"},
 		"no owner":       {job: wrong(func(c *Config) { c.Service = "" }), wantErr: "service is required"},
 		"two owners":     {job: wrong(func(c *Config) { c.Account = "alice" }), wantErr: "either service or account"},
-		"load":           {job: wrong(func(c *Config) { c.Load = "startup" }), wantErr: "load must be"},
+		"load":           {job: wrong(func(c *Config) { c.Load = "restart" }), wantErr: "load must be"},
 		"interval":       {job: wrong(func(c *Config) { c.UpdateEvery = 10 }), wantErr: "update_every must be 1"},
 	}
 	for name, test := range tests {
@@ -577,14 +577,14 @@ func TestEveryEndOfAJob(t *testing.T) {
 				sys := newTestSystem(f)
 				var loads, otherLoads atomic.Int32
 				loading := make(chan struct{})
-				sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+				sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 					if req.JAR == otherJAR {
 						otherLoads.Add(1)
 						return f.Attach(ctx, req)
 					}
 					first := loads.Add(1) == 1
 					// The helper marks the JVM before it answers.
-					result := protocol.AttachResult{
+					result := protocol.Result{
 						Status: protocol.Blocked,
 					}
 					if test.status != protocol.Blocked {
@@ -593,7 +593,7 @@ func TestEveryEndOfAJob(t *testing.T) {
 					if first && test.running {
 						close(loading)
 						<-ctx.Done()
-						return protocol.AttachResult{
+						return protocol.Result{
 							Status: protocol.Unknown,
 						}
 					}
@@ -635,7 +635,7 @@ func TestOtherJobsLeaveARunningLoadAlone(t *testing.T) {
 	addOther(f)
 	sys := newTestSystem(f)
 	loading, finish := make(chan struct{}), make(chan struct{})
-	sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+	sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 		result := f.Attach(ctx, req)
 		if req.JAR == fakehost.JAR {
 			close(loading)
@@ -700,6 +700,44 @@ func TestChangeOfLoad(t *testing.T) {
 	require.Equal(t, http.StatusOK, send(t, f, f.JVM.PID))
 	p.waitForStatus(testApplication, "Collecting")
 	require.Len(t, f.Attached(), 2, "the agent is loaded once")
+}
+
+// The user adds the launch option and restarts the application.
+func TestStartup(t *testing.T) {
+	never, startup := newConfig(fakehost.JAR, host.LoadNever), newConfig(fakehost.JAR, host.LoadStartup)
+	runtime := newConfig(fakehost.JAR, host.LoadRuntime)
+	f := fakehost.New(t)
+	sys := newTestSystem(f)
+	sys.Interval = 50 * time.Millisecond
+	p := startPlugin(t, sys, startup)
+	p.job(startup, "enable", "running")
+	p.waitForStatus(testApplication, "Restart required")
+	p.waitForJVMs(0, startup, "not loaded")
+	row := p.row(testApplication)
+	require.Contains(t, row.detail, "EnvironmentFile=-/usr/share/netdata/java/start.env")
+	require.False(t, row.restart)
+
+	offset := p.mark()
+	f.Proc.Remove(f.JVM.PID)
+	started := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.JAR)
+	f.Proc.Add(started)
+	f.Proc.StartAgent(started.PID)
+	require.Equal(t, http.StatusOK, send(t, f, started.PID))
+	p.waitForStatus(testApplication, "Collecting")
+	p.waitForJVMs(offset, startup, "collecting")
+
+	for _, job := range []Config{runtime, startup} {
+		p.job(job, "update", "running")
+		p.waitForStatus(testApplication, "Waiting for data")
+		require.Equal(t, http.StatusOK, send(t, f, started.PID))
+		p.waitForStatus(testApplication, "Collecting")
+	}
+	p.job(never, "update", "running")
+	p.waitForStatus(testApplication, "Not monitored")
+	require.True(t, p.row(testApplication).restart)
+	requireFreePort(t, f)
+	require.Empty(t, f.Attached(), "nothing is loaded into a JVM that has the agent")
+	require.Len(t, f.Checked(), 1)
 }
 
 func TestReceiverFailureDoesNotEndTheJobs(t *testing.T) {
@@ -778,6 +816,7 @@ func TestDeadHostPartFailsTheJobs(t *testing.T) {
 // Everything but a running job that loads leaves the host part alone.
 func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	never, runtime := newConfig(fakehost.JAR, host.LoadNever), newConfig(fakehost.JAR, host.LoadRuntime)
+	startup := newConfig(fakehost.JAR, host.LoadStartup)
 	f := fakehost.New(t)
 	sys := newTestSystem(f)
 	var opened atomic.Int32
@@ -788,17 +827,19 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	p := startPlugin(t, sys, never)
 	commands := func() {
 		t.Helper()
-		options := payload(t, runtime)
-		for command, payload := range map[string]string{
-			testTemplateID + " schema":                     "",
-			testTemplateID + " test " + runtime.Name:       options,
-			testTemplateID + " userconfig " + runtime.Name: options,
-			jobID(runtime) + " get":                        "",
-			jobID(runtime) + " test":                       options,
-			jobID(runtime) + " userconfig":                 options,
-		} {
-			code, body := p.call("config "+command, payload)
-			require.Equal(t, "200", code, "%s: %s", command, body)
+		for _, job := range []Config{runtime, startup} {
+			options := payload(t, job)
+			for command, payload := range map[string]string{
+				testTemplateID + " schema":                 "",
+				testTemplateID + " test " + job.Name:       options,
+				testTemplateID + " userconfig " + job.Name: options,
+				jobID(job) + " get":                        "",
+				jobID(job) + " test":                       options,
+				jobID(job) + " userconfig":                 options,
+			} {
+				code, body := p.call("config "+command, payload)
+				require.Equal(t, "200", code, "%s: %s", command, body)
+			}
 		}
 	}
 	commands()
@@ -814,6 +855,7 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	p.waitForStatus(testApplication, "Waiting for data")
 	require.EqualValues(t, 1, opened.Load())
 	require.Len(t, f.Attached(), 1)
+	require.Empty(t, f.Checked())
 }
 
 // What the dashboard shows and saves again is the job as it was.

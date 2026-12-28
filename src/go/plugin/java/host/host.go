@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package host owns what exists once per host, whatever the jobs say: the list of
-// JVMs, the receiver, the queue of agent loads with their limit and the data of
+// JVMs, the receiver, the queue of agent loads and checks with their limit and the data of
 // the applications Function. It serves one registration per monitored application
 // and knows no charts.
 package host
@@ -40,7 +40,9 @@ type System struct {
 	// NewPeerLookup fails when the kernel cannot name the owner of a connection.
 	NewPeerLookup func() (peercred.Lookup, error)
 	// Attach loads the agent into one JVM.
-	Attach func(context.Context, protocol.AttachRequest) protocol.AttachResult
+	Attach func(context.Context, protocol.Request) protocol.Result
+	// Check tells whether the application of a JVM can start with the launch option.
+	Check func(context.Context, protocol.Request) protocol.Result
 }
 
 // LocalSystem is the host that the plugin runs on.
@@ -53,6 +55,7 @@ func LocalSystem() System {
 		Listen:        listenReserved,
 		NewPeerLookup: peercred.New,
 		Attach:        attachWithHelper,
+		Check:         checkWithHelper,
 	}
 }
 
@@ -93,9 +96,9 @@ type Host struct {
 	openErr  error
 	openings atomic.Uint64
 
-	// loads keeps a list from missing a load that starts or ends meanwhile. It
-	// guards the queue. The attempts change only while loads and mu are held.
-	loads   sync.Mutex
+	// tasks keeps a list from missing a load that starts or ends meanwhile. It
+	// guards the queue. The attempts change only while tasks and mu are held.
+	tasks   sync.Mutex
 	pending []jvm.Process
 
 	// Admission, removal, new observations and the displayed state share one
@@ -104,9 +107,9 @@ type Host struct {
 	registrations map[jvm.Application]*Registration
 	targets       map[procfs.ID]*target
 	replicas      map[jvm.Application][]*target
-	// loading is the JVM that the helper is attaching to, if any.
-	loading procfs.ID
-	// full is set while the host has as many instrumented JVMs as allowed.
+	// current is the running task, if any.
+	current *task
+	// full is set while Netdata has loaded the agent into as many JVMs as allowed.
 	full bool
 	// listErr is the reason why targets are not up to date.
 	listErr error

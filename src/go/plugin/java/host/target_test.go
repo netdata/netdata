@@ -21,12 +21,12 @@ import (
 // Function does.
 func TestStateOfAJVM(t *testing.T) {
 	const (
-		root      = "Root-owned JVMs are unsupported"
+		root      = "Root-owned JVMs are unsupported. Run the application with another account."
 		noJob     = `no job for checkout@checkout, held by ""`
 		neverRuns = detailNever
 	)
-	outcome := func(status string) protocol.AttachResult {
-		return protocol.AttachResult{
+	outcome := func(status string) protocol.Result {
+		return protocol.Result{
 			Status: status,
 			Detail: "helper",
 		}
@@ -44,7 +44,7 @@ func TestStateOfAJVM(t *testing.T) {
 		agent  bool
 		// refusal is what the launcher has left in the JVM.
 		refusal string
-		attempt protocol.AttachResult
+		attempt protocol.Result
 		// change comes after the first list.
 		change func(*fakehost.Host)
 
@@ -169,6 +169,66 @@ func TestStateOfAJVM(t *testing.T) {
 			load: LoadNever, marked: true, agent: true, change: renamed,
 			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1},
 		},
+		"startup": {
+			load:   LoadStartup,
+			status: statusChecking, detail: detailChecking, jvms: JVMs{NotLoaded: 1}, pending: true,
+		},
+		"startup and young": {
+			load: LoadStartup, change: young,
+			status: statusQueued, detail: jvm.ReasonStarting, jvms: JVMs{NotLoaded: 1},
+		},
+		"startup without the option": {
+			load: LoadStartup, attempt: outcome(protocol.Ready),
+			status: statusRestart, detail: launchInstructions("checkout.service"), jvms: JVMs{NotLoaded: 1},
+		},
+		"startup refused by the check": {
+			load: LoadStartup, attempt: outcome(protocol.Blocked),
+			status: protocol.Blocked, detail: "helper", jvms: JVMs{Refused: 1},
+		},
+		"startup without an answer to the check": {
+			load: LoadStartup, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: "helper", jvms: JVMs{Refused: 1},
+		},
+		"startup refused by the launcher": {
+			load: LoadStartup, refusal: "memory",
+			status: protocol.Blocked, detail: protocol.RefusalDetail("memory"), jvms: JVMs{Refused: 1},
+		},
+		"startup and the agent did not start": {
+			load: LoadStartup, refusal: "failed",
+			status: protocol.Blocked, detail: protocol.RefusalDetail("failed"), restart: true, jvms: JVMs{Refused: 1},
+		},
+		"startup with the option": {
+			load: LoadStartup, agent: true,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"startup with the option in a young JVM": {
+			load: LoadStartup, agent: true, change: young,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"startup and the agent is later than the check": {
+			load: LoadStartup, agent: true, attempt: outcome(protocol.Unknown),
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"startup after a load": {
+			load: LoadStartup, marked: true, agent: true,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"startup after an unconfirmed load": {
+			load: LoadStartup, marked: true,
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"startup and attachment disabled": {
+			load: LoadStartup, change: attachOff,
+			status: statusChecking, detail: detailChecking, jvms: JVMs{NotLoaded: 1}, pending: true,
+		},
+		"startup and unsupported": {
+			load: LoadStartup, change: rootOwned,
+			status: statusUnsupported, detail: root, jvms: JVMs{Refused: 1},
+		},
+		"startup and missing from the list": {
+			load: LoadStartup, marked: true, agent: true, change: renamed,
+			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
 		"no job":              {status: statusNotMonitored, detail: noJob},
 		"no job and young":    {change: young, status: statusNotMonitored, detail: noJob},
 		"no job after a load": {marked: true, status: statusNotMonitored, detail: noJob, restart: true},
@@ -227,9 +287,11 @@ func TestStateOfAJVM(t *testing.T) {
 			assert.Equal(t, test.admitted, h.assess(h.targets[f.JVM.ID]).collects)
 			var pending []jvm.Process
 			if test.pending {
-				pending = append(pending, f.JVM)
+				pending = append(pending, h.targets[f.JVM.ID].Process)
 			}
 			assert.Equal(t, pending, h.pending)
+			assert.Empty(t, f.Attached())
+			assert.Empty(t, f.Checked())
 		})
 	}
 }
@@ -253,7 +315,7 @@ func TestStateAfterAnExport(t *testing.T) {
 	body := fakehost.EncodeExport(t, readExport(t))
 	require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
 	expect(statusCollecting, JVMs{Collecting: 1})
-	h.settle(next, protocol.AttachResult{
+	h.settle(next, protocol.Result{
 		Status: protocol.Attached,
 	}, false)
 	expect(statusCollecting, JVMs{Collecting: 1})

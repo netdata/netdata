@@ -42,7 +42,7 @@
             },
             "config_template": {
               "title": "Config template",
-              "description": "Go template that creates the job. Only the value of `load` is a choice, `never` or `runtime`.",
+              "description": "Go template that creates the job. Only the value of `load` is a choice: `never`, `startup` or `runtime`.",
               "type": "string"
             }
           },
@@ -84,7 +84,7 @@
             "rows": 4
           },
           "ui:placeholder": "{{ job \"module\" \"java\" \"name\" .Name \"application\" .Application \"service\" .Service\n       \"account\" .Account \"load\" \"never\" }}",
-          "ui:help": "With `\"load\" \"never\"`, Netdata loads nothing. You opt in by editing the job of an application.\n\nTo load the agent into all applications except some, replace the last value:\n\n```\n\"load\" (glob .Application \"billing*\" \"ledger\" | ternary \"never\" \"runtime\")\n```\n\n- This includes applications that start later and that nobody has seen yet. The exceptions also apply to new versions.\n- Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and Netdata reports no error.\n- Netdata loads the agent into at most six JVMs of a host, whatever the rule says.\n\nKeep the `job` function and the other fields as they are. Applications choose their names themselves, and `job` handles every character in them safely."
+          "ui:help": "With `\"load\" \"never\"`, Netdata loads nothing. You opt in by editing the job of an application.\n\nTo load the agent into the running JVMs of all applications except some, replace the last value:\n\n```\n\"load\" (glob .Application \"billing*\" \"ledger\" | ternary \"never\" \"runtime\")\n```\n\n- This includes applications that start later and that nobody has seen yet. The exceptions also apply to new versions.\n- Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and Netdata reports no error.\n- With `runtime`, Netdata loads the agent into at most six JVMs of a host. With `startup` instead, it loads nothing, and the **Java applications** table shows the launch option for each application.\n\nKeep the `job` function and the other fields as they are. Applications choose their names themselves, and `job` handles every character in them safely."
         }
       }
     }

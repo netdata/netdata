@@ -24,6 +24,8 @@ const (
 	agentJar         = "opentelemetry-javaagent.jar"
 	agentExtension   = "netdata-javaagent-extension.jar"
 	agentProperties  = "opentelemetry-javaagent.properties"
+	launcherJar      = "netdata-java-start.jar"
+	startFile        = "start.env"
 	versionsFile     = "VERSIONS"
 )
 
@@ -36,13 +38,16 @@ Netdata Java protocol %d
 
 const maxVersionsSize = 1024
 
+// reinstall is the next step after a problem with the bundle.
+const reinstall = ". Install Netdata again and restart it."
+
 func bundleDir() string { return filepath.Join(buildinfo.StockDataDir, "java") }
 
 func bundlePath(name string) string { return filepath.Join(bundleDir(), name) }
 
 func checkBundle() error {
 	if !filepath.IsAbs(bundleDir()) {
-		return errors.New("Missing Java bundle path")
+		return errors.New("Missing Java bundle path" + reinstall)
 	}
 	for _, path := range []string{
 		jvm.BundledJava(),
@@ -52,6 +57,8 @@ func checkBundle() error {
 		bundlePath(agentJar),
 		bundlePath(agentExtension),
 		bundlePath(agentProperties),
+		bundlePath(launcherJar),
+		bundlePath(startFile),
 	} {
 		if err := checkTrusted(path); err != nil {
 			return err
@@ -59,7 +66,7 @@ func checkBundle() error {
 	}
 	versions, err := procfs.ReadBounded(bundlePath(versionsFile), maxVersionsSize)
 	if err != nil || string(versions) != expectedVersions {
-		return errors.New("Incompatible Java monitoring bundle")
+		return errors.New("Incompatible Java monitoring bundle" + reinstall)
 	}
 	return nil
 }
@@ -69,11 +76,11 @@ func checkTrusted(path string) error {
 	for {
 		info, err := os.Lstat(path)
 		if err != nil {
-			return errors.New("bundled runtime is missing")
+			return errors.New("A file of the Java monitoring bundle is missing" + reinstall)
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || st.Uid != 0 || info.Mode()&0022 != 0 || info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("bundled runtime must be root-owned and not writable by other users")
+			return errors.New(path + " must belong to root, without write access for other users, and must not be a link")
 		}
 		parent := filepath.Dir(path)
 		if parent == path {

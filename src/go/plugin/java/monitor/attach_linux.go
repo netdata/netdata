@@ -4,11 +4,8 @@ package monitor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os/exec"
-	"runtime"
-	"syscall"
+	"io"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
@@ -16,10 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Environment of the worker and of the Attach client that replaces it.
-var workerEnv = []string{"LANG=C", "LC_ALL=C"}
-
-func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+func attach(ctx context.Context, req protocol.Request) protocol.Result {
 	if err := checkAdmission(ctx, req); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
@@ -32,39 +26,8 @@ func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResu
 	if err := checkUnloaded(procfs.Root, marker.Dir, req.ID()); err != nil {
 		return result(protocol.Unknown, err.Error())
 	}
-	return attachWithWorker(ctx, req)
-}
-
-func attachWithWorker(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-	worker := exec.Command("/proc/self/exe", workerOperation)
-	worker.Env = workerEnv
-	worker.Dir = "/"
-	credentials := &syscall.Credential{Uid: req.UID, Gid: req.GID, Groups: []uint32{}}
-	input, err := worker.StdinPipe()
-	if err != nil {
-		return result(protocol.Blocked, "Cannot start worker")
-	}
-	defer input.Close()
-	output, err := worker.StdoutPipe()
-	if err != nil {
-		return result(protocol.Blocked, "Cannot start worker")
-	}
-	defer output.Close()
-
-	// The restrictions apply to this OS thread only. Stay on it until it has
-	// forked the worker, which passes them on to all its threads and the JVM.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := restrictThread(); err != nil {
-		return result(protocol.Blocked, err.Error())
-	}
-
 	outcome := result(protocol.Blocked, "Worker failed before attachment")
-	err = supervise(ctx, worker, credentials, func() {
-		defer input.Close()
-		if json.NewEncoder(input).Encode(req) != nil {
-			return
-		}
+	err := superviseWorker(ctx, attachWorkerOperation, req, func(input io.Writer, output io.Reader) {
 		outcome = exchange(input, output, func(stage string) error {
 			return grantStage(ctx, req, stage)
 		})
@@ -75,23 +38,10 @@ func attachWithWorker(ctx context.Context, req protocol.AttachRequest) protocol.
 	return outcome
 }
 
-func restrictThread() error {
-	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	var capabilities [2]unix.CapUserData
-	if err := unix.Capget(&header, &capabilities[0]); err != nil {
-		return errors.New("Cannot inspect attachment capabilities")
-	}
-	capabilities[0].Inheritable, capabilities[1].Inheritable = 0, 0
-	if unix.Capset(&header, &capabilities[0]) != nil || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
-		return errors.New("Cannot restrict attachment privileges")
-	}
-	return nil
-}
-
 // grantStage creates the marker last, right before the load. java.plugin can read
 // it at any time, so it must never exist for a JVM that is then refused. An
 // interruption after that point can only prevent a load, never repeat one.
-func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) error {
+func grantStage(ctx context.Context, req protocol.Request, stage string) error {
 	if err := checkBundle(); err != nil {
 		return err
 	}
@@ -107,12 +57,13 @@ func grantStage(ctx context.Context, req protocol.AttachRequest, stage string) e
 	return nil
 }
 
-func checkAdmission(ctx context.Context, req protocol.AttachRequest) error {
-	if err := checkTarget(procfs.Root, req); err != nil {
+func checkAdmission(ctx context.Context, req protocol.Request) error {
+	if err := checkAttachable(procfs.Root, req); err != nil {
 		return err
 	}
 	if !hasHeadroom(procfs.Root, cgroupfsRoot, req.PID) {
-		return errors.New("Insufficient or unknown host or cgroup memory headroom")
+		return errors.New("Insufficient or unknown host or cgroup memory headroom. " +
+			"Free memory or raise the memory limit, then restart the job.")
 	}
 	if withdrawn(ctx) {
 		return errors.New("Activation cancelled")

@@ -23,22 +23,25 @@ type target struct {
 // assessment combines the facts about a JVM with the job of its application. The
 // Function and the chart show the same assessment.
 type assessment struct {
-	// status is an attachment outcome of the protocol or one of the constants below.
+	// status is an outcome of the protocol or one of the constants below.
 	status string
 	detail string
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
-	// loadable is set when the JVM belongs in the queue.
-	loadable bool
+	// wanted is set when the JVM belongs in the queue of the helper.
+	wanted bool
 	// collects is set when exports of this JVM may be published.
 	collects bool
 }
 
-// Progress towards an attachment.
+// Progress towards an agent in the JVM.
 const (
 	statusQueued    = "Queued"
 	statusDeferred  = "Deferred"
 	statusAttaching = "Attaching"
+	statusChecking  = "Checking"
+	// statusRestart asks the user to add the launch option.
+	statusRestart = "Restart required"
 )
 
 // Reasons not to monitor a JVM.
@@ -57,13 +60,16 @@ const (
 
 const (
 	detailNever = "The job loads no agent and accepts no data (load: never). " +
-		"To monitor the application, set load to runtime in the job."
-	detailNeverLoaded = detailNever + " A loaded agent stays until the application restarts."
+		"To monitor the application, set load to startup or runtime in the job."
+	detailNeverLoaded = detailNever + " The loaded agent stays until the application restarts. " +
+		"If the application has the launch option of Netdata, remove it before."
 	detailDeferred    = "Host monitoring limit reached"
 	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
 	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing     = "Process missing from the list of Java processes"
-	detailAttachOff   = "The Java options of the application disallow a load into the running JVM."
+	detailChecking    = "Netdata checks whether the application can start with the launch option."
+	detailAttachOff   = "The Java options of the application disallow a load into the running JVM. " +
+		"Set load to startup in the job to load the agent with the next start."
 )
 
 // detailCrowded explains missing data when the receiver has refused connections.
@@ -73,8 +79,10 @@ var detailCrowded = fmt.Sprintf("Netdata has no free connection for this JVM. "+
 // assess decides what to show for a JVM and what may happen to it. The caller
 // holds mu.
 func (h *Host) assess(t *target) assessment {
+	busy := h.current != nil && h.current.process.ID == t.ID
 	a := assessment{
-		mayBeLoaded: t.marked || t.agent.Running || t.agent.Refusal == protocol.RefusedFailed || t.ID == h.loading,
+		mayBeLoaded: t.marked || t.agent.Running || t.agent.Refusal == protocol.RefusedFailed ||
+			busy && h.current.loads(),
 	}
 	reg, collector := h.registrations[t.Application], h.collector(t.Application)
 	starting := t.Reason == jvm.ReasonStarting
@@ -96,23 +104,42 @@ func (h *Host) assess(t *target) assessment {
 		a.status, a.detail = protocol.Blocked, protocol.RefusalDetail(t.agent.Refusal)
 	case starting && !a.mayBeLoaded:
 		a.status, a.detail = statusQueued, t.Reason
+	case collector.load == LoadStartup && !a.mayBeLoaded:
+		assessCheck(&a, t, collector.tried[t.ID], busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
 		a.status, a.detail = statusUnsupported, detailAttachOff
 	default:
-		h.assessLoad(&a, t, collector.tried[t.ID])
+		var attempt protocol.Result
+		if collector.load == LoadRuntime {
+			attempt = collector.tried[t.ID]
+		}
+		h.assessLoad(&a, t, attempt, busy)
 		a.collects = a.mayBeLoaded
 	}
 	return a
 }
 
-// assessLoad describes the progress of a load that the job wants.
-func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.AttachResult) {
+// assessCheck describes a JVM without the agent when the job waits for a restart
+// with the launch option.
+func assessCheck(a *assessment, t *target, attempt protocol.Result, busy bool) {
+	switch {
+	case busy || attempt.Status == "":
+		a.status, a.detail, a.wanted = statusChecking, detailChecking, !busy
+	case attempt.Status == protocol.Ready:
+		a.status, a.detail = statusRestart, launchInstructions(t.Unit)
+	default:
+		a.status, a.detail = attempt.Status, attempt.Detail
+	}
+}
+
+// assessLoad describes a JVM that has the agent or shall get it now.
+func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.Result, busy bool) {
 	if (t.marked || t.agent.Running) && attempt.Status == protocol.Blocked {
-		// Something else has loaded the agent since the refusal.
-		attempt = protocol.AttachResult{}
+		// Something else has loaded the agent since then.
+		attempt = protocol.Result{}
 	}
 	switch {
-	case t.ID == h.loading:
+	case busy && h.current.loads():
 		a.status, a.detail = statusAttaching, detailUnconfirmed
 	case attempt.Status == protocol.Attached && !a.mayBeLoaded:
 		// Somebody removed the marker, and the agent has no thread.
@@ -127,7 +154,7 @@ func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.AttachResul
 	case h.full:
 		a.status, a.detail = statusDeferred, detailDeferred
 	default:
-		a.status, a.loadable = statusQueued, true
+		a.status, a.wanted = statusQueued, true
 	}
 }
 
@@ -154,20 +181,22 @@ type JVMs struct {
 	NoData int
 	// Waiting JVMs will be attached to.
 	Waiting int
-	// Refused JVMs will not be attached to again.
+	// Refused JVMs were checked and cannot have the agent as they are.
 	Refused int
-	// NotLoaded JVMs have no agent, because the job never loads it.
+	// NotLoaded JVMs have no agent, because the job never loads it or the application
+	// has to restart with the launch option.
 	NotLoaded int
 }
 
 func (j *JVMs) count(a assessment, load Load) {
-	loads := load == LoadRuntime
 	switch {
 	case a.status == statusCollecting:
 		j.Collecting++
-	case loads && (a.status == statusQueued || a.status == statusDeferred || a.status == statusAttaching):
+	case load == LoadRuntime && (a.status == statusQueued || a.status == statusDeferred || a.status == statusAttaching):
 		j.Waiting++
-	case loads && (a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded):
+	case a.status == statusQueued || a.status == statusChecking || a.status == statusRestart:
+		j.NotLoaded++
+	case load.collects() && (a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded):
 		j.Refused++
 	case a.mayBeLoaded:
 		j.NoData++

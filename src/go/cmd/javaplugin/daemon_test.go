@@ -249,7 +249,7 @@ func TestDaemonJobFromFile(t *testing.T) {
 	d.request(t, "restore", job+"restore "+gen+" 2 enabled file", 202)
 	d.wait(t, "CONFIG "+ordersID+" status running restore-v1 "+gen)
 	require.JSONEq(t, ordersNever, d.request(t, "file", job+"get restore-v1 "+gen+" 3", 200))
-	const unknownLoad = `{"application":"orders","service":"shop","load":"startup"}`
+	const unknownLoad = `{"application":"orders","service":"shop","load":"restart"}`
 	answer := d.request(t, "invalid", job+"update restore-v1 "+gen+" 4", 422, unknownLoad)
 	require.Contains(t, answer, "load must be")
 	require.JSONEq(t, ordersNever, d.request(t, "after", job+"get restore-v1 "+gen+" 5", 200))

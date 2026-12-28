@@ -11,7 +11,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -60,6 +59,54 @@ func TestLimitIsCheckedBeforeEveryLoad(t *testing.T) {
 	require.Equal(t, []string{statusDeferred, statusDeferred}, statuses(applications(t, h)))
 }
 
+// The user has chosen the JVMs with the launch option, so the limit is not for them.
+func TestLimitDoesNotStopChecks(t *testing.T) {
+	f, h := newHost(t)
+	for i := range maxProducers {
+		p := fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, "billing.jar")
+		f.Mark(p.ID)
+		f.Proc.Add(p)
+	}
+	orders := fakeproc.JVM(fakeproc.PID+100, fakehost.Account, "orders.jar")
+	f.Proc.Add(orders)
+	enroll(h, checkout, LoadRuntime)
+	reg := enroll(h, orders.Application, LoadStartup)
+	h.refresh(t.Context())
+	require.Equal(t, []jvm.Process{orders}, h.pending)
+	next := h.dispatch()
+	require.NotNil(t, next)
+	require.Equal(t, orders, next.process)
+	require.False(t, next.loads())
+	require.Empty(t, reg.ingress.Instances(), "a check admits no exports")
+	require.Nil(t, h.dispatch())
+	require.Equal(t, statusDeferred, applications(t, h)[0].Status)
+
+	h.settle(next, f.Check(t.Context(), next.request()), false)
+	h.refresh(t.Context())
+	require.Empty(t, h.pending, "one check for each JVM")
+	require.Equal(t, &JVMs{NotLoaded: 1}, reg.Collect().JVMs)
+	require.Empty(t, reg.ingress.Instances())
+}
+
+func TestInterruptedCheckIsRepeated(t *testing.T) {
+	_, h := newHost(t)
+	reg := enroll(h, checkout, LoadStartup)
+	h.refresh(t.Context())
+	next := h.dispatch()
+	require.NotNil(t, next)
+	row := applications(t, h)[0]
+	require.Equal(t, statusChecking, row.Status)
+	require.False(t, row.Restart, "a check loads nothing")
+	h.refresh(t.Context())
+	require.Empty(t, h.pending, "the check is still running")
+	h.settle(next, protocol.Result{
+		Status: protocol.Unknown,
+	}, true)
+	require.Empty(t, reg.tried)
+	h.refresh(t.Context())
+	require.Len(t, h.pending, 1)
+}
+
 func TestRefusedLoadIsNotRepeated(t *testing.T) {
 	f, h := newHost(t)
 	reg := enroll(h, checkout, LoadRuntime)
@@ -68,7 +115,7 @@ func TestRefusedLoadIsNotRepeated(t *testing.T) {
 	require.NotNil(t, next)
 	require.Empty(t, h.pending)
 	require.True(t, reg.ingress.Admitted(fakehost.Instance), "the agent exports before the helper answers")
-	h.settle(next, protocol.AttachResult{
+	h.settle(next, protocol.Result{
 		Status: protocol.Blocked,
 		Detail: "refused",
 	}, false)
@@ -97,7 +144,7 @@ func TestLoadWithoutMarkerNeedsRestart(t *testing.T) {
 	next := h.dispatch()
 	require.NotNil(t, next)
 	// Somebody removed the marker right after the load.
-	h.settle(next, protocol.AttachResult{
+	h.settle(next, protocol.Result{
 		Status: protocol.Attached,
 	}, false)
 	row := applications(t, h)[0]
@@ -131,11 +178,11 @@ func TestInterruptedLoadIsSettledByItsMarker(t *testing.T) {
 			if test.unreadable {
 				h.sys.MarkerDir = f.Proc.Dir + "/uptime"
 			}
-			h.settle(next, protocol.AttachResult{
+			h.settle(next, protocol.Result{
 				Status: protocol.Unknown,
 			}, true)
 			require.Empty(t, reg.tried)
-			require.Equal(t, procfs.ID{}, h.loading)
+			require.Nil(t, h.current)
 			require.Equal(t, []string{test.status}, statuses(applications(t, h)))
 			require.Equal(t, test.admitted, reg.ingress.Admitted(fakehost.Instance))
 			h.refresh(t.Context())
@@ -149,6 +196,12 @@ func TestLoadNeedsACurrentJob(t *testing.T) {
 	for name, change := range map[string]func(*Host){
 		"job ended":       func(h *Host) { delete(h.registrations, checkout) },
 		"job never loads": func(h *Host) { enroll(h, checkout, LoadNever) },
+		"already tried": func(h *Host) {
+			h.registrations[checkout].tried[h.pending[0].ID] = protocol.Result{
+				Status: protocol.Blocked,
+			}
+		},
+		"JVM gone": func(h *Host) { delete(h.targets, h.pending[0].ID) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)

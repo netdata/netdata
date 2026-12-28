@@ -43,7 +43,7 @@ func addJob(app jvm.Application) string {
 	if app.Service == "" {
 		field, value = "account", app.Account
 	}
-	return fmt.Sprintf(`add the job %s with application "%s", %s "%s" and load "runtime".`,
+	return fmt.Sprintf(`add the job %s with application "%s", %s "%s" and load "startup" or "runtime".`,
 		app.JobName(), app.Name, field, value)
 }
 

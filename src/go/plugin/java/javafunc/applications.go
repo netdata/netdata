@@ -79,7 +79,7 @@ var applicationColumns = []applicationColumn{
 	{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name:     "Restart to unload",
-			Tooltip:  "Restart the application to remove instrumentation that was or may have been loaded",
+			Tooltip:  "Restart the application, without the launch option of Netdata, to remove instrumentation that was or may have been loaded",
 			Type:     funcapi.FieldTypeBoolean,
 			Visible:  true,
 			Sortable: true,

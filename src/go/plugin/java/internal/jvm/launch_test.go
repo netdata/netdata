@@ -7,13 +7,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 func TestParseLaunch(t *testing.T) {
-	const (
-		incomplete   = "Cannot verify complete Java launch"
-		instrumented = "Existing instrumentation or OpenTelemetry configuration"
-	)
+	const incomplete = "Cannot verify complete Java launch. Restart the application without changing its process title."
+	instrumented := protocol.RefusalDetail(protocol.RefusedConfig)
 	launcher := BundledLauncher()
 	tests := map[string]struct {
 		cmdline        string

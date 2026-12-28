@@ -120,7 +120,7 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 	f.Proc.Add(loaded)
 	f.Load(loaded.ID)
 	started, stopped := make(chan struct{}), make(chan struct{})
-	h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+	h.sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 		if req.PID != f.JVM.PID {
 			return f.Attach(ctx, req)
 		}
@@ -131,7 +131,7 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 		// The load succeeded nevertheless.
 		f.Load(f.JVM.ID)
 		close(stopped)
-		return protocol.AttachResult{
+		return protocol.Result{
 			Status: protocol.Attached,
 		}
 	}
@@ -165,11 +165,11 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
 	f, h := newHost(t)
 	started, finish := make(chan struct{}), make(chan struct{})
-	h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+	h.sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 		close(started)
 		select {
 		case <-ctx.Done():
-			return protocol.AttachResult{
+			return protocol.Result{
 				Status: protocol.Unknown,
 				Detail: "interrupted",
 			}
@@ -221,7 +221,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		attach := h.sys.Attach
 		var interrupted int
 		var meanwhile []string
-		h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+		h.sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 			if req.JAR != "slow.jar" || interrupted > 0 {
 				return attach(ctx, req)
 			}
@@ -231,7 +231,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 			h.refresh(context.Background())
 			rows, _ := h.Applications()
 			meanwhile = statuses(rows)
-			return protocol.AttachResult{
+			return protocol.Result{
 				Status: protocol.Unknown,
 			}
 		}

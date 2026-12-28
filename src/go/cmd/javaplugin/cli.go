@@ -12,11 +12,12 @@ import (
 const usage = `java.plugin monitors local Java applications for Netdata.
 
 The Netdata Agent starts the plugin and creates one job per application.
-A job loads no agent until you change that in the Netdata UI, in
-java/java.conf or, for all applications, in java/sd/jvm.conf.
+A job accepts no data and loads no agent until you change that in the Netdata UI,
+in java/java.conf or, for all applications, in java/sd/jvm.conf.
 
 java.plugin [OPTION]
-      --status    List running JVMs that need a restart to unload monitoring
+      --status    List running JVMs that need a restart to unload monitoring.
+                  Remove the launch option of Netdata before, if they have it.
   -v, --version   Show the Netdata version
   -h, --help      Show this help`
 

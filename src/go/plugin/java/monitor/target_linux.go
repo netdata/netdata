@@ -17,28 +17,40 @@ import (
 // Procfs appends this to the executable of a process whose file was unlinked.
 const deletedSuffix = " (deleted)"
 
-// checkTarget repeats the checks of java.plugin and adds those that need the
+// checkTarget refuses a JVM that cannot have the agent, however it is loaded.
+func checkTarget(procRoot string, req protocol.Request) error {
+	_, err := inspectTarget(procRoot, req)
+	return err
+}
+
+// checkAttachable also refuses a JVM that forbids a load while it runs.
+func checkAttachable(procRoot string, req protocol.Request) error {
+	p, err := inspectTarget(procRoot, req)
+	if err == nil && p.AttachDisabled {
+		err = errors.New("JVM launch disallows attachment or agent loading")
+	}
+	return err
+}
+
+// inspectTarget repeats the checks of java.plugin and adds those that need the
 // privileges of root or of the application user.
-func checkTarget(procRoot string, req protocol.AttachRequest) error {
+func inspectTarget(procRoot string, req protocol.Request) (*jvm.Process, error) {
 	if err := checkExecutable(procRoot, req.PID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkIsolation(procRoot, req.PID); err != nil {
-		return err
+		return nil, err
 	}
 	// Inspect last. It confirms that the process has not been replaced meanwhile.
 	p, err := jvm.Inspect(procRoot, req.PID)
 	if err != nil || p == nil || p.ID != req.ID() ||
 		p.UID != req.UID || p.GID != req.GID || p.JAR != req.JAR {
-		return errors.New("Process identity changed")
+		return nil, errors.New("Process identity changed")
 	}
 	if !p.Eligible {
-		return errors.New(p.Reason)
+		return nil, errors.New(p.Reason)
 	}
-	if p.AttachDisabled {
-		return errors.New("JVM launch disallows attachment or agent loading")
-	}
-	return nil
+	return p, nil
 }
 
 func checkExecutable(procRoot string, pid int) error {
@@ -49,9 +61,9 @@ func checkExecutable(procRoot string, pid int) error {
 	path, deleted := strings.CutSuffix(exe, deletedSuffix)
 	switch {
 	case filepath.Base(path) != "java", path == jvm.BundledJava():
-		return errors.New("Unsupported Java executable")
+		return errors.New("Unsupported Java executable. Start the application with the java command.")
 	case deleted:
-		return errors.New("Java executable has been replaced")
+		return errors.New("Java executable has been replaced. Restart the application.")
 	}
 	return nil
 }
@@ -74,7 +86,7 @@ func checkIsolation(procRoot string, pid int) error {
 			return errors.New("Cannot inspect process " + name)
 		}
 		if !os.SameFile(host, target) {
-			return errors.New("Different " + name + " is unsupported")
+			return errors.New("Different " + name + " is unsupported. Run the application without this isolation.")
 		}
 	}
 	return nil

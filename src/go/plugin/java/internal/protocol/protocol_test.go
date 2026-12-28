@@ -31,6 +31,21 @@ func TestJavaSourcesMatchProtocol(t *testing.T) {
 	assert.Contains(t, string(identity), fmt.Sprintf("THREAD = %q;", jvm.AgentThread))
 }
 
+func TestValidOutcome(t *testing.T) {
+	for command, want := range map[string][]string{
+		protocol.AttachCommand: {protocol.Attached, protocol.Blocked, protocol.Unknown},
+		protocol.CheckCommand:  {protocol.Blocked, protocol.Ready, protocol.Unknown},
+	} {
+		var valid []string
+		for _, status := range []string{protocol.Attached, protocol.Blocked, protocol.Ready, protocol.Unknown, "", "Queued"} {
+			if protocol.ValidOutcome(command, status) {
+				valid = append(valid, status)
+			}
+		}
+		assert.Equal(t, want, valid, command)
+	}
+}
+
 // Every reason of the Java parts has a text.
 func TestJavaRefusalsAreExplained(t *testing.T) {
 	unknown := protocol.RefusalDetail("something of the application")
@@ -47,7 +62,7 @@ func TestJavaRefusalsAreExplained(t *testing.T) {
 		for _, match := range words {
 			word := match[1]
 			switch word {
-			case "READY", "PRESENT", "BLOCKED":
+			case "READY", "BLOCKED":
 				assert.Equal(t, unknown, protocol.RefusalDetail(word), "not a reason")
 				continue
 			}

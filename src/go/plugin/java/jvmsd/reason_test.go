@@ -15,7 +15,7 @@ import (
 
 func TestWhyNoJob(t *testing.T) {
 	const (
-		add      = `add the job orders@shop with application "orders", service "shop" and load "runtime".`
+		add      = `add the job orders@shop with application "orders", service "shop" and load "startup" or "runtime".`
 		off      = "No running job, because the service discovery jvm is off. To monitor the application, enable the discovery or "
 		exists   = "No running job. If the job orders@shop exists, enable or restart it. Otherwise "
 		nameGone = `Another application, "a.b" of the service "shop", has the same job name a_b@shop. ` +
@@ -69,10 +69,10 @@ func TestWhyNoJob(t *testing.T) {
 
 func TestJobToAddHasAllFields(t *testing.T) {
 	for want, app := range map[string]jvm.Application{
-		`job checkout@shop with application "checkout", service "shop" and load "runtime".`: {Name: "checkout", Service: "shop"},
-		`job checkout@~alice with application "checkout", account "alice" and`:              {Name: "checkout", Account: "alice"},
-		`job a_b@shop_eu with application "a.b", service "shop:eu" and`:                     {Name: "a.b", Service: "shop:eu"},
-		`job checkout@shop_x2dapi with application "checkout", service "shop\x2dapi" and`:   {Name: "checkout", Service: `shop\x2dapi`},
+		`job checkout@shop with application "checkout", service "shop" and load "startup" or "runtime".`: {Name: "checkout", Service: "shop"},
+		`job checkout@~alice with application "checkout", account "alice" and`:                           {Name: "checkout", Account: "alice"},
+		`job a_b@shop_eu with application "a.b", service "shop:eu" and`:                                  {Name: "a.b", Service: "shop:eu"},
+		`job checkout@shop_x2dapi with application "checkout", service "shop\x2dapi" and`:                {Name: "checkout", Service: `shop\x2dapi`},
 	} {
 		assert.Contains(t, addJob(app), want)
 	}

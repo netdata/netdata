@@ -5,35 +5,38 @@ package host
 import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// maxProducers bounds the JVMs on one host that are or may be instrumented.
+// maxProducers bounds the JVMs on one host that Netdata has loaded the agent into.
+// JVMs with the launch option do not count, because the user has chosen them.
 const maxProducers = 6
 
-// load is one attachment for a job.
-type load struct {
+// task is one run of the helper for a job. It loads the agent into a JVM, or with
+// LoadStartup it checks whether the application can have the launch option.
+type task struct {
 	reg     *Registration
 	process jvm.Process
 }
 
-func (l *load) request() protocol.AttachRequest {
-	return protocol.AttachRequest{
+func (t *task) loads() bool { return t.reg.load == LoadRuntime }
+
+func (t *task) request() protocol.Request {
+	return protocol.Request{
 		Version:   protocol.Version,
-		PID:       l.process.PID,
-		StartTime: l.process.StartTime,
-		UID:       l.process.UID,
-		GID:       l.process.GID,
-		JAR:       l.process.JAR,
+		PID:       t.process.PID,
+		StartTime: t.process.StartTime,
+		UID:       t.process.UID,
+		GID:       t.process.GID,
+		JAR:       t.process.JAR,
 	}
 }
 
-// dispatch takes the next load from the queue. It returns nil when there is none
-// or nothing may be loaded.
-func (h *Host) dispatch() *load {
-	h.loads.Lock()
-	defer h.loads.Unlock()
+// dispatch takes the next task from the queue. It returns nil when there is none or
+// nothing may be done.
+func (h *Host) dispatch() *task {
+	h.tasks.Lock()
+	defer h.tasks.Unlock()
 	if len(h.pending) == 0 {
 		return nil
 	}
@@ -46,62 +49,51 @@ func (h *Host) dispatch() *load {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.full = len(marked) >= maxProducers
-	if h.full {
-		h.pending = nil
-		return nil
-	}
 	for len(h.pending) > 0 {
 		p := h.pending[0]
 		h.pending = h.pending[1:]
-		// The job may have ended or changed since the list.
-		reg := h.loader(p.Application)
-		if reg == nil {
+		// The job may have ended or changed since the list, and the limit may be reached.
+		if t := h.targets[p.ID]; t == nil || !h.assess(t).wanted {
 			continue
 		}
-		h.loading = p.ID
-		reg.attaching.Add(1)
-		// The agent starts to export before the helper answers.
-		reg.ingress.Admit(p.ID.String(), p.Application.Name)
-		return &load{
-			reg:     reg,
+		next := &task{
+			reg:     h.collector(p.Application),
 			process: p,
 		}
+		if next.loads() {
+			// The agent starts to export before the helper answers.
+			next.reg.ingress.Admit(p.ID.String(), p.Application.Name)
+		}
+		h.current = next
+		next.reg.running.Add(1)
+		return next
 	}
 	return nil
 }
 
-// settle ends a load. The marker, not the outcome, tells whether the agent may
-// have been loaded. An interrupted load does not count as an attempt, so the next
-// list decides from the marker whether the JVM is attached to again.
-func (h *Host) settle(l *load, outcome protocol.AttachResult, interrupted bool) {
-	h.loads.Lock()
-	defer h.loads.Unlock()
-	id := l.process.ID
+// settle ends a task. The marker, not the outcome, tells whether the agent may have
+// been loaded. An interrupted task does not count as an attempt, so the next list
+// decides from the marker whether the JVM is tried again.
+func (h *Host) settle(done *task, outcome protocol.Result, interrupted bool) {
+	h.tasks.Lock()
+	defer h.tasks.Unlock()
+	id := done.process.ID
 	// Without mu, because the target decides how many threads this reads.
 	marked, err := marker.Exists(h.sys.MarkerDir, id)
 	agent := jvm.ReadAgent(h.sys.ProcDir, id.PID)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.loading = procfs.ID{}
+	h.current = nil
 	if !interrupted {
-		l.reg.tried[id] = outcome
+		done.reg.tried[id] = outcome
 	}
 	t := h.targets[id]
 	if t != nil {
 		t.marked, t.agent = marked || err != nil, agent
 	}
 	if t == nil || !h.assess(t).collects {
-		l.reg.revoke(id.String())
+		done.reg.revoke(id.String())
 	}
-}
-
-// loader returns the job that loads the agent into this application, or nil. The
-// caller holds mu.
-func (h *Host) loader(app jvm.Application) *Registration {
-	if reg := h.registrations[app]; reg != nil && reg.load == LoadRuntime {
-		return reg
-	}
-	return nil
 }
 
 // collector returns the job that accepts exports of this application, or nil. The

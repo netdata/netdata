@@ -258,10 +258,10 @@ endif()
         build = self.configure('-DENABLE_PLUGIN_JAVA=ON', '-DDEFAULT_FEATURE_STATE=OFF',
                                '-DENABLE_PLUGIN_SCRIPTS=OFF')
         subprocess.run(['cmake', '--build', build, '--target', 'ndsudo'], check=True, capture_output=True)
-        result = subprocess.run([build / 'ndsudo', '--test', 'java-attach-v2', 'extra'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('takes no arguments', result.stderr)
+        for name in ('java-attach-v2', 'java-check-v2'):
+            result = subprocess.run([build / 'ndsudo', '--test', name, 'extra'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, name)
+            self.assertIn('takes no arguments', result.stderr)
         for name in ('java-attach', 'java-attach-v1', 'java-discover-v1'):
             old = subprocess.run([build / 'ndsudo', '--test', name], capture_output=True)
             self.assertEqual(old.returncode, 3, name)

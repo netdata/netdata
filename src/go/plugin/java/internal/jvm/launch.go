@@ -7,9 +7,11 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-const unsupportedLaunch = "Requires a direct java -jar launch"
+const unsupportedLaunch = "Requires a direct java -jar launch. Start the application with java -jar and the path of the JAR file."
 
 const (
 	jarSuffix = ".jar"
@@ -31,7 +33,7 @@ type launch struct {
 // JAR belong to the application, including anything resembling a launcher option.
 func parseLaunch(cmdline []byte) launch {
 	if len(cmdline) == 0 || cmdline[len(cmdline)-1] != 0 {
-		return launch{refusal: "Cannot verify complete Java launch"}
+		return launch{refusal: "Cannot verify complete Java launch. Restart the application without changing its process title."}
 	}
 	var l launch
 	args := strings.Split(string(cmdline[:len(cmdline)-1]), "\x00")
@@ -86,7 +88,7 @@ func optionRefusal(option string) string {
 		strings.HasPrefix(option, "-agentpath:"),
 		strings.HasPrefix(option, "-Xrun"),
 		strings.HasPrefix(strings.ToLower(option), "-dotel."):
-		return "Existing instrumentation or OpenTelemetry configuration"
+		return protocol.RefusalDetail(protocol.RefusedConfig)
 	case strings.HasPrefix(option, "-D"), strings.HasPrefix(option, "-X"),
 		option == "-server", option == "-ea", option == "-da":
 		return ""

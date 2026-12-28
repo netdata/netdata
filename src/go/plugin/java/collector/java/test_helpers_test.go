@@ -67,6 +67,7 @@ func newTestSystem(f *fakehost.Host) host.System {
 		Listen:        f.Listen,
 		NewPeerLookup: f.NewPeerLookup,
 		Attach:        f.Attach,
+		Check:         f.Check,
 	}
 }
 

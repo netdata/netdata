@@ -19,19 +19,24 @@ const helperTimeout = 35 * time.Second
 
 const maxResponseSize = 4096
 
-// attachWithHelper runs nd-java-monitor through ndsudo.
-func attachWithHelper(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-	var response protocol.AttachResult
-	if err := callHelper(ctx, protocol.AttachCommand, req, &response); err != nil {
-		return protocol.AttachResult{
+func attachWithHelper(ctx context.Context, req protocol.Request) protocol.Result {
+	return askHelper(ctx, protocol.AttachCommand, req,
+		"Attachment could not be acknowledged; no automatic retry for this process")
+}
+
+func checkWithHelper(ctx context.Context, req protocol.Request) protocol.Result {
+	return askHelper(ctx, protocol.CheckCommand, req,
+		"Netdata could not check the application. Restart the job to repeat the check.")
+}
+
+// askHelper runs nd-java-monitor through ndsudo. Without a valid answer the outcome
+// is unknown.
+func askHelper(ctx context.Context, command string, req protocol.Request, noAnswer string) protocol.Result {
+	var response protocol.Result
+	if err := callHelper(ctx, command, req, &response); err != nil || !protocol.ValidOutcome(command, response.Status) {
+		return protocol.Result{
 			Status: protocol.Unknown,
-			Detail: "Attachment could not be acknowledged; no automatic retry for this process",
-		}
-	}
-	if !protocol.ValidOutcome(response.Status) {
-		return protocol.AttachResult{
-			Status: protocol.Unknown,
-			Detail: "Invalid helper outcome; no automatic retry for this process",
+			Detail: noAnswer,
 		}
 	}
 	return response

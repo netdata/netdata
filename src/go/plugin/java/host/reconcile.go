@@ -11,12 +11,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-// refresh lists the JVMs, brings the admissions in step and queues the JVMs that
-// can be attached to. A failed list changes nothing else, so exports of known
-// JVMs are still accepted.
+// refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
+// helper. A failed list changes nothing else, so exports of known JVMs are still
+// accepted.
 func (h *Host) refresh(ctx context.Context) {
-	h.loads.Lock()
-	defer h.loads.Unlock()
+	h.tasks.Lock()
+	defer h.tasks.Unlock()
 	listed, marked, err := h.list(ctx)
 	if ctx.Err() != nil {
 		return
@@ -60,7 +60,7 @@ func (h *Host) Probe(ctx context.Context) error {
 }
 
 // commit replaces what is known about the JVMs. A marked JVM missing from the
-// list may still be running, so it keeps its admission. The caller holds loads.
+// list may still be running, so it keeps its admission. The caller holds tasks.
 func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -92,7 +92,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	for _, t := range targets {
 		h.replicas[t.Application] = append(h.replicas[t.Application], t)
 		a := h.assess(t)
-		if a.loadable {
+		if a.wanted {
 			h.pending = append(h.pending, t.Process)
 		}
 		if a.collects && !t.missing {
@@ -110,7 +110,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 }
 
 // forgetExited drops the attempts of processes that have exited. The caller holds
-// loads.
+// tasks.
 func (h *Host) forgetExited() {
 	h.mu.Lock()
 	var tried []procfs.ID

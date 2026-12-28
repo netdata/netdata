@@ -50,6 +50,11 @@ struct command {
         .params = "attach",
         .search = {NDSUDO_JAVA_HELPER, NULL},
     },
+    {
+        .name = "java-check-v2",
+        .params = "check",
+        .search = {NDSUDO_JAVA_HELPER, NULL},
+    },
 #endif
     {
         .name = "ethtool-module-info",
@@ -778,7 +783,7 @@ static bool trusted_java_helper(void) {
 
 bool check_command_specific_params(const char *cmd, int argc, char **argv, char *err, size_t err_size) {
 #ifdef NDSUDO_JAVA_HELPER
-    if (strcmp(cmd, "java-attach-v2") == 0) {
+    if (strcmp(cmd, "java-attach-v2") == 0 || strcmp(cmd, "java-check-v2") == 0) {
         if (argc != (strcmp(argv[1], "--test") == 0 ? 3 : 2)) {
             snprintf(err, err_size, "%s takes no arguments", cmd);
             return false;

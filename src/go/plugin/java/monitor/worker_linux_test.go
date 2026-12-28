@@ -5,8 +5,10 @@ package monitor
 import (
 	"bufio"
 	"context"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -123,5 +126,20 @@ func waitForExit(t *testing.T, pid int) unix.WaitStatus {
 		}
 		require.NoError(t, err)
 		return status
+	}
+}
+
+func TestVisible(t *testing.T) {
+	dir := t.TempDir()
+	file, secret := filepath.Join(dir, "file"), filepath.Join(dir, "secret")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	require.NoError(t, os.WriteFile(secret, nil, 0o000))
+
+	assert.True(t, visible(os.Getpid(), file))
+	assert.False(t, visible(os.Getpid(), filepath.Join(dir, "missing")))
+	assert.False(t, visible(os.Getpid(), dir))
+	assert.False(t, visible(math.MaxInt32, file), "the target has exited")
+	if os.Getuid() != 0 {
+		assert.False(t, visible(os.Getpid(), secret))
 	}
 }

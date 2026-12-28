@@ -24,7 +24,7 @@ const maxWorkerOutput = 256
 
 // exchange requires separate grants for contacting the JVM and for loading the
 // agent. Its result never contains worker output, which the target can control.
-func exchange(input io.Writer, output io.Reader, grant func(stage string) error) protocol.AttachResult {
+func exchange(input io.Writer, output io.Reader, grant func(stage string) error) protocol.Result {
 	words := bufio.NewScanner(io.LimitReader(output, maxWorkerOutput))
 	for _, stage := range []string{contactStage, loadStage} {
 		if !words.Scan() {
@@ -49,6 +49,19 @@ func exchange(input io.Writer, output io.Reader, grant func(stage string) error)
 	return result(protocol.Unknown, "Agent load outcome unknown, no automatic retry")
 }
 
-func result(status, detail string) protocol.AttachResult {
-	return protocol.AttachResult{Status: status, Detail: detail}
+// Answers of the client to a check. Any other one is a reason for a refusal.
+const readyForLaunchOption = "READY"
+
+// readCheck returns what the client has found, in words of the helper only.
+func readCheck(output io.Reader) protocol.Result {
+	words := bufio.NewScanner(io.LimitReader(output, maxWorkerOutput))
+	words.Scan()
+	if words.Text() == readyForLaunchOption {
+		return result(protocol.Ready, "")
+	}
+	return result(protocol.Blocked, protocol.RefusalDetail(words.Text()))
+}
+
+func result(status, detail string) protocol.Result {
+	return protocol.Result{Status: status, Detail: detail}
 }

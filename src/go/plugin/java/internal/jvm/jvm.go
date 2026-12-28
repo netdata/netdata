@@ -87,6 +87,9 @@ func BundledLauncher() string {
 	return filepath.Join(buildinfo.StockDataDir, "java/netdata-java-start.jar")
 }
 
+// BundledStartFile has the launch option as a systemd environment file.
+func BundledStartFile() string { return filepath.Join(buildinfo.StockDataDir, "java/start.env") }
+
 // List describes every JVM. It skips processes that cannot be inspected, because
 // they may have exited meanwhile.
 func List(ctx context.Context, procRoot string) ([]Process, error) {
@@ -245,15 +248,15 @@ func userNamespace(process string) string {
 func refuseOwner(status procfs.Status, process, own namespaces) string {
 	switch {
 	case process.pid != own.pid:
-		return "Different pid namespace is unsupported"
+		return "Different pid namespace is unsupported. Run the application without this isolation."
 	case process.user != own.user:
-		return "Different user namespace is unsupported"
+		return "Different user namespace is unsupported. Run the application without this isolation."
 	case status.Mixed:
-		return "Mixed process credentials are unsupported"
+		return "Mixed process credentials are unsupported. Run the application with one account."
 	case status.UID == 0:
-		return "Root-owned JVMs are unsupported"
+		return "Root-owned JVMs are unsupported. Run the application with another account."
 	case status.GID == 0:
-		return "Root group JVMs are unsupported"
+		return "Root group JVMs are unsupported. Run the application with another group."
 	default:
 		return ""
 	}

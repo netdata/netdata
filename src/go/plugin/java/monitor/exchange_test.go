@@ -32,7 +32,7 @@ func TestExchange(t *testing.T) {
 	)
 	var (
 		stopped       = result(protocol.Blocked, "Worker stopped before loading")
-		unavailable   = result(protocol.Blocked, "JVM or instrumentation unavailable")
+		unavailable   = result(protocol.Blocked, protocol.RefusalDetail(""))
 		stackRefused  = result(protocol.Blocked, protocol.RefusalDetail("stack"))
 		configRefused = result(protocol.Blocked, protocol.RefusalDetail("config"))
 		jvmRefused    = result(protocol.Blocked, protocol.RefusalDetail("jdk"))
@@ -46,10 +46,11 @@ func TestExchange(t *testing.T) {
 		deny        string
 		undelivered string
 		granted     string
-		want        protocol.AttachResult
+		want        protocol.Result
 	}{
 		"no words":              {words: "", want: stopped},
 		"unsupported stack":     {words: "STACK\n", want: stackRefused},
+		"hidden bundle":         {words: "HIDDEN\n", want: result(protocol.Blocked, protocol.RefusalDetail("hidden"))},
 		"malformed sequence":    {words: "LOAD\nACK\n", want: unavailable},
 		"contact denied":        {words: contacted, deny: contactStage, want: withdrawn},
 		"contact undelivered":   {words: contacted, undelivered: contactStage, want: stopped},
@@ -80,5 +81,21 @@ func TestExchange(t *testing.T) {
 			require.Equal(t, test.granted, input.String())
 			require.Equal(t, []string{contactStage, loadStage}[:len(asked)], asked)
 		})
+	}
+}
+
+func TestReadCheck(t *testing.T) {
+	for words, want := range map[string]protocol.Result{
+		"READY\n":        result(protocol.Ready, ""),
+		"OPTIONS\n":      result(protocol.Blocked, protocol.RefusalDetail("options")),
+		"HIDDEN\n":       result(protocol.Blocked, protocol.RefusalDetail("hidden")),
+		"BLOCKED\n":      result(protocol.Blocked, protocol.RefusalDetail("")),
+		"READY secret\n": result(protocol.Blocked, protocol.RefusalDetail("")),
+		"STACK\nREADY\n": result(protocol.Blocked, protocol.RefusalDetail("stack")),
+		"":               result(protocol.Blocked, protocol.RefusalDetail("")),
+		"ready\n":        result(protocol.Blocked, protocol.RefusalDetail("")),
+		strings.Repeat("x", maxWorkerOutput+1) + "\n": result(protocol.Blocked, protocol.RefusalDetail("")),
+	} {
+		require.Equal(t, want, readCheck(strings.NewReader(words)), "%.20q", words)
 	}
 }
