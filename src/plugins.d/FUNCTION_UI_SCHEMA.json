@@ -392,7 +392,7 @@
       "required": ["id", "name", "chart"],
       "properties": {
         "id": { "type": "string", "description": "What the series are, such as a field ID. A log producer without a field sends an empty string." },
-        "name": { "type": "string" },
+        "name": { "type": ["string", "null"], "description": "Display name of the id. A log producer sends null for a field that no event of the timeframe has." },
         "chart": {
           "type": "object",
           "required": ["view", "result"],
@@ -411,7 +411,7 @@
       "properties": {
         "title": { "type": "string" },
         "after": { "type": "integer", "description": "Start of the first bar, in Unix seconds." },
-        "before": { "type": "integer", "description": "End of the last bar, in Unix seconds." },
+        "before": { "type": "integer", "description": "End of the shown time, in Unix seconds. A log producer can send one more bar, which starts at this time." },
         "update_every": { "type": "integer", "minimum": 1, "description": "Width of a bar in seconds." },
         "units": { "type": "string" },
         "chart_type": { "type": "string" },
