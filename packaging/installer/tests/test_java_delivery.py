@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ PLUGINS = Path('usr/libexec/netdata/plugins.d')
 DATA = Path('usr/share/netdata/java')
 PLUGIN_CONFIG = Path('usr/lib/netdata/conf.d/java.conf')
 JOB_CONFIG = Path('usr/lib/netdata/conf.d/java/java.conf')
+RULE_CONFIG = Path('usr/lib/netdata/conf.d/java/sd/jvm.conf')
 NATIVE = (platform.system() == 'Linux' and platform.machine() == 'x86_64'
           and platform.libc_ver()[0] == 'glibc')
 
@@ -145,8 +147,10 @@ endif()
         config = ROOT / 'src/go/plugin/java/config'
         self.assertEqual((stage / PLUGIN_CONFIG).read_text(), (config / 'java.conf').read_text())
         self.assertEqual((stage / JOB_CONFIG).read_text(), (config / 'java/java.conf').read_text())
-        # Without a job, nothing is loaded into an application.
+        self.assertEqual((stage / RULE_CONFIG).read_text(), (config / 'java/sd/jvm.conf').read_text())
+        # Nothing is loaded into an application by default.
         self.assertRegex((stage / JOB_CONFIG).read_text(), r'\A(#.*\n|\n)+\Z')
+        self.assertEqual(re.findall(r'^[^#]*"load" (.+?) *}}$', (stage / RULE_CONFIG).read_text(), re.M), ['"never"'])
         for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
             self.assertTrue((stage / DATA / name).is_file(), name)
         # Every JVM loads the extension from the path of the final installation.
