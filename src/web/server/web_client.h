@@ -48,6 +48,9 @@ typedef enum __attribute__((packed)) {
     WEB_CLIENT_FLAG_CONN_UNIX               = (1 << 12), // the client is using a UNIX socket
     WEB_CLIENT_FLAG_CONN_CLOUD              = (1 << 13), // the client is using Netdata Cloud
 
+    // host switching
+    WEB_CLIENT_FLAG_HOST_SELECTED           = (1 << 14), // the path has already selected a host with /host/ or /node/
+
     // streaming and websocket
     WEB_CLIENT_FLAG_DONT_CLOSE_SOCKET       = (1 << 15), // don't close the socket when cleaning up
 
@@ -78,7 +81,7 @@ typedef enum __attribute__((packed)) {
 // URL decoding, not during URL dispatch, so resetting it here (which runs
 // after decoding but before dispatch on POST/GET/etc.) would wipe it
 // before the response builder could read it.
-#define web_client_reset_path_flags(w) (w)->flags &= ~(WEB_CLIENT_FLAG_PATH_WITH_VERSION|WEB_CLIENT_FLAG_PATH_HAS_TRAILING_SLASH|WEB_CLIENT_FLAG_PATH_HAS_FILE_EXTENSION)
+#define web_client_reset_path_flags(w) (w)->flags &= ~(WEB_CLIENT_FLAG_PATH_WITH_VERSION|WEB_CLIENT_FLAG_PATH_HAS_TRAILING_SLASH|WEB_CLIENT_FLAG_PATH_HAS_FILE_EXTENSION|WEB_CLIENT_FLAG_HOST_SELECTED)
 
 #define web_client_flag_check(w, flag) ((w)->flags & (flag))
 #define web_client_flag_set(w, flag) (w)->flags |= (flag)

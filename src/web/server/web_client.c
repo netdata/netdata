@@ -1231,11 +1231,14 @@ static inline const struct web_client_url_hashes *web_client_url_hashes_get(void
 }
 
 static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, char *url, bool nodeid, int (*func)(RRDHOST *, struct web_client *, char *)) {
-    if(host != localhost) {
+    // localhost can also be selected by name, so comparing the host alone is not enough to catch nesting:
+    // every nested host is one more level of recursion, so reject a second selection even for localhost
+    if(host != localhost || web_client_flag_check(w, WEB_CLIENT_FLAG_HOST_SELECTED)) {
         buffer_flush(w->response.data);
         buffer_strcat(w->response.data, "Nesting of hosts is not allowed.");
         return HTTP_RESP_BAD_REQUEST;
     }
+    web_client_flag_set(w, WEB_CLIENT_FLAG_HOST_SELECTED);
 
     char *tok = strsep_skip_consecutive_separators(&url, "/");
     if(tok && *tok) {
