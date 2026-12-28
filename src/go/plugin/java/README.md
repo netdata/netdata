@@ -156,7 +156,8 @@ run yet. The check finds the first two before it shows the lines.
 
 The option must not reach a JVM that writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java
 refuses to write one with an agent and doesn't start. After a load into the running JVM, the changed classes end up in
-the archive. So the helper refuses such applications for both values of `load`.
+the archive. Java 25 also doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So
+the helper refuses such applications for both values of `load`.
 
 `EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that already
 have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.

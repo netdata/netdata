@@ -34,8 +34,8 @@ public final class NetdataAttach {
     private static final String ARCHIVE = "ARCHIVE";
     private static final String BLOCKED = "BLOCKED";
 
-    // The last two name files that can contain such options. Options of newer versions and -Xshare:on are
-    // refused without a test.
+    // The last two name files that can contain such options. With the agent, Java 25 does not start with
+    // -XX:AOTMode=on. The other AOT options and -Xshare:on are refused as a precaution.
     private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
             + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
             + "|Flags|VMOptionsFile).*");
