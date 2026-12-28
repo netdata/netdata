@@ -329,13 +329,21 @@ Check notices (empty `Error`) before ruling out failures. `system_health`
 omits most ordinary errors. `Application`, `Login`, `Host` and `Database` are
 empty when unrecorded. For failed logins (18456), read `Message` for the login
 and reason. A client timeout raises no SQL Server error.
+`mssql:query-waits` adds up which queries the sessions ran between `after`
+and `before` (default last hour) and what they waited for. `view` divides
+the time by `query`, `wait_category`, `wait_type`, `application`, `host`,
+`login` or `database`. Take IDs for `query` and `application` from the
+options in a data response; `info` has none. `histogram` has the average
+number of active sessions for each part of the timeframe, `null` without
+samples. Times are estimates from 10-second samples: `Seen In` tells how
+many samples a row is from.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are
 best effort, so an empty result cannot rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
-10 seconds, plus recovered reports. Both Functions use `server` instead
-of `__job` and serve retained history even after a job is disabled or
+10 seconds, plus recovered reports. All three use `server` instead of
+`__job` and serve retained history even after a job is disabled or
 removed. Enable recording with `functions.session_history.enabled`.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
