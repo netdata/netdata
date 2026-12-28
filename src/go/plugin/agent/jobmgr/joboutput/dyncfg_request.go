@@ -121,11 +121,6 @@ func (dcjc *DynCfgJobController) parseConfig(
 	if !request.HasPayload || len(request.Payload) == 0 {
 		return nil, newDynCfgFailure(failureInvalid, "missing configuration payload")
 	}
-	if validator := dcjc.modules[module].InputValidator; validator != nil {
-		if err := validator.ValidateJob(request.Payload, request.ContentType); err != nil {
-			return nil, newDynCfgFailure(failureInvalid, err.Error())
-		}
-	}
 	var config confgroup.Config
 	var err error
 	if request.ContentType == "application/json" {
@@ -169,11 +164,6 @@ func (dcjc *DynCfgJobController) userConfig(
 	}
 	if target.creator.Config == nil {
 		return rejectedResult(missing), nil
-	}
-	if validator := target.creator.InputValidator; validator != nil {
-		if err := validator.ValidateJob(request.Payload, request.ContentType); err != nil {
-			return rejectedResult(jobFailure{class: failureInvalid, message: err.Error()}), nil
-		}
 	}
 	config := target.creator.Config()
 	if config == nil {

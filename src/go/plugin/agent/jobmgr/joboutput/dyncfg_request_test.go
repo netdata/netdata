@@ -3,11 +3,12 @@
 package joboutput
 
 import (
-	"errors"
-	"strings"
+	"encoding/json"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -73,29 +74,25 @@ func TestDynCfgRequestSourceUsesQuotedProtocolGrammar(t *testing.T) {
 	}
 }
 
-type strictJobInput struct{}
-
-func (strictJobInput) ValidateFile([]byte) error { return nil }
-func (strictJobInput) ValidateJob(data []byte, contentType string) error {
-	if contentType == "application/json" && strings.Count(string(data), `"option_str"`) > 1 {
-		return errors.New("duplicate option")
+func TestDynCfgRejectsPayloadThatIsNotAnObject(t *testing.T) {
+	payload := []byte(`["option_str"]`)
+	tests := map[string]string{
+		"test": "invalid configuration format: failed to create configuration from payload: " +
+			json.Unmarshal(payload, new(confgroup.Config)).Error(),
+		"userconfig": json.Unmarshal(payload, new(collectorapi.MockConfiguration)).Error(),
 	}
-	return nil
-}
-
-func TestDynCfgValidatesOriginalJobInput(t *testing.T) {
-	controller, _, _, _, state := newDynCfgJobTestHarness(t)
-	creator := controller.modules["module"]
-	creator.InputValidator = strictJobInput{}
-	controller.modules["module"] = creator
-	for _, command := range []string{"test", "userconfig"} {
-		result, err := controller.Handle(t.Context(), DynCfgJobRequest{
-			Args:       []string{"go.d:collector:module", command, "job"},
-			HasPayload: true, ContentType: "application/json",
-			Payload: []byte(`{"option_str":"one","option_str":"two"}`),
+	for command, wantMessage := range tests {
+		t.Run(command, func(t *testing.T) {
+			controller, _, _, _, state := newDynCfgJobTestHarness(t)
+			result, err := controller.Handle(t.Context(), DynCfgJobRequest{
+				Args:        []string{"go.d:collector:module", command, "job"},
+				Payload:     payload,
+				ContentType: "application/json",
+				HasPayload:  true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, messageResult(400, wantMessage), result)
+			require.Zero(t, state.collectorCleanup, "a rejected payload must not construct a collector")
 		})
-		require.NoError(t, err)
-		require.Equal(t, messageResult(400, "duplicate option"), result)
 	}
-	require.Zero(t, state.collectorCleanup, "invalid input must not construct a probe")
 }
