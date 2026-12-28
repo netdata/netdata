@@ -163,6 +163,31 @@ int os_rename(const char *oldpath, const char *newpath) {
     return -1;
 }
 
+int nd_lstat(const char *path, struct stat *st) {
+    if (stat(path, st) == 0)
+        return 0;
+
+    if (errno != ENOENT)
+        return -1;
+
+    // Windows reports a file used as a directory as a missing path
+    const char *end = strrchr(path, '/');
+    const char *backslash = strrchr(path, '\\');
+    if (!end || (backslash && backslash > end))
+        end = backslash;
+
+    bool parent_is_file = false;
+    if (end && end != path) {
+        char *parent = strndupz(path, end - path);
+        struct stat parent_st;
+        parent_is_file = stat(parent, &parent_st) == 0 && !S_ISDIR(parent_st.st_mode);
+        freez(parent);
+    }
+
+    errno = parent_is_file ? ENOTDIR : ENOENT;
+    return -1;
+}
+
 char *realpath(const char *path, char *resolved_path) {
     if (!path || !*path) {
         errno = path ? ENOENT : EINVAL;

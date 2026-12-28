@@ -676,8 +676,11 @@ typedef struct {
 // ── lstat() ── POSIX, absent from UCRT64 ─────────────────────────────────────
 // Keep the compatibility alias for ordinary metadata checks. Security-sensitive
 // opens must use nd_open_no_follow(), because stat() follows reparse points.
+// Implemented in os.c: unlike stat(), it reports ENOTDIR when the parent is not a
+// directory, so that callers do not take the failure for a missing file.
+int nd_lstat(const char *path, struct stat *st);
 #ifndef lstat
-#define lstat(path, buf) stat(path, buf)
+#define lstat(path, buf) nd_lstat(path, buf)
 #endif
 
 // ── realpath() ── POSIX, absent from UCRT64 ──────────────────────────────────
