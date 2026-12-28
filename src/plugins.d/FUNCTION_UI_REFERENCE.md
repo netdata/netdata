@@ -45,7 +45,7 @@ Netdata Functions allow collectors/plugins to expose interactive data through a 
 | **Data Processing** | All data sent to frontend | Backend filters before sending |
 | **Facet Counts** | Frontend counts occurrences in received data | Backend computes counts during query execution |
 | **Full-Text Search** | Frontend substring search across visible data | Backend pattern matching with facets library |
-| **Histograms** | Not supported - no time-based visualization | Optional - backend generates Netdata chart format |
+| **Charts over time** | Optional - one [time chart](#time-charts), computed by the backend | Optional - histogram with a choice of fields, computed by the backend |
 | **Performance** | Limited by browser memory and processing | Scales to millions of records with sampling |
 | **Query Parameter** | Ignored by backend (frontend only) | Processed by backend using simple patterns |
 
@@ -352,6 +352,7 @@ Row 3: message="error info", category="testing"
       "columns": ["col1", "col2"]
     }
   },
+  "histogram": {/* Time chart */}, // Chart over time, computed by the backend
   "row_links": [{                 // Actions that open another Function from a row
     "name": "Action Name",
     "function": "module:method",
@@ -523,11 +524,26 @@ column. Clients may then show the declaring column as a tree in the rows' order.
     "name": "Priority",
     "chart": {
       "summary": {/* Netdata chart metadata */},
+      "view": {
+        "title": "Events Distribution by Priority",
+        "after": 1697644200,
+        "before": 1697644320,
+        "update_every": 60,
+        "units": "events",
+        "chart_type": "stackedBar",
+        "dimensions": {
+          "grouped_by": ["dimension"],
+          "ids": ["ERROR", "WARN", "INFO"],
+          "names": ["ERROR", "WARN", "INFO"],
+          "units": ["events", "events", "events"]
+        }
+      },
       "result": {
         "labels": ["time", "ERROR", "WARN", "INFO"],
+        "point": {"value": 0, "arp": 1, "pa": 2},
         "data": [
-          [1697644200, 5, 12, 234],
-          [1697644260, 3, 8, 198]
+          [1697644200000, [5, 0, 0], [12, 0, 0], [234, 0, 0]],
+          [1697644260000, [3, 0, 0], [8, 0, 0], [198, 0, 0]]
         ]
       }
     }
@@ -570,10 +586,10 @@ column. Clients may then show the declaring column as a tree in the rows' order.
 |---------|--------------|--------------|
 | **Facet counts** | Frontend computes from data | Backend computes in facets library |
 | **Full-text search** | Frontend substring matching | Backend pattern matching |
-| **Histograms** | Not supported | Optional (backend generated) |
+| **Histograms** | One optional [time chart](#time-charts) (backend generated) | Optional, with a choice of fields (backend generated) |
 | Filtering | Static multiselect | Dynamic facets with counts |
 | Pagination | All data at once | Anchor-based infinite scroll |
-| Time visualization | None | Histogram chart |
+| Time visualization | Time chart | Histogram chart |
 | Navigation | None | Bi-directional with timestamps |
 | Performance | All data loaded | Sampling for large datasets |
 
@@ -702,6 +718,13 @@ Charts are computed from table data:
 
 Chart only columns that add up, such as totals and counts. A chart that also has an average, a minimum or a maximum
 stacks it on top of the total, and the bar has no meaning.
+
+### Time Charts
+
+The charts above have no time axis. A table data response may carry one chart over time in `histogram`, in the format of
+log histograms. The backend computes its bars. Dashboards that do not draw it for tables show only the table. The format
+is `time_chart` in [FUNCTION_UI_SCHEMA.json](/src/plugins.d/FUNCTION_UI_SCHEMA.json). See
+[Time charts](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#time-charts).
 
 ### Table Row Grouping
 
@@ -1393,7 +1416,7 @@ Delta mode enables efficient real-time updates by sending only changes since the
       "result": {
         "labels": ["time", "ERROR", "WARN"],
         "data": [
-          [1697644320, 3, 8]  // New data points only
+          [1697644320000, [3, 0, 0], [8, 0, 0]]  // New data points only
         ]
       }
     }

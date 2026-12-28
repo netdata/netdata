@@ -88,7 +88,7 @@ plus per-collector wrappers.
 | `data` | array OR object | conditional | Family-specific result. **Absent on `info=true` calls and on errors.** Array for `logs` and `table` families; object (with `actors`/`links` or `flows`/`columns`/`stats`) for `topology` and `flows` |
 | `columns` | object | logs / table | Column-metadata, keyed by column name. Each entry has `index` (position inside each row of `data`), `name`, `type`, `visible`, `sort`, `summary`, `filter`, ... |
 | `facets` | array | logs / flows | Per-field value distribution and option counts |
-| `histogram` | object | logs (when requested) | Bucketed counts over time |
+| `histogram` | object | logs (when requested) / table (optional) | Chart over time: bucketed counts of logs, or values that explain the rows of a table. A `null` value means no data, not `0` |
 | `pagination` | object | logs | `anchor`, `direction`, `last`, etc. |
 | `presentation` | object | topology / flows | Visualization metadata for the Cloud UI |
 | `expires` / `last_modified` / `partial` / `message` | scalar | optional | Caching, freshness, partial-result diagnostics |
@@ -329,13 +329,21 @@ Check notices (empty `Error`) before ruling out failures. `system_health`
 omits most ordinary errors. `Application`, `Login`, `Host` and `Database` are
 empty when unrecorded. For failed logins (18456), read `Message` for the login
 and reason. A client timeout raises no SQL Server error.
+`mssql:query-waits` adds up which queries the sessions ran between `after`
+and `before` (default last hour) and what they waited for. `view` divides
+the time by `query`, `wait_category`, `wait_type`, `application`, `host`,
+`login` or `database`. Take IDs for `statement` and `application` from the
+options in a data response; `info` has none. `histogram` has the average
+number of active sessions for each part of the timeframe, `null` without
+samples. Times are estimates from 10-second samples: `Seen In` tells how
+many samples a row is from.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
 between `after` and `before` (default last hour). Check `Note` on each
 `Not recorded` row for gaps or missing blockers. SQL Server reports are
 best effort, so an empty result cannot rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
-10 seconds, plus recovered reports. Both Functions use `server` instead
-of `__job` and serve retained history even after a job is disabled or
+10 seconds, plus recovered reports. All three use `server` instead of
+`__job` and serve retained history even after a job is disabled or
 removed. Enable recording with `functions.session_history.enabled`.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists

@@ -27,10 +27,9 @@ Simple table functions display current system state - processes, connections, se
 
 **Implementation Architecture:**
 - **Frontend handles**: Filtering, search, facet counting, sorting
-- **Backend provides**: Raw data, column definitions, optional charts
+- **Backend provides**: Raw data, column definitions, optional charts of the rows, an optional [time chart](#time-charts)
 - **Performance**: Limited by browser processing (good for \<10k rows)
 - **Query parameter**: Processed in frontend only (substring search)
-- **Histograms**: Not supported
 
 ## Your First Simple Table Function
 
@@ -171,7 +170,8 @@ Make your table more useful with these enhancements:
 
 Simple tables have certain limitations due to their frontend-only processing architecture:
 
-- **No histograms**: Time-based visualization is not supported
+- **No time axis in charts of the rows**: The frontend cannot tell when the values of a row happened. A
+  [time chart](#time-charts) needs values that the backend computed for each part of the timeframe
 - **Performance limits**: Frontend processing is limited by browser memory (recommend \<10k rows)  
 - **No backend search**: Query parameter is not sent to backend - search happens client-side only
 - **Static facet counts**: Counts are computed by frontend from all received data
@@ -243,6 +243,61 @@ Simple tables support interactive charts computed from your table data. The back
 2. Groups by selected column (e.g., "service type") 
 3. Aggregates values using specified method (e.g., sum CPU values)
 4. Renders chart with one bar/slice per group
+
+### Time Charts
+
+A table data response may carry one chart over time in `histogram`, the member that log explorers use for theirs. The
+backend computes every bar, so the chart can show what the rows cannot, such as when each query of the table ran.
+The chart is optional. Dashboards that do not draw it for tables show only the table.
+
+Use it for series that change with every request, such as the biggest queries of a timeframe. Values that a metric can
+hold belong in a metric: it has retention, alerts and dashboards.
+
+```json
+"histogram": {
+  "id": "query",
+  "name": "Query",
+  "chart": {
+    "db": {"update_every": 60},
+    "view": {
+      "title": "Active sessions by query",
+      "after": 1697644200,
+      "before": 1697644320,
+      "update_every": 60,
+      "units": "sessions",
+      "chart_type": "stackedBar",
+      "dimensions": {
+        "grouped_by": ["dimension"],
+        "ids": ["0x1A", "0x2B"],
+        "names": ["SELECT ...", "UPDATE ..."],
+        "units": ["sessions", "sessions"],
+        "priorities": [0, 1]
+      }
+    },
+    "result": {
+      "labels": ["time", "0x1A", "0x2B"],
+      "point": {"value": 0, "arp": 1, "pa": 2},
+      "data": [
+        [1697644200000, [2.5, 0, 0], [0, 0, 0]],
+        [1697644260000, [null, 0, 1], [null, 0, 1]]
+      ]
+    }
+  }
+}
+```
+
+- `id` and `name` tell what the series are, such as the selected grouping.
+- `view.after` is the start of the first bar, `view.before` the end of the last one, and `view.update_every` the width
+  of a bar, all in seconds. Keep `title` the same for every timeframe: the dashboard can keep the first one it got.
+- `view.dimensions` lists the series in stacking order. `ids` must be unique, `names` may repeat. Send `grouped_by`
+  with one entry: without it, the dashboard splits IDs at commas.
+- `result.data` has one row for every bar, also for bars without data: the start of the bar in **milliseconds**, then
+  one array for each series. `point` tells the positions in this array: the value, the anomaly rate (0) and the
+  annotations.
+- **No data is not 0**: for time that was not measured, send `null` as the value and 1 (empty) as the annotation. The
+  dashboard then leaves the bar empty.
+- Info responses never carry the chart. Go structured responses set `FunctionResponse.TimeChart`: the framework writes
+  this format and answers an invalid chart with 500, such as one with a repeated ID or with a value missing for a bar.
 
 ### Table Row Grouping
 
@@ -463,7 +518,7 @@ Enable powerful query search across all fields (processed by backend):
 
 ### 3. Time-Based Histograms
 
-Visualize log distribution over time (log explorers only):
+Visualize log distribution over time:
 
 ```json
 {
@@ -475,11 +530,26 @@ Visualize log distribution over time (log explorers only):
     "id": "level",
     "name": "Log Level",
     "chart": {
+      "view": {
+        "title": "Events Distribution by Log Level",
+        "after": 1697644200,
+        "before": 1697644320,
+        "update_every": 60,
+        "units": "events",
+        "chart_type": "stackedBar",
+        "dimensions": {
+          "grouped_by": ["dimension"],
+          "ids": ["ERROR", "WARN", "INFO"],
+          "names": ["ERROR", "WARN", "INFO"],
+          "units": ["events", "events", "events"]
+        }
+      },
       "result": {
         "labels": ["time", "ERROR", "WARN", "INFO"],
+        "point": {"value": 0, "arp": 1, "pa": 2},
         "data": [
-          [1697644200, 5, 12, 234],
-          [1697644260, 3, 8, 198]
+          [1697644200000, [5, 0, 0], [12, 0, 0], [234, 0, 0]],
+          [1697644260000, [3, 0, 0], [8, 0, 0], [198, 0, 0]]
         ]
       }
     }
@@ -487,7 +557,9 @@ Visualize log distribution over time (log explorers only):
 }
 ```
 
-**Important**: Histograms are NOT supported for simple tables (`has_history: false`). They are optional for log explorers and use the same format as Netdata's `/api/v3/data` endpoint. The backend generates histogram data using the facets library.
+Histograms are optional and use the same format as Netdata's `/api/v3/data` endpoint. The backend generates histogram
+data using the facets library. Other tables can send a chart in the same format, with a selector of their own to switch
+it: see [Time Charts](#time-charts).
 
 ### 4. Anchor-Based Navigation
 

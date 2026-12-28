@@ -3,9 +3,12 @@
 package mssqlfunc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
@@ -20,10 +23,11 @@ func HistoryMethods(available func() bool) []funcapi.FunctionConfig {
 	methods := []funcapi.FunctionConfig{
 		blockingHistoryFunctionConfig(),
 		sessionHistoryFunctionConfig(),
+		queryWaitsFunctionConfig(),
 	}
 	for i := range methods {
 		methods[i].FunctionName = "mssql:" + methods[i].ID
-		methods[i].UpdateEvery = 10
+		methods[i].UpdateEvery = cmp.Or(methods[i].UpdateEvery, 10)
 		methods[i].RequireCloud = true
 		methods[i].RawRequest = true
 		methods[i].Available = available
@@ -64,6 +68,8 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		respond = blockingHistory
 	case sessionHistoryMethodID:
 		respond = sessionHistory
+	case queryWaitsMethodID:
+		respond = queryWaits
 	default:
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -109,9 +115,12 @@ func (h *historyHandler) selectStream(
 		return nil, selector, funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
 	}
 	if len(streams) == 0 {
-		return nil, selector, funcapi.UnavailableResponse(
-			"There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.",
-		)
+		message := "There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job."
+		if req.Method == queryWaitsMethodID {
+			message += " It starts when you turn it on. Until then, the chart \"Active sessions by what they do\" " +
+				"(mssql.active_sessions) shows what sessions wait for, but not in which queries."
+		}
+		return nil, selector, funcapi.UnavailableResponse(message)
 	}
 	for _, stream := range streams {
 		selector.Options = append(selector.Options, funcapi.ParamOption{
@@ -133,4 +142,16 @@ func (h *historyHandler) selectStream(
 		return nil, selector, funcapi.ErrorResponse(404, "there is no session history for %q", job)
 	}
 	return streams[i], selector, nil
+}
+
+// historyReadError answers a request whose history could not be read. The context has the timeout.
+func historyReadError(ctx context.Context, err error, timeout time.Duration) *funcapi.FunctionResponse {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return funcapi.ErrorResponse(504, "reading the history took longer than %s. Select a shorter timeframe.", timeout)
+	case ctx.Err() != nil:
+		return funcapi.ErrorResponse(499, "query canceled")
+	default:
+		return funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
+	}
 }

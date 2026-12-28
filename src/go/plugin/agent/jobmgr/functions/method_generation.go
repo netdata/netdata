@@ -444,6 +444,12 @@ func (mg *methodGeneration) responseResult(
 		}
 		payload["row_links"] = response.RowLinks
 	}
+	if response.TimeChart != nil {
+		if err := funcapi.ValidateTimeChart(response.TimeChart); err != nil {
+			return functionErrorResult(500, "module returned an invalid time chart: %v", err)
+		}
+		payload["histogram"] = response.TimeChart
+	}
 	return functionJSONResult(status, payload)
 }
 

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -232,6 +234,42 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 			assert.Equal(t, "Events Distribution by Event Kind", view["title"])
 		})
 	}
+}
+
+func TestLogsHandlerHistogramSchema(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	handler := NewLogsHandler(testLogsConfig(dir))
+	schema := timeChartSchema(t)
+
+	tests := map[string]string{
+		"events":    `{"last": 10, "direction": "backward"}`,
+		"no events": `{"last": 10, "direction": "backward", "after": 1000000000, "before": 1000003600}`,
+	}
+	for name, payload := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := handler.HandleRaw(context.Background(), rawRequest("logs", false, payload))
+			require.NotNil(t, resp.RawResponse)
+			histogram, err := jsonschema.UnmarshalJSON(strings.NewReader(marshal(t, resp.RawResponse["histogram"])))
+			require.NoError(t, err)
+			assert.NoError(t, schema.Validate(histogram))
+		})
+	}
+}
+
+// timeChartSchema compiles the definition of a chart over time from the shared Function schema.
+func timeChartSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	file, err := os.Open("../../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
+	require.NoError(t, err)
+	defer func() { _ = file.Close() }()
+	document, err := jsonschema.UnmarshalJSON(file)
+	require.NoError(t, err)
+	compiler := jsonschema.NewCompiler()
+	require.NoError(t, compiler.AddResource("function.json", document))
+	schema, err := compiler.Compile("function.json#/definitions/time_chart")
+	require.NoError(t, err)
+	return schema
 }
 
 func TestLogsHandlerRowLinks(t *testing.T) {

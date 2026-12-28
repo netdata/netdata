@@ -88,6 +88,10 @@ type FunctionResponse struct {
 	// Ignored with RawResponse: a raw producer writes row_links into its own envelope.
 	RowLinks []RowLink
 
+	// TimeChart is a chart over time shown with the table. Only data responses carry it, info responses never do.
+	// Ignored with RawResponse: a raw producer writes histogram into its own envelope.
+	TimeChart *TimeChart
+
 	// Chart configuration for visualization (embedded for JSON compatibility)
 	ChartingConfig
 }
