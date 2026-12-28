@@ -91,7 +91,9 @@ modules:
           description: |
             Loading the agent into a running JVM can stall requests for a second or longer. On a busy host, other
             applications can also slow down. With the launch option, no request waits, but the application starts
-            later: in testing, a small application needed about 5.5 instead of 3 seconds.
+            later: in testing, a small application needed about 5.5 instead of 3 seconds, and about 20 seconds more
+            on an overloaded host. Leave room for this in time limits for the start, such as `TimeoutStartSec=` and
+            health checks. While Netdata is stopped, the application needs up to a second longer to stop.
 
             Allow for additional CPU and memory while the application runs. At 100 requests per second, the
             monitored JVM used 97 to 106 MiB more private memory in testing, exceeding the 96 MiB minimum check.
