@@ -59,7 +59,7 @@ jobs:
             -DENABLE_PLUGIN_SCRIPTS=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
             -DENABLE_DBENGINE=OFF -DENABLE_BUNDLED_SQLITE=ON -DUSE_LTO=OFF -DENABLE_LOG2JOURNAL=OFF
           cmake --build build --parallel 4 --target ndsudo java-plugin
-      - name: Verify the staged source install and default-off Java job
+      - name: Verify the staged source install without a Java job
         run: |
           DESTDIR="$PWD/stage" cmake --install build --component plugin-java
           prefix="$PWD/stage/opt/netdata"
@@ -78,7 +78,9 @@ jobs:
           test ! -e "$prefix/etc/netdata/java.conf"
           test ! -e "$prefix/etc/netdata/java/java.conf"
           cmp src/go/plugin/java/config/java.conf "$stock/java.conf"
-          grep -Fx '    live_instrumentation: false' "$stock/java/java.conf"
+          # The stock file has only commented examples.
+          test -s "$stock/java/java.conf"
+          if grep -vE '^(#|$)' "$stock/java/java.conf"; then exit 1; fi
       - name: Test the Attach client and the agent extension
         run: |
           bundle="$PWD/build/java-bundle"

@@ -18,14 +18,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-const (
-	// UnnamedApplication labels a JVM whose application JAR is not known.
-	UnnamedApplication = "java"
+// AgentThread is the idle thread that the Netdata extension starts, so that any
+// account can see the agent in a JVM.
+const AgentThread = "netdata-agent"
 
-	// AgentThread is the idle thread that the Netdata extension starts, so that
-	// any account can see the agent in a JVM.
-	AgentThread = "netdata-agent"
-)
+// ReasonStarting is the only Reason that ends without a restart of the JVM.
+const ReasonStarting = "Waiting for JVM startup"
 
 const (
 	// Unrelated processes can greatly outnumber JVMs, so procfs is read in batches.
@@ -52,8 +50,9 @@ type Process struct {
 	procfs.ID
 	UID uint32
 	GID uint32
-	// Application is the JAR file name, or UnnamedApplication.
-	Application string
+	// JAR is the file name of the application, or empty when it is not known.
+	JAR         string
+	Application Application
 	// Eligible is unset with a Reason when the agent must not be loaded.
 	Eligible bool
 	Reason   string
@@ -77,6 +76,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 		return nil, err
 	}
 	defer dir.Close()
+	accounts := accountNames{procRoot: procRoot}
 	var processes []Process
 	for {
 		entries, err := dir.ReadDir(procfsBatch)
@@ -94,7 +94,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 			if err != nil || pid <= 0 {
 				continue
 			}
-			p, err := inspect(procRoot, pid, own.PIDNamespaces)
+			p, err := inspect(procRoot, pid, own.PIDNamespaces, &accounts)
 			if err != nil || p == nil {
 				continue
 			}
@@ -112,10 +112,10 @@ func Inspect(procRoot string, pid int) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	return inspect(procRoot, pid, own.PIDNamespaces)
+	return inspect(procRoot, pid, own.PIDNamespaces, &accountNames{procRoot: procRoot})
 }
 
-func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
+func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames) (*Process, error) {
 	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
 	if err != nil {
 		return nil, err
@@ -138,6 +138,11 @@ func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
+	jar, launchRefusal := parseLaunch(cmdline)
+	application, err := identify(procRoot, pid, status.UID, jar, accounts)
+	if err != nil {
+		return nil, err
+	}
 	// Read last. A caller that already knows this start time can then rely on
 	// everything above belonging to the same process.
 	start, err := procfs.StartTime(procRoot, pid)
@@ -145,7 +150,6 @@ func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
 		return nil, err
 	}
 
-	application, launchRefusal := parseLaunch(cmdline)
 	p := &Process{
 		ID: procfs.ID{
 			PID:       pid,
@@ -153,6 +157,7 @@ func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
 		},
 		UID:         status.UID,
 		GID:         status.GID,
+		JAR:         jar,
 		Application: application,
 	}
 	switch {
@@ -169,11 +174,25 @@ func inspect(procRoot string, pid, ownPIDNamespaces int) (*Process, error) {
 	case launchRefusal != "":
 		p.Reason = launchRefusal
 	case !startupComplete(procRoot, start):
-		p.Reason = "Waiting for JVM startup"
+		p.Reason = ReasonStarting
 	default:
 		p.Eligible = true
 	}
 	return p, nil
+}
+
+func identify(procRoot string, pid int, uid uint32, jar string, accounts *accountNames) (Application, error) {
+	app := Application{
+		Name: withoutVersion(strings.TrimSuffix(jar, jarSuffix)),
+	}
+	var err error
+	if app.Service, err = readService(procRoot, pid); err != nil {
+		return Application{}, err
+	}
+	if app.Service == "" {
+		app.Account, err = accounts.name(uid)
+	}
+	return app, err
 }
 
 func startupComplete(procRoot string, start uint64) bool {

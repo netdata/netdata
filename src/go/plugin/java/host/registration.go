@@ -4,10 +4,7 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -17,26 +14,30 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// attempts holds the attachments of one registration. A refused JVM is tried once
-// more after a change of the job. A marker outlives the plugin and prevents a
-// second load.
-type attempts map[procfs.ID]protocol.AttachResult
+// Load says when Netdata may load the agent into the JVMs of an application.
+type Load string
 
-// Registration is the monitoring for one job. Everything that must end with the
-// job belongs to it.
+const (
+	LoadNever   Load = "never"
+	LoadRuntime Load = "runtime"
+)
+
+// Registration is the monitoring of one application for one job. Everything that
+// must end with the job belongs to it.
 type Registration struct {
-	host *Host
-	// selects reports whether the job monitors this application.
-	selects func(application string) bool
-	cancel  context.CancelFunc
-	// work is the goroutine that holds the port and loads the agents.
-	work sync.WaitGroup
-	// queued announces a new queue.
-	queued chan struct{}
+	host        *Host
+	application jvm.Application
+	load        Load
+	// ctx ends with the registration and stops its running load.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// attaching counts the running load.
+	attaching sync.WaitGroup
 
-	// The host's loads guards these.
-	tried   attempts
-	pending []jvm.Process
+	// tried holds the outcomes of the loads. A refused JVM is tried once more after
+	// a change of the job. A marker outlives the plugin and prevents a second load.
+	// The host's loads and mu guard it.
+	tried map[procfs.ID]protocol.AttachResult
 
 	// The host's mu guards these.
 	ingress *ingest.Store
@@ -44,38 +45,43 @@ type Registration struct {
 	ended []string
 }
 
-func newRegistration(h *Host, selects func(application string) bool) *Registration {
+func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Registration{
-		host:    h,
-		selects: selects,
-		queued:  make(chan struct{}, 1),
-		tried:   make(attempts),
-		ingress: ingest.New(),
+		host:        h,
+		application: app,
+		load:        load,
+		ctx:         ctx,
+		cancel:      cancel,
+		tried:       make(map[procfs.ID]protocol.AttachResult),
+		ingress:     ingest.New(),
 	}
 }
 
-// Register opens the receiver and monitors the applications that selects accepts.
-// It fails without any effect when the receiver cannot work.
-func (h *Host) Register(selects func(application string) bool) (*Registration, error) {
+// Register monitors one application. With LoadRuntime it needs the receiver and
+// fails without any effect when that cannot work.
+func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	if h.failed() {
 		return nil, ErrStopped
 	}
-	if !h.taken.CompareAndSwap(false, true) {
-		return nil, errors.New("another job already monitors Java applications")
+	if load == LoadRuntime {
+		if err := h.joinReceiver(); err != nil {
+			return nil, err
+		}
 	}
-	// mu stays free, because this takes seconds on a host that drops local connections.
-	listener, err := h.openReceiver()
-	if err != nil {
-		h.taken.Store(false)
-		return nil, err
-	}
-	reg := newRegistration(h, selects)
-	ctx, cancel := context.WithCancel(context.Background())
-	reg.cancel = cancel
+	reg := newRegistration(h, app, load)
 	h.mu.Lock()
-	h.registration = reg
+	taken := h.registrations[app] != nil
+	if !taken {
+		h.registrations[app] = reg
+	}
 	h.mu.Unlock()
-	reg.work.Go(func() { reg.receive(ctx, listener) })
+	if taken {
+		if load == LoadRuntime {
+			h.leaveReceiver()
+		}
+		return nil, fmt.Errorf("another job already monitors %s", app.JobName())
+	}
 	h.requestList()
 	return reg, nil
 }
@@ -90,87 +96,69 @@ func (reg *Registration) Wait(ctx context.Context) error {
 	}
 }
 
-// Collect takes the exports since the last call. ended names the JVMs whose
-// monitoring has ended since then. One that is monitored again starts anew.
-func (reg *Registration) Collect() (apps []ingest.Application, ended []string) {
-	h := reg.host
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ended, reg.ended = reg.ended, nil
-	return reg.ingress.Collect(h.sys.Now(), SourceMaxAge), ended
+// Sample is what one job publishes per cycle.
+type Sample struct {
+	// Exports holds the exports since the last cycle.
+	Exports []ingest.Application
+	// Ended names the JVMs whose monitoring has ended since the last cycle. One
+	// that is monitored again starts anew.
+	Ended []string
+	// JVMs is nil while the JVMs of the host are not known.
+	JVMs *JVMs
 }
 
-// Withdraw stops the loads and closes the receiver before it returns. The host
-// part keeps listing the JVMs.
-func (reg *Registration) Withdraw() {
-	reg.cancel()
-	reg.work.Wait()
+// Collect takes the exports since the last call.
+func (reg *Registration) Collect() Sample {
 	h := reg.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := h.sys.Now()
+	sample := Sample{
+		Ended: reg.ended,
+	}
+	reg.ended = nil
+	if h.listErr == nil {
+		sample.JVMs = new(JVMs)
+		exports := reg.exports(now)
+		for _, t := range h.replicas[reg.application] {
+			sample.JVMs.count(h.assess(t).withExport(exports[t.ID.String()]), reg.load)
+		}
+	}
+	sample.Exports = reg.ingress.Collect(now, SourceMaxAge)
+	return sample
+}
+
+// exports describes what the admitted JVMs report, by instance. The caller holds mu.
+func (reg *Registration) exports(now time.Time) map[string]ingest.Application {
+	exports := make(map[string]ingest.Application)
+	for _, app := range reg.ingress.Snapshot(now, SourceMaxAge) {
+		exports[app.Instance] = app
+	}
+	return exports
+}
+
+// Withdraw stops a load for this job and refuses further exports before it
+// returns. Other jobs continue, and the host part keeps listing the JVMs.
+func (reg *Registration) Withdraw() {
+	h := reg.host
+	reg.cancel()
+	h.mu.Lock()
+	// From here on nothing can be admitted or loaded for this job.
+	delete(h.registrations, reg.application)
 	for _, instance := range reg.ingress.Instances() {
 		reg.revoke(instance)
 	}
-	for id, t := range h.targets {
-		h.targets[id] = unmonitored(t.Process, t.MayBeLoaded)
+	h.mu.Unlock()
+	reg.attaching.Wait()
+	if reg.load == LoadRuntime {
+		h.leaveReceiver()
 	}
-	h.registration = nil
-	h.taken.Store(false)
-	h.requestList()
 }
 
 // revoke refuses further exports of a JVM. The caller holds mu.
 func (reg *Registration) revoke(instance string) {
-	reg.ingress.Remove(instance)
-	reg.ended = append(reg.ended, instance)
-}
-
-func (h *Host) openReceiver() (net.Listener, error) {
-	lookup, err := h.sys.NewPeerLookup()
-	if err != nil {
-		return nil, err
+	if reg.ingress.Admitted(instance) {
+		reg.ingress.Remove(instance)
+		reg.ended = append(reg.ended, instance)
 	}
-	listener, err := h.sys.Listen("tcp4", net.JoinHostPort(protocol.ReceiverHost, strconv.Itoa(protocol.ReceiverPort)))
-	if err != nil {
-		return nil, fmt.Errorf("open the Java receiver: %w", err)
-	}
-	return newAccountListener(listener, lookup, h.ownsMarkedJVM), nil
-}
-
-// receive serves until ctx ends. It opens the receiver again after a failure, so
-// that the job can continue.
-func (reg *Registration) receive(ctx context.Context, listener net.Listener) {
-	h := reg.host
-	err := reg.serve(ctx, listener)
-	var reported string
-	for ctx.Err() == nil {
-		if cause := err.Error(); cause != reported {
-			h.log.Errorf("Java exports are not received and no agent is loaded: %v", err)
-			reported = cause
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(h.sys.Interval):
-		}
-		if listener, err = h.openReceiver(); err == nil {
-			h.log.Info("Java exports are received again")
-			reported = ""
-			err = reg.serve(ctx, listener)
-		}
-	}
-}
-
-// serve receives exports while the control loop runs. Agents are loaded only
-// while the plugin holds the port, so two plugins never load at the same time.
-func (reg *Registration) serve(ctx context.Context, listener net.Listener) error {
-	server := reg.newReceiverServer()
-	serveErr := make(chan error, 1)
-	var serving sync.WaitGroup
-	serving.Go(func() { serveErr <- server.Serve(listener) })
-	defer func() {
-		_ = server.Close()
-		serving.Wait()
-	}()
-	return reg.control(ctx, serveErr)
 }

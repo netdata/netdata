@@ -20,12 +20,12 @@ import (
 
 func testRequest() protocol.AttachRequest {
 	return protocol.AttachRequest{
-		Version:     protocol.Version,
-		PID:         fakeproc.PID,
-		StartTime:   12345,
-		UID:         1001,
-		GID:         1002,
-		Application: "orders.jar",
+		Version:   protocol.Version,
+		PID:       fakeproc.PID,
+		StartTime: 12345,
+		UID:       1001,
+		GID:       1002,
+		JAR:       "orders.jar",
 	}
 }
 
@@ -34,12 +34,12 @@ func TestReadRequest(t *testing.T) {
 	encoded, err := json.Marshal(req)
 	require.NoError(t, err)
 	largest := protocol.AttachRequest{
-		Version:     math.MaxInt,
-		PID:         math.MaxInt,
-		StartTime:   math.MaxUint64,
-		UID:         math.MaxUint32,
-		GID:         math.MaxUint32,
-		Application: strings.Repeat("a", 128),
+		Version:   math.MaxInt,
+		PID:       math.MaxInt,
+		StartTime: math.MaxUint64,
+		UID:       math.MaxUint32,
+		GID:       math.MaxUint32,
+		JAR:       strings.Repeat("<", 251) + ".jar",
 	}
 	encodedLargest, err := json.Marshal(largest)
 	require.NoError(t, err)
@@ -88,7 +88,8 @@ func TestValidateRequest(t *testing.T) {
 		"start time": {change: func(r *protocol.AttachRequest) { r.StartTime = 0 }, wantErr: invalid},
 		"uid":        {change: func(r *protocol.AttachRequest) { r.UID = 0 }, wantErr: invalid},
 		"gid":        {change: func(r *protocol.AttachRequest) { r.GID = 0 }, wantErr: invalid},
-		"name":       {change: func(r *protocol.AttachRequest) { r.Application = "orders\nbilling" }, wantErr: invalid},
+		"JAR":        {change: func(r *protocol.AttachRequest) { r.JAR = "orders\nbilling.jar" }, wantErr: invalid},
+		"no JAR":     {change: func(r *protocol.AttachRequest) { r.JAR = "" }, wantErr: invalid},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

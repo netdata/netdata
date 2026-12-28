@@ -9,22 +9,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// refresh lists the JVMs and brings the displayed state and the admissions in
-// step. It queues the JVMs that can be attached to. A failed list changes
-// nothing, so exports of known JVMs are still accepted.
+// refresh lists the JVMs, brings the admissions in step and queues the JVMs that
+// can be attached to. A failed list changes nothing else, so exports of known
+// JVMs are still accepted.
 func (h *Host) refresh(ctx context.Context) {
 	h.loads.Lock()
 	defer h.loads.Unlock()
-	h.mu.Lock()
-	reg := h.registration
-	h.mu.Unlock()
-	var tried attempts
-	if reg != nil {
-		tried = reg.tried
-	}
 	listed, err := jvm.List(ctx, h.sys.ProcDir)
 	var marked []procfs.ID
 	if err == nil {
@@ -33,121 +25,102 @@ func (h *Host) refresh(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	h.setListError(err)
 	if err != nil {
-		if reg != nil {
-			reg.pending = nil
-		}
+		h.pending = nil
+		h.setListError(err)
 		return
 	}
-	for id := range tried {
-		if tried[id].Status != statusAttaching && procfs.Exited(h.sys.ProcDir, id) {
-			delete(tried, id)
-		}
-	}
-	targets := make(map[procfs.ID]targetState, len(listed))
-	var pending []jvm.Process
+	targets := make([]*target, 0, len(listed))
 	for _, p := range listed {
-		t := h.describe(reg, p, slices.Contains(marked, p.ID), tried[p.ID])
-		targets[p.ID] = t
-		if t.Status == statusQueued {
-			pending = append(pending, p)
-		}
+		targets = append(targets, &target{
+			Process: p,
+			marked:  slices.Contains(marked, p.ID),
+			agent:   jvm.HasAgentThread(h.sys.ProcDir, p.PID),
+		})
 	}
-	h.replaceTargets(reg, targets, marked)
-	if reg != nil {
-		reg.enqueue(pending)
-	}
+	h.forgetExited()
+	h.commit(targets, marked)
+	signal(h.queued)
 }
 
-// enqueue replaces the queue. The caller holds loads.
-func (reg *Registration) enqueue(pending []jvm.Process) {
-	reg.pending = pending
-	select {
-	case reg.queued <- struct{}{}:
-	default:
-	}
-}
-
-// describe decides what to show for a listed JVM and what may happen to it.
-func (h *Host) describe(reg *Registration, p jvm.Process, marked bool, attempt protocol.AttachResult) targetState {
-	if reg == nil {
-		return unmonitored(p, marked || jvm.HasAgentThread(h.sys.ProcDir, p.PID))
-	}
-	t := targetState{
-		Process:     p,
-		MayBeLoaded: marked || attempt.Status == statusAttaching || attempt.Status == protocol.Attached,
-	}
-	if marked && attempt.Status == protocol.Blocked {
-		// Another installation has loaded the agent since the refusal.
-		attempt = protocol.AttachResult{}
-	}
-	switch {
-	case !reg.selects(p.Application):
-		t.Status, t.Detail = statusExcluded, detailExcluded
-	case !p.Eligible:
-		t.Status, t.Detail = statusUnsupported, p.Reason
-	case attempt.Status == statusAttaching:
-		t.Status, t.Detail = attempt.Status, attempt.Detail
-	case !marked && (attempt.Status == protocol.Attached || jvm.HasAgentThread(h.sys.ProcDir, p.PID)):
-		// Somebody removed the marker, and the receiver accepts only marked JVMs.
-		t.Status, t.Detail, t.MayBeLoaded = protocol.Unknown, detailPriorLoad, true
-	case attempt.Status != "":
-		t.Status, t.Detail = attempt.Status, attempt.Detail
-	case !marked:
-		t.Status = statusQueued
-	case jvm.HasAgentThread(h.sys.ProcDir, p.PID):
-		t.Status = protocol.Attached
-	default:
-		// An earlier version loaded the agent, or the load never finished.
-		t.Status, t.Detail = protocol.Unknown, detailPriorLoad
-	}
-	return t
-}
-
-// replaceTargets shows the listed JVMs and ends every admission that they do not
-// confirm. A marked JVM missing from the list may still be running, so it keeps
-// its admission.
-func (h *Host) replaceTargets(reg *Registration, targets map[procfs.ID]targetState, marked []procfs.ID) {
+// commit replaces what is known about the JVMs. A marked JVM missing from the
+// list may still be running, so it keeps its admission. The caller holds loads.
+func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.registration != reg {
-		// The change has requested another list.
-		return
+	known := h.targets
+	h.targets = make(map[procfs.ID]*target, len(targets))
+	for _, t := range targets {
+		h.targets[t.ID] = t
 	}
 	for _, id := range marked {
-		if _, listed := targets[id]; listed {
+		if h.targets[id] != nil {
 			continue
 		}
-		known, ok := h.targets[id]
-		if !ok {
-			known.Process = jvm.Process{
-				ID:          id,
-				Application: jvm.UnnamedApplication,
+		t := &target{
+			Process: jvm.Process{ID: id},
+			marked:  true,
+			missing: true,
+		}
+		if previous := known[id]; previous != nil {
+			t.Process = previous.Process
+		}
+		h.targets[id] = t
+		targets = append(targets, t)
+	}
+	h.listErr = nil
+	h.full = len(marked) >= maxProducers
+
+	h.replicas = make(map[jvm.Application][]*target)
+	h.pending = nil
+	for _, t := range targets {
+		h.replicas[t.Application] = append(h.replicas[t.Application], t)
+		a := h.assess(t)
+		if a.loadable {
+			h.pending = append(h.pending, t.Process)
+		}
+		if a.collects && !t.missing {
+			h.loader(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
+		}
+	}
+	for app, reg := range h.registrations {
+		for _, instance := range reg.ingress.Instances() {
+			id, _ := procfs.ParseID(instance)
+			if t := h.targets[id]; t == nil || t.Application != app || !h.assess(t).collects {
+				reg.revoke(instance)
 			}
 		}
-		known.Status, known.Detail, known.MayBeLoaded = statusUnverified, detailMissing, true
-		switch {
-		case reg == nil:
-			known = unmonitored(known.Process, true)
-		case !reg.selects(known.Application):
-			known.Status, known.Detail = statusExcluded, detailExcluded
-		}
-		targets[id] = known
 	}
-	h.targets = targets
-	if reg == nil {
-		return
-	}
-	for id, t := range targets {
-		if t.collectable() && t.Status != statusUnverified {
-			reg.ingress.Restore(id.String(), t.Application)
+}
+
+// forgetExited drops the attempts of processes that have exited. The caller holds
+// loads.
+func (h *Host) forgetExited() {
+	h.mu.Lock()
+	var tried []procfs.ID
+	for _, reg := range h.registrations {
+		for id := range reg.tried {
+			tried = append(tried, id)
 		}
 	}
-	for _, instance := range reg.ingress.Instances() {
-		id, _ := procfs.ParseID(instance)
-		if t, ok := targets[id]; !ok || !t.collectable() {
-			reg.revoke(instance)
+	h.mu.Unlock()
+	exited := slices.DeleteFunc(tried, func(id procfs.ID) bool { return !procfs.Exited(h.sys.ProcDir, id) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, reg := range h.registrations {
+		for _, id := range exited {
+			delete(reg.tried, id)
 		}
+	}
+}
+
+// setListError reports a changed cause once.
+func (h *Host) setListError(err error) {
+	h.mu.Lock()
+	previous := h.listErr
+	h.listErr = err
+	h.mu.Unlock()
+	if changed(previous, err) {
+		h.log.Warningf("Java applications are not listed and no agent is loaded: %v", err)
 	}
 }

@@ -29,7 +29,7 @@ func checkTarget(procRoot string, req protocol.AttachRequest) error {
 	// Inspect last. It confirms that the process has not been replaced meanwhile.
 	p, err := jvm.Inspect(procRoot, req.PID)
 	if err != nil || p == nil || p.ID != req.ID() ||
-		p.UID != req.UID || p.GID != req.GID || p.Application != req.Application {
+		p.UID != req.UID || p.GID != req.GID || p.JAR != req.JAR {
 		return errors.New("Process identity changed")
 	}
 	if !p.Eligible {

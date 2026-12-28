@@ -19,33 +19,16 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 )
 
-func TestJobWithoutOptInRegistersNothing(t *testing.T) {
-	// Without a host part, a registration would end the test.
-	c := New(nil)
-	c.isTerminal = func() bool { return false }
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	require.NoError(t, c.Init(ctx))
-	require.NoError(t, c.Check(ctx))
-	require.NoError(t, c.Collect(ctx))
-	var ready bool
-	require.NoError(t, c.Run(ctx, func() { ready = true; cancel() }))
-	require.True(t, ready)
-	c.Cleanup(t.Context())
-}
-
 func TestJobStartedByAUserRegistersNothing(t *testing.T) {
-	c := New(nil)
-	c.LiveInstrumentation = true
+	// Without a host part, a registration would end the test.
+	c := newTestCollector(nil, host.LoadRuntime)
 	c.isTerminal = func() bool { return true }
 	require.ErrorContains(t, c.Run(t.Context(), func() { t.Error("ready") }), "interactive")
 }
 
 func TestJobFailsWhenTheHostPartHasEnded(t *testing.T) {
 	h := host.New(newTestSystem(fakehost.New(t)))
-	c := New(h)
-	c.LiveInstrumentation = true
-	c.isTerminal = func() bool { return false }
+	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))
 	err := c.Run(t.Context(), func() {
 		ctx := &failingContext{
@@ -68,9 +51,7 @@ func TestChartsEndWithTheJVM(t *testing.T) {
 	sys := newTestSystem(f)
 	sys.Interval = 5 * time.Millisecond
 	h := host.New(sys)
-	c := New(h)
-	c.LiveInstrumentation = true
-	c.isTerminal = func() bool { return false }
+	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan struct{})
@@ -112,9 +93,9 @@ func TestChartsEndWithTheJVM(t *testing.T) {
 
 	// It leaves and returns between two collections.
 	f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0))
-	waitForStatus(t, h, "Unsupported")
+	waitForStatus(t, h, testApplication, "Unsupported")
 	f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(f.JVM.UID, f.JVM.GID))
-	waitForStatus(t, h, "Waiting for data")
+	waitForStatus(t, h, testApplication, "Waiting for data")
 	export()
 	require.True(t, charted())
 	require.True(t, charted(), "its new charts have a gap as well")

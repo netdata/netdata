@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package java monitors local Java applications when the Java job opts in.
+// Package java monitors one local Java application per job.
 package java
 
 import (
 	"context"
 	_ "embed"
 
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -27,13 +26,11 @@ func Creator(h *host.Host) collectorapi.Creator {
 			// Another program can hold the receiver's port for a while.
 			AutoDetectionRetry: 60,
 		},
-		InstancePolicy:  collectorapi.InstancePolicySingle,
 		StoreFirst:      true,
 		UseTickTime:     true,
 		CreateV2:        func() collectorapi.CollectorV2 { return New(h) },
-		Config:          func() any { return defaultConfig() },
+		Config:          func() any { return new(defaultConfig()) },
 		JobConfigSchema: configSchema,
-		InputValidator:  configInput{},
 	}
 }
 
@@ -41,8 +38,7 @@ func New(h *host.Host) *Collector {
 	store := metrix.NewCollectorStore()
 
 	return &Collector{
-		Config:     *defaultConfig(),
-		included:   matcher.TRUE(),
+		Config:     defaultConfig(),
 		store:      store,
 		metrics:    newCollectorMetrics(store),
 		host:       h,
@@ -54,31 +50,21 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	included matcher.Matcher
-	store    metrix.CollectorStore
-	metrics  *collectorMetrics
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
 
 	host       *host.Host
 	isTerminal func() bool
-	// registration is set before the job is ready, and only with the opt-in.
+	// registration is set before the job is ready.
 	registration *host.Registration
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) Init(context.Context) error {
-	included, err := parseInclude(c.Include)
-	if err != nil {
-		return err
-	}
-	c.included = included
-	return nil
-}
+func (c *Collector) Init(context.Context) error { return c.validate() }
 
-func (c *Collector) Check(context.Context) error {
-	_, err := parseInclude(c.Include)
-	return err
-}
+// Check has nothing to try. An application without JVMs is a valid job.
+func (c *Collector) Check(context.Context) error { return nil }
 
 func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(ctx, ready) }
 

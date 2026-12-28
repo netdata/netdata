@@ -57,7 +57,7 @@ func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
 		bubble(t, h)
 		defer start(t, h)()
 		synctest.Wait()
-		_, withdraw := register(t, h, everything)
+		_, withdraw := register(t, h, checkout, LoadRuntime)
 		defer withdraw()
 		synctest.Wait()
 		require.Len(t, f.Attached(), 1, "a new job needs no more time")
@@ -68,7 +68,7 @@ func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
 			// A failed list uses the same delay.
 			func() { f.Proc.WriteOf(1, "stat", init) },
 		} {
-			f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, fakehost.Account, fakehost.Application))
+			f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, fakehost.Account, fakehost.JAR))
 			time.Sleep(59 * time.Second)
 			synctest.Wait()
 			require.Len(t, f.Attached(), minute+1)
@@ -89,34 +89,43 @@ func TestListContinuesWithoutJob(t *testing.T) {
 		synctest.Wait()
 		require.Len(t, applications(t, h), 1)
 
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar"))
+		orders := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
+		f.Proc.Add(orders)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Len(t, applications(t, h), 2)
-		require.Empty(t, f.Attached())
-		require.Empty(t, opened)
 
-		// A withdrawal requests a list at once.
-		_, withdraw := register(t, h, nothing)
+		// A new job requests a list at once, also when it never loads the agent.
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "orders.jar"))
+		reg, withdraw := register(t, h, orders.Application, LoadNever)
 		synctest.Wait()
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "billing.jar"))
+		require.Equal(t, &JVMs{NotLoaded: 2}, reg.Collect().JVMs)
 		withdraw()
-		synctest.Wait()
 		require.Equal(
 			t,
 			[]string{statusNotMonitored, statusNotMonitored, statusNotMonitored},
 			statuses(applications(t, h)),
 		)
+		require.Empty(t, f.Attached())
+		require.Empty(t, opened)
 	})
 }
 
+// A job ends while the agent is being loaded for it. Another job has a JVM in the
+// queue and one that already reports.
 func TestWithdrawWhileAttaching(t *testing.T) {
 	f, h := newHost(t)
 	h.sys.Interval = 20 * time.Millisecond
+	loaded := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
+	f.Proc.Add(loaded)
+	f.Load(loaded.ID)
 	started, stopped := make(chan struct{}), make(chan struct{})
-	h.sys.Attach = func(ctx context.Context, _ protocol.AttachRequest) protocol.AttachResult {
-		// A second JVM must appear in the list while this load is running.
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "other.jar"))
+	h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+		if req.PID != f.JVM.PID {
+			return f.Attach(ctx, req)
+		}
+		// A further JVM must appear in the list while this load is running.
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "orders.jar"))
 		close(started)
 		<-ctx.Done()
 		// The load succeeded nevertheless.
@@ -127,12 +136,10 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 		}
 	}
 	start(t, h)
-	reg, withdraw := register(t, h, everything)
+	other, _ := register(t, h, loaded.Application, LoadRuntime)
+	reg, withdraw := register(t, h, checkout, LoadRuntime)
 	<-started
-	require.Eventually(t, func() bool {
-		rows := applications(t, h)
-		return len(rows) == 2 && rows[0].Status == statusAttaching && rows[1].Status == statusQueued
-	}, 5*time.Second, 5*time.Millisecond)
+	waitForStatuses(t, h, statusAttaching, statusWaitingForData, statusQueued)
 	withdraw()
 	select {
 	case <-stopped:
@@ -140,28 +147,49 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 		t.Fatal("the withdrawal must wait for the helper")
 	}
 	require.Empty(t, reg.ingress.Instances())
-	rows := applications(t, h)
-	require.Len(t, rows, 2)
-	assert.Equal(t, statusNotMonitored, rows[0].Status)
-	assert.True(t, rows[0].Restart)
-	assert.Equal(t, statusNotMonitored, rows[1].Status)
+	row := applications(t, h)[0]
+	assert.Equal(t, statusNotMonitored, row.Status)
+	assert.True(t, row.Restart)
+
+	// The other job continues with its queue and keeps its admission.
+	waitForStatuses(t, h, statusNotMonitored, statusWaitingForData, statusWaitingForData)
+	require.Empty(t, other.Collect().Ended)
 
 	// The next job recognizes the load and never repeats it.
-	loads := 0
-	h.sys.Attach = func(_ context.Context, req protocol.AttachRequest) protocol.AttachResult {
-		loads++
-		assert.Equal(t, fakeproc.PID+1, req.PID)
-		return protocol.AttachResult{
-			Status: protocol.Blocked,
+	register(t, h, checkout, LoadRuntime)
+	waitForStatuses(t, h, statusWaitingForData, statusWaitingForData, statusWaitingForData)
+	require.Len(t, f.Attached(), 1)
+}
+
+// A job ends or changes while the agent is being loaded for another one.
+func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
+	f, h := newHost(t)
+	started, finish := make(chan struct{}), make(chan struct{})
+	h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return protocol.AttachResult{
+				Status: protocol.Unknown,
+				Detail: "interrupted",
+			}
+		case <-finish:
+			return f.Attach(ctx, req)
 		}
 	}
-	_, withdraw = register(t, h, everything)
-	require.Eventually(t, func() bool {
-		rows := applications(t, h)
-		return rows[0].Status == statusWaitingForData && rows[1].Status == protocol.Blocked
-	}, 5*time.Second, 5*time.Millisecond)
+	start(t, h)
+	orders := applicationOf("orders.jar")
+	_, withdraw := register(t, h, orders, LoadRuntime)
+	register(t, h, checkout, LoadRuntime)
+	<-started
 	withdraw()
-	assert.Equal(t, 1, loads)
+	_, withdraw = register(t, h, orders, LoadNever)
+	withdraw()
+	register(t, h, orders, LoadRuntime)
+	require.Equal(t, []string{statusAttaching}, statuses(applications(t, h)))
+	close(finish)
+	row := waitForStatus(t, h, statusWaitingForData)
+	require.Equal(t, "detail of the helper", row.Detail)
 }
 
 // A list that starts before a load and ends after its beginning must not queue
@@ -170,10 +198,10 @@ func TestListDuringLoadsQueuesNoSecondLoad(t *testing.T) {
 	f, h := newHost(t)
 	h.sys.Interval = time.Microsecond
 	for i := range maxProducers - 1 {
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.Application))
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.JAR))
 	}
 	start(t, h)
-	register(t, h, everything)
+	register(t, h, checkout, LoadRuntime)
 	require.Eventually(t, func() bool { return len(f.Attached()) >= maxProducers }, 5*time.Second, time.Millisecond)
 	time.Sleep(50 * time.Millisecond)
 	seen := make(map[int]bool)
@@ -194,7 +222,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		var interrupted int
 		var meanwhile []string
 		h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-			if req.Application != "slow.jar" || interrupted > 0 {
+			if req.JAR != "slow.jar" || interrupted > 0 {
 				return attach(ctx, req)
 			}
 			<-ctx.Done()
@@ -208,11 +236,13 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 			}
 		}
 		defer start(t, h)()
-		reg, withdraw := register(t, h, everything)
+		reg, withdraw := register(t, h, checkout, LoadRuntime)
+		defer withdraw()
+		slow := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "slow.jar")
+		_, withdraw = register(t, h, slow.Application, LoadRuntime)
 		defer withdraw()
 		synctest.Wait()
 		require.Len(t, f.Attached(), 1)
-		slow := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "slow.jar")
 		f.Proc.Add(slow)
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -223,7 +253,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 1, interrupted, "a load ends with the port")
 		require.Equal(t, []string{statusWaitingForData, statusAttaching}, meanwhile)
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "late.jar"))
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "slow.jar"))
 		time.Sleep(59 * time.Second)
 		synctest.Wait()
 		require.Empty(t, opened)
@@ -256,21 +286,34 @@ func TestReceiverIsOpenedAgainUntilItWorks(t *testing.T) {
 			return listen(network, address)
 		}
 		defer start(t, h)()
-		_, withdraw := register(t, h, everything)
+		_, withdraw := register(t, h, checkout, LoadRuntime)
+		orders := applicationOf("orders.jar")
+		_, withdrawOther := register(t, h, orders, LoadRuntime)
 		first := <-opened
 
 		inUse.Store(true)
 		first.close()
+		synctest.Wait()
+		// The running jobs wait for the receiver. A new one fails with the cause.
+		withdrawOther()
+		_, err := h.Register(orders, LoadRuntime)
+		require.ErrorIs(t, err, net.ErrClosed)
 		time.Sleep(5*time.Minute + time.Second)
 		synctest.Wait()
 		require.Empty(t, opened)
 		require.Equal(t, 2, log.count("Java exports are not received"), "each cause once: %s", log)
+		_, err = h.Register(orders, LoadRuntime)
+		require.ErrorContains(t, err, "address already in use")
+		_, withdrawOther = register(t, h, orders, LoadNever)
+		withdrawOther()
 
 		inUse.Store(false)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		second := <-opened
 		require.Equal(t, 1, log.count("Java exports are received again"))
+		_, withdrawOther = register(t, h, orders, LoadRuntime)
+		withdrawOther()
 
 		// A withdrawal does not wait for the next attempt.
 		second.close()
@@ -278,5 +321,11 @@ func TestReceiverIsOpenedAgainUntilItWorks(t *testing.T) {
 		began := time.Now()
 		withdraw()
 		require.Zero(t, time.Since(began))
+		// The next jobs do not inherit the failure.
+		_, withdraw = register(t, h, checkout, LoadRuntime)
+		_, withdrawOther = register(t, h, orders, LoadRuntime)
+		withdrawOther()
+		withdraw()
+		require.Len(t, opened, 1)
 	})
 }

@@ -37,20 +37,30 @@ func New(t testing.TB) Root {
 	r.Write("1/stat", Stat("systemd", "S", 1))
 	r.Write("1/comm", "systemd\n")
 	r.Write("self/status", Status(990, 990))
+	r.Write(accountFile, "root:x:0:0:root:/root:/bin/bash\n")
 	return r
 }
 
-// JVM returns an eligible JVM of one account.
-func JVM(pid int, uid uint32, application string) jvm.Process {
+// The local account file as the reading process sees it.
+const accountFile = "self/root/etc/passwd"
+
+// JVM returns an eligible JVM of one account. The JAR name has no version, and a
+// service of the same name runs it.
+func JVM(pid int, uid uint32, jar string) jvm.Process {
+	name := strings.TrimSuffix(jar, ".jar")
 	return jvm.Process{
 		ID: procfs.ID{
 			PID:       pid,
 			StartTime: 12345,
 		},
-		UID:         uid,
-		GID:         uid + 1,
-		Application: application,
-		Eligible:    true,
+		UID: uid,
+		GID: uid + 1,
+		JAR: jar,
+		Application: jvm.Application{
+			Name:    name,
+			Service: name,
+		},
+		Eligible: true,
 	}
 }
 
@@ -58,10 +68,26 @@ func JVM(pid int, uid uint32, application string) jvm.Process {
 func (r Root) Add(p jvm.Process) {
 	r.t.Helper()
 	r.WriteOf(p.PID, "comm", "java\n")
-	r.WriteOf(p.PID, "cmdline", "/usr/bin/java\x00-jar\x00/private/"+p.Application+"\x00--password=not-returned\x00")
+	r.WriteOf(p.PID, "cmdline", "/usr/bin/java\x00-jar\x00/private/"+p.JAR+"\x00--password=not-returned\x00")
 	r.WriteOf(p.PID, "stat", Stat("java", "S", p.StartTime))
 	r.WriteOf(p.PID, "status", Status(p.UID, p.GID))
 	r.WriteOf(p.PID, "task/1/comm", "java\n")
+	if p.Application.Service != "" {
+		r.WriteOf(p.PID, "cgroup", "0::/system.slice/"+p.Application.Service+".service\n")
+		return
+	}
+	r.WriteOf(p.PID, "cgroup", "0::/user.slice/user-1.slice/session-1.scope\n")
+	if p.Application.Account != strconv.FormatUint(uint64(p.UID), 10) {
+		r.AddAccount(p.UID, p.Application.Account)
+	}
+}
+
+// AddAccount appends to the local account file.
+func (r Root) AddAccount(uid uint32, name string) {
+	r.t.Helper()
+	data, err := os.ReadFile(r.path(accountFile))
+	require.NoError(r.t, err)
+	r.Write(accountFile, fmt.Sprintf("%s%s:x:%d:%[3]d::/nonexistent:/bin/false\n", data, name, uid))
 }
 
 // StartAgent adds the thread of the Netdata extension.

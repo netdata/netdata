@@ -16,6 +16,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 )
@@ -34,9 +35,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	sys.Now = func() time.Time { return *now.Load() }
 	h := host.New(sys)
 	go h.Run(t.Context())
-	c := New(h)
-	c.LiveInstrumentation = true
-	c.isTerminal = func() bool { return false }
+	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))
 	ctx, cancel := context.WithCancel(t.Context())
 	ready, done := make(chan struct{}), make(chan error, 1)
@@ -46,7 +45,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 	}()
-	waitForStatus(t, h, "Waiting for data")
+	waitForStatus(t, h, testApplication, "Waiting for data")
 
 	export := readExport(t)
 	client := http.Client{
@@ -83,16 +82,18 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		created := make(map[string]bool)
 		for _, a := range plan.Plan().Actions {
 			if action, ok := a.(chartengine.CreateChartAction); ok {
-				require.Equal(t, testInstance, action.Labels["instance"])
 				require.Equal(t, testApplication, action.Labels["application"])
+				if action.Meta.Context != "java.application_jvms" {
+					require.Equal(t, testInstance, action.Labels["instance"])
+				}
 				created[action.Meta.Context] = true
 			}
 		}
 		return created
 	}
 	send()
-	waitForStatus(t, h, "Collecting")
-	require.Len(t, collect(), 3, "pool gauges available before first HTTP interval")
+	waitForStatus(t, h, testApplication, "Collecting")
+	require.Len(t, collect(), 4, "JVMs and pool gauges are available before the first HTTP interval")
 	fakehost.StampExport(export, advance(time.Second))
 	for _, s := range export.ResourceMetrics[0].ScopeMetrics {
 		for _, m := range s.Metrics {
@@ -105,6 +106,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	}
 	send()
 	require.Len(t, collect(), 4)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 	advance(6 * time.Second)
-	waitForStatus(t, h, "No fresh data")
+	waitForStatus(t, h, testApplication, "No fresh data")
 }

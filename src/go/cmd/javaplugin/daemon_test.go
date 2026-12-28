@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +22,7 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-const jobID = "java:collector:java"
+const templateID = "java:collector:java"
 
 type capture struct {
 	mu   sync.Mutex
@@ -49,13 +48,14 @@ type testDaemon struct {
 }
 
 // Exercise the same pluginconfig, discovery, restore and Function paths as
-// the executable. Every successful restore here selects an inactive job.
-func startDaemon(t *testing.T, restore string, liveFile bool) *testDaemon {
+// the executable. No test may start a job that loads the agent, because the
+// plugin would find the JVMs of this computer.
+func startDaemon(t *testing.T, restore string, jobs ...java.Config) *testDaemon {
 	t.Helper()
-	return launchDaemon(t, os.Args[0], restore, liveFile)
+	return launchDaemon(t, os.Args[0], restore, jobs)
 }
 
-func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env ...string) *testDaemon {
+func launchDaemon(t *testing.T, executable, restore string, jobs []java.Config, env ...string) *testDaemon {
 	t.Helper()
 	root := t.TempDir()
 	dir := filepath.Join(root, "etc")
@@ -64,8 +64,10 @@ func launchDaemon(t *testing.T, executable, restore string, liveFile bool, env .
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "java"), 0700))
 	require.NoError(t, os.Mkdir(lib, 0700))
 	require.NoError(t, os.CopyFS(stock, os.DirFS("../../plugin/java/config")))
-	if liveFile {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "java/java.conf"), []byte("jobs:\n  - name: java\n    live_instrumentation: true\n"), 0600))
+	if len(jobs) > 0 {
+		data, err := yaml.Marshal(map[string]any{"jobs": jobs})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "java/java.conf"), data, 0600))
 	}
 	// Send QUIT before canceling the child. Bare EOF is a protocol failure.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -138,14 +140,14 @@ func (d *testDaemon) call(t *testing.T, id, command string, payload ...string) (
 }
 
 func TestDaemonRequiresRestore(t *testing.T) {
-	d := startDaemon(t, "", true)
+	d := startDaemon(t, "", ordersLoading)
 	d.wait(t, "DISABLE\n")
 	require.NotContains(t, d.out.String(), "CONFIG ")
 }
 
 func TestDaemonLoadsStockConfigWithAgentLogLevel(t *testing.T) {
-	d := launchDaemon(t, os.Args[0], "1", false, "NETDATA_LOG_LEVEL=debug")
-	d.wait(t, "CONFIG "+jobID+" create ")
+	d := launchDaemon(t, os.Args[0], "1", nil, "NETDATA_LOG_LEVEL=debug")
+	d.wait(t, "CONFIG "+templateID+" create ")
 	// The Agent library names the file it searches for only at debug level.
 	for _, line := range []string{"looking for 'java.conf'", "config successfully loaded"} {
 		require.Eventually(t, func() bool {
@@ -159,38 +161,21 @@ func TestDaemonPluginSwitches(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), []byte(config), 0600))
-		return launchDaemon(t, os.Args[0], "1", false, "NETDATA_USER_CONFIG_DIR="+dir)
+		return launchDaemon(t, os.Args[0], "1", nil, "NETDATA_USER_CONFIG_DIR="+dir)
 	}
 	launch("enabled: no\n").wait(t, "DISABLE\n")
 
-	// The Function doesn't need the job.
+	// The Function doesn't need the module.
 	d := launch("enabled: yes\nmodules:\n  java: no\n")
-	d.wait(t, `FUNCTION GLOBAL "java:applications" `)
-	status, answer := d.call(t, "data", "java:applications")
-	require.Contains(t, []string{"200", "503"}, status, answer)
-	require.NotContains(t, d.out.String(), "CONFIG "+jobID)
+	d.requireApplications(t)
+	require.NotContains(t, d.out.String(), "CONFIG "+templateID)
 }
 
-func TestDaemonStockJob(t *testing.T) {
-	d := startDaemon(t, "1", false)
-	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
-	job := "config " + jobID + " "
-	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
-	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+// requireApplications accepts a table or the reason why there is none, because the
+// answer depends on this computer.
+func (d *testDaemon) requireApplications(t *testing.T) {
+	t.Helper()
 	d.wait(t, `FUNCTION GLOBAL "java:applications" 5 [^\n]+ 0x0013 100 1`)
-	get := job + "get restore-v1 " + gen + " 2"
-	const off = `{"live_instrumentation":false,"include":"*"}`
-	require.JSONEq(t, off, d.request(t, "stock", get, 200))
-	const live = `{"live_instrumentation":true,"include":"orders*.jar"}`
-	d.request(t, "check", job+"test java", 200, live)
-	preview := d.request(t, "preview", job+"userconfig java", 200, live)
-	require.Contains(t, preview, "live_instrumentation: true")
-	require.Contains(t, preview, "orders*.jar")
-	d.request(t, "invalid", job+"update restore-v1 "+gen+" 3", 400, `{"live_instrumentation":false,"live_instrumentation":true}`)
-	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
-	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
-	require.NotContains(t, info, `"data"`)
-	// The answer depends on this host. It is a table of its JVMs or the reason why there is none.
 	status, answer := d.call(t, "data", "java:applications")
 	if status == "200" {
 		require.Contains(t, answer, `"columns"`)
@@ -199,26 +184,71 @@ func TestDaemonStockJob(t *testing.T) {
 		require.Equal(t, "503", status)
 		require.Contains(t, answer, `"errorMessage":"`)
 	}
+}
+
+func TestDaemonHasNoJobByDefault(t *testing.T) {
+	d := startDaemon(t, "1")
+	d.wait(t, "CONFIG "+templateID+" create [^ ]+ template ")
+	d.requireApplications(t)
+	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
+	require.NotContains(t, info, `"data"`)
 	d.request(t, "post", "java:applications", 400, "")
+	require.NotContains(t, d.out.String(), "CONFIG "+templateID+":")
 }
 
-func TestDaemonSavedOffSupersedesLiveFile(t *testing.T) {
-	d := startDaemon(t, "1", true)
-	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
-	job := "config " + jobID + " "
+func TestDaemonRunsWithoutStockFiles(t *testing.T) {
+	d := launchDaemon(t, os.Args[0], "1", nil, "NETDATA_STOCK_CONFIG_DIR="+t.TempDir())
+	d.wait(t, "CONFIG "+templateID+" create [^ ]+ template ")
+	d.requireApplications(t)
+}
+
+var (
+	orders = java.Config{
+		Name:        "orders@shop",
+		Application: "orders",
+		Service:     "shop",
+	}
+	ordersLoading = java.Config{
+		Name:        "orders@shop",
+		Application: "orders",
+		Service:     "shop",
+		Load:        "runtime",
+	}
+)
+
+const (
+	ordersID      = templateID + ":orders@shop"
+	ordersNever   = `{"application":"orders","service":"shop","load":"never"}`
+	ordersRuntime = `{"application":"orders","service":"shop","load":"runtime"}`
+)
+
+func TestDaemonJobFromFile(t *testing.T) {
+	d := startDaemon(t, "1", orders)
+	gen := d.wait(t, "CONFIG "+ordersID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	job := "config " + ordersID + " "
 	d.request(t, "pending", job+"enable restore-v1 "+gen+" 1", 503)
-	const off = `{"live_instrumentation":false,"include":"orders*.jar"}`
-	d.request(t, "restore", job+"restore "+gen+" 2 enabled saved", 202, off)
-	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
-	require.JSONEq(t, off, d.request(t, "saved", job+"get restore-v1 "+gen+" 3", 200))
+	d.request(t, "restore", job+"restore "+gen+" 2 enabled file", 202)
+	d.wait(t, "CONFIG "+ordersID+" status running restore-v1 "+gen)
+	require.JSONEq(t, ordersNever, d.request(t, "file", job+"get restore-v1 "+gen+" 3", 200))
+	const unknownLoad = `{"application":"orders","service":"shop","load":"startup"}`
+	answer := d.request(t, "invalid", job+"update restore-v1 "+gen+" 4", 422, unknownLoad)
+	require.Contains(t, answer, "load must be")
+	require.JSONEq(t, ordersNever, d.request(t, "after", job+"get restore-v1 "+gen+" 5", 200))
 }
 
-func TestDaemonBlocksInvalidSavedJob(t *testing.T) {
-	d := startDaemon(t, "1", true)
-	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
-	job := "config " + jobID + " "
-	d.request(t, "invalid", job+"restore "+gen+" 1 enabled saved", 422, `{"live_instrumentation":false,"live_instrumentation":true}`)
-	d.request(t, "restart", job+"restart restore-v1 "+gen+" 2", 503)
+func TestDaemonSavedJobSupersedesFile(t *testing.T) {
+	d := startDaemon(t, "1", ordersLoading)
+	gen := d.wait(t, "CONFIG "+templateID+" create [^\n]+ restore-v1 ([^ ]+) template")[1]
+	d.request(t, "restore", "config "+templateID+" restore "+gen+" 2 enabled saved orders@shop", 202, ordersNever)
+	d.wait(t, "CONFIG "+ordersID+" status running restore-v1 s2")
+	require.JSONEq(t, ordersNever, d.request(t, "saved", "config "+ordersID+" get restore-v1 s2 3", 200))
+}
+
+func TestDaemonRefusesWrongSavedJob(t *testing.T) {
+	d := startDaemon(t, "1")
+	gen := d.wait(t, "CONFIG "+templateID+" create [^\n]+ restore-v1 ([^ ]+) template")[1]
+	d.request(t, "restore", "config "+templateID+" restore "+gen+" 2 enabled saved billing@shop", 202, ordersRuntime)
+	d.wait(t, "CONFIG "+templateID+":billing@shop (create|status) failed ")
 	require.NotContains(t, d.out.String(), "status running")
 }
 
@@ -228,31 +258,11 @@ func TestDaemonStopsRespawnOnBinaryReplacement(t *testing.T) {
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "java.plugin")
 	require.NoError(t, os.WriteFile(path, binary, 0700))
-	d := launchDaemon(t, path, "1", false)
-	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
-	d.request(t, "restore", "config "+jobID+" restore "+gen+" 1 enabled file", 202)
-	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
+	d := launchDaemon(t, path, "1", []java.Config{orders})
+	gen := d.wait(t, "CONFIG "+ordersID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
+	d.request(t, "restore", "config "+ordersID+" restore "+gen+" 1 enabled file", 202)
+	d.wait(t, "CONFIG "+ordersID+" status running restore-v1 "+gen)
 	require.NoError(t, os.Rename(path, path+".old"))
 	require.NoError(t, os.WriteFile(path, binary, 0700))
 	d.wait(t, "(?m)^DISABLE$")
-}
-
-func TestDaemonPreviewRoundTripsInclude(t *testing.T) {
-	d := startDaemon(t, "1", false)
-	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]
-	job := "config " + jobID + " "
-	d.request(t, "restore", job+"restore "+gen+" 1 enabled file", 202)
-	d.wait(t, "CONFIG "+jobID+" status running restore-v1 "+gen)
-	// Unquoted, YAML would read the leading ! as a tag.
-	want := java.Config{LiveInstrumentation: true, Include: "!billing*.jar *"}
-	payload, err := json.Marshal(want)
-	require.NoError(t, err)
-	preview := d.request(t, "include", job+"userconfig java", 200, string(payload))
-	creator := java.Creator(nil)
-	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
-	var file struct {
-		Jobs []java.Config `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal([]byte(preview), &file))
-	require.Equal(t, []java.Config{want}, file.Jobs)
 }

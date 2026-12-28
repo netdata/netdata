@@ -11,7 +11,7 @@ import (
 )
 
 // startedByCompatibleAgent reports whether the arguments and environment come
-// from an Agent that may run the Java job.
+// from an Agent that may run Java jobs.
 func startedByCompatibleAgent(args []string) bool {
 	return hasUpdateInterval(args) &&
 		agentRestoresSavedJobs() &&

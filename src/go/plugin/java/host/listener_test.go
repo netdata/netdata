@@ -72,9 +72,9 @@ func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
 func TestReceiverHasRoomOnlyForMonitoredAccounts(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
-	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account+1, fakehost.Application)
+	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account+1, fakehost.JAR)
 	f.Proc.Add(other)
-	exited := fakeproc.JVM(fakeproc.PID+2, fakehost.Account+2, fakehost.Application)
+	exited := fakeproc.JVM(fakeproc.PID+2, fakehost.Account+2, fakehost.JAR)
 	f.Mark(exited.ID)
 	assert.True(t, h.ownsMarkedJVM(fakehost.Account))
 	assert.False(t, h.ownsMarkedJVM(fakehost.Account+1), "a JVM without marker")
@@ -90,7 +90,7 @@ func TestRunClosesConnectionsOfOtherAccounts(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
 	f.Account = fakehost.Account + 1
-	register(t, h, everything)
+	register(t, h, checkout, LoadRuntime)
 	conn, err := net.Dial("tcp4", f.Address())
 	require.NoError(t, err)
 	defer conn.Close()

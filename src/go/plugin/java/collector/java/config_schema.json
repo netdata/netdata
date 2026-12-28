@@ -4,25 +4,73 @@
     "title": "Java application monitoring",
     "type": "object",
     "properties": {
-      "live_instrumentation": {
-        "title": "Enable live instrumentation",
-        "description": "Inspect local JVMs and load the bundled OpenTelemetry Java agent into eligible applications. Loading can briefly increase latency. Monitoring consumes CPU and memory. Turning this off stops collection. Restart affected applications to unload the agent.",
-        "type": "boolean",
-        "default": false
-      },
-      "include": {
-        "title": "Applications to monitor",
-        "description": "Applications to monitor, as a [simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the JAR file name, such as `orders-1.4.jar`. Start a pattern with `!` to exclude the applications it matches; the default, `*`, monitors every eligible application.",
+      "application": {
+        "title": "Application",
+        "description": "JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`. The job covers all versions and all running copies.",
         "type": "string",
-        "minLength": 1,
-        "default": "*"
+        "minLength": 1
+      },
+      "service": {
+        "title": "Service",
+        "description": "Name of the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account.",
+        "type": "string"
+      },
+      "account": {
+        "title": "Account",
+        "description": "Account that runs the application outside a systemd service: its name, or the numeric ID of an account without a local name.",
+        "type": "string"
+      },
+      "load": {
+        "title": "Load the agent",
+        "description": "When Netdata may load the OpenTelemetry Java agent into the application. By default it never does, and the job only counts the running JVMs.",
+        "type": "string",
+        "enum": [
+          "never",
+          "runtime"
+        ],
+        "default": "never"
       }
     },
-    "additionalProperties": false
+    "required": [
+      "application"
+    ],
+    "if": {
+      "not": {
+        "required": [
+          "account"
+        ]
+      }
+    },
+    "then": {
+      "required": [
+        "service"
+      ]
+    },
+    "else": {
+      "properties": {
+        "service": {
+          "maxLength": 0
+        }
+      }
+    }
   },
   "uiSchema": {
-    "include": {
-      "ui:help": "Separate patterns with spaces. Netdata checks them from left to right and the first match decides, so put exclusions before the patterns they narrow. Matching is case-sensitive.\n\n- `orders*.jar billing*.jar` monitors only these applications.\n- `!billing*.jar *` monitors every eligible application except billing.\n\nThe **Application** column of the Java applications table shows the names to match. An application that Netdata already instrumented keeps the agent in memory after you exclude it. Restart the application to unload it."
+    "application": {
+      "ui:placeholder": "orders",
+      "ui:help": "The **Java applications** table lists the JVMs of this host. Enable its **Details** column to see the job name and the exact values for an application without a job.\n\nThe name of the job follows from the fields: `<application>@<service>`, or `<application>@~<account>` without a service. In the job name, every character other than letters, digits and hyphens becomes `_`."
+    },
+    "service": {
+      "ui:placeholder": "shop"
+    },
+    "account": {
+      "ui:placeholder": "alice"
+    },
+    "load": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true
+      },
+      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. The agent uses CPU and memory until the application restarts, also after you change this back to `never`."
     }
   }
 }

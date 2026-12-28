@@ -2,19 +2,15 @@
 
 package java
 
-import (
-	"context"
-)
+import "context"
 
 func (c *Collector) collect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.registration == nil {
-		return nil
-	}
-	apps, ended := c.registration.Collect()
-	c.metrics.forget(ended)
-	c.metrics.writeCycle(apps)
+	sample := c.registration.Collect()
+	c.metrics.forget(sample.Ended)
+	c.metrics.writeCycle(sample.Exports)
+	c.metrics.writeJVMs(c.Application, sample.JVMs)
 	return nil
 }

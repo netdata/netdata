@@ -22,7 +22,19 @@ type fixture struct {
 
 func (f *fixture) Applications() ([]Application, error) {
 	f.reads++
-	return []Application{{Name: "checkout.jar", Instance: "instance", PID: 12, Status: "Collecting", HTTP: "Collecting", Pools: "1 observed", LastSample: "2026-01-03T00:00:00Z", Restart: true}}, f.err
+	return []Application{{
+		Name:       "checkout",
+		Job:        "checkout@shop",
+		Service:    "shop",
+		JAR:        "checkout-1.4.jar",
+		Instance:   "instance",
+		PID:        12,
+		Status:     "Collecting",
+		HTTP:       "Collecting",
+		Pools:      "1 observed",
+		LastSample: "2026-01-03T00:00:00Z",
+		Restart:    true,
+	}}, f.err
 }
 
 func TestRegistration(t *testing.T) {
@@ -91,8 +103,8 @@ func TestReadOnlyProtocol(t *testing.T) {
 				require.NotContains(t, result, "data")
 				return
 			}
-			require.Len(t, result["columns"], 9)
-			want := []any{"checkout.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
+			require.Len(t, result["columns"], 13)
+			want := []any{"checkout", "checkout@shop", "shop", "", "checkout-1.4.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
 			require.Equal(t, []any{want}, result["data"])
 		})
 	}
