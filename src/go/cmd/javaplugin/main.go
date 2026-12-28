@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// java.plugin hosts one editable Java application monitoring job.
+// java.plugin hosts the host-wide part of Java monitoring, the Java applications
+// Function and one editable monitoring job.
 package main
 
 import (

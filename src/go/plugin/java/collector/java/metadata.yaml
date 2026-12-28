@@ -324,6 +324,11 @@ modules:
             cause: The most recent valid observation is at least five seconds old.
             fix: |
               Check that the application still responds and that the host is not short of CPU time.
+
+              If all monitored applications show this status, Netdata may have lost its port for the metrics.
+              Look for `Java exports are not received` in the Netdata log. The message names the cause. Netdata
+              tries to open the port again every minute.
+
               If the details mention a previous load, somebody removed `/run/netdata-java` or a file in it.
               Netdata then refuses the metrics of the application. Restart it to monitor it again.
     metrics:

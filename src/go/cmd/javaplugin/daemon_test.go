@@ -154,6 +154,23 @@ func TestDaemonLoadsStockConfigWithAgentLogLevel(t *testing.T) {
 	}
 }
 
+func TestDaemonPluginSwitches(t *testing.T) {
+	launch := func(config string) *testDaemon {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), []byte(config), 0600))
+		return launchDaemon(t, os.Args[0], "1", false, "NETDATA_USER_CONFIG_DIR="+dir)
+	}
+	launch("enabled: no\n").wait(t, "DISABLE\n")
+
+	// The Function doesn't need the job.
+	d := launch("enabled: yes\nmodules:\n  java: no\n")
+	d.wait(t, `FUNCTION GLOBAL "java:applications" `)
+	status, answer := d.call(t, "data", "java:applications")
+	require.Contains(t, []string{"200", "503"}, status, answer)
+	require.NotContains(t, d.out.String(), "CONFIG "+jobID)
+}
+
 func TestDaemonStockJob(t *testing.T) {
 	d := startDaemon(t, "1", false)
 	gen := d.wait(t, "CONFIG "+jobID+" create [^\n]+ restore-v1 ([^ ]+) request")[1]

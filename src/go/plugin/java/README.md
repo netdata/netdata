@@ -28,7 +28,8 @@ Use **Dynamic Configuration** to edit the Java job or copy the [stock configurat
 eligible local JVMs. Set `include` first to choose the applications by JAR file name. Loading can stall requests for a
 second or longer. Each instrumented JVM uses additional memory and CPU.
 
-The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its module.
+The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its module. `enabled: no` stops everything.
+`java: no` below `modules` removes only the job. The host part keeps listing JVMs, and the Function keeps showing them.
 
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file
 and replaces the whole job, including `include`. Check the effective settings in the UI.
@@ -71,8 +72,10 @@ processes or loading agents.
 - **The job ends.** An edit, Disable, Restart or the end of the plugin withdraws the registration. This cancels a
   running helper call, waits for it and closes the port before the next job can register. A job that follows tries
   refused JVMs once more.
-- **The host part ends unexpectedly.** Only a defect can cause this, and only a new process starts it again. The job
-  fails, and the Function asks for a restart of Netdata.
+- **A defect causes a panic.** In the loop that lists the JVMs, only the host part ends, and only a new process starts
+  it again. The job fails, and the Function asks for a restart of Netdata. In a goroutine of the registration, a panic
+  ends the whole plugin. The Agent starts a failed plugin again if it has produced output, and a registered Function
+  counts as output. The pause before that is 10 seconds by default. The markers prevent a second load.
 
 ## Which exports the receiver accepts
 
