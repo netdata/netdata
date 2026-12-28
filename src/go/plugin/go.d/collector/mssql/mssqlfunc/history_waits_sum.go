@@ -252,7 +252,8 @@ func (w *waitTimes) notStored() *waitLine {
 	return line
 }
 
-// tally adds up time by key and keeps the keys with the most time.
+// tally ranks keys by their time and keeps those with the most. The times are for the order only: they are too short
+// after keys were dropped.
 type tally[K comparable] struct {
 	times map[K]talliedTime
 }
@@ -265,9 +266,7 @@ type talliedTime struct {
 func (t *tally[K]) add(key K, duration time.Duration, sample, limit int, compare func(a, b K) int) {
 	entry, ok := t.times[key]
 	if !ok && len(t.times) == limit {
-		for _, smallest := range t.ranked(compare)[limit/2:] {
-			delete(t.times, smallest)
-		}
+		t.dropSmallest(limit/2, compare)
 	}
 	if t.times == nil {
 		t.times = make(map[K]talliedTime)
@@ -275,6 +274,24 @@ func (t *tally[K]) add(key K, duration time.Duration, sample, limit int, compare
 	entry.total += duration
 	entry.sample = sample
 	t.times[key] = entry
+}
+
+// dropSmallest keeps the given number of keys. It takes the time of the largest key that it drops from each of the
+// others. Without that, keys with much time at the start would push out a new one again and again, even when it has most
+// of the time from then on. This way, each call takes more than keep times the time that any single key loses. So with a
+// limit of 100, no key loses more than 1/50 of the whole time: one with more than 2 % is never lost, and the first one
+// has at most 2 % less than the real first one.
+func (t *tally[K]) dropSmallest(keep int, compare func(a, b K) int) {
+	keys := t.ranked(compare)
+	lost := t.times[keys[keep]].total
+	for _, key := range keys[keep:] {
+		delete(t.times, key)
+	}
+	for _, key := range keys[:keep] {
+		entry := t.times[key]
+		entry.total -= lost
+		t.times[key] = entry
+	}
 }
 
 // ranked returns the keys, those with the most time first.

@@ -3,6 +3,7 @@
 package mssqlfunc
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -575,6 +577,86 @@ func TestWaitTimes_GroupLimit(t *testing.T) {
 	assert.Equal(t, total, inBars)
 	rows := report.rows()
 	assert.Contains(t, rows[len(rows)-1].note, "more than 5000 different ones")
+}
+
+func TestTally_MainKey(t *testing.T) {
+	const second = time.Second
+	type entry struct {
+		key      string
+		duration time.Duration
+	}
+	many := func(n int, prefix string, duration time.Duration) []entry {
+		entries := make([]entry, n)
+		for i := range entries {
+			entries[i] = entry{fmt.Sprintf("%s%04d", prefix, i), duration}
+		}
+		return entries
+	}
+	var lateAmongMany []entry
+	for i, e := range many(5000, "small", 10*second) {
+		lateAmongMany = append(lateAmongMany, e)
+		if i >= 1000 {
+			lateAmongMany = append(lateAmongMany, entry{"late", 10 * second})
+		}
+	}
+	tests := map[string]struct {
+		entries []entry
+		want    string
+	}{
+		"one that comes back after it was dropped": {
+			entries: append(many(100, "q", 10*second), entry{"q0100", 10 * second}, entry{"q0099", 10 * second}),
+			want:    "q0099",
+		},
+		"one that starts late, among many small ones": {
+			entries: append(many(50, "old", 1000*second), lateAmongMany...),
+			want:    "late",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var tallied tally[string]
+			for i, e := range test.entries {
+				tallied.add(e.key, e.duration, i, queryWaitsDetailLimit, strings.Compare)
+			}
+			assert.Equal(t, test.want, tallied.ranked(strings.Compare)[0])
+		})
+	}
+}
+
+// The key that a tally ranks first has at most 2 % of the whole time less than the real first one, and a key with more
+// than 2 % is never lost.
+func TestTally_Bound(t *testing.T) {
+	for seed := range uint64(300) {
+		random := rand.New(rand.NewPCG(seed, 1))
+		// Some keys come at the start only, some come again and again from a point in time on, and most come once.
+		start, startDuration := random.IntN(150), 1+random.IntN(100)
+		steady := 1 + random.IntN(60)
+		once := random.Float64()
+		var tallied tally[int]
+		full := make(map[int]time.Duration)
+		var total time.Duration
+		for i := range 5000 {
+			key, duration := 1000+i, 1
+			if i < start {
+				key, duration = i, startDuration
+			} else if k := random.IntN(steady); random.Float64() > once && i > k*5000/steady {
+				key, duration = 500+k, 1+random.IntN(3)
+			}
+			d := time.Duration(duration) * time.Second
+			tallied.add(key, d, i, queryWaitsDetailLimit, cmp.Compare)
+			require.LessOrEqual(t, len(tallied.times), queryWaitsDetailLimit)
+			full[key] += d
+			total += d
+		}
+		most := slices.Max(slices.Collect(maps.Values(full)))
+		named := tallied.ranked(cmp.Compare)[0]
+		assert.LessOrEqual(t, most-full[named], total/50, "seed %d", seed)
+		for key, d := range full {
+			if d > total/50 {
+				assert.Contains(t, tallied.times, key, "seed %d", seed)
+			}
+		}
+	}
 }
 
 func TestQueryWaits_Selectors(t *testing.T) {
