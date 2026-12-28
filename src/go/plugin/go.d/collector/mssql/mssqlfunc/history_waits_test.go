@@ -667,24 +667,9 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 		t.Helper()
 		selections[paramServer] = "prod"
 		response := h.call(0, 60, selections)
-		rows := rowsByColumn(t, response)
-		i := slices.IndexFunc(response.RowLinks, func(l funcapi.RowLink) bool { return l.Name == name })
-		if i < 0 {
-			return nil
-		}
-		link := response.RowLinks[i]
+		require.Contains(t, linkNames(response), name)
 		opened := make(map[string]*funcapi.FunctionResponse)
-		for _, row := range rows {
-			selected := make(map[string]string)
-			for _, s := range link.Selections {
-				if s.Selection != "" {
-					if value, ok := selections[s.Selection]; ok {
-						selected[s.Param] = value
-					}
-				} else if value := row[s.Column]; value != nil {
-					selected[s.Param] = value.(string)
-				}
-			}
+		for _, row := range rowsByColumn(t, response) {
 			var label string
 			for column, meta := range response.Columns {
 				if meta.(map[string]any)["index"] == 0 {
@@ -694,7 +679,8 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 			if database, ok := row["Database"].(string); ok && database != label {
 				label += ", " + database
 			}
-			opened[label] = h.callMethod(link.Function[len("mssql:"):], 0, 60, selected)
+			method, selected := rowLinkTarget(response, name, row, selections)
+			opened[label] = h.callMethod(method, 0, 60, selected)
 		}
 		return opened
 	}
@@ -737,7 +723,7 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 		"[not stored]": nil,
 		"Not recorded": nil,
 	}, sessions(map[string]string{paramQueryWaitsView: "wait_category", paramQueryWaitsQuery: shop}))
-	assert.Empty(t, sessions(map[string]string{paramQueryWaitsView: "wait_category"}),
+	assert.NotContains(t, linkNames(h.call(0, 60, map[string]string{paramQueryWaitsView: "wait_category"})), "Sessions",
 		"Session History cannot select what a request did")
 
 	waits := make(map[string][][]any)
@@ -758,4 +744,34 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 	for label, response := range follow("Blockers in This Timeframe", map[string]string{}) {
 		assert.Equal(t, 200, response.Status, label)
 	}
+}
+
+func linkNames(response *funcapi.FunctionResponse) []string {
+	var names []string
+	for _, link := range response.RowLinks {
+		names = append(names, link.Name)
+	}
+	return names
+}
+
+// rowLinkTarget returns the method that a link of a row opens, and what it selects there. Like the dashboard, it leaves
+// out a parameter without a value.
+func rowLinkTarget(
+	response *funcapi.FunctionResponse,
+	name string,
+	row map[string]any,
+	selections map[string]string,
+) (method string, selected map[string]string) {
+	link := response.RowLinks[slices.Index(linkNames(response), name)]
+	selected = make(map[string]string)
+	for _, s := range link.Selections {
+		if s.Selection != "" {
+			if value, ok := selections[s.Selection]; ok {
+				selected[s.Param] = value
+			}
+		} else if value := row[s.Column]; value != nil {
+			selected[s.Param] = value.(string)
+		}
+	}
+	return link.Function[len("mssql:"):], selected
 }
